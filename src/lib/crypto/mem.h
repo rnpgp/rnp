@@ -50,8 +50,9 @@ template <typename T> class secure_allocator {
     static_assert(std::is_integral<T>::value, "secure_vector can hold integral types only");
 #endif
 
-    typedef T           value_type;
-    typedef std::size_t size_type;
+    typedef T              value_type;
+    typedef std::size_t    size_type;
+    typedef std::true_type is_always_equal;
 
     secure_allocator() noexcept = default;
     secure_allocator(const secure_allocator &) noexcept = default;
@@ -74,6 +75,17 @@ template <typename T> class secure_allocator {
         return ptr;
     }
 
+    bool
+    operator==(const secure_allocator &) const noexcept
+    {
+        return true;
+    }
+    bool
+    operator!=(const secure_allocator &) const noexcept
+    {
+        return false;
+    }
+
     void
     deallocate(T *p, std::size_t n)
     {
@@ -94,8 +106,9 @@ template <typename T> class ossl_allocator {
     static_assert(std::is_integral<T>::value, "secure_vector can hold integral types only");
 #endif
 
-    typedef T           value_type;
-    typedef std::size_t size_type;
+    typedef T              value_type;
+    typedef std::size_t    size_type;
+    typedef std::true_type is_always_equal;
 
     ossl_allocator() noexcept = default;
     ossl_allocator(const ossl_allocator &) noexcept = default;
@@ -128,6 +141,17 @@ template <typename T> class ossl_allocator {
         return ptr;
     }
 
+    bool
+    operator==(const ossl_allocator &) const noexcept
+    {
+        return true;
+    }
+    bool
+    operator!=(const ossl_allocator &) const noexcept
+    {
+        return false;
+    }
+
     void
     deallocate(T *p, std::size_t n)
     {
@@ -146,6 +170,7 @@ template <typename T> class ossl_allocator {
 };
 
 template <typename T> using secure_vector = std::vector<T, ossl_allocator<T> >;
+template <typename T> using secure_allocator = ossl_allocator<T>;
 #else
 #error Unsupported backend.
 #endif
