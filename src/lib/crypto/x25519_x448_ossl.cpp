@@ -170,7 +170,9 @@ x25519_native_encrypt(rnp::RNG *                  rng,
 {
     rnp_result_t         ret;
     std::vector<uint8_t> shared_key;
+    rnp::VectorWipe      shared_wipe{shared_key};
     std::vector<uint8_t> derived_key;
+    rnp::VectorWipe      derived_wipe{derived_key};
 
     if (!in_len || (in_len % 8) != 0) {
         RNP_LOG("incorrect size of in, AES key wrap requires a multiple of 8 bytes");
@@ -203,7 +205,9 @@ x25519_native_decrypt(rnp::RNG *                    rng,
 {
     rnp_result_t         ret;
     std::vector<uint8_t> shared_key;
+    rnp::VectorWipe      shared_wipe{shared_key};
     std::vector<uint8_t> derived_key;
+    rnp::VectorWipe      derived_wipe{derived_key};
 
     static const size_t x25519_pubkey_size = 32;
     if (encrypted->eph_key.size() != x25519_pubkey_size) {
@@ -226,6 +230,7 @@ x25519_native_decrypt(rnp::RNG *                    rng,
     x_hkdf(derived_key, encrypted->eph_key, keypair.pub, shared_key, hkdf_x25519_info_str);
 
     std::vector<uint8_t> tmp_out;
+    rnp::VectorWipe      tmp_wipe{tmp_out};
     ret = rfc3394_unwrap(tmp_out, encrypted->enc_sess_key, derived_key);
     if (ret != RNP_SUCCESS) {
         RNP_LOG("Keyunwrap failed");
@@ -297,7 +302,9 @@ x448_native_encrypt(rnp::RNG *                  rng,
 {
     rnp_result_t         ret;
     std::vector<uint8_t> shared_key;
+    rnp::VectorWipe      shared_wipe{shared_key};
     std::vector<uint8_t> derived_key;
+    rnp::VectorWipe      derived_wipe{derived_key};
 
     if (!in_len || (in_len % 8) != 0) {
         RNP_LOG("incorrect size of in, AES key wrap requires a multiple of 8 bytes");
@@ -330,7 +337,9 @@ x448_native_decrypt(rnp::RNG *                  rng,
 {
     rnp_result_t         ret;
     std::vector<uint8_t> shared_key;
+    rnp::VectorWipe      shared_wipe{shared_key};
     std::vector<uint8_t> derived_key;
+    rnp::VectorWipe      derived_wipe{derived_key};
 
     static const size_t x448_pubkey_size = 56;
     if (encrypted->eph_key.size() != x448_pubkey_size) {
@@ -353,6 +362,7 @@ x448_native_decrypt(rnp::RNG *                  rng,
     x_hkdf(derived_key, encrypted->eph_key, keypair.pub, shared_key, hkdf_x448_info_str);
 
     std::vector<uint8_t> tmp_out;
+    rnp::VectorWipe      tmp_wipe{tmp_out};
     ret = rfc3394_unwrap(tmp_out, encrypted->enc_sess_key, derived_key);
     if (ret != RNP_SUCCESS) {
         RNP_LOG("Keyunwrap failed");

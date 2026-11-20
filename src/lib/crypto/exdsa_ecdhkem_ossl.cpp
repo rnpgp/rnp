@@ -379,6 +379,7 @@ rnp_result_t
 ec_key_t::generate_ecdh_kem_key_pair(rnp::RNG *rng, ecdh_kem_key_t *out, pgp_curve_t curve)
 {
     std::vector<uint8_t> pub, priv;
+    rnp::VectorWipe      priv_wipe{priv};
     rnp_result_t         result = ec_generate_native(rng, priv, pub, curve);
     if (result != RNP_SUCCESS) {
         RNP_LOG("error when generating EC key pair");

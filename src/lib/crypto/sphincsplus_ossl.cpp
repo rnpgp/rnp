@@ -130,6 +130,7 @@ sphincsplus_generate_keypair(rnp::RNG *rng, pgp_pubkey_alg_t alg)
 
     std::vector<uint8_t> pub(pub_len);
     std::vector<uint8_t> priv(priv_len);
+    rnp::VectorWipe      priv_wipe{priv};
     if (EVP_PKEY_get_raw_public_key(pkey.get(), pub.data(), &pub_len) <= 0 ||
         EVP_PKEY_get_raw_private_key(pkey.get(), priv.data(), &priv_len) <= 0) {
         RNP_LOG("failed to extract SLH-DSA key material: %s", rnp::ossl::latest_err());
