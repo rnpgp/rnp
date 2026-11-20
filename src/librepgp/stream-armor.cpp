@@ -373,8 +373,8 @@ armor_read_padding(pgp_source_t &src, size_t *read)
 static bool
 base64_read_padding(pgp_source_t &src, size_t *read)
 {
-    char   pad[16];
-    size_t padlen = sizeof(pad);
+    uint8_t pad[16];
+    size_t  padlen = sizeof(pad);
 
     /* we would allow arbitrary number of whitespaces/eols after the padding */
     if (!src.read(pad, padlen, &padlen)) {
@@ -387,7 +387,7 @@ base64_read_padding(pgp_source_t &src, size_t *read)
     /* check for '=' */
     for (size_t i = 0; i < padlen; i++) {
         if (pad[i] != CH_EQ) {
-            RNP_LOG("wrong base64 padding: %.*s", (int) padlen, pad);
+            RNP_LOG("wrong base64 padding: %.*s", (int) padlen, (const char *) pad);
             return false;
         }
     }
