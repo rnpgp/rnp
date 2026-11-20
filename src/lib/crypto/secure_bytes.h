@@ -31,16 +31,21 @@
 #include <cstdint>
 #include <vector>
 
+#include "mem.h"
+
 namespace rnp {
 
 /* Defined in secure_bytes.cpp as a non-inlineable function so the compiler cannot
    eliminate the zeroing as a dead store. */
 void secure_wipe(void *ptr, size_t len);
 
-/* Drop-in replacement for Botan::secure_vector<uint8_t> that carries no Botan dependency
-   in its header.  Memory is zeroed on destruction (and before any move-from). */
+/* Drop-in replacement for Botan::secure_vector<uint8_t> that carries no crypto-backend
+   dependency in its interface.  Storage is backed by the backend's secure allocator, so
+   memory is scrubbed whenever the internal vector frees it - covering destruction,
+   reallocation and capacity-changing assignments (Cure53 RIB-01-011) - and not just the
+   destructor/move-assignment of this wrapper. */
 class SecureBytes {
-    std::vector<uint8_t> data_;
+    std::vector<uint8_t, secure_allocator<uint8_t>> data_;
 
   public:
     SecureBytes() = default;
@@ -52,30 +57,31 @@ class SecureBytes {
     {
     }
 
-    SecureBytes(const std::vector<uint8_t> &v) : data_(v)
+    SecureBytes(const std::vector<uint8_t> &v) : data_(v.begin(), v.end())
     {
     }
-    SecureBytes(std::vector<uint8_t> &&v) noexcept : data_(std::move(v))
+    /* takes a copy and wipes the source: buffers cannot be moved between vectors with
+       different allocators, and the plaintext must not survive in the plain-allocated
+       storage. */
+    SecureBytes(std::vector<uint8_t> &&v) : data_(v.begin(), v.end())
     {
-    }
-
-    ~SecureBytes()
-    {
-        secure_wipe(data_.data(), data_.size());
+        secure_wipe(v.data(), v.size());
     }
 
     SecureBytes(const SecureBytes &) = default;
     SecureBytes &operator=(const SecureBytes &) = default;
+    SecureBytes(SecureBytes &&o) = default;
+    SecureBytes &operator=(SecureBytes &&o) = default;
 
-    SecureBytes(SecureBytes &&o) noexcept : data_(std::move(o.data_))
+    bool
+    operator==(const SecureBytes &o) const
     {
+        return data_ == o.data_;
     }
-    SecureBytes &
-    operator=(SecureBytes &&o) noexcept
+    bool
+    operator!=(const SecureBytes &o) const
     {
-        secure_wipe(data_.data(), data_.size());
-        data_ = std::move(o.data_);
-        return *this;
+        return data_ != o.data_;
     }
 
     uint8_t *
@@ -99,22 +105,22 @@ class SecureBytes {
         return data_.empty();
     }
 
-    std::vector<uint8_t>::iterator
+    std::vector<uint8_t, secure_allocator<uint8_t>>::iterator
     begin() noexcept
     {
         return data_.begin();
     }
-    std::vector<uint8_t>::const_iterator
+    std::vector<uint8_t, secure_allocator<uint8_t>>::const_iterator
     begin() const noexcept
     {
         return data_.begin();
     }
-    std::vector<uint8_t>::iterator
+    std::vector<uint8_t, secure_allocator<uint8_t>>::iterator
     end() noexcept
     {
         return data_.end();
     }
-    std::vector<uint8_t>::const_iterator
+    std::vector<uint8_t, secure_allocator<uint8_t>>::const_iterator
     end() const noexcept
     {
         return data_.end();
@@ -123,7 +129,7 @@ class SecureBytes {
     std::vector<uint8_t>
     unlock() const
     {
-        return data_;
+        return std::vector<uint8_t>(data_.begin(), data_.end());
     }
 };
 
