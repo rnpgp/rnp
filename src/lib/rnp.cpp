@@ -6847,6 +6847,9 @@ try {
     if (!handle || !count) {
         return RNP_ERROR_NULL_POINTER;
     }
+    if (!handle->sig) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
     *count = handle->sig->sig.subpkts.size();
     return RNP_SUCCESS;
 }
@@ -6859,6 +6862,9 @@ rnp_signature_subpacket_at(rnp_signature_handle_t handle,
 try {
     if (!handle || !subpkt) {
         return RNP_ERROR_NULL_POINTER;
+    }
+    if (!handle->sig) {
+        return RNP_ERROR_BAD_PARAMETERS;
     }
     if (idx >= handle->sig->sig.subpkts.size()) {
         return RNP_ERROR_NOT_FOUND;
@@ -6877,6 +6883,9 @@ rnp_signature_subpacket_find(rnp_signature_handle_t handle,
 try {
     if (!handle || !subpkt) {
         return RNP_ERROR_NULL_POINTER;
+    }
+    if (!handle->sig) {
+        return RNP_ERROR_BAD_PARAMETERS;
     }
     auto idx = handle->sig->sig.find_subpkt(type, hashed, skip);
     return rnp_signature_subpacket_at(handle, idx, subpkt);
@@ -7168,6 +7177,9 @@ try {
     if (!handle || !revoker) {
         return RNP_ERROR_NULL_POINTER;
     }
+    if (!handle->sig) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
     auto &sig = handle->sig->sig;
     if (!sig.has_revoker()) {
         *revoker = NULL;
@@ -7182,6 +7194,9 @@ rnp_signature_get_revocation_reason(rnp_signature_handle_t sig, char **code, cha
 try {
     if (!sig) {
         return RNP_ERROR_NULL_POINTER;
+    }
+    if (!sig->sig) {
+        return RNP_ERROR_BAD_PARAMETERS;
     }
     std::string rcode;
     std::string rreason;
