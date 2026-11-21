@@ -2437,6 +2437,14 @@ encrypted_read_packet_data(pgp_source_encrypted_param_t *param)
                 return RNP_ERROR_BAD_FORMAT;
             }
 
+            /* RFC 9580: a v2 SEIPD chunk size octet must be 0..16; larger values
+             * are only possible in v1 AEAD packets. */
+            if (param->seipdv2_hdr.chunk_size_octet > 16) {
+                RNP_LOG("invalid v2 SEIPD chunk size octet: %d",
+                  (int) param->seipdv2_hdr.chunk_size_octet);
+                return RNP_ERROR_BAD_FORMAT;
+            }
+
             /* parse chunk size */
             if (!parse_aead_chunk_size(param->seipdv2_hdr.chunk_size_octet, param->chunklen)) {
                 return RNP_ERROR_BAD_FORMAT;
