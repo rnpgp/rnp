@@ -84,7 +84,9 @@ kyber_generate_keypair(rnp::RNG *rng, kyber_parameter_e kyber_param)
 kyber_encap_result_t
 pgp_kyber_public_key_t::encapsulate(rnp::RNG *rng) const
 {
-    assert(is_initialized_);
+    if (!is_initialized_) {
+        throw rnp::rnp_exception(RNP_ERROR_BAD_STATE);
+    }
     rnp::botan::Pubkey pub;
     if (botan_pubkey_load_ml_kem(
           &pub.get(), key_encoded_.data(), key_encoded_.size(), kyber_mode_str(kyber_mode_))) {
