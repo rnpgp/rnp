@@ -181,8 +181,21 @@ if (CRYPTO_BACKEND STREQUAL "botan")
   target_link_libraries(fuzz_keyring_g10 PRIVATE Botan::Botan)
 endif ()
 
+add_executable(fuzz_keymgmt keymgmt.c)
+
+target_include_directories(fuzz_keymgmt
+  PRIVATE
+    "${PROJECT_SOURCE_DIR}/src"
+    "${PROJECT_SOURCE_DIR}/src/lib"
+)
+
+target_link_libraries(fuzz_keymgmt
+  PRIVATE
+    librnp
+)
+
 if (ENABLE_SANITIZERS)
-  foreach(tgt fuzz_dump fuzz_keyring fuzz_keyimport fuzz_sigimport fuzz_verify fuzz_verify_detached fuzz_ffi_ops fuzz_keyring_kbx fuzz_keyring_g10 fuzz_encrypt_roundtrip)
+  foreach(tgt fuzz_dump fuzz_keyring fuzz_keyimport fuzz_sigimport fuzz_verify fuzz_verify_detached fuzz_ffi_ops fuzz_keyring_kbx fuzz_keyring_g10 fuzz_encrypt_roundtrip fuzz_keymgmt)
     set_target_properties(${tgt} PROPERTIES LINKER_LANGUAGE CXX)
   endforeach()
 endif()
