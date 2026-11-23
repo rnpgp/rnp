@@ -377,3 +377,36 @@ TEST_F(rnp_tests, test_ffi_remove_uid)
 
     rnp_ffi_destroy(ffi);
 }
+
+TEST_F(rnp_tests, test_ffi_json_non_utf8_uid)
+{
+    /* User IDs are arbitrary byte strings and may contain non-UTF-8
+     * data (latin-1 names are common in legacy keyrings). JSON output
+     * must not fail on such keys: invalid bytes are emitted as U+FFFD. */
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_true(load_keys_gpg(ffi, "data/test_uid_validity/key-uid-latin1-pub.pgp"));
+
+    /* packet dump json */
+    rnp_input_t input = NULL;
+    assert_rnp_success(
+      rnp_input_from_path(&input, "data/test_uid_validity/key-uid-latin1-pub.pgp"));
+    char *jso = NULL;
+    assert_rnp_success(rnp_dump_packets_to_json(input, 0, &jso));
+    assert_non_null(jso);
+    assert_non_null(strstr(jso, "\xef\xbf\xbd"));
+    rnp_buffer_destroy(jso);
+    rnp_input_destroy(input);
+
+    /* key json, including user ids and signatures */
+    rnp_key_handle_t key = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "keyid", "4e45e12e03e8cd1c", &key));
+    assert_non_null(key);
+    assert_rnp_success(rnp_key_to_json(key, RNP_JSON_SIGNATURES, &jso));
+    assert_non_null(jso);
+    assert_non_null(strstr(jso, "\xef\xbf\xbd"));
+    rnp_buffer_destroy(jso);
+    rnp_key_handle_destroy(key);
+
+    rnp_ffi_destroy(ffi);
+}

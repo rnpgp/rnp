@@ -215,8 +215,14 @@ dump_pretty(const nlohmann::ordered_json &jso)
      * keys. json-c uses `":` (no space). Walk the dumped string and remove
      * the space after structural colons (colons that follow an unescaped
      * closing quote of a key). Inside-string `":` is part of a value and
-     * is left untouched because the preceding quote is escaped (`\"`). */
-    std::string raw = jso.dump(2);
+     * is left untouched because the preceding quote is escaped (`\"`).
+     *
+     * Strings come from attacker-controlled packet material (User IDs,
+     * notation data, revocation reasons) and may contain arbitrary,
+     * non-UTF-8 bytes. The default strict dump() handler throws on those,
+     * so the replace handler is used to emit U+FFFD instead. */
+    std::string raw =
+      jso.dump(2, ' ', false, nlohmann::ordered_json::error_handler_t::replace);
     std::string out;
     out.reserve(raw.size());
     bool   in_string = false;
