@@ -150,6 +150,7 @@ typedef struct pgp_source_signed_param_t {
     bool                 clr_eod;         /* cleartext data is over */
     bool                 clr_fline;       /* first line of the cleartext */
     bool                 clr_mline;       /* in the middle of the very long line */
+    bool                 clrError{};      /* invalid dash-escaped line was encountered */
     uint8_t              out[CT_BUF_LEN]; /* cleartext output cache for easier parsing */
     size_t               outlen;          /* total bytes in out */
     size_t               outpos;          /* offset of first available byte in out */
@@ -1488,7 +1489,11 @@ cleartext_process_line(pgp_source_t *src, const uint8_t *buf, size_t len, bool e
             param->clr_eod = true;
             return;
         } else {
+            /* RFC 4880/9580 require every line starting with a dash to be
+             * dash-escaped; treat the malformed message as invalid the
+             * same way GnuPG does. */
             RNP_LOG("dash at the line begin");
+            param->clrError = true;
         }
     }
 
@@ -1571,6 +1576,9 @@ cleartext_src_read(pgp_source_t *src, void *buf, size_t len, size_t *readres)
                 ((*cur == CH_CR) && (cur + 1 < en) && (*(cur + 1) == CH_LF))) {
                 cleartext_process_line(src, bg, cur - bg, true);
                 /* processing eol */
+                if (param->clrError) {
+                    return false;
+                }
                 if (param->clr_eod) {
                     break;
                 }
@@ -1593,6 +1601,9 @@ cleartext_src_read(pgp_source_t *src, void *buf, size_t len, size_t *readres)
                 en--;
             }
             cleartext_process_line(src, bg, en - bg, false);
+            if (param->clrError) {
+                return false;
+            }
             param->clr_mline = true;
             bg = en;
         }
