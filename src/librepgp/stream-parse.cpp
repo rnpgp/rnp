@@ -1623,7 +1623,8 @@ cleartext_src_read(pgp_source_t *src, void *buf, size_t len, size_t *readres)
 static bool
 encrypted_decrypt_cfb_header(pgp_source_encrypted_param_t *param,
                              pgp_symm_alg_t                alg,
-                             uint8_t *                     key)
+                             uint8_t *                     key,
+                             bool                          check_prefix)
 {
     pgp_crypt_t crypt;
     uint8_t     enchdr[PGP_MAX_BLOCK_SIZE + 2];
@@ -1648,7 +1649,8 @@ encrypted_decrypt_cfb_header(pgp_source_encrypted_param_t *param,
 
     pgp_cipher_cfb_decrypt(&crypt, dechdr, enchdr, blsize + 2);
 
-    if ((dechdr[blsize] != dechdr[blsize - 2]) || (dechdr[blsize + 1] != dechdr[blsize - 1])) {
+    if (check_prefix && ((dechdr[blsize] != dechdr[blsize - 2]) ||
+                         (dechdr[blsize + 1] != dechdr[blsize - 1]))) {
         RNP_LOG("checksum check failed");
         goto error;
     }
@@ -1849,7 +1851,8 @@ encrypted_try_key(pgp_source_encrypted_param_t *param,
     bool res = false;
     if (param->use_cfb()) {
         /* Decrypt header */
-        res = encrypted_decrypt_cfb_header(param, sesskey.salg, decbuf.data());
+        res = encrypted_decrypt_cfb_header(
+          param, sesskey.salg, decbuf.data(), param->auth_type != rnp::AuthType::MDC);
     } else {
         /* Start AEAD decrypting, assuming we have correct key */
         res = encrypted_start_aead(param, sesskey.salg, decbuf.data());
@@ -1973,7 +1976,7 @@ encrypted_try_password(pgp_source_encrypted_param_t *param, const char *password
         }
 
         /* Decrypt header for CFB */
-        if (param->use_cfb() && !encrypted_decrypt_cfb_header(param, alg, keybuf.data())) {
+        if (param->use_cfb() && !encrypted_decrypt_cfb_header(param, alg, keybuf.data(), true)) {
             continue;
         }
         if (!param->use_cfb() &&
