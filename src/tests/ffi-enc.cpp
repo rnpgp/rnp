@@ -3451,3 +3451,65 @@ TEST_F(rnp_tests, test_ffi_v2_seipd_padding)
     pad_roundtrip(261000);
 }
 #endif
+TEST_F(rnp_tests, test_ffi_decrypt_corrupted_pkesk_mdc)
+{
+    /* GHSA-6vr8-2f6h-j5q2: a wrong public-key session key must reach the
+     * SEIPD v1 MDC check instead of failing at the legacy CFB quick-check
+     * prefix, so the two failures are not distinguishable by the error
+     * returned before the message body is processed (RFC 4880, 13.9). */
+    rnp_ffi_t        ffi = NULL;
+    rnp_input_t      input = NULL;
+    rnp_output_t     output = NULL;
+    rnp_op_encrypt_t op = NULL;
+    rnp_key_handle_t key = NULL;
+    const char *     plaintext = "GHSA-6vr8-2f6h-j5q2 quick-check unified error test";
+
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password"));
+    assert_true(
+      load_keys_gpg(ffi, "data/keyrings/1/pubring.gpg", "data/keyrings/1/secring.gpg"));
+    assert_rnp_success(rnp_locate_key(ffi, "keyid", "7bc6709b15c23a4a", &key));
+    assert_non_null(key);
+
+    str_to_file("plaintext", plaintext);
+    assert_rnp_success(rnp_input_from_path(&input, "plaintext"));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_op_encrypt_create(&op, ffi, input, output));
+    /* AEAD disabled: the legacy SEIPD v1 CFB + MDC path */
+    assert_rnp_success(rnp_op_encrypt_set_aead(op, "None"));
+    assert_rnp_success(rnp_op_encrypt_add_recipient(op, key));
+    assert_rnp_success(rnp_op_encrypt_execute(op));
+    assert_rnp_success(rnp_op_encrypt_destroy(op));
+    rnp_input_destroy(input);
+
+    uint8_t *encbuf = NULL;
+    size_t   encsize = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &encbuf, &encsize, true));
+    rnp_output_destroy(output);
+
+    /* control: the message decrypts */
+    assert_rnp_success(rnp_input_from_memory(&input, encbuf, encsize, false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_decrypt(ffi, input, output));
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+
+    /* corrupt the public-key session key: flip the last byte of the PKESK
+     * packet body, which is part of the encrypted session key value */
+    assert_true(encbuf[0] == 0xc1);
+    size_t pktlen = encbuf[1];
+    assert_true(pktlen < 192);
+    encbuf[1 + pktlen] ^= 0xa5;
+
+    assert_rnp_success(rnp_input_from_memory(&input, encbuf, encsize, false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_failure(rnp_decrypt(ffi, input, output));
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+
+    rnp_buffer_destroy(encbuf);
+    rnp_key_handle_destroy(key);
+    rnp_ffi_destroy(ffi);
+    unlink("plaintext");
+}
