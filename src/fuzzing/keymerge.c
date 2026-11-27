@@ -15,10 +15,10 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         return 0;
     }
     /* last byte selects import flags; body is the keyring */
-    size_t     body_len = size - 1;
-    uint8_t    sel = data[size - 1];
-    uint32_t   flags_a = RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SECRET_KEYS;
-    uint32_t   flags_b = flags_a;
+    size_t   body_len = size - 1;
+    uint8_t  sel = data[size - 1];
+    uint32_t flags_a = RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SECRET_KEYS;
+    uint32_t flags_b = flags_a;
     if (sel & 1) {
         flags_a |= RNP_LOAD_SAVE_BASE64;
     }
