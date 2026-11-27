@@ -10,12 +10,12 @@
 static const char *pass_provider_data;
 
 static bool
-pass_provider(rnp_ffi_t         ffi,
-              void *            app_ctx,
-              rnp_key_handle_t  key,
-              const char *      keyid,
-              char *            password,
-              size_t            password_len)
+pass_provider(rnp_ffi_t        ffi,
+              void *           app_ctx,
+              rnp_key_handle_t key,
+              const char *     keyid,
+              char *           password,
+              size_t           password_len)
 {
     const char *pass = (const char *) app_ctx;
     if (!pass || !strlen(pass) || strlen(pass) >= password_len) {
@@ -31,16 +31,16 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     if (size < 32 || size > 100000) {
         return 0;
     }
-    rnp_ffi_t    ffi = NULL;
-    rnp_input_t  input = NULL;
-    char *       results = NULL;
+    rnp_ffi_t   ffi = NULL;
+    rnp_input_t input = NULL;
+    char *      results = NULL;
 
     /* split: last byte selects the passphrase index, first 16 bytes seed it */
-    size_t       body_len = size - 1;
-    uint8_t      sel = data[size - 1];
+    size_t             body_len = size - 1;
+    uint8_t            sel = data[size - 1];
     static const char *passes[] = {"", "a", "password", "\x01\x02\x03"};
-    const char * pass = passes[sel % 4];
-    char         passtab[17];
+    const char *       pass = passes[sel % 4];
+    char               passtab[17];
     for (int i = 0; i < 16; i++) {
         passtab[i] = (char) (data[i] ^ 0x41);
     }
