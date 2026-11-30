@@ -3017,6 +3017,46 @@ TEST_F(rnp_tests, test_ffi_decrypt_aead_chunk_buf_size)
 
     rnp_ffi_destroy(ffi);
 }
+TEST_F(rnp_tests, test_ffi_decrypt_v2_seipd_multi_chunk)
+{
+    if (!aead_ocb_enabled()) {
+        GTEST_SKIP() << "AEAD-OCB support is disabled, skipping.";
+    }
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password"));
+
+    std::vector<bool> seipdv2s = {false};
+#if defined(ENABLE_CRYPTO_REFRESH)
+    seipdv2s.push_back(true);
+#endif
+    for (bool seipdv2 : seipdv2s) {
+        /* 64-byte chunks: the 300-byte message spans 5 chunks and the
+         * 16 KiB one spans 257 chunks, so the chunk index grows past its
+         * first octet. Every non-final chunk start runs through
+         * encrypted_start_aead_chunk(), where the AEADv2 branch of the
+         * pre-fix code wrote the index 3 bytes before param->aead_ad
+         * (RIB-01-006). That write clobbered only the tail of the
+         * neighboring aead_hdr.iv, which the chunk nonce never reads, so
+         * neither ASAN (intra-struct write) nor this roundtrip alone can
+         * detect it; this test locks the multi-chunk path so any future
+         * out-of-bounds write in the chunk start fails visibly here. */
+        for (size_t dsize : {(size_t) 300, (size_t) 16 * 1024 + 1}) {
+            std::vector<uint8_t> data(dsize);
+            for (size_t i = 0; i < dsize; i++) {
+                data[i] = (uint8_t) (i * 7 + dsize);
+            }
+            std::vector<uint8_t> msg;
+            std::vector<uint8_t> out;
+            encrypt_aead_password(ffi, data, seipdv2, 6, msg);
+            assert_rnp_success(decrypt_to_vector(ffi, msg, out));
+            assert_true(out == data);
+        }
+    }
+
+    rnp_ffi_destroy(ffi);
+}
 TEST_F(rnp_tests, test_ffi_entropy_encoding_roundtrip)
 {
     rnp_ffi_t ffi = NULL;
