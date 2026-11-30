@@ -352,7 +352,17 @@ struct ParamDeleter {
     void
     operator()(OSSL_PARAM *ptr) const
     {
-        OSSL_PARAM_clear_free(ptr);
+        if (!ptr) {
+            return;
+        }
+        /* scrub the parameter data, which carries raw key material, before
+         * the array itself is released */
+        for (OSSL_PARAM *p = ptr; p->key != NULL; p++) {
+            if (p->data != NULL && p->data_size > 0) {
+                OPENSSL_cleanse(p->data, p->data_size);
+            }
+        }
+        OSSL_PARAM_free(ptr);
     }
 };
 
