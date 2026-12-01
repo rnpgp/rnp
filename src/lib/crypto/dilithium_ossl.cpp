@@ -130,9 +130,9 @@ dilithium_generate_keypair(rnp::RNG *rng, dilithium_parameter_e dilithium_param)
         throw rnp::rnp_exception(RNP_ERROR_GENERIC);
     }
 
-    uint8_t    seed_buf[32];
+    uint8_t      seed_buf[32];
     rnp::MemWipe seed_wipe{seed_buf, sizeof(seed_buf)};
-    OSSL_PARAM sparams[] = {OSSL_PARAM_construct_octet_string(
+    OSSL_PARAM   sparams[] = {OSSL_PARAM_construct_octet_string(
                               OSSL_PKEY_PARAM_ML_DSA_SEED, seed_buf, sizeof(seed_buf)),
                             OSSL_PARAM_END};
     if (EVP_PKEY_get_params(pkey.get(), sparams) <= 0) {
