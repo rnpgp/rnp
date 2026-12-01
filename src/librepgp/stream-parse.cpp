@@ -2441,7 +2441,7 @@ encrypted_read_packet_data(pgp_source_encrypted_param_t *param)
              * are only possible in v1 AEAD packets. */
             if (param->seipdv2_hdr.chunk_size_octet > 16) {
                 RNP_LOG("invalid v2 SEIPD chunk size octet: %d",
-                  (int) param->seipdv2_hdr.chunk_size_octet);
+                        (int) param->seipdv2_hdr.chunk_size_octet);
                 return RNP_ERROR_BAD_FORMAT;
             }
 
