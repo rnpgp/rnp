@@ -3233,28 +3233,39 @@ TEST_F(rnp_tests, test_ffi_pqc_draft_signature_kat)
 {
     /* Known-answer vectors from draft-ietf-openpgp-pqc: each sample message
      * is encrypted to the sample KEM subkey (ML-KEM-768+X25519 or
-     * ML-KEM-1024+X448) and one-pass signed with the sample signature key;
-     * signed with the sample signature key. Decrypt with the sample
-     * secret keys, asserting the composite decryption against the draft
-     * vectors. The slhdsa 128f sample publishes no encrypted message
-     * (it shares the document with 128s), and the draft's detached
-     * signatures are tracked separately. */
+     * ML-KEM-1024+X448) and one-pass signed with the sample signature key.
+     * Decrypt with the sample secret keys, asserting the composite
+     * decryption against the draft material, then verify the detached
+     * signature the draft publishes for the same document, with a
+     * tampered-document negative control. The slhdsa 128f sample publishes
+     * no encrypted message; it signs the same document as 128s, so its
+     * detached signature is verified over the document decrypted from the
+     * 128s container. */
     struct SampleVector {
         const char *sk;
         const char *sig;
         const char *msg;
+        bool        shares_document;
     };
     const std::vector<SampleVector> vectors = {
       {"data/draft-ietf-openpgp-pqc/v6-mldsa-65-sample-sk.asc",
        "data/draft-ietf-openpgp-pqc/v6-mldsa-65-sample-signature.asc",
-       "data/draft-ietf-openpgp-pqc/v6-mldsa-65-sample-message.asc"},
+       "data/draft-ietf-openpgp-pqc/v6-mldsa-65-sample-message.asc",
+       false},
       {"data/draft-ietf-openpgp-pqc/v6-mldsa-87-sample-sk.asc",
        "data/draft-ietf-openpgp-pqc/v6-mldsa-87-sample-signature.asc",
-       "data/draft-ietf-openpgp-pqc/v6-mldsa-87-sample-message.asc"},
+       "data/draft-ietf-openpgp-pqc/v6-mldsa-87-sample-message.asc",
+       false},
       {"data/draft-ietf-openpgp-pqc/v6-slhdsa-128s-sample-sk.asc",
        "data/draft-ietf-openpgp-pqc/v6-slhdsa-128s-sample-signature.asc",
-       "data/draft-ietf-openpgp-pqc/v6-slhdsa-128s-sample-message.asc"},
+       "data/draft-ietf-openpgp-pqc/v6-slhdsa-128s-sample-message.asc",
+       false},
+      {"data/draft-ietf-openpgp-pqc/v6-slhdsa-128f-sample-sk.asc",
+       "data/draft-ietf-openpgp-pqc/v6-slhdsa-128f-sample-signature.asc",
+       "data/draft-ietf-openpgp-pqc/v6-slhdsa-128s-sample-message.asc",
+       true},
     };
+    std::vector<uint8_t> slh_128s_doc;
 
     for (const auto &vector : vectors) {
         rnp_ffi_t   ffi = NULL;
@@ -3268,28 +3279,60 @@ TEST_F(rnp_tests, test_ffi_pqc_draft_signature_kat)
                                            NULL));
         rnp_input_destroy(input);
 
-        /* decrypt the sample message; the embedded one-pass signature must
-         * verify during decryption */
+        /* decrypt the sample message; rnp_decrypt also verifies the
+         * embedded one-pass signature and fails if it does not verify */
         rnp_input_t          data = NULL;
         rnp_output_t         output = NULL;
         std::vector<uint8_t> doc;
         assert_rnp_success(rnp_input_from_path(&data, vector.msg));
         assert_rnp_success(rnp_output_to_memory(&output, 0));
-        /* rnp_decrypt also verifies the embedded one-pass signature and
-         * fails if it does not verify */
-        assert_rnp_success(rnp_decrypt(ffi, data, output));
-        uint8_t *buf = NULL;
-        size_t   len = 0;
-        assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
-        doc.assign(buf, buf + len);
-        assert_false(doc.empty());
+        if (!vector.shares_document) {
+            assert_rnp_success(rnp_decrypt(ffi, data, output));
+            uint8_t *buf = NULL;
+            size_t   len = 0;
+            assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+            doc.assign(buf, buf + len);
+            assert_false(doc.empty());
+            if (slh_128s_doc.empty()) {
+                slh_128s_doc = doc;
+            }
+        }
         rnp_output_destroy(output);
         rnp_input_destroy(data);
-        /* The draft also publishes the same signature in detached form over
-         * the decrypted document. rnp currently fails to verify the draft's
-         * detached v6 PQC signatures (RNP_ERROR_SIGNATURE_INVALID over the
-         * exact document bytes), tracked in the detached-interop issue; the
-         * detached KAT is added once that is fixed. */
+
+        /* the draft publishes the same signature in detached form over the
+         * signed document, which is exactly the decrypted content */
+        const std::vector<uint8_t> &detached_doc = vector.shares_document ? slh_128s_doc : doc;
+        assert_false(detached_doc.empty());
+        rnp_input_t     sig = NULL;
+        rnp_op_verify_t verify = NULL;
+        assert_rnp_success(
+          rnp_input_from_memory(&data, detached_doc.data(), detached_doc.size(), false));
+        assert_rnp_success(rnp_input_from_path(&sig, vector.sig));
+        assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, data, sig));
+        assert_rnp_success(rnp_op_verify_execute(verify));
+        size_t sigcount = 0;
+        assert_rnp_success(rnp_op_verify_get_signature_count(verify, &sigcount));
+        assert_int_equal(sigcount, 1);
+        rnp_op_verify_signature_t siginfo = NULL;
+        assert_rnp_success(rnp_op_verify_get_signature_at(verify, 0, &siginfo));
+        assert_int_equal(rnp_op_verify_signature_get_status(siginfo), RNP_SUCCESS);
+        rnp_op_verify_destroy(verify);
+        rnp_input_destroy(sig);
+        rnp_input_destroy(data);
+
+        /* negative control: a modified document must not verify */
+        auto tampered = detached_doc;
+        tampered[tampered.size() / 2] ^= 0x40;
+        assert_rnp_success(
+          rnp_input_from_memory(&data, tampered.data(), tampered.size(), false));
+        assert_rnp_success(rnp_input_from_path(&sig, vector.sig));
+        verify = NULL;
+        assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, data, sig));
+        assert_int_equal(rnp_op_verify_execute(verify), RNP_ERROR_SIGNATURE_INVALID);
+        rnp_op_verify_destroy(verify);
+        rnp_input_destroy(sig);
+        rnp_input_destroy(data);
         rnp_ffi_destroy(ffi);
     }
 }
