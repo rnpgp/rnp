@@ -1531,7 +1531,7 @@ Key::latest_selfsig(uint32_t uid, bool validated)
 
     for (auto &sigid : sigs_) {
         auto &sig = get_sig(sigid);
-        if (validated && !sig.validity.valid()) {
+        if (validated ? !sig.validity.valid() : sig.validity.rejected()) {
             continue;
         }
         bool skip = false;
@@ -1581,7 +1581,7 @@ Key::latest_binding(bool validated)
 
     for (auto &sigid : sigs_) {
         auto &sig = get_sig(sigid);
-        if (validated && !sig.validity.valid()) {
+        if (validated ? !sig.validity.valid() : sig.validity.rejected()) {
             continue;
         }
         if (!is_binding(sig) || !is_authorized(sig)) {
@@ -1889,8 +1889,6 @@ Key::validate_binding(SignatureInfo &        sinfo,
             RNP_LOG("Weak hash algorithm %d in PQ subkey binding signature (RFC 9980 §7.2)",
                     (int) halg);
             sinfo.validity.add_error(RNP_ERROR_SIG_WEAK_HASH);
-            sinfo.validity.mark_validated();
-            return;
         }
     }
 #endif
