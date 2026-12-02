@@ -101,6 +101,20 @@ class SigValidity {
         return res;
     }
 
+    /* signature failed validation for a reason other than a weak hash algorithm or its
+     * creation/expiration time, i.e. it doesn't verify or is malformed */
+    bool
+    rejected() const noexcept
+    {
+        for (auto &err : errors_) {
+            if ((err != RNP_ERROR_SIG_WEAK_HASH) && (err != RNP_ERROR_SIG_FROM_FUTURE) &&
+                (err != RNP_ERROR_SIG_EXPIRED)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     bool
     no_signer() const noexcept
     {

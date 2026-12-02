@@ -948,6 +948,49 @@ TEST_F(rnp_tests, test_ffi_key_upgrade_hash_on_set_expiry)
     rnp_ffi_destroy(ffi);
 }
 
+TEST_F(rnp_tests, test_ffi_key_set_expiry_forged_selfsig)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_true(import_pub_keys(ffi, "data/test_key_validity/alice-pub.asc"));
+    assert_true(import_sec_keys(ffi, "data/test_key_validity/alice-sec.asc"));
+    /* Alice's key with an added userid and a primary-uid self-certification which doesn't
+     * verify, as anybody could publish it */
+    assert_true(import_pub_keys(ffi, "data/test_key_validity/alice-forged-uid.pgp"));
+
+    rnp_key_handle_t key = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "keyid", "0451409669FFDE3C", &key));
+    size_t count = 0;
+    assert_rnp_success(rnp_key_get_uid_count(key, &count));
+    assert_int_equal(count, 2);
+    rnp_uid_handle_t uid = NULL;
+    assert_rnp_success(rnp_key_get_uid_handle_at(key, 1, &uid));
+    bool valid = true;
+    assert_rnp_success(rnp_uid_is_valid(uid, &valid));
+    assert_false(valid);
+    assert_rnp_success(rnp_uid_handle_destroy(uid));
+
+    /* the forged signature must not be re-signed with Alice's key */
+    const uint32_t new_expiry = 10 * 365 * 24 * 60 * 60;
+    assert_rnp_success(rnp_key_unlock(key, "password"));
+    assert_rnp_success(rnp_key_set_expiration(key, new_expiry));
+    uint32_t expiry = 0;
+    assert_rnp_success(rnp_key_get_expiration(key, &expiry));
+    assert_int_equal(expiry, new_expiry);
+    assert_rnp_success(rnp_key_get_uid_handle_at(key, 1, &uid));
+    valid = true;
+    assert_rnp_success(rnp_uid_is_valid(uid, &valid));
+    assert_false(valid);
+    assert_rnp_success(rnp_uid_handle_destroy(uid));
+    char *uidstr = NULL;
+    assert_rnp_success(rnp_key_get_primary_uid(key, &uidstr));
+    assert_string_equal(uidstr, "Alice <alice@rnp>");
+    rnp_buffer_destroy(uidstr);
+
+    assert_rnp_success(rnp_key_handle_destroy(key));
+    rnp_ffi_destroy(ffi);
+}
+
 TEST_F(rnp_tests, test_ffi_key_get_protection_info)
 {
     rnp_ffi_t ffi = NULL;

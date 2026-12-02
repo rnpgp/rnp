@@ -284,7 +284,9 @@ class Key {
      *            UserID::None for direct-key signature,
      *            UserID::Primary for any primary key,
      *            UserID::Any for any uid.
-     * @param validated set to true whether signature must be validated
+     * @param validated set to true whether signature must be validated, otherwise signatures
+     *                  which are not validated yet or are invalid only because of the weak
+     *                  hash or expiration are returned as well.
      * @return pointer to signature object or NULL if failed/not found.
      */
     Signature *latest_selfsig(uint32_t uid, bool validated = true);
@@ -292,7 +294,8 @@ class Key {
     /**
      * @brief Get the latest valid subkey binding. Should be called on subkey.
      *
-     * @param validated set to true whether binding signature must be validated
+     * @param validated set to true whether binding signature must be validated, otherwise
+     *                  see latest_selfsig().
      * @return pointer to signature object or NULL if failed/not found.
      */
     Signature *latest_binding(bool validated = true);
