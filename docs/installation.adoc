@@ -145,9 +145,10 @@ When building against the Botan backend, avoid Botan 3.6.x on arm64:
 it has an upstream crash in the EC path (SIGBUS inside
 `Botan::BigInt::is_equal`) that breaks ordinary ECDSA/ECDH, and 3.6.0
 additionally signs SLH-DSA with the wrong (non-FIPS-compliant)
-deterministic variant. Botan 3.7.0 or newer is required for PQC
-(`-DENABLE_PQC=on`) and recommended everywhere on arm64. Botan 3.0 - 3.5
-works fine with PQC left off (the default).
+deterministic variant. Botan 3.10.0 or newer is required for PQC
+(`ENABLE_PQC`, `Auto` by default) and recommended everywhere on arm64.
+Botan 3.0 - 3.9 still builds: the PQC feature turns itself off with a
+notice when the backend lacks the algorithms.
 ====
 
 == On Windows

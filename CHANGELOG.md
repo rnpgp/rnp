@@ -34,6 +34,17 @@
   Argon2 key protection where the backend and the recipients allow it. Configure
   with `-DENABLE_CRYPTO_REFRESH=OFF` for the legacy behavior; note that the
   crypto-refresh requires Botan 3.6+ or OpenSSL 3.x.
+* The post-quantum cryptography support (ML-KEM, ML-DSA and SLH-DSA composites
+  for version 6 keys) is now enabled by default (`ENABLE_PQC=Auto`): configure
+  turns it on when the crypto backend provides the algorithms (Botan 3.10+ with
+  the required modules, or OpenSSL 3.5+) and off with a notice otherwise, so
+  builds against older libraries are unaffected. Use `-DENABLE_PQC=ON` to make
+  the backend checks fatal or `-DENABLE_PQC=OFF` to leave the algorithms out.
+* The prebuilt static-library tarballs are built against Botan 3.14.1 and
+  OpenSSL 3.6.5, and a release build now fails when the project's release PGP
+  key is not configured, instead of publishing unsigned tarballs. The key is
+  read from the `RNP_RELEASE_PGP_KEY` and `RNP_RELEASE_PGP_PASSPHRASE`
+  repository secrets.
 
 #### Security
 
