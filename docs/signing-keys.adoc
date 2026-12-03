@@ -3,3 +3,10 @@
 
 The current OpenPGP key used for signing source code for RNP is hosted at
 https://www.rnpgp.org/openpgp_keys/[rnpgp.org^].
+
+Every prebuilt release tarball carries two detached signatures made with rnp:
+`<name>.asc` by the classical signing subkey and `<name>.pq.asc` by the
+post-quantum signing key of the release key. Both are verified with
+`rnp --verify <signature> --source <tarball>` after importing the public key;
+see link:develop/release-workflow.adoc[the release workflow] for the key
+rotation.

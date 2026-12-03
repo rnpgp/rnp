@@ -82,7 +82,8 @@ The release should contain:
 * `rnp-v1.0.0.sha256`
 * Release notes extracted from `CHANGELOG.md`
 * Prebuilt static-library tarballs (`rnp-v1.0.0-<target>-<backend>.tar.gz`),
-  each with a `.sha256` sidecar and a detached PGP signature (`.asc`)
+  each with a `.sha256` sidecar and two detached PGP signatures: `.asc`
+  (classical) and `.pq.asc` (post-quantum)
 * Dual-format SBOMs (`*.spdx.json` in SPDX 3.0 and `*.cdx.json` in CycloneDX 1.7), `NOTICE`, and `lifecycle.json`
 * Support-period and attestation footer in the release notes
 
@@ -90,18 +91,49 @@ The release should contain:
 
 link:.github/workflows/prebuilt.yml[`prebuilt.yml`] signs every prebuilt
 tarball with the project's release PGP key (see link:../signing-keys.adoc[the
-signing keys page] for the public half). The key comes from two repository
-secrets: `RNP_RELEASE_PGP_KEY` (the armored secret key) and
-`RNP_RELEASE_PGP_PASSPHRASE`. On a tag build the import is mandatory: when
-the key or `gpg` is missing, or no usable signing key is found, the job fails
-instead of publishing unsigned tarballs. Pull request builds skip signing.
+signing keys page] for the public half). The signatures are made with the rnp
+built from the same source tree, not with GnuPG, because the release key is a
+version 6 key with post-quantum subkeys that GnuPG cannot read. The key comes
+from two repository secrets: `RNP_RELEASE_PGP_KEY` (the armored secret key)
+and `RNP_RELEASE_PGP_PASSPHRASE`. link:../../ci/lib/sign.sh[`ci/lib/sign.sh`]
+imports it into a throwaway keyring, which is removed as soon as the
+signatures are written and verified.
 
-The signing subkey has a finite lifetime. Before it expires, generate a new
-signing subkey, publish the updated public key, and replace the
-`RNP_RELEASE_PGP_KEY` secret, so that each release is signed by a key that
-is valid on the day it is published. Generate post-quantum subkeys with rnp
-built against Botan 3.14.0 or newer, which encodes ML-DSA private keys per
-RFC 9881; keys written by older releases use the pre-final encoding.
+Every artifact carries two detached signatures: `<name>.asc` is made by the
+classical signing (sub)keys and `<name>.pq.asc` by the post-quantum ones (the
+ML-DSA and SLH-DSA composites), so each verifier checks the file that its
+implementation supports. On a tag build both are mandatory: the job fails
+when the key is missing, when a signer class is absent, when a signing key
+expires within 90 days (`RNP_PGP_MIN_DAYS`), or when a signature does not
+verify. Pull request builds skip signing.
+
+=== Key rotation
+
+The signing key has a finite lifetime. Rotate it before it expires, so that
+each release is signed by a key that is valid on the day it is published:
+
+. Generate the new release key with rnp built against Botan 3.14.0 or newer,
+  which encodes ML-DSA private keys per RFC 9881 (keys written by older
+  releases use the pre-final encoding). `rnpkeys --generate-key --expert`
+  offers the post-quantum primary keys, for instance
+  `(ML-DSA-87 + Ed448) + (ML-KEM-1024 + X448)`. Since `rnpkeys` cannot add a
+  post-quantum signing subkey to an existing key, the post-quantum signing
+  key is the primary key, and the classical signing subkey is added to it
+  with `rnpkeys --edit-key <fingerprint> --add-subkey --expert` (EdDSA).
+. Publish the public half at https://www.rnpgp.org/openpgp-keys/ and in the
+  `openpgp_keys/` directories of the advisory sites, and point the
+  `RNP_RELEASE_PGP_PUBLIC_KEY_URL` repository variable at the new file (its
+  name carries the fingerprints of the primary and signing keys).
+. Store the armored secret key in the `RNP_RELEASE_PGP_KEY` secret and its
+  passphrase in `RNP_RELEASE_PGP_PASSPHRASE`, and remove the previous key
+  material from the repository and organization secrets.
+
+link:.github/workflows/key-lifecycle.yml[`key-lifecycle.yml`] checks the
+published key on the first day of every month with
+link:../../ci/check_signing_key_expiry.sh[`ci/check_signing_key_expiry.sh`],
+and fails when a signing key expires within 45 days or a signer class is
+missing, which leaves time for the rotation. The same check runs on every
+tag build with the 90 day limit.
 
 == Release provenance and SLSA Build Level 3
 

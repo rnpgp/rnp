@@ -251,16 +251,24 @@ Each tarball ships with a `.sha256` sidecar:
 sha256sum -c rnp-v0.18.1-x86_64-unknown-linux-gnu-botan.sha256
 ----
 
-Each tarball also ships with a `.asc` detached PGP signature, made in CI
-with the project's release key (the `RNP_RELEASE_PGP_KEY` and
-`RNP_RELEASE_PGP_PASSPHRASE` repository secrets). A tag build fails when the
-key is not configured, so a release cannot carry unsigned tarballs. Verify
-with the project's published signing key fingerprint:
+Each tarball also ships with two detached PGP signatures made in CI with the
+project's release key (the `RNP_RELEASE_PGP_KEY` and
+`RNP_RELEASE_PGP_PASSPHRASE` repository secrets): `.asc` is made by the
+classical signing subkey and `.pq.asc` by the post-quantum signing key of the
+release key. A tag build fails when the key is not configured or either
+signature cannot be produced, so a release cannot carry unsigned tarballs.
+The release key is a version 6 key with post-quantum subkeys, which GnuPG
+cannot read, so both signatures are verified with rnp (0.18 or newer, built
+with `ENABLE_PQC`), after importing the public half from
+https://www.rnpgp.org/openpgp-keys/[rnpgp.org]:
 
 [source,console]
 ----
-gpg --verify rnp-v0.18.1-x86_64-unknown-linux-gnu-botan.tar.gz.asc \
-             rnp-v0.18.1-x86_64-unknown-linux-gnu-botan.tar.gz
+rnpkeys --import rnpgp-release-key.asc
+rnp --verify rnp-v1.0.0-x86_64-unknown-linux-gnu-botan.tar.gz.asc \
+             --source rnp-v1.0.0-x86_64-unknown-linux-gnu-botan.tar.gz
+rnp --verify rnp-v1.0.0-x86_64-unknown-linux-gnu-botan.tar.gz.pq.asc \
+             --source rnp-v1.0.0-x86_64-unknown-linux-gnu-botan.tar.gz
 ----
 
 Tarballs without a sidecar `.asc` were published before the signature
