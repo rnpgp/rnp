@@ -41,7 +41,7 @@ env:
 
 jobs:
   tests:
-    name: ${{ matrix.image.name }} [CC ${{ matrix.env.CC }}; backend ${{ matrix.image.backend }} ${{ matrix.image.botan_ver }}; gpg ${{ matrix.image.gpg_ver }}; build ${{ matrix.env.BUILD_MODE }}; SM2 ${{ matrix.image.sm2 }}; IDEA ${{ matrix.image.idea }}]
+    name: ${{ matrix.image.name }} [CC ${{ matrix.env.CC }}; backend ${{ matrix.image.backend }} ${{ matrix.image.botan_ver }}; gpg ${{ matrix.image.gpg_ver }}; build ${{ matrix.env.BUILD_MODE }}; SM2 ${{ matrix.image.sm2 }}; IDEA ${{ matrix.image.idea }}; PQC ${{ matrix.image.pqc || 'Auto' }}]
     runs-on: ubuntu-latest
     timeout-minutes: 120
     continue-on-error: ${{ matrix.image.allow_failure || false }}
@@ -77,6 +77,10 @@ jobs:
           - { name: 'CentOS 9',  container: 'centos-9-amd64',  backend: 'OpenSSL',           gpg_ver: 'lts'    }
           - { name: 'Fedora 43', container: 'fedora-43-amd64', backend: 'OpenSSL',           gpg_ver: 'system' }
           - { name: 'Fedora 44', container: 'fedora-44-amd64', backend: 'OpenSSL',           gpg_ver: 'system' }
+          # === OpenSSL backend with the post-quantum algorithms as a hard requirement ===
+          # Fedora 44 ships OpenSSL 3.5 (ML-KEM, ML-DSA and SLH-DSA providers), so the
+          # configure must fail here rather than silently fall back to non-PQC builds.
+          - { name: 'Fedora 44', container: 'fedora-44-amd64', backend: 'OpenSSL',           gpg_ver: 'system', pqc: On }
           - { name: 'RHEL 8',    container: 'redhat-8-ubi',    backend: 'OpenSSL',           gpg_ver: 'system' }
           - { name: 'RHEL 9',    container: 'redhat-9-ubi',    backend: 'OpenSSL',           gpg_ver: 'system' }
           # === Dropped per #2420 ===
