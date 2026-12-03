@@ -18,6 +18,8 @@
 # Output:
 #   $env:RNP_ARTIFACT_DIR\rnp-<version>-x86_64-pc-windows-msvc-<backend>.tar.gz
 #   $env:RNP_ARTIFACT_DIR\rnp-<version>-x86_64-pc-windows-msvc-<backend>.sha256
+#   $env:RNP_ARTIFACT_DIR\rnp-<version>-x86_64-pc-windows-msvc-<backend>.tar.gz.asc      (classical
+#   $env:RNP_ARTIFACT_DIR\rnp-<version>-x86_64-pc-windows-msvc-<backend>.tar.gz.pq.asc  signatures, see lib/sign.ps1)
 #
 # Notes:
 #   * Uses the x64-windows-static vcpkg triplet — every dep is compiled
@@ -292,34 +294,14 @@ $hash = (Get-FileHash -Path $Tarball -Algorithm SHA256).Hash.ToLower()
 "$hash  $TarballName.tar.gz" |
     Set-Content -Path (Join-Path $ArtifactDir "$TarballName.sha256") -Encoding ascii
 
-# PGP detached signature if a key is configured. Most Windows runners
-# ship gpg via Git for Windows. A release (tag) build must sign: when
-# RNP_PGP_REQUIRED=1 a missing key or tool is a hard error.
+# PGP detached signatures, made with the rnp built above: see lib/sign.ps1
+# (the PowerShell counterpart of lib/sign.sh). A release (tag) build must
+# produce both signatures; other builds skip them when no key is configured.
+$RnpExe = Join-Path $RnpBuild 'src\rnp\rnp.exe'
+$RnpkeysExe = Join-Path $RnpBuild 'src\rnpkeys\rnpkeys.exe'
 $pgpRequired = ($env:RNP_PGP_REQUIRED -eq '1')
-if ($env:RNP_PGP_KEY_ID) {
-    $gpg = Get-Command gpg -ErrorAction SilentlyContinue
-    if ($gpg) {
-        Write-Host "Signing $Tarball with PGP key $env:RNP_PGP_KEY_ID"
-        & $gpg.Source --batch --yes --detach-sign --armor `
-            --local-user $env:RNP_PGP_KEY_ID `
-            --output (Join-Path $ArtifactDir "$TarballName.tar.gz.asc") `
-            $Tarball
-        if ($LASTEXITCODE -ne 0) {
-            Write-Error "PGP signing failed for $Tarball."
-            exit 1
-        }
-    } elseif ($pgpRequired) {
-        Write-Error 'gpg not found in PATH; release artifacts cannot be signed.'
-        exit 1
-    } else {
-        Write-Host 'gpg not found in PATH; skipping PGP signature.'
-    }
-} elseif ($pgpRequired) {
-    Write-Error 'RNP_PGP_KEY_ID is not set; release artifacts must be signed.'
-    exit 1
-} else {
-    Write-Host 'RNP_PGP_KEY_ID not set; skipping PGP signature.'
-}
+. (Join-Path $ScriptDir 'lib\sign.ps1')
+Invoke-PgpSign $Tarball
 
 Write-Host ""
 Write-Host "=== Built: $Tarball ==="
