@@ -7303,6 +7303,9 @@ try {
     if (!sig || !count) {
         return RNP_ERROR_NULL_POINTER;
     }
+    if (!sig->sig) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
     if (!sig->sig->validity.validated()) {
         return RNP_ERROR_VERIFICATION_FAILED;
     }
@@ -7317,6 +7320,9 @@ try {
     if (!sig || !error) {
         return RNP_ERROR_NULL_POINTER;
     }
+    if (!sig->sig) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
     if (idx >= sig->sig->validity.errors().size()) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
@@ -7330,6 +7336,9 @@ rnp_signature_packet_to_json(rnp_signature_handle_t sig, uint32_t flags, char **
 try {
     if (!sig || !json) {
         return RNP_ERROR_NULL_POINTER;
+    }
+    if (!sig->sig) {
+        return RNP_ERROR_BAD_PARAMETERS;
     }
 
     rnp::MemoryDest memdst;
