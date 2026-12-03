@@ -186,7 +186,7 @@ rm -rf "$PREFIX"
 mkdir -p "$PREFIX/include" "$PREFIX/lib"
 mkdir -p "$RNP_ARTIFACT_DIR"
 
-# Source the GPG signing helper. sign_file() is called in package()
+# Source the PGP signing helper. sign_file() is called in package()
 # for both MANIFEST.txt and the tarball.
 # shellcheck disable=SC1091
 source "${SCRIPT_DIR}/lib/sign.sh"

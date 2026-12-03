@@ -292,21 +292,33 @@ $hash = (Get-FileHash -Path $Tarball -Algorithm SHA256).Hash.ToLower()
 "$hash  $TarballName.tar.gz" |
     Set-Content -Path (Join-Path $ArtifactDir "$TarballName.sha256") -Encoding ascii
 
-# GPG detached signature if a key is configured. Most Windows runners
-# ship gpg via Git for Windows; if absent, this step is skipped.
-if ($env:RNP_GPG_KEY_ID) {
+# PGP detached signature if a key is configured. Most Windows runners
+# ship gpg via Git for Windows. A release (tag) build must sign: when
+# RNP_PGP_REQUIRED=1 a missing key or tool is a hard error.
+$pgpRequired = ($env:RNP_PGP_REQUIRED -eq '1')
+if ($env:RNP_PGP_KEY_ID) {
     $gpg = Get-Command gpg -ErrorAction SilentlyContinue
     if ($gpg) {
-        Write-Host "Signing $Tarball with key $env:RNP_GPG_KEY_ID"
+        Write-Host "Signing $Tarball with PGP key $env:RNP_PGP_KEY_ID"
         & $gpg.Source --batch --yes --detach-sign --armor `
-            --local-user $env:RNP_GPG_KEY_ID `
+            --local-user $env:RNP_PGP_KEY_ID `
             --output (Join-Path $ArtifactDir "$TarballName.tar.gz.asc") `
             $Tarball
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error "PGP signing failed for $Tarball."
+            exit 1
+        }
+    } elseif ($pgpRequired) {
+        Write-Error 'gpg not found in PATH; release artifacts cannot be signed.'
+        exit 1
     } else {
-        Write-Host 'gpg not found in PATH; skipping GPG signature.'
+        Write-Host 'gpg not found in PATH; skipping PGP signature.'
     }
+} elseif ($pgpRequired) {
+    Write-Error 'RNP_PGP_KEY_ID is not set; release artifacts must be signed.'
+    exit 1
 } else {
-    Write-Host 'RNP_GPG_KEY_ID not set; skipping GPG signature.'
+    Write-Host 'RNP_PGP_KEY_ID not set; skipping PGP signature.'
 }
 
 Write-Host ""
