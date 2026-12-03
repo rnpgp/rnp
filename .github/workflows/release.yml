@@ -83,10 +83,18 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ env.RELEASE_TAG }}
         run: |
+          # A semver pre-release tag (vX.Y.Z-rc.1 and the like) is published as
+          # a GitHub pre-release and is never offered as the latest release.
+          VERSION="${RELEASE_TAG#v}"
+          prerelease_args=()
+          if [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.]+$ ]]; then
+            prerelease_args=(--prerelease --latest=false)
+          fi
           gh release create "${RELEASE_TAG}" \
             artifacts/rnp-*.tar.gz artifacts/rnp-*.sha256 \
             --title "${RELEASE_TAG}" \
-            --notes-file release-notes.md
+            --notes-file release-notes.md \
+            ${prerelease_args[@]+"${prerelease_args[@]}"}
 
   # Build per-target static-library tarballs and attach them to the
   # release. Delegated to the reusable prebuilt.yml workflow so the
