@@ -61,7 +61,7 @@ jobs:
 
       - name: Fetch the published release key
         env:
-          KEY_URL: ${{ vars.RNP_RELEASE_PGP_PUBLIC_KEY_URL || 'https://www.rnpgp.org/openpgp_keys/31AF5A24D861EFCB7CB79A1924900CE0AEFB5417-50DA59D5B9134FA2DB1EB20CFB829AB5D0FE017F.asc' }}
+          KEY_URL: ${{ vars.RNP_RELEASE_PGP_PUBLIC_KEY_URL || 'https://www.rnpgp.org/openpgp/23D663C894A197250E9E8A4F0530FAAB6619692940B83980EEED19112E4FF254-4EB4A58E88C31CF927D4C38B414996F46CDE93869024A8B048279A6508EF1538.asc' }}
         run: |
           curl -fsSL -o "$RUNNER_TEMP/release-key.asc" "$KEY_URL"
           head -1 "$RUNNER_TEMP/release-key.asc"
