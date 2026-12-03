@@ -3190,3 +3190,40 @@ TEST_F(rnp_tests, test_ffi_key_revocation_unhashed_critical)
         rnp_ffi_destroy(ffi);
     }
 }
+
+TEST_F(rnp_tests, test_ffi_signature_getters_null_sig)
+{
+    /* RIB-01-007: a signature handle without a backing signature must be
+     * rejected by every getter instead of dereferencing NULL */
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    rnp_signature_handle_st handle(ffi);
+    rnp_signature_handle_t  sig = &handle;
+    char *                  str = NULL;
+    uint32_t                val = 0;
+    size_t                  count = 0;
+    rnp_sig_subpacket_t     subpkt = NULL;
+    rnp_key_handle_t        key = NULL;
+    assert_int_equal(rnp_signature_get_type(sig, &str), RNP_ERROR_BAD_PARAMETERS);
+    assert_int_equal(rnp_signature_get_alg(sig, &str), RNP_ERROR_BAD_PARAMETERS);
+    assert_int_equal(rnp_signature_get_hash_alg(sig, &str), RNP_ERROR_BAD_PARAMETERS);
+    assert_int_equal(rnp_signature_get_creation(sig, &val), RNP_ERROR_BAD_PARAMETERS);
+    assert_int_equal(rnp_signature_subpacket_count(sig, &count), RNP_ERROR_BAD_PARAMETERS);
+    assert_int_equal(rnp_signature_subpacket_at(sig, 0, &subpkt), RNP_ERROR_BAD_PARAMETERS);
+    assert_int_equal(rnp_signature_subpacket_find(sig, 0, true, 0, &subpkt),
+                     RNP_ERROR_BAD_PARAMETERS);
+    assert_int_equal(rnp_signature_get_revoker(sig, &str), RNP_ERROR_BAD_PARAMETERS);
+    assert_int_equal(rnp_signature_get_revocation_reason(sig, &str, &str),
+                     RNP_ERROR_BAD_PARAMETERS);
+    assert_int_equal(rnp_signature_error_count(sig, &count), RNP_ERROR_BAD_PARAMETERS);
+    assert_int_equal(rnp_signature_error_at(sig, 0, (rnp_result_t *) &val),
+                     RNP_ERROR_BAD_PARAMETERS);
+    assert_int_equal(rnp_signature_packet_to_json(sig, 0, &str), RNP_ERROR_BAD_PARAMETERS);
+    assert_int_equal(rnp_signature_is_valid(sig, 0), RNP_ERROR_BAD_PARAMETERS);
+    assert_int_equal(rnp_signature_get_signer(sig, &key), RNP_ERROR_BAD_PARAMETERS);
+    rnp_output_t output = NULL;
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_failure(rnp_signature_export(sig, output, 0));
+    assert_rnp_success(rnp_output_destroy(output));
+    rnp_ffi_destroy(ffi);
+}
