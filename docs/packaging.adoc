@@ -251,10 +251,11 @@ Each tarball ships with a `.sha256` sidecar:
 sha256sum -c rnp-v0.18.1-x86_64-unknown-linux-gnu-botan.sha256
 ----
 
-When the project's release signing key is configured in CI (via the
-`RNP_RELEASE_GPG_KEY` and `RNP_RELEASE_GPG_PASSPHRASE` repository
-secrets), each tarball also ships with a `.asc` detached signature.
-Verify with the project's published signing key fingerprint:
+Each tarball also ships with a `.asc` detached PGP signature, made in CI
+with the project's release key (the `RNP_RELEASE_PGP_KEY` and
+`RNP_RELEASE_PGP_PASSPHRASE` repository secrets). A tag build fails when the
+key is not configured, so a release cannot carry unsigned tarballs. Verify
+with the project's published signing key fingerprint:
 
 [source,console]
 ----
@@ -262,8 +263,9 @@ gpg --verify rnp-v0.18.1-x86_64-unknown-linux-gnu-botan.tar.gz.asc \
              rnp-v0.18.1-x86_64-unknown-linux-gnu-botan.tar.gz
 ----
 
-Tarballs without a sidecar `.asc` were published before signing was
-configured; rely on the `.sha256` instead.
+Tarballs without a sidecar `.asc` were published before the signature
+became mandatory; rely on the `.sha256` and the Sigstore attestation
+(see link:develop/release-workflow.adoc[the release workflow]) for those.
 
 === Reproducibility
 

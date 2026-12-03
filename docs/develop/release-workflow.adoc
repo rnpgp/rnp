@@ -81,9 +81,27 @@ The release should contain:
 * `rnp-v1.0.0.tar.gz`
 * `rnp-v1.0.0.sha256`
 * Release notes extracted from `CHANGELOG.md`
-* Prebuilt static-library tarballs (`rnp-v1.0.0-<target>-<backend>.tar.gz`)
+* Prebuilt static-library tarballs (`rnp-v1.0.0-<target>-<backend>.tar.gz`),
+  each with a `.sha256` sidecar and a detached PGP signature (`.asc`)
 * Dual-format SBOMs (`*.spdx.json` in SPDX 3.0 and `*.cdx.json` in CycloneDX 1.7), `NOTICE`, and `lifecycle.json`
 * Support-period and attestation footer in the release notes
+
+== Release PGP signing key
+
+link:.github/workflows/prebuilt.yml[`prebuilt.yml`] signs every prebuilt
+tarball with the project's release PGP key (see link:../signing-keys.adoc[the
+signing keys page] for the public half). The key comes from two repository
+secrets: `RNP_RELEASE_PGP_KEY` (the armored secret key) and
+`RNP_RELEASE_PGP_PASSPHRASE`. On a tag build the import is mandatory: when
+the key or `gpg` is missing, or no usable signing key is found, the job fails
+instead of publishing unsigned tarballs. Pull request builds skip signing.
+
+The signing subkey has a finite lifetime. Before it expires, generate a new
+signing subkey, publish the updated public key, and replace the
+`RNP_RELEASE_PGP_KEY` secret, so that each release is signed by a key that
+is valid on the day it is published. Generate post-quantum subkeys with rnp
+built against Botan 3.14.0 or newer, which encodes ML-DSA private keys per
+RFC 9881; keys written by older releases use the pre-final encoding.
 
 == Release provenance and SLSA Build Level 3
 
