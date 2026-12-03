@@ -79,6 +79,9 @@ env:
   # build metadata) rather than `-` so the test parser's
   # version/target split (which splits on `-`) stays unambiguous.
   RELEASE_TAG: ${{ inputs.tag || 'v0.0.0+prtest' }}
+  # A release (tag) build must sign its artifacts. "1" makes a missing
+  # PGP signing key a hard failure instead of a silent skip.
+  RNP_PGP_REQUIRED: ${{ (inputs.tag != '' || startsWith(github.ref, 'refs/tags/')) && '1' || '0' }}
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -304,9 +307,11 @@ jobs:
       - name: Install build dependencies (Linux musl / alpine)
         if: runner.os == 'Linux' && matrix.target.container != ''
         run: |
+          # gnupg signs the release artifacts (ci/lib/sign.sh); the
+          # other steps only need the build toolchain.
           apk add --no-cache \
             git bash util-linux build-base cmake python3 perl linux-headers xz curl tar gzip \
-            coreutils pkgconf
+            coreutils pkgconf gnupg
 
       - name: Install build dependencies (macOS)
         if: runner.os == 'macOS'
@@ -354,47 +359,83 @@ jobs:
           ref: ${{ inputs.tag || github.event.pull_request.head.sha || github.ref }}
           submodules: recursive
 
-      - name: Import release signing key (Linux/macOS)
+      # A release (tag) build must sign its artifacts: a missing signing key
+      # is a hard failure there, never a silent skip. Non-release builds skip.
+      - name: Import release PGP signing key (Linux/macOS)
         if: runner.os != 'Windows'
         env:
-          RNP_RELEASE_GPG_KEY: ${{ secrets.RNP_RELEASE_GPG_KEY }}
-          RNP_RELEASE_GPG_PASSPHRASE: ${{ secrets.RNP_RELEASE_GPG_PASSPHRASE }}
+          RNP_RELEASE_PGP_KEY: ${{ secrets.RNP_RELEASE_PGP_KEY }}
+          RNP_RELEASE_PGP_PASSPHRASE: ${{ secrets.RNP_RELEASE_PGP_PASSPHRASE }}
         run: |
-          if [ -z "$RNP_RELEASE_GPG_KEY" ]; then
-            echo "RNP_RELEASE_GPG_KEY is not configured; skipping GPG signing."
+          if [ -z "$RNP_RELEASE_PGP_KEY" ]; then
+            if [ "$RNP_PGP_REQUIRED" = "1" ]; then
+              echo "::error::RNP_RELEASE_PGP_KEY is not configured; release artifacts cannot be signed."
+              exit 1
+            fi
+            echo "RNP_RELEASE_PGP_KEY is not configured; skipping PGP signing."
             exit 0
           fi
-          echo "$RNP_RELEASE_GPG_KEY" | gpg --batch --import \
-            --pinentry-mode loopback \
-            --passphrase "$RNP_RELEASE_GPG_PASSPHRASE"
+          if ! command -v gpg >/dev/null 2>&1; then
+            if [ "$RNP_PGP_REQUIRED" = "1" ]; then
+              echo "::error::gpg is not installed; release artifacts cannot be signed."
+              exit 1
+            fi
+            echo "gpg is not installed; skipping PGP signing."
+            exit 0
+          fi
+          import_args=(--batch --import --pinentry-mode loopback)
+          [ -n "$RNP_RELEASE_PGP_PASSPHRASE" ] && import_args+=(--passphrase "$RNP_RELEASE_PGP_PASSPHRASE")
+          echo "$RNP_RELEASE_PGP_KEY" | gpg "${import_args[@]}"
           key_id="$(gpg --batch --list-secret-keys --with-colons \
             | awk -F: '/^sec:/ {print $5; exit}')"
-          echo "RNP_GPG_KEY_ID=$key_id" >> "$GITHUB_ENV"
+          if [ -z "$key_id" ] && [ "$RNP_PGP_REQUIRED" = "1" ]; then
+            echo "::error::The release PGP key imported but no secret key is usable for signing."
+            exit 1
+          fi
+          echo "RNP_PGP_KEY_ID=$key_id" >> "$GITHUB_ENV"
 
-      - name: Import release signing key (Windows)
+      - name: Import release PGP signing key (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
-          RNP_RELEASE_GPG_KEY: ${{ secrets.RNP_RELEASE_GPG_KEY }}
-          RNP_RELEASE_GPG_PASSPHRASE: ${{ secrets.RNP_RELEASE_GPG_PASSPHRASE }}
+          RNP_RELEASE_PGP_KEY: ${{ secrets.RNP_RELEASE_PGP_KEY }}
+          RNP_RELEASE_PGP_PASSPHRASE: ${{ secrets.RNP_RELEASE_PGP_PASSPHRASE }}
         run: |
-          if (-not $env:RNP_RELEASE_GPG_KEY) {
-            Write-Host 'RNP_RELEASE_GPG_KEY is not configured; skipping GPG signing.'
+          if (-not $env:RNP_RELEASE_PGP_KEY) {
+            if ($env:RNP_PGP_REQUIRED -eq '1') {
+              Write-Error 'RNP_RELEASE_PGP_KEY is not configured; release artifacts cannot be signed.'
+              exit 1
+            }
+            Write-Host 'RNP_RELEASE_PGP_KEY is not configured; skipping PGP signing.'
             exit 0
           }
           $gpg = Get-Command gpg -ErrorAction SilentlyContinue
           if (-not $gpg) {
+            if ($env:RNP_PGP_REQUIRED -eq '1') {
+              Write-Error 'gpg not found in PATH; release artifacts cannot be signed.'
+              exit 1
+            }
             Write-Host 'gpg not found in PATH; skipping.'
             exit 0
           }
-          $env:RNP_RELEASE_GPG_KEY | & $gpg.Source --batch --import `
-            --pinentry-mode loopback --passphrase $env:RNP_RELEASE_GPG_PASSPHRASE
+          $importArgs = @('--batch', '--import', '--pinentry-mode', 'loopback')
+          if ($env:RNP_RELEASE_PGP_PASSPHRASE) {
+            $importArgs += @('--passphrase', $env:RNP_RELEASE_PGP_PASSPHRASE)
+          }
+          $env:RNP_RELEASE_PGP_KEY | & $gpg.Source @importArgs
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error 'Importing the release PGP key failed.'
+            exit 1
+          }
           $keyId = & $gpg.Source --batch --list-secret-keys --with-colons `
             | Select-String -Pattern '^sec:' `
             | ForEach-Object { ($_ -split ':')[4] } `
             | Select-Object -First 1
           if ($keyId) {
-            "RNP_GPG_KEY_ID=$keyId" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+            "RNP_PGP_KEY_ID=$keyId" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          } elseif ($env:RNP_PGP_REQUIRED -eq '1') {
+            Write-Error 'The release PGP key imported but no secret key is usable for signing.'
+            exit 1
           }
 
       # Restore the ccache dir for the rnp build (the deps are already

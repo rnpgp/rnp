@@ -95,7 +95,7 @@ fi
 
 # Portable in-place sed. GNU sed accepts `sed -i` with no backup arg;
 # BSD sed requires `sed -i ''`. Probe by checking the --version output.
-if sed --version 2>&1 | grep -q "GNU sed"; then
+if grep -q "GNU sed" < <(sed --version 2>&1); then
     SED_INPLACE=(sed -i)
 else
     SED_INPLACE=(sed -i '')
@@ -186,7 +186,7 @@ rm -rf "$PREFIX"
 mkdir -p "$PREFIX/include" "$PREFIX/lib"
 mkdir -p "$RNP_ARTIFACT_DIR"
 
-# Source the GPG signing helper. sign_file() is called in package()
+# Source the PGP signing helper. sign_file() is called in package()
 # for both MANIFEST.txt and the tarball.
 # shellcheck disable=SC1091
 source "${SCRIPT_DIR}/lib/sign.sh"
