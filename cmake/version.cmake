@@ -41,29 +41,43 @@ function(extract_version_info version var_prefix)
   # extract the main components
   #   v1.9.0-3-g5b92266+1546836556
   #   v1.9.0-3-g5b92266-dirty+1546836556
-  string(REGEX MATCH "^v?([0-9]+\\.[0-9]+\\.[0-9]+)(-([0-9]+)-g([0-9a-f]+)(-dirty)?)?(\\+([0-9]+))?$" matches "${version}")
+  #   v1.9.0-rc.1               (pre-release tag)
+  #   v1.9.0-rc.1-2-g5b92266    (committed after the pre-release tag)
+  # The optional pre-release suffix is rc, alpha, beta, pre, preview or dev,
+  # followed by an optional dot and a number (rc.1 and rc1 are both accepted).
+  # CMake keeps at most nine capture groups (CMAKE_MATCH_1 to CMAKE_MATCH_9),
+  # so the pre-release label is matched without a group of its own.
+  string(REGEX MATCH "^v?([0-9]+\\.[0-9]+\\.[0-9]+)(-(preview|alpha|beta|pre|dev|rc)\\.?[0-9]+)?(-([0-9]+)-g([0-9a-f]+)(-dirty)?)?(\\+([0-9]+))?$" matches "${version}")
   if (NOT matches)
     message(FATAL_ERROR "Failed to extract version components from ${version}.")
   endif()
   set(${var_prefix}_VERSION "${CMAKE_MATCH_1}" PARENT_SCOPE) # 1.9.0
-  if (NOT CMAKE_MATCH_3)
-    set(CMAKE_MATCH_3 "0")
+  # group 2 is the suffix with its leading dash, group 3 only the label.
+  # Strip the dash with SUBSTRING: a REGEX REPLACE would reset the
+  # CMAKE_MATCH_<n> values read below.
+  set(${var_prefix}_VERSION_PRERELEASE "" PARENT_SCOPE) # rc.1, or empty
+  if (CMAKE_MATCH_2)
+    string(SUBSTRING "${CMAKE_MATCH_2}" 1 -1 prerelease)
+    set(${var_prefix}_VERSION_PRERELEASE "${prerelease}" PARENT_SCOPE)
   endif()
-  set(${var_prefix}_VERSION_NCOMMITS "${CMAKE_MATCH_3}" PARENT_SCOPE) # 3
-  if (NOT CMAKE_MATCH_4)
-    set(CMAKE_MATCH_4 "0")
+  if (NOT CMAKE_MATCH_5)
+    set(CMAKE_MATCH_5 "0")
   endif()
-  set(${var_prefix}_VERSION_GIT_REV "${CMAKE_MATCH_4}" PARENT_SCOPE) # 5b92266
-  if (CMAKE_MATCH_5 STREQUAL "-dirty")
+  set(${var_prefix}_VERSION_NCOMMITS "${CMAKE_MATCH_5}" PARENT_SCOPE) # 3
+  if (NOT CMAKE_MATCH_6)
+    set(CMAKE_MATCH_6 "0")
+  endif()
+  set(${var_prefix}_VERSION_GIT_REV "${CMAKE_MATCH_6}" PARENT_SCOPE) # 5b92266
+  if (CMAKE_MATCH_7 STREQUAL "-dirty")
     set(${var_prefix}_VERSION_IS_DIRTY TRUE PARENT_SCOPE)
   else()
     set(${var_prefix}_VERSION_IS_DIRTY FALSE PARENT_SCOPE)
   endif()
   # timestamp is optional, default to 0
-  if (NOT CMAKE_MATCH_7)
-    set(CMAKE_MATCH_7 "0")
+  if (NOT CMAKE_MATCH_9)
+    set(CMAKE_MATCH_9 "0")
   endif()
-  set(${var_prefix}_VERSION_COMMIT_TIMESTAMP "${CMAKE_MATCH_7}" PARENT_SCOPE) # 1546836556
+  set(${var_prefix}_VERSION_COMMIT_TIMESTAMP "${CMAKE_MATCH_9}" PARENT_SCOPE) # 1546836556
 endfunction()
 
 function(determine_version source_dir var_prefix)
@@ -124,7 +138,7 @@ function(determine_version source_dir var_prefix)
       set(${local_prefix}_VERSION ${base_version})
     endif()
   endif()
-  foreach(suffix VERSION VERSION_NCOMMITS VERSION_GIT_REV VERSION_IS_DIRTY VERSION_COMMIT_TIMESTAMP)
+  foreach(suffix VERSION VERSION_PRERELEASE VERSION_NCOMMITS VERSION_GIT_REV VERSION_IS_DIRTY VERSION_COMMIT_TIMESTAMP)
     if (NOT DEFINED ${local_prefix}_${suffix})
       message(FATAL_ERROR "Unable to determine version.")
     endif()
@@ -133,13 +147,17 @@ function(determine_version source_dir var_prefix)
   endforeach()
   # Set VERSION_SUFFIX and VERSION_FULL. When making changes, be aware that
   # this is used in packaging as well and will affect ordering.
-  # | state                 | version_full                |
-  # |-----------------------------------------------------|
-  # | exact tag             | 0.9.0                       |
-  # | exact tag, dirty      | 0.9.0+git20180604           |
-  # | after tag             | 0.9.0+git20180604.1.085039f |
-  # | no tag, version.txt   | 0.9.0+git20180604.2ee02af   |
-  # | no tag, no version.txt| 0.0.0+git20180604.2ee02af   |
+  # | state                      | version_full                      |
+  # |--------------------------------------------------------------|
+  # | exact tag                  | 0.9.0                             |
+  # | exact tag, dirty           | 0.9.0+git20180604                 |
+  # | after tag                  | 0.9.0+git20180604.1.085039f       |
+  # | no tag, version.txt        | 0.9.0+git20180604.2ee02af         |
+  # | no tag, no version.txt     | 0.0.0+git20180604.2ee02af         |
+  # | exact pre-release tag      | 0.9.0-rc.1                        |
+  # | after pre-release tag      | 0.9.0-rc.1+git20180604.1.085039f  |
+  # The pre-release suffix is part of the version (it sorts before the
+  # release), so it precedes the build suffix.
   string(TIMESTAMP date "%Y%m%d" UTC)
   set(version_suffix "")
   if (NOT ${local_prefix}_VERSION_NCOMMITS EQUAL 0)
@@ -152,7 +170,11 @@ function(determine_version source_dir var_prefix)
     # 0.9.0+git20150604
     string(APPEND version_suffix "+git${date}")
   endif()
-  set(version_full "${${local_prefix}_VERSION}${version_suffix}")
+  set(version_full "${${local_prefix}_VERSION}")
+  if(${local_prefix}_VERSION_PRERELEASE)
+    string(APPEND version_full "-${${local_prefix}_VERSION_PRERELEASE}")
+  endif()
+  string(APPEND version_full "${version_suffix}")
   # set the results
   set(${var_prefix}_VERSION_SUFFIX "${version_suffix}" PARENT_SCOPE)
   set(${var_prefix}_VERSION_FULL "${version_full}" PARENT_SCOPE)
