@@ -3722,6 +3722,100 @@ TEST_F(rnp_tests, test_ffi_pqc_keygen_version_roundtrip)
         rnp_ffi_destroy(ffi);
     }
 }
+
+TEST_F(rnp_tests, test_ffi_pqc_op_generate_subkey_certify_only)
+{
+    /* Regression test for rnpgp/rnp#2614: a certify-only v6 primary key must be
+     * able to bind PQC signing and encryption subkeys via rnp_op_generate_subkey_create(). */
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+
+    rnp_op_generate_t op = NULL;
+    assert_rnp_success(rnp_op_generate_create(&op, ffi, "ED25519"));
+    assert_rnp_success(rnp_op_generate_set_v6_key(op));
+    assert_rnp_success(rnp_op_generate_clear_usage(op));
+    assert_rnp_success(rnp_op_generate_add_usage(op, "certify"));
+    assert_rnp_success(rnp_op_generate_set_userid(op, "Certify Only <cert@example.com>"));
+    assert_rnp_success(rnp_op_generate_execute(op));
+    rnp_key_handle_t primary = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(op, &primary));
+    assert_non_null(primary);
+    rnp_op_generate_destroy(op);
+
+    /* Add an ML-DSA-65+ED25519 signing subkey via the op_generate FFI path. */
+    rnp_op_generate_t subop = NULL;
+    assert_rnp_success(
+      rnp_op_generate_subkey_create(&subop, ffi, primary, "ML-DSA-65+ED25519"));
+    assert_rnp_success(rnp_op_generate_clear_usage(subop));
+    assert_rnp_success(rnp_op_generate_add_usage(subop, "sign"));
+    assert_rnp_success(rnp_op_generate_execute(subop));
+    rnp_key_handle_t sign_sub = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(subop, &sign_sub));
+    assert_non_null(sign_sub);
+    rnp_op_generate_destroy(subop);
+
+    char *alg = NULL;
+    assert_rnp_success(rnp_key_get_alg(sign_sub, &alg));
+    assert_string_equal(alg, "ML-DSA-65+ED25519");
+    rnp_buffer_destroy(alg);
+    char *sign_grip = NULL;
+    assert_rnp_success(rnp_key_get_grip(sign_sub, &sign_grip));
+    assert_non_null(sign_grip);
+    char *sign_fp = NULL;
+    assert_rnp_success(rnp_key_get_fprint(sign_sub, &sign_fp));
+    assert_non_null(sign_fp);
+    assert_int_equal(strlen(sign_fp), 64);
+    rnp_buffer_destroy(sign_fp);
+
+    /* Add an ML-KEM-768+X25519 encryption subkey to the same certify-only primary. */
+    subop = NULL;
+    assert_rnp_success(
+      rnp_op_generate_subkey_create(&subop, ffi, primary, "ML-KEM-768+X25519"));
+    assert_rnp_success(rnp_op_generate_execute(subop));
+    rnp_key_handle_t enc_sub = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(subop, &enc_sub));
+    assert_non_null(enc_sub);
+    rnp_op_generate_destroy(subop);
+
+    /* Add an SLH-DSA-SHAKE-128f signing subkey as well. */
+    subop = NULL;
+    assert_rnp_success(
+      rnp_op_generate_subkey_create(&subop, ffi, primary, "SLH-DSA-SHAKE-128f"));
+    assert_rnp_success(rnp_op_generate_execute(subop));
+    rnp_op_generate_destroy(subop);
+
+    /* Export, reload, and sign/verify with the composite subkey. */
+    check_export_reload_keys(primary, PGP_V6, 4, false, NULL, NULL);
+    check_export_reload_keys(primary, PGP_V6, 4, true, NULL, sign_grip);
+
+    /* Also confirm rnp_op_generate_create works directly for RFC 9980 signing algs. */
+    rnp_op_generate_t pqc_prim_op = NULL;
+    assert_rnp_success(rnp_op_generate_create(&pqc_prim_op, ffi, "ML-DSA-65+ED25519"));
+    assert_rnp_success(rnp_op_generate_clear_usage(pqc_prim_op));
+    assert_rnp_success(rnp_op_generate_add_usage(pqc_prim_op, "certify"));
+    assert_rnp_success(
+      rnp_op_generate_set_userid(pqc_prim_op, "PQC Primary <pqc@example.com>"));
+    assert_rnp_success(rnp_op_generate_execute(pqc_prim_op));
+    rnp_key_handle_t pqc_prim = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(pqc_prim_op, &pqc_prim));
+    assert_non_null(pqc_prim);
+    rnp_op_generate_destroy(pqc_prim_op);
+
+    rnp_op_generate_t pqc_sub_op = NULL;
+    assert_rnp_success(
+      rnp_op_generate_subkey_create(&pqc_sub_op, ffi, pqc_prim, "ML-KEM-1024+X448"));
+    assert_rnp_success(rnp_op_generate_execute(pqc_sub_op));
+    rnp_op_generate_destroy(pqc_sub_op);
+    check_export_reload_keys(pqc_prim, PGP_V6, 2, false, NULL, NULL);
+    check_export_reload_keys(pqc_prim, PGP_V6, 2, true, NULL, NULL);
+
+    rnp_buffer_destroy(sign_grip);
+    rnp_key_handle_destroy(pqc_prim);
+    rnp_key_handle_destroy(enc_sub);
+    rnp_key_handle_destroy(sign_sub);
+    rnp_key_handle_destroy(primary);
+    rnp_ffi_destroy(ffi);
+}
 #endif
 
 TEST_F(rnp_tests, test_ffi_v6_cert_import)
