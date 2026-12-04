@@ -3421,6 +3421,309 @@ TEST_F(rnp_tests, test_ffi_v6_primary_add_subkey_version)
     rnp_ffi_destroy(ffi);
 }
 
+#if defined(ENABLE_PQC)
+static void
+check_export_reload_keys(rnp_key_handle_t primary,
+                         uint32_t         expected_version,
+                         size_t           expected_count,
+                         bool             secret,
+                         const char *     passphrase,
+                         const char *     sign_grip)
+{
+    rnp_output_t output = NULL;
+    uint8_t *    buf = NULL;
+    size_t       len = 0;
+    uint32_t     export_flags =
+      (secret ? RNP_KEY_EXPORT_SECRET : RNP_KEY_EXPORT_PUBLIC) | RNP_KEY_EXPORT_SUBKEYS;
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_key_export(primary, output, export_flags));
+    assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+    assert_true(len > 0);
+
+    rnp_ffi_t   reload_ffi = NULL;
+    rnp_input_t input = NULL;
+    assert_rnp_success(rnp_ffi_create(&reload_ffi, "GPG", "GPG"));
+    if (passphrase) {
+        assert_rnp_success(rnp_ffi_set_pass_provider(
+          reload_ffi, ffi_string_password_provider, (void *) passphrase));
+    }
+    assert_rnp_success(rnp_input_from_memory(&input, buf, len, false));
+    uint32_t load_flags = secret ? (RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SECRET_KEYS) :
+                                   RNP_LOAD_SAVE_PUBLIC_KEYS;
+    assert_rnp_success(rnp_load_keys(reload_ffi, "GPG", input, load_flags));
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+
+    size_t pubcount = 0;
+    size_t seccount = 0;
+    assert_rnp_success(rnp_get_public_key_count(reload_ffi, &pubcount));
+    assert_rnp_success(rnp_get_secret_key_count(reload_ffi, &seccount));
+    assert_int_equal(pubcount, expected_count);
+    assert_int_equal(seccount, secret ? expected_count : 0);
+
+    rnp_identifier_iterator_t it = NULL;
+    const char *              grip = NULL;
+    size_t                    seen = 0;
+    assert_rnp_success(rnp_identifier_iterator_create(reload_ffi, &it, "grip"));
+    while (rnp_identifier_iterator_next(it, &grip) == RNP_SUCCESS && grip) {
+        rnp_key_handle_t kh = NULL;
+        uint32_t         ver = 0;
+        bool             valid = false;
+        assert_rnp_success(rnp_locate_key(reload_ffi, "grip", grip, &kh));
+        assert_non_null(kh);
+        assert_rnp_success(rnp_key_get_version(kh, &ver));
+        assert_int_equal(ver, expected_version);
+        assert_rnp_success(rnp_key_is_valid(kh, &valid));
+        assert_true(valid);
+        rnp_key_handle_destroy(kh);
+        seen++;
+    }
+    rnp_identifier_iterator_destroy(it);
+    assert_int_equal(seen, expected_count);
+
+    if (secret && sign_grip) {
+        rnp_key_handle_t signer = NULL;
+        assert_rnp_success(rnp_locate_key(reload_ffi, "grip", sign_grip, &signer));
+        assert_non_null(signer);
+        const char *  msg = "issue 2613 roundtrip";
+        rnp_input_t   msg_in = NULL;
+        rnp_output_t  sig_out = NULL;
+        rnp_op_sign_t sign_op = NULL;
+        assert_rnp_success(
+          rnp_input_from_memory(&msg_in, (const uint8_t *) msg, strlen(msg), false));
+        assert_rnp_success(rnp_output_to_memory(&sig_out, 0));
+        assert_rnp_success(rnp_op_sign_detached_create(&sign_op, reload_ffi, msg_in, sig_out));
+        assert_rnp_success(rnp_op_sign_add_signature(sign_op, signer, NULL));
+        assert_rnp_success(rnp_op_sign_execute(sign_op));
+        rnp_op_sign_destroy(sign_op);
+        rnp_input_destroy(msg_in);
+
+        uint8_t *sig_buf = NULL;
+        size_t   sig_len = 0;
+        assert_rnp_success(rnp_output_memory_get_buf(sig_out, &sig_buf, &sig_len, false));
+
+        rnp_input_t     ver_msg = NULL;
+        rnp_input_t     ver_sig = NULL;
+        rnp_op_verify_t ver_op = NULL;
+        assert_rnp_success(
+          rnp_input_from_memory(&ver_msg, (const uint8_t *) msg, strlen(msg), false));
+        assert_rnp_success(rnp_input_from_memory(&ver_sig, sig_buf, sig_len, false));
+        assert_rnp_success(
+          rnp_op_verify_detached_create(&ver_op, reload_ffi, ver_msg, ver_sig));
+        assert_rnp_success(rnp_op_verify_execute(ver_op));
+        rnp_op_verify_signature_t vsig = NULL;
+        assert_rnp_success(rnp_op_verify_get_signature_at(ver_op, 0, &vsig));
+        assert_rnp_success(rnp_op_verify_signature_get_status(vsig));
+        rnp_op_verify_destroy(ver_op);
+        rnp_input_destroy(ver_sig);
+        rnp_input_destroy(ver_msg);
+        rnp_output_destroy(sig_out);
+        rnp_key_handle_destroy(signer);
+    }
+
+    rnp_ffi_destroy(reload_ffi);
+}
+
+TEST_F(rnp_tests, test_ffi_pqc_keygen_version_roundtrip)
+{
+    /* RFC 9980 §3.5: all PQ(/T) algorithms except ML-KEM-768+X25519 require v6
+     * keys, and RFC 9580 §10.1.1/10.1.3 require subkeys to match their primary
+     * key's version. Regression test for rnpgp/rnp#2613. */
+
+    /* Variant A: classical primary + composite v6-only subkey in one JSON, plus a
+     * second classical subkey added separately -> all promoted/inherited to v6. */
+    {
+        rnp_ffi_t ffi = NULL;
+        assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+
+        const char *json = "{"
+                           "  \"primary\": {"
+                           "    \"type\": \"EDDSA\","
+                           "    \"userid\": \"Test A <a@example.com>\","
+                           "    \"usage\": [\"certify\"]"
+                           "  },"
+                           "  \"sub\": {"
+                           "    \"type\": \"ML-DSA-65+ED25519\","
+                           "    \"usage\": [\"sign\"]"
+                           "  }"
+                           "}";
+        char *results = NULL;
+        assert_rnp_success(rnp_generate_key_json(ffi, json, &results));
+        auto parsed = nlohmann::ordered_json::parse(results);
+        rnp_buffer_destroy(results);
+        std::string prim_grip = parsed["primary"]["grip"].get<std::string>();
+        std::string pqc_sub_grip = parsed["sub"]["grip"].get<std::string>();
+
+        rnp_key_handle_t primary = NULL;
+        rnp_key_handle_t pqc_sub = NULL;
+        assert_rnp_success(rnp_locate_key(ffi, "grip", prim_grip.c_str(), &primary));
+        assert_rnp_success(rnp_locate_key(ffi, "grip", pqc_sub_grip.c_str(), &pqc_sub));
+        char *prim_fp = NULL;
+        assert_rnp_success(rnp_key_get_fprint(primary, &prim_fp));
+        assert_non_null(prim_fp);
+
+        /* Add a classical subkey to the now-v6 primary via sub-only JSON using
+         * its v6 fingerprint (issue #2613 variant B). */
+        std::string sub_json = "{"
+                               "  \"sub\": {"
+                               "    \"primary\": {\"fingerprint\": \"" +
+                               std::string(prim_fp) +
+                               "\"},"
+                               "    \"type\": \"EDDSA\","
+                               "    \"usage\": [\"sign\"]"
+                               "  }"
+                               "}";
+        rnp_buffer_destroy(prim_fp);
+        results = NULL;
+        assert_rnp_success(rnp_generate_key_json(ffi, sub_json.c_str(), &results));
+        rnp_buffer_destroy(results);
+
+        uint32_t ver = 0;
+        assert_rnp_success(rnp_key_get_version(primary, &ver));
+        assert_int_equal(ver, PGP_V6);
+        assert_rnp_success(rnp_key_get_version(pqc_sub, &ver));
+        assert_int_equal(ver, PGP_V6);
+
+        check_export_reload_keys(primary, PGP_V6, 3, false, NULL, NULL);
+        check_export_reload_keys(primary, PGP_V6, 3, true, NULL, pqc_sub_grip.c_str());
+
+        /* Protect with low-memory Argon2 and verify secret export+reload+sign */
+        rnp_protection_params_t params = {};
+        params.s2k_type = "Argon2";
+        params.cipher = "AES256";
+        params.aead_alg = "OCB";
+        params.argon2_t = 1;
+        params.argon2_p = 1;
+        params.argon2_m_kib = 8192;
+        assert_rnp_success(rnp_key_protect_ex(primary, "testpass", &params));
+        assert_rnp_success(rnp_key_protect_ex(pqc_sub, "testpass", &params));
+        check_export_reload_keys(primary, PGP_V6, 3, true, "testpass", pqc_sub_grip.c_str());
+
+        rnp_key_handle_destroy(pqc_sub);
+        rnp_key_handle_destroy(primary);
+        rnp_ffi_destroy(ffi);
+    }
+
+    /* Variant B: v6-only PQC primary first, then classical subkey via JSON. */
+    {
+        rnp_ffi_t ffi = NULL;
+        assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+
+        const char *prim_json = "{"
+                                "  \"primary\": {"
+                                "    \"type\": \"ML-DSA-65+ED25519\","
+                                "    \"userid\": \"Test B <b@example.com>\","
+                                "    \"usage\": [\"certify\", \"sign\"]"
+                                "  }"
+                                "}";
+        char *results = NULL;
+        assert_rnp_success(rnp_generate_key_json(ffi, prim_json, &results));
+        auto parsed = nlohmann::ordered_json::parse(results);
+        rnp_buffer_destroy(results);
+        std::string prim_grip = parsed["primary"]["grip"].get<std::string>();
+
+        std::string sub_json = "{"
+                               "  \"sub\": {"
+                               "    \"primary\": {\"grip\": \"" +
+                               prim_grip +
+                               "\"},"
+                               "    \"type\": \"EDDSA\","
+                               "    \"usage\": [\"sign\"]"
+                               "  }"
+                               "}";
+        results = NULL;
+        assert_rnp_success(rnp_generate_key_json(ffi, sub_json.c_str(), &results));
+        auto sub_parsed = nlohmann::ordered_json::parse(results);
+        rnp_buffer_destroy(results);
+        std::string sub_grip = sub_parsed["sub"]["grip"].get<std::string>();
+
+        rnp_key_handle_t primary = NULL;
+        assert_rnp_success(rnp_locate_key(ffi, "grip", prim_grip.c_str(), &primary));
+        check_export_reload_keys(primary, PGP_V6, 2, false, NULL, NULL);
+        check_export_reload_keys(primary, PGP_V6, 2, true, NULL, sub_grip.c_str());
+
+        rnp_key_handle_destroy(primary);
+        rnp_ffi_destroy(ffi);
+    }
+
+    /* Classical-only JSON and ML-KEM-768+X25519 subkey stay v4 per RFC 9980 §3.5. */
+    {
+        rnp_ffi_t ffi = NULL;
+        assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+
+        const char *json_v4_pqc = "{"
+                                  "  \"primary\": {"
+                                  "    \"type\": \"EDDSA\","
+                                  "    \"userid\": \"Test V4 <v4@example.com>\","
+                                  "    \"usage\": [\"certify\", \"sign\"]"
+                                  "  },"
+                                  "  \"sub\": {"
+                                  "    \"type\": \"ML-KEM-768+X25519\","
+                                  "    \"usage\": [\"encrypt\"]"
+                                  "  }"
+                                  "}";
+        char *results = NULL;
+        assert_rnp_success(rnp_generate_key_json(ffi, json_v4_pqc, &results));
+        auto parsed = nlohmann::ordered_json::parse(results);
+        rnp_buffer_destroy(results);
+        std::string prim_grip = parsed["primary"]["grip"].get<std::string>();
+
+        rnp_key_handle_t primary = NULL;
+        assert_rnp_success(rnp_locate_key(ffi, "grip", prim_grip.c_str(), &primary));
+        check_export_reload_keys(primary, PGP_V4, 2, false, NULL, NULL);
+        check_export_reload_keys(primary, PGP_V4, 2, true, NULL, prim_grip.c_str());
+
+        /* Attaching a v6-only PQC subkey to an existing v4 primary must fail */
+        std::string bad_sub_json = "{"
+                                   "  \"sub\": {"
+                                   "    \"primary\": {\"grip\": \"" +
+                                   prim_grip +
+                                   "\"},"
+                                   "    \"type\": \"ML-DSA-65+ED25519\","
+                                   "    \"usage\": [\"sign\"]"
+                                   "  }"
+                                   "}";
+        results = NULL;
+        assert_rnp_failure(rnp_generate_key_json(ffi, bad_sub_json.c_str(), &results));
+        assert_null(results);
+
+        rnp_op_generate_t subop = NULL;
+        assert_rnp_success(
+          rnp_op_generate_subkey_create(&subop, ffi, primary, "ML-DSA-65+ED25519"));
+        assert_rnp_success(rnp_op_generate_add_usage(subop, "sign"));
+        assert_rnp_failure(rnp_op_generate_execute(subop));
+        /* Even forcing v6 on the subkey op must fail because the primary is v4 */
+        assert_rnp_success(rnp_op_generate_set_v6_key(subop));
+        assert_rnp_failure(rnp_op_generate_execute(subop));
+        rnp_op_generate_destroy(subop);
+
+        rnp_key_handle_destroy(primary);
+        rnp_ffi_destroy(ffi);
+    }
+
+    /* rnp_generate_key_ex with classical primary + v6-only PQC subkey promotes to v6. */
+    {
+        rnp_ffi_t        ffi = NULL;
+        rnp_key_handle_t primary = NULL;
+        assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+        assert_rnp_success(rnp_generate_key_ex(ffi,
+                                               "EDDSA",
+                                               "ML-DSA-65+ED25519",
+                                               0,
+                                               0,
+                                               NULL,
+                                               NULL,
+                                               "Test Ex <ex@example.com>",
+                                               NULL,
+                                               &primary));
+        check_export_reload_keys(primary, PGP_V6, 2, false, NULL, NULL);
+        check_export_reload_keys(primary, PGP_V6, 2, true, NULL, NULL);
+        rnp_key_handle_destroy(primary);
+        rnp_ffi_destroy(ffi);
+    }
+}
+#endif
+
 TEST_F(rnp_tests, test_ffi_v6_cert_import)
 {
     rnp_ffi_t   ffi = NULL;

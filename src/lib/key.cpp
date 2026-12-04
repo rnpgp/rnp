@@ -979,6 +979,13 @@ Key::is_pqc() const noexcept
 {
     return Key::is_pqc_alg(alg());
 }
+#if defined(ENABLE_CRYPTO_REFRESH)
+bool
+Key::is_pqc_v6_only_alg(pgp_pubkey_alg_t alg)
+{
+    return Key::is_pqc_alg(alg) && (alg != PGP_PKA_KYBER768_X25519);
+}
+#endif
 #endif
 
 bool
