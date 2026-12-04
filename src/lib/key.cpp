@@ -993,7 +993,7 @@ Key::usable_for(pgp_op_t op, bool if_secret) const
 {
     switch (op) {
     case PGP_OP_ADD_SUBKEY:
-        return is_primary() && can_sign() && (if_secret || has_secret());
+        return is_primary() && (can_certify() || can_sign()) && (if_secret || has_secret());
     case PGP_OP_SIGN:
         return can_sign() && valid() && (if_secret || has_secret());
     case PGP_OP_CERTIFY:
@@ -1007,7 +1007,7 @@ Key::usable_for(pgp_op_t op, bool if_secret) const
     case PGP_OP_VERIFY:
         return can_sign() && valid();
     case PGP_OP_ADD_USERID:
-        return is_primary() && can_sign() && (if_secret || has_secret());
+        return is_primary() && (can_certify() || can_sign()) && (if_secret || has_secret());
     case PGP_OP_ENCRYPT:
         return can_encrypt() && valid();
     default:
