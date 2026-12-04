@@ -40,6 +40,9 @@
   via `rnp_generate_key_json` and `rnp_generate_key_ex`, and reject version
   mismatches between primary keys and subkeys. Fixes reload of exported keys
   carrying composite PQC subkeys (#2613).
+* Allow primary keys restricted to the certification usage to add subkeys, so
+  that PQC signing and encryption subkeys can be generated through
+  `rnp_op_generate_subkey_create()` on certify-only primary keys (#2614).
 
 #### Changed
 
