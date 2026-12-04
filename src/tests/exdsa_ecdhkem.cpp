@@ -30,19 +30,26 @@
 #include "crypto/exdsa_ecdhkem.h"
 #include "crypto/x25519_x448.h"
 
+/* The Brainpool curves are optional (ENABLE_BRAINPOOL), so they are only
+ * exercised when the build provides them. */
+static std::vector<pgp_curve_t>
+nist_and_brainpool_curves()
+{
+    std::vector<pgp_curve_t> curves = {PGP_CURVE_NIST_P_256, PGP_CURVE_NIST_P_384, PGP_CURVE_NIST_P_521};
+#if defined(ENABLE_BRAINPOOL)
+    curves.insert(curves.end(), {PGP_CURVE_BP256, PGP_CURVE_BP384, PGP_CURVE_BP512});
+#endif
+    return curves;
+}
+
 TEST_F(rnp_tests, test_ecdh_kem)
 {
     std::vector<uint8_t> ciphertext;
     std::vector<uint8_t> symmetric_key;
     std::vector<uint8_t> symmetric_key2;
     ecdh_kem_key_t       key_pair;
-    pgp_curve_t          curve_list[] = {PGP_CURVE_NIST_P_256,
-                                PGP_CURVE_NIST_P_384,
-                                PGP_CURVE_NIST_P_521,
-                                PGP_CURVE_BP256,
-                                PGP_CURVE_BP384,
-                                PGP_CURVE_BP512,
-                                PGP_CURVE_25519};
+    auto                 curve_list = nist_and_brainpool_curves();
+    curve_list.push_back(PGP_CURVE_25519);
 
     for (auto curve : curve_list) {
         /* keygen */
@@ -73,15 +80,9 @@ TEST_F(rnp_tests, test_exdsa)
 {
     pgp_hash_alg_t       hash_alg = PGP_HASH_SHA256;
     std::vector<uint8_t> msg(32);
-    exdsa_key_t          key_pair;
-    pgp_curve_t          curve_list[] = {PGP_CURVE_NIST_P_256,
-                                PGP_CURVE_NIST_P_384,
-                                PGP_CURVE_NIST_P_521,
-                                PGP_CURVE_BP256,
-                                PGP_CURVE_BP384,
-                                PGP_CURVE_BP512,
-                                PGP_CURVE_ED25519};
-    // pgp_curve_t curve_list[] = {PGP_CURVE_ED25519};
+    exdsa_key_t key_pair;
+    auto        curve_list = nist_and_brainpool_curves();
+    curve_list.push_back(PGP_CURVE_ED25519);
 
     for (auto curve : curve_list) {
         /* keygen */
