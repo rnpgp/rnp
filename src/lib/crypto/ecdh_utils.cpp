@@ -100,15 +100,18 @@ unpad_pkcs7(rnp::secure_bytes &buf)
         return false;
     }
 
-    uint8_t       err = 0;
     const uint8_t pad_byte = buf.back();
-    const size_t  pad_begin = buf.size() - pad_byte;
+    /* buf.resize() below is performed whatever err holds, so an out-of-range padding length
+     * must be rejected here: buf.size() - pad_byte would wrap around. */
+    if (!pad_byte || (pad_byte > buf.size())) {
+        return false;
+    }
 
-    // TODO: Still >, <, and <=,==  are not constant time (maybe?)
-    err |= (pad_byte > buf.size());
-    err |= (pad_byte == 0);
+    uint8_t      err = 0;
+    const size_t pad_begin = buf.size() - pad_byte;
 
     /* Check if padding is OK */
+    // TODO: Still >, <, and <=,==  are not constant time (maybe?)
     for (size_t c = 0; c < buf.size(); c++) {
         err |= (buf[c] ^ pad_byte) * (pad_begin <= c);
     }
