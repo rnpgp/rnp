@@ -33,7 +33,13 @@
 #include "types.h"
 #include "ossl_utils.hpp"
 #include <openssl/evp.h>
+#include <openssl/opensslv.h>
 #include <cassert>
+
+#if defined(LIBRESSL_VERSION_NUMBER) || defined(OPENSSL_IS_BORINGSSL) || \
+  OPENSSL_VERSION_NUMBER < 0x30500000L
+#error "OpenSSL PQC support requires OpenSSL 3.5 or newer."
+#endif
 
 namespace {
 

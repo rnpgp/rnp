@@ -90,9 +90,41 @@ $VcpkgInstall = Join-Path $VcpkgDir "installed\$Triplet"
 Write-Host "=== staging vcpkg install into $Prefix ==="
 Copy-Item -Recurse -Force "$VcpkgInstall\*" "$Prefix\"
 
-# Build rnp against the prefix. Pass --no-default-features via the
-# ENABLE_* flags we care about; PQC is enabled on the botan backend
-# to match the Linux/macOS script.
+# Read the backend's CMake flags from ci/backends/<backend>.env so Windows
+# stays aligned with Linux/macOS (including -DENABLE_PQC=ON for both backends).
+$BackendEnvFile = Join-Path $ScriptDir "backends\$Backend.env"
+$BackendCmakeFlags = @()
+if (Test-Path $BackendEnvFile) {
+    foreach ($line in (Get-Content $BackendEnvFile)) {
+        if ($line -match '^\s*BACKEND_CMAKE_FLAGS=(.*)$') {
+            $raw = $Matches[1].Trim().Trim("'").Trim('"')
+            if ($raw) {
+                $BackendCmakeFlags = $raw -split '\s+'
+            }
+        }
+    }
+}
+
+$vcpkgVersions = @{}
+& "$VcpkgDir\vcpkg.exe" list --triplet $Triplet | ForEach-Object {
+    if ($_ -match '^([a-zA-Z0-9_-]+):[^\s]+\s+([^\s#]+)') {
+        $vcpkgVersions[$Matches[1]] = $Matches[2]
+    }
+}
+
+if ($Backend -eq 'openssl') {
+    $osslVerStr = $vcpkgVersions['openssl']
+    if (-not $osslVerStr) {
+        throw "vcpkg did not report an installed OpenSSL version"
+    }
+    if ($osslVerStr -match '^(\d+\.\d+\.\d+)') {
+        if ([version]$Matches[1] -lt [version]'3.5.0') {
+            throw "vcpkg OpenSSL $osslVerStr is older than 3.5.0; PQC prebuilt requires OpenSSL 3.5+"
+        }
+    }
+}
+
+# Build rnp against the prefix using the backend's configured CMake flags.
 $RnpBuild = Join-Path $WorkDir 'rnp-build'
 if (Test-Path $RnpBuild) { Remove-Item -Recurse -Force $RnpBuild }
 New-Item -ItemType Directory -Force -Path $RnpBuild | Out-Null
@@ -121,8 +153,8 @@ try {
         # triggers LNK2038 runtime-library mismatch.
         '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded'
     )
-    if ($Backend -eq 'botan') {
-        $cmakeArgs += '-DENABLE_PQC=ON'
+    if ($BackendCmakeFlags.Count -gt 0) {
+        $cmakeArgs += $BackendCmakeFlags
     }
     Write-Host "=== rnp $Version (backend: $Backend) ==="
     & cmake $RnpSrc @cmakeArgs
@@ -181,13 +213,6 @@ function Write-SbomManifest {
 }
 "@
     Set-Content -Path (Join-Path $dir 'vcpkg.json') -Value $json -Encoding utf8
-}
-
-$vcpkgVersions = @{}
-& "$VcpkgDir\vcpkg.exe" list --triplet $Triplet | ForEach-Object {
-    if ($_ -match '^([a-zA-Z0-9_-]+):[^\s]+\s+([^\s#]+)') {
-        $vcpkgVersions[$Matches[1]] = $Matches[2]
-    }
 }
 
 $rnpVer = $Version -replace '^v', ''

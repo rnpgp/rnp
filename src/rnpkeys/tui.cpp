@@ -544,6 +544,35 @@ rnpkeys_ask_generate_params_subkey(rnp_cfg &cfg, FILE *input_fp)
     return true;
 }
 
+static bool
+key_alg_uses_bits(const std::string &alg)
+{
+    return (alg == RNP_ALGNAME_RSA) || (alg == RNP_ALGNAME_DSA) ||
+           (alg == RNP_ALGNAME_ELGAMAL);
+}
+
+#if defined(ENABLE_CRYPTO_REFRESH)
+// RFC 9980: every PQC algorithm except ML-KEM-768+X25519 may only be used with v6 keys.
+static bool
+key_alg_requires_v6(const std::string &alg)
+{
+#if defined(ENABLE_PQC)
+    return (alg == RNP_ALGNAME_KYBER1024_X448) || (alg == RNP_ALGNAME_KYBER768_P384) ||
+           (alg == RNP_ALGNAME_KYBER1024_P521) || (alg == RNP_ALGNAME_KYBER768_BP384) ||
+           (alg == RNP_ALGNAME_KYBER1024_BP512) || (alg == RNP_ALGNAME_DILITHIUM3_ED25519) ||
+           (alg == RNP_ALGNAME_DILITHIUM5_ED448) || (alg == RNP_ALGNAME_DILITHIUM3_P384) ||
+           (alg == RNP_ALGNAME_DILITHIUM5_P521) || (alg == RNP_ALGNAME_DILITHIUM3_BP384) ||
+           (alg == RNP_ALGNAME_DILITHIUM5_BP512) ||
+           (alg == RNP_ALGNAME_SPHINCSPLUS_SHAKE_128f) ||
+           (alg == RNP_ALGNAME_SPHINCSPLUS_SHAKE_128s) ||
+           (alg == RNP_ALGNAME_SPHINCSPLUS_SHAKE_256s);
+#else
+    (void) alg;
+    return false;
+#endif
+}
+#endif
+
 bool
 cli_rnp_set_generate_params(rnp_cfg &cfg, bool subkey)
 {
@@ -556,10 +585,31 @@ cli_rnp_set_generate_params(rnp_cfg &cfg, bool subkey)
 
     // key and subkey algorithms, bit length/curve
     if (!cfg.get_bool(CFG_EXPERT)) {
-        cfg.set_str(CFG_KG_PRIMARY_ALG, RNP_ALGNAME_RSA);
-        cfg.set_int(CFG_KG_PRIMARY_BITS, cfg.get_int(CFG_NUMBITS));
-        cfg.set_str(CFG_KG_SUBKEY_ALG, RNP_ALGNAME_RSA);
-        cfg.set_int(CFG_KG_SUBKEY_BITS, cfg.get_int(CFG_NUMBITS));
+        bool primary_preset = cfg.has(CFG_KG_PRIMARY_ALG);
+        if (primary_preset) {
+            if (key_alg_uses_bits(cfg.get_str(CFG_KG_PRIMARY_ALG))) {
+                cfg.set_int(CFG_KG_PRIMARY_BITS, cfg.get_int(CFG_NUMBITS));
+            }
+        } else {
+            cfg.set_str(CFG_KG_PRIMARY_ALG, RNP_ALGNAME_RSA);
+            cfg.set_int(CFG_KG_PRIMARY_BITS, cfg.get_int(CFG_NUMBITS));
+        }
+        if (cfg.has(CFG_KG_SUBKEY_ALG)) {
+            if (key_alg_uses_bits(cfg.get_str(CFG_KG_SUBKEY_ALG))) {
+                cfg.set_int(CFG_KG_SUBKEY_BITS, cfg.get_int(CFG_NUMBITS));
+            }
+        } else if (!primary_preset) {
+            cfg.set_str(CFG_KG_SUBKEY_ALG, RNP_ALGNAME_RSA);
+            cfg.set_int(CFG_KG_SUBKEY_BITS, cfg.get_int(CFG_NUMBITS));
+        }
+#if defined(ENABLE_CRYPTO_REFRESH)
+        if (!cfg.get_bool(CFG_KG_V6_KEY) &&
+            (key_alg_requires_v6(cfg.get_str(CFG_KG_PRIMARY_ALG)) ||
+             (cfg.has(CFG_KG_SUBKEY_ALG) &&
+              key_alg_requires_v6(cfg.get_str(CFG_KG_SUBKEY_ALG))))) {
+            cfg.set_bool(CFG_KG_V6_KEY, true);
+        }
+#endif
     } else {
         FILE *input = stdin;
         if (subkey) {

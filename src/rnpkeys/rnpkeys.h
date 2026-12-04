@@ -34,6 +34,8 @@ typedef enum {
     OPT_USERID,
     OPT_HOMEDIR,
     OPT_NUMBITS,
+    OPT_ALG,
+    OPT_SUB_ALG,
     OPT_ALLOW_WEAK_HASH,
     OPT_ALLOW_SHA1,
     OPT_HASH_ALG,

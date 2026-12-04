@@ -4316,7 +4316,9 @@ RNP_API const char *rnp_backend_version();
 #define RNP_ALGNAME_ED448 "ED448"
 #define RNP_ALGNAME_X448 "X448"
 #endif
-#if defined(RNP_EXPERIMENTAL_PQC)
+/* PQC algorithm names are always defined so that callers can compile against them
+ * regardless of the build. Whether the algorithms are actually available is reported
+ * by rnp_supports_feature(). */
 #define RNP_ALGNAME_KYBER768_X25519 "ML-KEM-768+X25519"
 #define RNP_ALGNAME_KYBER1024_X448 "ML-KEM-1024+X448"
 #define RNP_ALGNAME_KYBER768_P384 "ML-KEM-768+ECDH-P384"
@@ -4332,7 +4334,6 @@ RNP_API const char *rnp_backend_version();
 #define RNP_ALGNAME_SPHINCSPLUS_SHAKE_128f "SLH-DSA-SHAKE-128f"
 #define RNP_ALGNAME_SPHINCSPLUS_SHAKE_128s "SLH-DSA-SHAKE-128s"
 #define RNP_ALGNAME_SPHINCSPLUS_SHAKE_256s "SLH-DSA-SHAKE-256s"
-#endif
 #define RNP_ALGNAME_IDEA "IDEA"
 #define RNP_ALGNAME_TRIPLEDES "TRIPLEDES"
 #define RNP_ALGNAME_CAST5 "CAST5"

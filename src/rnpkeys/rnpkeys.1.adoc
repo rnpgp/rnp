@@ -113,6 +113,20 @@ Additional options:
 *--numbits*:::
 Overrides the default key size. For RSA it is *3072* bits.
 
+*--alg* _ALGORITHM_:::
+Set the primary key algorithm, for example _RSA_, _ECDSA_, _EdDSA_,
+_ML-DSA-65+ED25519_, or _SLH-DSA-SHAKE-128s_. +
++
+When set, no subkey is generated unless *--sub-alg* is also given. The default
+is _RSA_. +
++
+Post-quantum algorithms from RFC 9980 are available when *rnp* is built with PQC
+support; run *rnpkeys --version* to list the supported algorithms.
+
+*--sub-alg* _ALGORITHM_:::
+Also generate a subkey with the specified algorithm, for example _RSA_,
+_ECDH_, _ML-KEM-768+X25519_, or _ML-KEM-1024+ECDH-P521_.
+
 *--expiration* _TIME_:::
 Set key and subkey expiration time, counting from the creation time. +
 +
@@ -287,6 +301,22 @@ Specify size in bits for the generated key and subkey. +
 +
 _bits_ may be in range *1024*-*16384*, as long as the public key algorithm
 does not place additional limits.
+
+*--alg* _ALGORITHM_::
+Set the primary key algorithm used in key generation. +
++
+The value is any algorithm listed under _Public key_ by *rnpkeys --version*,
+for example _RSA_, _ECDSA_, _EdDSA_, _ML-DSA-65+ED25519_, or
+_SLH-DSA-SHAKE-128s_. +
++
+The default value is _RSA_. When this option is set, no subkey is generated
+unless *--sub-alg* is also given.
+
+*--sub-alg* _ALGORITHM_::
+Generate a subkey with the specified algorithm in addition to the primary key. +
++
+For example, _ML-KEM-768+X25519_ or _ML-KEM-1024+ECDH-P521_ for a post-quantum
+encryption subkey.
 
 *--cipher* _ALGORITHM_::
 Set the key encryption algorithm. This is only used in key generation. +

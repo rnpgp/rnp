@@ -2,12 +2,12 @@
 .\"     Title: rnpkeys
 .\"    Author: RNP
 .\" Generator: Asciidoctor 2.0.26
-.\"      Date: 2026-09-02
+.\"      Date: 2026-12-04
 .\"    Manual: RNP Manual
 .\"    Source: RNP 0.18.1
 .\"  Language: English
 .\"
-.TH "RNPKEYS" "1" "2026-09-02" "RNP 0.18.1" "RNP Manual"
+.TH "RNPKEYS" "1" "2026-12-04" "RNP 0.18.1" "RNP Manual"
 .ie \n(.g .ds Aq \(aq
 .el       .ds Aq '
 .ss \n[.ss] 0
@@ -281,6 +281,26 @@ Additional options:
 \fB\-\-numbits\fP
 .RS 4
 Overrides the default key size. For RSA it is \fB3072\fP bits.
+.RE
+.sp
+\fB\-\-alg\fP \fIALGORITHM\fP
+.RS 4
+Set the primary key algorithm, for example \fIRSA\fP, \fIECDSA\fP, \fIEdDSA\fP,
+\fIML\-DSA\-65+ED25519\fP, or \fISLH\-DSA\-SHAKE\-128s\fP.
+.br
+.sp
+When set, no subkey is generated unless \fB\-\-sub\-alg\fP is also given. The default
+is \fIRSA\fP.
+.br
+.sp
+Post\-quantum algorithms from RFC 9980 are available when \fBrnp\fP is built with PQC
+support; run \fBrnpkeys \-\-version\fP to list the supported algorithms.
+.RE
+.sp
+\fB\-\-sub\-alg\fP \fIALGORITHM\fP
+.RS 4
+Also generate a subkey with the specified algorithm, for example \fIRSA\fP,
+\fIECDH\fP, \fIML\-KEM\-768+X25519\fP, or \fIML\-KEM\-1024+ECDH\-P521\fP.
 .RE
 .sp
 \fB\-\-expiration\fP \fITIME\fP
@@ -562,6 +582,29 @@ Specify size in bits for the generated key and subkey.
 .sp
 \fIbits\fP may be in range \fB1024\fP\-\fB16384\fP, as long as the public key algorithm
 does not place additional limits.
+.RE
+.sp
+\fB\-\-alg\fP \fIALGORITHM\fP
+.RS 4
+Set the primary key algorithm used in key generation.
+.br
+.sp
+The value is any algorithm listed under \fIPublic key\fP by \fBrnpkeys \-\-version\fP,
+for example \fIRSA\fP, \fIECDSA\fP, \fIEdDSA\fP, \fIML\-DSA\-65+ED25519\fP, or
+\fISLH\-DSA\-SHAKE\-128s\fP.
+.br
+.sp
+The default value is \fIRSA\fP. When this option is set, no subkey is generated
+unless \fB\-\-sub\-alg\fP is also given.
+.RE
+.sp
+\fB\-\-sub\-alg\fP \fIALGORITHM\fP
+.RS 4
+Generate a subkey with the specified algorithm in addition to the primary key.
+.br
+.sp
+For example, \fIML\-KEM\-768+X25519\fP or \fIML\-KEM\-1024+ECDH\-P521\fP for a post\-quantum
+encryption subkey.
 .RE
 .sp
 \fB\-\-cipher\fP \fIALGORITHM\fP
