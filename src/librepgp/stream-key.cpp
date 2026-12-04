@@ -1259,7 +1259,7 @@ pgp_key_pkt_t::parse(pgp_source_t &src)
 
 #if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
     /* PQC only for v6 keys aside from MLKEM768+X25519 */
-    if (rnp::Key::is_pqc_alg(alg) && version < PGP_V6 && alg != PGP_PKA_KYBER768_X25519) {
+    if (rnp::Key::is_pqc_v6_only_alg(alg) && version < PGP_V6) {
         RNP_LOG("Invalid algorithm for key version");
         return RNP_ERROR_BAD_FORMAT;
     }

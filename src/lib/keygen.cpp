@@ -34,6 +34,11 @@ namespace rnp {
 KeygenParams::KeygenParams(pgp_pubkey_alg_t alg, SecurityContext &ctx)
     : alg_(alg), hash_(PGP_HASH_UNKNOWN), version_(PGP_V4), ctx_(ctx)
 {
+#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
+    if (Key::is_pqc_v6_only_alg(alg)) {
+        version_ = PGP_V6;
+    }
+#endif
     key_params_ = pgp::KeyParams::create(alg);
 }
 
@@ -54,6 +59,12 @@ KeygenParams::check_defaults() noexcept
 bool
 KeygenParams::validate() const noexcept
 {
+#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
+    if (Key::is_pqc_v6_only_alg(alg()) && (version() < PGP_V6)) {
+        RNP_LOG("Algorithm %d requires a version 6 key", (int) alg());
+        return false;
+    }
+#endif
     return true;
 }
 
@@ -284,6 +295,12 @@ KeygenParams::generate(BindingParams &                binding,
     if (!primary_sec.is_primary() || !primary_pub.is_primary() || !primary_sec.is_secret() ||
         !primary_pub.is_public()) {
         RNP_LOG("invalid parameters");
+        return false;
+    }
+    if (version() != primary_pub.version()) {
+        RNP_LOG("Subkey version (%d) must match primary key version (%d)",
+                (int) version(),
+                (int) primary_pub.version());
         return false;
     }
     subkey_sec = {};

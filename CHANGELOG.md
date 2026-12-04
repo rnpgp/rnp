@@ -34,6 +34,12 @@
   signature sequences which contain a packet of 8384 octets or more, such as the
   signature packets of a SLH-DSA key. The footer was kept for them because the
   four-octet packet length was read incorrectly.
+* Generate version 6 keys automatically when using version-6-only PQC algorithms
+  (all PQ(/T) algorithms other than `ML-KEM-768+X25519` per RFC 9980), promote
+  and inherit the primary key version when generating primary and subkey pairs
+  via `rnp_generate_key_json` and `rnp_generate_key_ex`, and reject version
+  mismatches between primary keys and subkeys. Fixes reload of exported keys
+  carrying composite PQC subkeys (#2613).
 
 #### Changed
 
