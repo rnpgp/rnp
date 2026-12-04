@@ -4,6 +4,9 @@
 
 #### Added
 
+* Add `--alg` and `--sub-alg` options to `rnpkeys --generate-key` for non-interactive
+  selection of primary and subkey algorithms (including RFC 9980 post-quantum algorithms
+  such as `ML-DSA-65+ED25519` and `ML-KEM-768+X25519`).
 * Include the Intended Recipient Fingerprint subpacket (RFC 9580, section 5.2.3.36) in signatures
   created for signed-and-encrypted messages, one per recipient, as recommended by the RFC.
   Subpackets are marked critical in version 6 signatures. Visible in packet dumps and via
@@ -21,6 +24,9 @@
 
 #### General
 
+* Fix shifted curve names for RFC 9980 post-quantum composite algorithms in `rnp --list-packets` output.
+* Enforce OpenSSL 3.5+ at both CMake configure time and compile time when building with `ENABLE_PQC=ON`.
+* Enable PQC in the OpenSSL prebuilt libraries (including Windows MSVC) and verify PQC support in `ci/test_prebuilt.sh`.
 * Report an error when a write to the output file cannot be completed in full
   (for example on a full filesystem or when a file size limit is hit), instead
   of silently dropping the remaining data and reporting success while the
@@ -83,6 +89,7 @@
 
 #### FFI
 
+* Define the RFC 9980 `RNP_ALGNAME_*` post-quantum algorithm name macros unconditionally in `<rnp/rnp.h>` so callers do not need `RNP_EXPERIMENTAL_PQC` defined just to reference algorithm names; use `rnp_supports_feature()` to query runtime availability.
 * When a Symmetrically Encrypted Data packet is refused, `rnp_op_verify_get_protection_info()`
   reports mode `cfb`, cipher `unknown`, and valid false. Decryption still fails with
   `RNP_ERROR_DECRYPT_FAILED` and no payload is written. `rnp_decrypt()` success does not

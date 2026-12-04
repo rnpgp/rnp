@@ -143,6 +143,16 @@ for h in rnp.h rnp_err.h rnp_export.h rnp_ver.h; do
 done
 echo "PASS include/rnp/{rnp.h,rnp_err.h,rnp_export.h,rnp_ver.h}"
 
+if ! grep -q '^#define RNP_EXPERIMENTAL_CRYPTO_REFRESH' "$STAGING/include/rnp/rnp_export.h"; then
+    echo "FAIL: prebuilt librnp was built without OpenPGP v6 (RNP_EXPERIMENTAL_CRYPTO_REFRESH missing)" >&2
+    exit 1
+fi
+if ! grep -q '^#define RNP_EXPERIMENTAL_PQC' "$STAGING/include/rnp/rnp_export.h"; then
+    echo "FAIL: prebuilt librnp ($BACKEND) was built without PQC (RNP_EXPERIMENTAL_PQC missing)" >&2
+    exit 1
+fi
+echo "PASS prebuilt headers confirm OpenPGP v6 + PQC enabled ($BACKEND)"
+
 for required_header in bzlib.h zlib.h; do
     if [[ ! -f "$STAGING/include/$required_header" ]]; then
         echo "FAIL: missing required header: include/$required_header" >&2
@@ -244,6 +254,7 @@ CONSUMER_SRC="$WORK/consumer.c"
 cat > "$CONSUMER_SRC" <<'EOF'
 #include <rnp/rnp.h>
 #include <rnp/rnp_err.h>
+#include <stdbool.h>
 #include <stdio.h>
 
 int main(void) {
@@ -252,6 +263,21 @@ int main(void) {
     if (r != RNP_SUCCESS) {
         fprintf(stderr, "rnp_ffi_create failed: %u\n", (unsigned) r);
         return 2;
+    }
+    bool supported = false;
+    r = rnp_supports_feature(RNP_FEATURE_PK_ALG, RNP_ALGNAME_DILITHIUM3_ED25519, &supported);
+    if (r != RNP_SUCCESS || !supported) {
+        fprintf(stderr, "PQC ML-DSA-65+ED25519 not supported (r=%u, supported=%d)\n",
+                (unsigned) r, (int) supported);
+        rnp_ffi_destroy(ffi);
+        return 3;
+    }
+    r = rnp_supports_feature(RNP_FEATURE_PK_ALG, RNP_ALGNAME_KYBER768_X25519, &supported);
+    if (r != RNP_SUCCESS || !supported) {
+        fprintf(stderr, "PQC ML-KEM-768+X25519 not supported (r=%u, supported=%d)\n",
+                (unsigned) r, (int) supported);
+        rnp_ffi_destroy(ffi);
+        return 4;
     }
     rnp_ffi_destroy(ffi);
     return 0;
