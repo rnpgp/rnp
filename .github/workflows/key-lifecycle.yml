@@ -7,8 +7,9 @@ name: key-lifecycle
 # when the signing key has to be rotated.
 #
 # The public key is downloaded from the URL in the RNP_RELEASE_PGP_PUBLIC_KEY_URL
-# repository variable; without the variable the key published at
-# https://www.rnpgp.org/openpgp-keys/ is used. Update the variable after a
+# repository variable; without the variable the current key published at
+# https://www.rnpgp.org/openpgp-keys/ is used (the key files live under the
+# stable /openpgp_keys/ prefix). Update the variable after a
 # rotation (the file name carries the fingerprints of the new key).
 #
 # rnp is built from this tree with ci/build_prebuilt.sh: a packaged rnp has
@@ -61,7 +62,7 @@ jobs:
 
       - name: Fetch the published release key
         env:
-          KEY_URL: ${{ vars.RNP_RELEASE_PGP_PUBLIC_KEY_URL || 'https://www.rnpgp.org/openpgp/23D663C894A197250E9E8A4F0530FAAB6619692940B83980EEED19112E4FF254-4EB4A58E88C31CF927D4C38B414996F46CDE93869024A8B048279A6508EF1538.asc' }}
+          KEY_URL: ${{ vars.RNP_RELEASE_PGP_PUBLIC_KEY_URL || 'https://www.rnpgp.org/openpgp_keys/23D663C894A197250E9E8A4F0530FAAB6619692940B83980EEED19112E4FF254-4EB4A58E88C31CF927D4C38B414996F46CDE93869024A8B048279A6508EF1538.asc' }}
         run: |
           curl -fsSL -o "$RUNNER_TEMP/release-key.asc" "$KEY_URL"
           head -1 "$RUNNER_TEMP/release-key.asc"
