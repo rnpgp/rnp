@@ -35,7 +35,8 @@
 static std::vector<pgp_curve_t>
 nist_and_brainpool_curves()
 {
-    std::vector<pgp_curve_t> curves = {PGP_CURVE_NIST_P_256, PGP_CURVE_NIST_P_384, PGP_CURVE_NIST_P_521};
+    std::vector<pgp_curve_t> curves = {
+      PGP_CURVE_NIST_P_256, PGP_CURVE_NIST_P_384, PGP_CURVE_NIST_P_521};
 #if defined(ENABLE_BRAINPOOL)
     curves.insert(curves.end(), {PGP_CURVE_BP256, PGP_CURVE_BP384, PGP_CURVE_BP512});
 #endif
@@ -80,8 +81,8 @@ TEST_F(rnp_tests, test_exdsa)
 {
     pgp_hash_alg_t       hash_alg = PGP_HASH_SHA256;
     std::vector<uint8_t> msg(32);
-    exdsa_key_t key_pair;
-    auto        curve_list = nist_and_brainpool_curves();
+    exdsa_key_t          key_pair;
+    auto                 curve_list = nist_and_brainpool_curves();
     curve_list.push_back(PGP_CURVE_ED25519);
 
     for (auto curve : curve_list) {
