@@ -46,6 +46,10 @@ rnp treats LibreSSL like OpenSSL 1.1.x (`OPENSSL_VERSION_NUMBER <
 0x30000000L` on every released LibreSSL), so it never enters the
 provider/`EVP_KEYMGMT` code path.
 
+The backend is covered by continuous integration: the `tests-libressl` job
+in `.github/workflows/ubuntu.yml` builds LibreSSL from its release tarball
+and runs the test suite against it with the default feature switches.
+
 == Why BoringSSL is not supported
 
 https://boringssl.googlesource.com/boringssl[BoringSSL] is Google's
@@ -102,6 +106,7 @@ default.
 | RIPEMD-160 | yes | yes (3.0.7+ in default) | yes | yes
 | SM2, SM3, SM4 (`ENABLE_SM2`) | no | no | no | yes
 | AES-OCB (AEAD-OCB) | yes | yes | no | yes
+| AES-GCM (AEAD-GCM) | yes | yes | no, `ENABLE_AEAD` is off | yes
 | AEAD-EAX | no | no | no | yes
 | HKDF | yes | yes | yes | yes
 | SHA-3 | yes | yes | yes | yes
@@ -153,9 +158,13 @@ functionality, in addition to the per-backend cells above:
 * **Twofish** — not supported by any OpenSSL fork
   (https://github.com/openssl/openssl/issues/2046[upstream won't add it]).
 * **AEAD-EAX** — not supported by any OpenSSL fork.
-* **AEAD-OCB** — supported by OpenSSL and Botan, but not by LibreSSL. On
-  LibreSSL rnp disables `ENABLE_AEAD_OCB` and emits a notice at configure
-  time.
+* **AEAD-OCB** — supported by OpenSSL and Botan, but not by LibreSSL.
+* **AEAD on LibreSSL** — on an OpenSSL-family backend rnp decides the state of
+  `ENABLE_AEAD` by probing for the OCB ciphers. LibreSSL has none, so a default
+  build against LibreSSL turns the whole AEAD feature off, GCM included, and
+  `rnp --version` reports `AEAD: None`. Such a build can neither create nor
+  read AEAD-encrypted packets. An explicit `-DENABLE_AEAD=On` is refused, since
+  the OCB ciphers that the check asks for are missing.
 
 == Provider and legacy model
 
@@ -209,9 +218,26 @@ must avoid:
 | `elgamal_ossl.cpp` (secret BIGNUMs)
 | Uses `BN_new` (not `BN_secure_new`).
 
-| `ec_ossl.cpp`, `rsa_ossl.cpp`, `dl_ossl.cpp`
-| Skip the `EVP_PKEY_check` family of low-level key checks; rnp's
-  callers perform higher-level sanity checks elsewhere.
+| `ec_ossl.cpp` (curve lookup)
+| Maps Ed25519 and X25519 to `NID_ED25519` and `NID_X25519` directly instead
+  of `OBJ_sn2nid()` on the curve table's OpenSSL name. LibreSSL spells the
+  Ed25519 short name `Ed25519` and does not know `ED25519`.
+
+| `ec_ossl.cpp` (raw secret key export)
+| Clamps the X25519 secret scalar after `EVP_PKEY_get_raw_private_key()`,
+  because LibreSSL returns the scalar unclamped.
+
+| `ecdh_ossl.cpp` (RFC 3394 key wrap)
+| Uses the `EVP_aes_128_wrap()` family of accessors instead of
+  `EVP_get_cipherbyname()`, because LibreSSL registers the key wrap ciphers
+  under their `id-aes128-wrap` names only.
+
+| `rsa_ossl.cpp`, `dl_ossl.cpp`, `ec_ossl.cpp` (key validation)
+| Replaces the `EVP_PKEY_check` family with the checks LibreSSL exports:
+  `RSA_check_key()` for RSA secret keys, `DH_check()` and
+  `DH_check_pub_key()` for DSA parameters and public keys. Elliptic-curve
+  keys are validated through point decoding on load, and Ed25519 keys are
+  checked for their header and length only.
 
 | `dsa_ossl.cpp`
 | Uses `EVP_PKEY_CTX_ctrl` directly. LibreSSL ships the control

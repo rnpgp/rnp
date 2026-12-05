@@ -51,6 +51,22 @@ is_raw_key(const pgp_curve_t curve)
     return (curve == PGP_CURVE_ED25519) || (curve == PGP_CURVE_25519);
 }
 
+/* Ed25519 and X25519 do not depend on the backend's short name table: LibreSSL
+ * spells Ed25519 as "Ed25519" and does not know the "ED25519" entry of the curve
+ * table. */
+static int
+curve_nid(const ec::Curve &info)
+{
+    switch (info.rnp_curve_id) {
+    case PGP_CURVE_ED25519:
+        return NID_ED25519;
+    case PGP_CURVE_25519:
+        return NID_X25519;
+    default:
+        return OBJ_sn2nid(info.openssl_name);
+    }
+}
+
 rnp_result_t
 Key::generate_x25519(rnp::RNG &rng)
 {
@@ -67,7 +83,7 @@ generate_pkey(const pgp_pubkey_alg_t alg_id, const pgp_curve_t curve)
     if (!ec_desc) {
         return nullptr;
     }
-    int nid = OBJ_sn2nid(ec_desc->openssl_name);
+    int nid = curve_nid(*ec_desc);
     if (nid == NID_undef) {
         /* LCOV_EXCL_START */
         RNP_LOG("Unknown SN: %s", ec_desc->openssl_name);
@@ -116,6 +132,10 @@ write_raw_seckey(const rnp::ossl::evp::PKey &pkey, ec::Key &key)
     assert(rlen == 32);
     raw.resize(rlen);
     if (EVP_PKEY_id(pkey.get()) == EVP_PKEY_X25519) {
+        /* LibreSSL hands out the unclamped scalar, see step 3 of section 6.1 in RFC 7748 */
+        raw[0] &= 248;
+        raw[31] &= 127;
+        raw[31] |= 64;
         /* in OpenSSL private key is exported as little-endian, while MPI is big-endian */
         std::reverse(raw.begin(), raw.end());
     }
@@ -277,7 +297,7 @@ load_key(const mpi &keyp, const mpi *keyx, pgp_curve_t curve)
         RNP_LOG("Curve %s is not supported.", curv_desc->pgp_name);
         return nullptr;
     }
-    int nid = OBJ_sn2nid(curv_desc->openssl_name);
+    int nid = curve_nid(*curv_desc);
     if (nid == NID_undef) {
         /* LCOV_EXCL_START */
         RNP_LOG("Unknown SN: %s", curv_desc->openssl_name);

@@ -985,9 +985,11 @@ def rnp_check_features():
     RNP_AEAD_EAX = re.match(r'(?s)^.*AEAD:.*EAX.*', out) is not None
     RNP_AEAD_OCB = re.match(r'(?s)^.*AEAD:.*OCB.*', out) is not None
     RNP_AEAD = RNP_AEAD_EAX or RNP_AEAD_OCB
-    RNP_AEAD_OCB_AES = RNP_AEAD_OCB and re.match(r'(?s)^.*Backend.*OpenSSL.*', out) is not None
+    # The openssl crypto backend reports itself as OpenSSL or LibreSSL
+    openssl_backend = re.match(r'(?s)^.*Backend.*(OpenSSL|LibreSSL).*', out) is not None
+    RNP_AEAD_OCB_AES = RNP_AEAD_OCB and openssl_backend
     # OpenSSL backend
-    if re.match(r'(?s)^.*Backend.*OpenSSL.*', out):
+    if openssl_backend:
         RNP_BACKEND = 'openssl'
     # Botan OCB crash
     if re.match(r'(?s)^.*Backend.*Botan.*', out):
@@ -3381,7 +3383,7 @@ class Misc(unittest.TestCase):
         'Backend: Botan.*' \
         'Backend version: ([a-zA-Z\\.0-9]+).*$'
         OPENSSL_BACKEND_VERSION = r'(?s)^.*' \
-        'Backend: OpenSSL.*' \
+        'Backend: (?:OpenSSL|LibreSSL).*' \
         'Backend version: ([a-zA-Z\\.0-9]+).*$'
         # Run without parameters and make sure it matches
         ret, out, _ = run_proc(RNP, [])
@@ -4733,6 +4735,8 @@ class Encryption(unittest.TestCase):
     def test_sym_encrypted__rnp_aead_botan_crash(self):
         if RNP_BOTAN_OCB_AV:
             return
+        if not RNP_AEAD:
+            self.skipTest('AEAD is not available for RNP - skipping.')
         dst, = reg_workfiles('cleartext', '.txt')
         rnp_decrypt_file(data_path('test_messages/message.aead-windows-issue'), dst)
         remove_files(dst)
@@ -4782,7 +4786,9 @@ class Encryption(unittest.TestCase):
         remove_files(src, dst, enc)
 
     def fill_aeads(self, runs):
-        aead = [None, [None]]
+        aead = [None]
+        if RNP_AEAD:
+            aead += [[None]]
         if RNP_AEAD_EAX:
             aead += [['eax']]
         if RNP_AEAD_OCB:
