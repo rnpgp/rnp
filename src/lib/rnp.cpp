@@ -4952,23 +4952,16 @@ gen_json_grips(char **result, const rnp::Key *primary, const rnp::Key *sub)
 }
 
 static rnp_result_t
-gen_json_primary_key(rnp_ffi_t                    ffi,
-                     nlohmann::ordered_json &     jsoparams,
-                     rnp_key_protection_params_t &prot,
-                     pgp::Fingerprint &           fp,
-                     bool                         protect)
+gen_json_primary_key(rnp_ffi_t                          ffi,
+                     rnp::KeygenParams &                keygen,
+                     rnp::CertParams &                  cert,
+                     const rnp_key_protection_params_t &prot,
+                     pgp::Fingerprint &                 fp,
+                     bool                               protect)
 {
-    rnp::CertParams cert;
-    cert.key_expiration = DEFAULT_KEY_EXPIRATION;
-
-    auto keygen = parse_keygen_primary(ffi, jsoparams, cert, prot);
-    if (!keygen) {
-        return RNP_ERROR_BAD_PARAMETERS;
-    }
-
     rnp::Key pub;
     rnp::Key sec;
-    if (!keygen->generate(cert, sec, pub, ffi->secring->format)) {
+    if (!keygen.generate(cert, sec, pub, ffi->secring->format)) {
         return RNP_ERROR_GENERIC;
     }
 
@@ -4987,27 +4980,21 @@ gen_json_primary_key(rnp_ffi_t                    ffi,
 }
 
 static rnp_result_t
-gen_json_subkey(rnp_ffi_t               ffi,
-                nlohmann::ordered_json &jsoparams,
-                rnp::Key &              prim_pub,
-                rnp::Key &              prim_sec,
-                pgp::Fingerprint &      fp)
+gen_json_subkey(rnp_ffi_t                          ffi,
+                rnp::KeygenParams &                keygen,
+                rnp::BindingParams &               binding,
+                const rnp_key_protection_params_t &prot,
+                rnp::Key &                         prim_pub,
+                rnp::Key &                         prim_sec,
+                pgp::Fingerprint &                 fp)
 {
-    rnp::BindingParams          binding;
-    rnp_key_protection_params_t prot = {};
-
-    binding.key_expiration = DEFAULT_KEY_EXPIRATION;
-    auto keygen = parse_keygen_sub(ffi, jsoparams, binding, prot);
-    if (!keygen) {
-        return RNP_ERROR_BAD_PARAMETERS;
-    }
     if (!binding.flags) {
         /* Generate encrypt-only subkeys by default */
         binding.flags = PGP_KF_ENCRYPT;
     }
     rnp::Key pub;
     rnp::Key sec;
-    if (!keygen->generate(
+    if (!keygen.generate(
           binding, prim_sec, prim_pub, sec, pub, ffi->pass_provider, ffi->secring->format)) {
         return RNP_ERROR_GENERIC;
     }
@@ -5074,58 +5061,92 @@ try {
         return RNP_ERROR_BAD_PARAMETERS;
     }
 
-    // generate primary key
-    rnp::Key *                  prim_pub = nullptr;
-    rnp::Key *                  prim_sec = nullptr;
-    rnp_key_protection_params_t prim_prot = {};
-    pgp::Fingerprint            fp;
+    rnp::CertParams                    cert;
+    rnp_key_protection_params_t        prim_prot = {};
+    std::unique_ptr<rnp::KeygenParams> prim_keygen;
     if (jsoprimary) {
-        ret = gen_json_primary_key(ffi, *jsoprimary, prim_prot, fp, !jsosub);
+        cert.key_expiration = DEFAULT_KEY_EXPIRATION;
+        prim_keygen = parse_keygen_primary(ffi, *jsoprimary, cert, prim_prot);
+        if (!prim_keygen) {
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+    }
+
+    rnp::Key *                         prim_pub = nullptr;
+    rnp::Key *                         prim_sec = nullptr;
+    rnp::BindingParams                 binding;
+    rnp_key_protection_params_t        sub_prot = {};
+    std::unique_ptr<rnp::KeygenParams> sub_keygen;
+    if (jsosub) {
+        if (!jsoprimary) {
+            /* generate subkey only - find primary key via JSON params */
+            nlohmann::ordered_json *jsoparent = rnp::json::get_obj(*jsosub, "primary");
+            if (!jsoparent || jsoparent->size() != 1) {
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+            std::string identifier_type;
+            std::string identifier;
+            for (auto &el : jsoparent->items()) {
+                if (!el.value().is_string()) {
+                    return RNP_ERROR_BAD_PARAMETERS;
+                }
+                identifier_type = el.key();
+                identifier = el.value().get_ref<const std::string &>();
+            }
+            if (identifier_type.empty() || identifier.empty()) {
+                return RNP_ERROR_BAD_STATE;
+            }
+
+            auto search = rnp::KeySearch::create(identifier_type.c_str(), identifier.c_str());
+            if (!search) {
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+
+            prim_pub = ffi->pubring->search(*search);
+            prim_sec = ffi->secring->search(*search);
+            if (!prim_sec || !prim_pub) {
+                return RNP_ERROR_KEY_NOT_FOUND;
+            }
+            jsosub->erase("primary");
+        }
+        binding.key_expiration = DEFAULT_KEY_EXPIRATION;
+        sub_keygen = parse_keygen_sub(ffi, *jsosub, binding, sub_prot);
+        if (!sub_keygen) {
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+    }
+
+    if (prim_keygen && sub_keygen) {
+#if defined(ENABLE_CRYPTO_REFRESH)
+        if ((prim_keygen->version() == PGP_V6) || (sub_keygen->version() == PGP_V6)) {
+            prim_keygen->set_version(PGP_V6);
+            sub_keygen->set_version(PGP_V6);
+        }
+#endif
+    } else if (sub_keygen) {
+        /* RFC 9580 §10.1.1/10.1.3: subkeys must match their primary key's version. */
+        sub_keygen->set_version(prim_pub->version());
+    }
+
+    // generate primary key
+    pgp::Fingerprint fp;
+    if (prim_keygen) {
+        ret = gen_json_primary_key(ffi, *prim_keygen, cert, prim_prot, fp, !sub_keygen);
         if (ret) {
             return ret;
         }
         prim_pub = ffi->pubring->get_key(fp);
-        if (!jsosub) {
+        if (!sub_keygen) {
             if (!gen_json_grips(results, prim_pub, NULL)) {
                 return RNP_ERROR_OUT_OF_MEMORY;
             }
             return RNP_SUCCESS;
         }
         prim_sec = ffi->secring->get_key(fp);
-    } else {
-        /* generate subkey only - find primary key via JSON  params */
-        nlohmann::ordered_json *jsoparent = rnp::json::get_obj(*jsosub, "primary");
-        if (!jsoparent || jsoparent->size() != 1) {
-            return RNP_ERROR_BAD_PARAMETERS;
-        }
-        std::string identifier_type;
-        std::string identifier;
-        for (auto &el : jsoparent->items()) {
-            if (!el.value().is_string()) {
-                return RNP_ERROR_BAD_PARAMETERS;
-            }
-            identifier_type = el.key();
-            identifier = el.value().get_ref<const std::string &>();
-        }
-        if (identifier_type.empty() || identifier.empty()) {
-            return RNP_ERROR_BAD_STATE;
-        }
-
-        auto search = rnp::KeySearch::create(identifier_type.c_str(), identifier.c_str());
-        if (!search) {
-            return RNP_ERROR_BAD_PARAMETERS;
-        }
-
-        prim_pub = ffi->pubring->search(*search);
-        prim_sec = ffi->secring->search(*search);
-        if (!prim_sec || !prim_pub) {
-            return RNP_ERROR_KEY_NOT_FOUND;
-        }
-        jsosub->erase("primary");
     }
 
     /* Generate subkey */
-    ret = gen_json_subkey(ffi, *jsosub, *prim_pub, *prim_sec, fp);
+    ret = gen_json_subkey(ffi, *sub_keygen, binding, sub_prot, *prim_pub, *prim_sec, fp);
     if (ret) {
         if (jsoprimary) {
             /* do not leave generated primary key in keyring */
@@ -5170,6 +5191,15 @@ try {
     if ((ret = rnp_op_generate_create(&op, ffi, key_alg))) {
         return ret;
     }
+#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
+    if (sub_alg) {
+        pgp_pubkey_alg_t sub_key_alg = PGP_PKA_NOTHING;
+        if (str_to_pubkey_alg(sub_alg, &sub_key_alg) &&
+            rnp::Key::is_pqc_v6_only_alg(sub_key_alg)) {
+            op->keygen.set_version(PGP_V6);
+        }
+    }
+#endif
     if (key_bits && (ret = rnp_op_generate_set_bits(op, key_bits))) {
         goto done;
     }

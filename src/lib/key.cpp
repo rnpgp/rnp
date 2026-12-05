@@ -979,6 +979,13 @@ Key::is_pqc() const noexcept
 {
     return Key::is_pqc_alg(alg());
 }
+#if defined(ENABLE_CRYPTO_REFRESH)
+bool
+Key::is_pqc_v6_only_alg(pgp_pubkey_alg_t alg)
+{
+    return Key::is_pqc_alg(alg) && (alg != PGP_PKA_KYBER768_X25519);
+}
+#endif
 #endif
 
 bool
@@ -986,7 +993,7 @@ Key::usable_for(pgp_op_t op, bool if_secret) const
 {
     switch (op) {
     case PGP_OP_ADD_SUBKEY:
-        return is_primary() && can_sign() && (if_secret || has_secret());
+        return is_primary() && (can_certify() || can_sign()) && (if_secret || has_secret());
     case PGP_OP_SIGN:
         return can_sign() && valid() && (if_secret || has_secret());
     case PGP_OP_CERTIFY:
@@ -1000,7 +1007,7 @@ Key::usable_for(pgp_op_t op, bool if_secret) const
     case PGP_OP_VERIFY:
         return can_sign() && valid();
     case PGP_OP_ADD_USERID:
-        return is_primary() && can_sign() && (if_secret || has_secret());
+        return is_primary() && (can_certify() || can_sign()) && (if_secret || has_secret());
     case PGP_OP_ENCRYPT:
         return can_encrypt() && valid();
     default:

@@ -26,6 +26,15 @@
   of silently dropping the remaining data and reporting success while the
   output is truncated. (#2590)
 * Do not mark cryptographically valid v3/v4/v5 signatures as invalid only because of mismatching left 16 bits of the hash (v6 signatures are still rejected, as required by RFC 9580). Fixes import of some real-world keys (#2191).
+* Generate version 6 keys automatically when using version-6-only PQC algorithms
+  (all PQ(/T) algorithms other than `ML-KEM-768+X25519` per RFC 9980), promote
+  and inherit the primary key version when generating primary and subkey pairs
+  via `rnp_generate_key_json` and `rnp_generate_key_ex`, and reject version
+  mismatches between primary keys and subkeys. Fixes reload of exported keys
+  carrying composite PQC subkeys (#2613).
+* Allow primary keys restricted to the certification usage to add subkeys, so
+  that PQC signing and encryption subkeys can be generated through
+  `rnp_op_generate_subkey_create()` on certify-only primary keys (#2614).
 
 #### Changed
 

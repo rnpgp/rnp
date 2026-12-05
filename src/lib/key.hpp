@@ -146,6 +146,9 @@ class Key {
 #if defined(ENABLE_PQC)
     bool        is_pqc() const noexcept;
     static bool is_pqc_alg(pgp_pubkey_alg_t alg);
+#if defined(ENABLE_CRYPTO_REFRESH)
+    static bool is_pqc_v6_only_alg(pgp_pubkey_alg_t alg);
+#endif
 #endif
     /**
      * @brief Check whether key is usable for the specified operation.
