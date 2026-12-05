@@ -3992,7 +3992,6 @@ TEST_F(rnp_tests, test_ffi_pqc_op_generate_all_algs)
       rnp_key_export(primary, output, RNP_KEY_EXPORT_SECRET | RNP_KEY_EXPORT_SUBKEYS));
     assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
     assert_true(len > 0);
-    rnp_output_destroy(output);
 
     rnp_ffi_t   reload_ffi = NULL;
     rnp_input_t input = NULL;
@@ -4001,6 +4000,8 @@ TEST_F(rnp_tests, test_ffi_pqc_op_generate_all_algs)
     assert_rnp_success(rnp_load_keys(
       reload_ffi, "GPG", input, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SECRET_KEYS));
     rnp_input_destroy(input);
+    /* buf is owned by output, and the input does not copy it. */
+    rnp_output_destroy(output);
 
     size_t keycount = 0;
     assert_rnp_success(rnp_get_public_key_count(reload_ffi, &keycount));
