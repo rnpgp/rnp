@@ -50,9 +50,10 @@
   that PQC signing and encryption subkeys can be generated through
   `rnp_op_generate_subkey_create()` on certify-only primary keys (#2614).
 * Fix the OpenSSL backend when it is built against LibreSSL: ECDH key wrap and
-  Ed25519 keys did not work, exported X25519 secret keys were not clamped, and
-  RSA secret key and DSA key validation were skipped. The backend is now covered
-  by a continuous integration job.
+  Ed25519 keys did not work, exported X25519 secret keys were not clamped,
+  RSA secret key and DSA key validation were skipped, and AEAD was disabled
+  even though LibreSSL provides GCM. AEAD-GCM now works on LibreSSL, and the
+  backend is covered by a continuous integration job.
 
 #### Changed
 

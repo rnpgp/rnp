@@ -260,8 +260,9 @@ Set the symmetric algorithm used during encryption. +
 +
 The default value is _AES256_.
 
-*--aead* [_EAX_, _OCB_]::
-Enable AEAD encryption and select algorithm to be used.
+*--aead* [_EAX_, _OCB_, _GCM_]::
+Enable AEAD encryption and select algorithm to be used. When no algorithm is
+given, the first supported mode is used, in the order OCB, GCM, EAX.
 Warning: EAX mode is deprecated and should not be used.
 
 *--aead-chunk-bits* _BITS_::

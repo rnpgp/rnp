@@ -157,8 +157,8 @@ pgp_is_sa_supported(int alg, bool silent)
 
 #if defined(ENABLE_AEAD)
 
-static const char *
-openssl_aead_name(pgp_symm_alg_t ealg, pgp_aead_alg_t aalg)
+static const EVP_CIPHER *
+openssl_aead_cipher(pgp_symm_alg_t ealg, pgp_aead_alg_t aalg)
 {
     switch (aalg) {
     case PGP_AEAD_OCB:
@@ -168,14 +168,18 @@ openssl_aead_name(pgp_symm_alg_t ealg, pgp_aead_alg_t aalg)
         RNP_LOG("Only OCB and GCM modes are supported by the OpenSSL backend.");
         return NULL;
     }
-    const char *mode = (aalg == PGP_AEAD_GCM) ? "GCM" : "OCB";
+    /* LibreSSL does not register the GCM ciphers in the name table, so use the
+     * accessors. OCB is only requested when the cipher name probe succeeded. */
     switch (ealg) {
     case PGP_SA_AES_128:
-        return (mode[0] == 'G') ? "AES-128-GCM" : "AES-128-OCB";
+        return (aalg == PGP_AEAD_GCM) ? EVP_aes_128_gcm() :
+                                        EVP_get_cipherbyname("AES-128-OCB");
     case PGP_SA_AES_192:
-        return (mode[0] == 'G') ? "AES-192-GCM" : "AES-192-OCB";
+        return (aalg == PGP_AEAD_GCM) ? EVP_aes_192_gcm() :
+                                        EVP_get_cipherbyname("AES-192-OCB");
     case PGP_SA_AES_256:
-        return (mode[0] == 'G') ? "AES-256-GCM" : "AES-256-OCB";
+        return (aalg == PGP_AEAD_GCM) ? EVP_aes_256_gcm() :
+                                        EVP_get_cipherbyname("AES-256-OCB");
     default:
         RNP_LOG("Only AES with the OCB or GCM mode is supported by the OpenSSL backend.");
         return NULL;
@@ -190,15 +194,10 @@ pgp_cipher_aead_init(pgp_crypt_t *  crypt,
                      bool           decrypt)
 {
     memset(crypt, 0x0, sizeof(*crypt));
-    /* OpenSSL backend currently supports only AES-OCB */
-    const char *algname = openssl_aead_name(ealg, aalg);
-    if (!algname) {
-        return false;
-    }
-    auto cipher = EVP_get_cipherbyname(algname);
+    auto cipher = openssl_aead_cipher(ealg, aalg);
     if (!cipher) {
         /* LCOV_EXCL_START */
-        RNP_LOG("Cipher %s is not supported.", algname);
+        RNP_LOG("Requested AEAD cipher is not supported.");
         return false;
         /* LCOV_EXCL_END */
     }
