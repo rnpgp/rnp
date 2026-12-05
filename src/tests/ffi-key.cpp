@@ -3818,6 +3818,264 @@ TEST_F(rnp_tests, test_ffi_pqc_op_generate_subkey_certify_only)
 }
 #endif
 
+#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
+/* RFC 9980 algorithm names: the signature algorithms may be used for a primary key and
+ * for a subkey, the composite KEM algorithms only for a subkey. */
+static const char *const pqc_sign_alg_names[] = {RNP_ALGNAME_DILITHIUM3_ED25519,
+                                                 RNP_ALGNAME_DILITHIUM5_ED448,
+                                                 RNP_ALGNAME_DILITHIUM3_P384,
+                                                 RNP_ALGNAME_DILITHIUM5_P521,
+                                                 RNP_ALGNAME_DILITHIUM3_BP384,
+                                                 RNP_ALGNAME_DILITHIUM5_BP512,
+                                                 RNP_ALGNAME_SPHINCSPLUS_SHAKE_128f,
+                                                 RNP_ALGNAME_SPHINCSPLUS_SHAKE_128s,
+                                                 RNP_ALGNAME_SPHINCSPLUS_SHAKE_256s};
+
+static const char *const pqc_kem_alg_names[] = {RNP_ALGNAME_KYBER768_X25519,
+                                                RNP_ALGNAME_KYBER1024_X448,
+                                                RNP_ALGNAME_KYBER768_P384,
+                                                RNP_ALGNAME_KYBER1024_P521,
+                                                RNP_ALGNAME_KYBER768_BP384,
+                                                RNP_ALGNAME_KYBER1024_BP512};
+
+/* Sign a message with the key and verify the signature. */
+static void
+check_sign_verify(rnp_ffi_t ffi, rnp_key_handle_t key)
+{
+    const char *  msg = "RFC 9980 key";
+    rnp_input_t   input = NULL;
+    rnp_output_t  output = NULL;
+    rnp_op_sign_t op = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) msg, strlen(msg), false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_op_sign_detached_create(&op, ffi, input, output));
+    assert_rnp_success(rnp_op_sign_add_signature(op, key, NULL));
+    assert_rnp_success(rnp_op_sign_execute(op));
+    rnp_op_sign_destroy(op);
+    rnp_input_destroy(input);
+
+    uint8_t *sig = NULL;
+    size_t   siglen = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &sig, &siglen, false));
+    assert_true(siglen > 0);
+    rnp_input_t     msginput = NULL;
+    rnp_input_t     siginput = NULL;
+    rnp_op_verify_t verify = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&msginput, (const uint8_t *) msg, strlen(msg), false));
+    assert_rnp_success(rnp_input_from_memory(&siginput, sig, siglen, false));
+    assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, msginput, siginput));
+    assert_rnp_success(rnp_op_verify_execute(verify));
+    rnp_op_verify_signature_t siginfo = NULL;
+    assert_rnp_success(rnp_op_verify_get_signature_at(verify, 0, &siginfo));
+    assert_rnp_success(rnp_op_verify_signature_get_status(siginfo));
+    rnp_op_verify_destroy(verify);
+    rnp_input_destroy(siginput);
+    rnp_input_destroy(msginput);
+    rnp_output_destroy(output);
+}
+
+/* Encrypt a message to the key and decrypt it back. */
+static void
+check_encrypt_decrypt(rnp_ffi_t ffi, rnp_key_handle_t key)
+{
+    const char *     msg = "RFC 9980 key";
+    rnp_input_t      input = NULL;
+    rnp_output_t     output = NULL;
+    rnp_op_encrypt_t op = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) msg, strlen(msg), false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_op_encrypt_create(&op, ffi, input, output));
+    assert_rnp_success(rnp_op_encrypt_add_recipient(op, key));
+    assert_rnp_success(rnp_op_encrypt_set_armor(op, false));
+    assert_rnp_success(rnp_op_encrypt_execute(op));
+    rnp_op_encrypt_destroy(op);
+    rnp_input_destroy(input);
+
+    uint8_t *    enc = NULL;
+    size_t       enclen = 0;
+    rnp_input_t  encinput = NULL;
+    rnp_output_t decout = NULL;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &enc, &enclen, false));
+    assert_true(enclen > 0);
+    assert_rnp_success(rnp_input_from_memory(&encinput, enc, enclen, false));
+    assert_rnp_success(rnp_output_to_memory(&decout, 0));
+    assert_rnp_success(rnp_decrypt(ffi, encinput, decout));
+    uint8_t *dec = NULL;
+    size_t   declen = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(decout, &dec, &declen, false));
+    assert_int_equal(declen, strlen(msg));
+    assert_memory_equal(dec, msg, declen);
+    rnp_input_destroy(encinput);
+    rnp_output_destroy(decout);
+    rnp_output_destroy(output);
+}
+
+/* Add a subkey to the primary key via rnp_op_generate_subkey_create() and check the
+ * algorithm name and the version of the result. */
+static void
+add_pqc_subkey(rnp_ffi_t         ffi,
+               rnp_key_handle_t  primary,
+               const char *      alg,
+               const char *      usage,
+               rnp_key_handle_t *sub)
+{
+    rnp_op_generate_t op = NULL;
+    assert_rnp_success(rnp_op_generate_subkey_create(&op, ffi, primary, alg));
+    assert_rnp_success(rnp_op_generate_clear_usage(op));
+    assert_rnp_success(rnp_op_generate_add_usage(op, usage));
+    assert_rnp_success(rnp_op_generate_execute(op));
+    assert_rnp_success(rnp_op_generate_get_key(op, sub));
+    assert_non_null(*sub);
+    rnp_op_generate_destroy(op);
+
+    char *sub_alg = NULL;
+    assert_rnp_success(rnp_key_get_alg(*sub, &sub_alg));
+    assert_string_equal(sub_alg, alg);
+    rnp_buffer_destroy(sub_alg);
+    uint32_t version = 0;
+    assert_rnp_success(rnp_key_get_version(*sub, &version));
+    assert_int_equal(version, PGP_V6);
+    bool valid = false;
+    assert_rnp_success(rnp_key_is_valid(*sub, &valid));
+    assert_true(valid);
+}
+
+TEST_F(rnp_tests, test_ffi_pqc_op_generate_all_algs)
+{
+    /* rnpgp/rnp#2614: every RFC 9980 algorithm name is accepted by the
+     * rnp_op_generate_* FFI, as it already is by the JSON key generation. */
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+
+    /* Version 6 primary key restricted to the certification usage, as used when
+     * signing is delegated to subkeys. */
+    rnp_op_generate_t op = NULL;
+    assert_rnp_success(rnp_op_generate_create(&op, ffi, "ED25519"));
+    assert_rnp_success(rnp_op_generate_set_v6_key(op));
+    assert_rnp_success(rnp_op_generate_clear_usage(op));
+    assert_rnp_success(rnp_op_generate_add_usage(op, "certify"));
+    assert_rnp_success(rnp_op_generate_set_userid(op, "RFC 9980 <pqc@example.com>"));
+    assert_rnp_success(rnp_op_generate_execute(op));
+    rnp_key_handle_t primary = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(op, &primary));
+    assert_non_null(primary);
+    rnp_op_generate_destroy(op);
+
+    std::vector<rnp_key_handle_t> subs;
+    for (const char *alg : pqc_sign_alg_names) {
+        rnp_key_handle_t sub = NULL;
+        add_pqc_subkey(ffi, primary, alg, "sign", &sub);
+        bool capable = false;
+        assert_rnp_success(rnp_key_allows_usage(sub, "sign", &capable));
+        assert_true(capable);
+        subs.push_back(sub);
+    }
+    for (const char *alg : pqc_kem_alg_names) {
+        rnp_key_handle_t sub = NULL;
+        add_pqc_subkey(ffi, primary, alg, "encrypt", &sub);
+        bool capable = false;
+        assert_rnp_success(rnp_key_allows_usage(sub, "encrypt", &capable));
+        assert_true(capable);
+        subs.push_back(sub);
+    }
+    assert_int_equal(subs.size(), 15);
+
+    /* Export the primary key with all of its subkeys, load them back and use each key. */
+    rnp_output_t output = NULL;
+    uint8_t *    buf = NULL;
+    size_t       len = 0;
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(
+      rnp_key_export(primary, output, RNP_KEY_EXPORT_SECRET | RNP_KEY_EXPORT_SUBKEYS));
+    assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+    assert_true(len > 0);
+    rnp_output_destroy(output);
+
+    rnp_ffi_t   reload_ffi = NULL;
+    rnp_input_t input = NULL;
+    assert_rnp_success(rnp_ffi_create(&reload_ffi, "GPG", "GPG"));
+    assert_rnp_success(rnp_input_from_memory(&input, buf, len, false));
+    assert_rnp_success(rnp_load_keys(
+      reload_ffi, "GPG", input, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SECRET_KEYS));
+    rnp_input_destroy(input);
+
+    size_t keycount = 0;
+    assert_rnp_success(rnp_get_public_key_count(reload_ffi, &keycount));
+    assert_int_equal(keycount, 16);
+    assert_rnp_success(rnp_get_secret_key_count(reload_ffi, &keycount));
+    assert_int_equal(keycount, 16);
+
+    rnp_identifier_iterator_t it = NULL;
+    const char *              grip = NULL;
+    size_t                    signers = 0;
+    size_t                    recipients = 0;
+    assert_rnp_success(rnp_identifier_iterator_create(reload_ffi, &it, "grip"));
+    while (rnp_identifier_iterator_next(it, &grip) == RNP_SUCCESS && grip) {
+        rnp_key_handle_t key = NULL;
+        assert_rnp_success(rnp_locate_key(reload_ffi, "grip", grip, &key));
+        assert_non_null(key);
+        uint32_t version = 0;
+        assert_rnp_success(rnp_key_get_version(key, &version));
+        assert_int_equal(version, PGP_V6);
+        bool can_sign = false;
+        bool can_encrypt = false;
+        assert_rnp_success(rnp_key_allows_usage(key, "sign", &can_sign));
+        assert_rnp_success(rnp_key_allows_usage(key, "encrypt", &can_encrypt));
+        if (can_sign) {
+            check_sign_verify(reload_ffi, key);
+            signers++;
+        }
+        if (can_encrypt) {
+            check_encrypt_decrypt(reload_ffi, key);
+            recipients++;
+        }
+        rnp_key_handle_destroy(key);
+    }
+    rnp_identifier_iterator_destroy(it);
+    rnp_ffi_destroy(reload_ffi);
+    assert_int_equal(signers, 9);
+    assert_int_equal(recipients, 6);
+
+    /* The signature algorithms are also accepted for a primary key. */
+    for (const char *alg : pqc_sign_alg_names) {
+        op = NULL;
+        assert_rnp_success(rnp_op_generate_create(&op, ffi, alg));
+        assert_rnp_success(rnp_op_generate_set_userid(op, "RFC 9980 primary"));
+        assert_rnp_success(rnp_op_generate_execute(op));
+        rnp_key_handle_t key = NULL;
+        assert_rnp_success(rnp_op_generate_get_key(op, &key));
+        assert_non_null(key);
+        rnp_op_generate_destroy(op);
+
+        char *key_alg = NULL;
+        assert_rnp_success(rnp_key_get_alg(key, &key_alg));
+        assert_string_equal(key_alg, alg);
+        rnp_buffer_destroy(key_alg);
+        uint32_t version = 0;
+        assert_rnp_success(rnp_key_get_version(key, &version));
+        assert_int_equal(version, PGP_V6);
+        bool capable = false;
+        assert_rnp_success(rnp_key_allows_usage(key, "certify", &capable));
+        assert_true(capable);
+        /* The self-signature is made with the new primary key, so a valid certificate
+         * proves that the key signs. */
+        bool valid = false;
+        assert_rnp_success(rnp_key_is_valid(key, &valid));
+        assert_true(valid);
+        rnp_key_handle_destroy(key);
+    }
+
+    for (rnp_key_handle_t sub : subs) {
+        rnp_key_handle_destroy(sub);
+    }
+    rnp_key_handle_destroy(primary);
+    rnp_ffi_destroy(ffi);
+}
+#endif
+
 TEST_F(rnp_tests, test_ffi_v6_cert_import)
 {
     rnp_ffi_t   ffi = NULL;
