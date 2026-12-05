@@ -5894,6 +5894,95 @@ armor_has_crc24(const std::string &str)
     return false;
 }
 
+static bool
+armor_has_trailer(const std::string &str)
+{
+    /* The armored data ends with the -----END PGP <type>----- line. */
+    return str.find("-----END PGP ") != std::string::npos;
+}
+
+/* Imports the armored public key into a fresh FFI instance: an armored key
+ * which cannot be parsed back is of no use to anyone. */
+static bool
+armor_public_key_importable(const std::string &armor)
+{
+    rnp_ffi_t   ffi = NULL;
+    rnp_input_t input = NULL;
+    char *      results = NULL;
+    bool        res = false;
+    size_t      count = 0;
+    if (rnp_ffi_create(&ffi, "GPG", "GPG")) {
+        return false;
+    }
+    if (!rnp_input_from_memory(&input, (const uint8_t *) armor.data(), armor.size(), false) &&
+        !rnp_import_keys(
+          ffi, input, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_BASE64, &results) &&
+        !rnp_get_public_key_count(ffi, &count) && count) {
+        res = true;
+    }
+    rnp_buffer_destroy(results);
+    rnp_input_destroy(input);
+    rnp_ffi_destroy(ffi);
+    return res;
+}
+
+/* Verifies the armored detached signature(s) against the data, using the keys
+ * already loaded in the FFI instance. Every signature must verify. */
+static bool
+armor_detached_signature_verifies(rnp_ffi_t          ffi,
+                                  const std::string &sig,
+                                  const std::string &data)
+{
+    rnp_input_t               datain = NULL;
+    rnp_input_t               sigin = NULL;
+    rnp_op_verify_t           verify = NULL;
+    rnp_op_verify_signature_t vsig = NULL;
+    bool                      res = false;
+    size_t                    count = 0;
+    if (rnp_input_from_memory(&datain, (const uint8_t *) data.data(), data.size(), false) ||
+        rnp_input_from_memory(&sigin, (const uint8_t *) sig.data(), sig.size(), false) ||
+        rnp_op_verify_detached_create(&verify, ffi, datain, sigin) ||
+        rnp_op_verify_execute(verify) || rnp_op_verify_get_signature_count(verify, &count) ||
+        !count) {
+        goto done;
+    }
+    res = true;
+    for (size_t i = 0; i < count; i++) {
+        if (rnp_op_verify_get_signature_at(verify, i, &vsig) ||
+            rnp_op_verify_signature_get_status(vsig)) {
+            res = false;
+        }
+    }
+done:
+    rnp_op_verify_destroy(verify);
+    rnp_input_destroy(sigin);
+    rnp_input_destroy(datain);
+    return res;
+}
+
+/* Decrypts the armored symmetrically encrypted message and compares the
+ * output with the original data. */
+static bool
+armor_message_decrypts(rnp_ffi_t ffi, const std::string &armor, const std::string &data)
+{
+    rnp_input_t  input = NULL;
+    rnp_output_t output = NULL;
+    uint8_t *    buf = NULL;
+    size_t       len = 0;
+    bool         res = false;
+    rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password");
+    if (rnp_input_from_memory(&input, (const uint8_t *) armor.data(), armor.size(), false) ||
+        rnp_output_to_memory(&output, 0) || rnp_decrypt(ffi, input, output)) {
+        goto done;
+    }
+    res = !rnp_output_memory_get_buf(output, &buf, &len, false) && (len == data.size()) &&
+          !memcmp(buf, data.data(), len);
+done:
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+    return res;
+}
+
 TEST_F(rnp_tests, test_ffi_armor_crc24_suppression)
 {
     /* RFC 9580, 6.1: the armored Transferable Public Key sequence of a version 6
@@ -5988,23 +6077,36 @@ TEST_F(rnp_tests, test_ffi_armor_crc24_suppression)
     rnp_key_handle_t v4key = generate_key;
     armored_key_export_fn(v4key);
     assert_true(armor_has_crc24(key_export));
+    assert_true(armor_has_trailer(key_export));
+    assert_true(armor_public_key_importable(key_export));
     make_sig_fn(v4key, "crc24 test data", true);
     assert_true(armor_has_crc24(sig_res));
+    assert_true(armor_has_trailer(sig_res));
+    assert_true(armor_detached_signature_verifies(ffi, sig_res, "crc24 test data"));
 
     /* version 1 SEIPD: the footer is kept */
     sym_encrypt_fn("crc24 test data", nullptr);
     assert_true(armor_has_crc24(enc_res));
+    assert_true(armor_has_trailer(enc_res));
+    assert_true(armor_message_decrypts(ffi, enc_res, "crc24 test data"));
 
 #if defined(ENABLE_CRYPTO_REFRESH)
-    /* version 6 key, signature and version 2 SEIPD message: no footer */
+    /* version 6 key, signature and version 2 SEIPD message: no footer, but the
+     * trailer is still written and the result must read back */
     generate_key_fn("crc24v6", true);
     rnp_key_handle_t v6key = generate_key;
     armored_key_export_fn(v6key);
     assert_false(armor_has_crc24(key_export));
+    assert_true(armor_has_trailer(key_export));
+    assert_true(armor_public_key_importable(key_export));
     make_sig_fn(v6key, "crc24 test data", true);
     assert_false(armor_has_crc24(sig_res));
+    assert_true(armor_has_trailer(sig_res));
+    assert_true(armor_detached_signature_verifies(ffi, sig_res, "crc24 test data"));
     sym_encrypt_fn("crc24 test data", "OCB");
     assert_false(armor_has_crc24(enc_res));
+    assert_true(armor_has_trailer(enc_res));
+    assert_true(armor_message_decrypts(ffi, enc_res, "crc24 test data"));
 
     /* mixed v4 and v6 signatures: the footer is kept */
     make_sig_fn(v4key, "crc24 test data", false);
@@ -6026,7 +6128,66 @@ TEST_F(rnp_tests, test_ffi_armor_crc24_suppression)
         std::string res((char *) buf, len);
         rnp_output_destroy(memout);
         assert_true(armor_has_crc24(res));
+        assert_true(armor_has_trailer(res));
+        assert_true(armor_detached_signature_verifies(ffi, res, "crc24 test data"));
     }
+
+    /* A packet of 8384 octets or more has a four-octet length in its header, as
+     * the signature packets of a SLH-DSA key do. The decision about the footer
+     * must look at the packets which follow such a header, so the result must
+     * read back without the footer. */
+    std::string raw_armor;
+    auto        armor_raw_fn = [&](const std::string &raw, const char *type) {
+        rnp_input_t  in = NULL;
+        rnp_output_t memout = NULL;
+        assert_rnp_success(
+          rnp_input_from_memory(&in, (const uint8_t *) raw.data(), raw.size(), false));
+        assert_rnp_success(rnp_output_to_memory(&memout, 0));
+        assert_rnp_success(rnp_enarmor(in, memout, type));
+        rnp_input_destroy(in);
+        uint8_t *buf = NULL;
+        size_t   len = 0;
+        assert_rnp_success(rnp_output_memory_get_buf(memout, &buf, &len, false));
+        raw_armor.assign((char *) buf, len);
+        rnp_output_destroy(memout);
+    };
+    auto dearmors_to_fn = [&](const std::string &armored, const std::string &raw) {
+        rnp_input_t  in = NULL;
+        rnp_output_t memout = NULL;
+        uint8_t *    buf = NULL;
+        size_t       len = 0;
+        bool         res = false;
+        if (!rnp_input_from_memory(
+              &in, (const uint8_t *) armored.data(), armored.size(), false) &&
+            !rnp_output_to_memory(&memout, 0) && !rnp_dearmor(in, memout) &&
+            !rnp_output_memory_get_buf(memout, &buf, &len, false)) {
+            res = (len == raw.size()) && !memcmp(buf, raw.data(), len);
+        }
+        rnp_input_destroy(in);
+        rnp_output_destroy(memout);
+        return res;
+    };
+    /* version 6 Signature packet of 17195 octets: the size of a signature packet
+     * of a SLH-DSA-SHAKE-128f key, with only the version octet filled in */
+    std::string sig("\xc2\xff\x00\x00\x43\x2b\x06", 7);
+    sig.append(0x432b - 1, '\0');
+
+    /* sequence of version 6 signatures */
+    armor_raw_fn(sig, "signature");
+    assert_false(armor_has_crc24(raw_armor));
+    assert_true(armor_has_trailer(raw_armor));
+    assert_true(dearmors_to_fn(raw_armor, sig));
+
+    /* version 6 Transferable Public Key: the public key packet is followed by
+     * the signature */
+    std::string tpk("\xc6\x2a\x06", 3);
+    tpk.append(0x2a - 1, '\0');
+    tpk += sig;
+    armor_raw_fn(tpk, "public key");
+    assert_false(armor_has_crc24(raw_armor));
+    assert_true(armor_has_trailer(raw_armor));
+    assert_true(dearmors_to_fn(raw_armor, tpk));
+
     rnp_key_handle_destroy(v6key);
 #endif
 

@@ -26,6 +26,14 @@
   of silently dropping the remaining data and reporting success while the
   output is truncated. (#2590)
 * Do not mark cryptographically valid v3/v4/v5 signatures as invalid only because of mismatching left 16 bits of the hash (v6 signatures are still rejected, as required by RFC 9580). Fixes import of some real-world keys (#2191).
+* Write the `-----END-----` trailer of armored data also when the CRC24 footer is
+  omitted for version 6 keys, version 6 signature sequences and version 2 SEIPD
+  messages. Such armored output, including rnp's own version 6 detached signatures,
+  could not be read back without the trailer.
+* Omit the CRC24 footer, as RFC 9580 requires, also from armored version 6 keys and
+  signature sequences which contain a packet of 8384 octets or more, such as the
+  signature packets of a SLH-DSA key. The footer was kept for them because the
+  four-octet packet length was read incorrectly.
 
 #### Changed
 

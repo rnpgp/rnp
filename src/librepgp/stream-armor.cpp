@@ -246,7 +246,13 @@ struct armor_crc_tracker_t {
                 /* all length octets collected */
                 size_t blen;
                 if (new_fmt) {
-                    blen = ((size_t)(b1 - 192) << 8) + len_oct[0] + 192;
+                    if (b1 == 255) {
+                        /* four-octet length */
+                        blen = ((size_t) len_oct[0] << 24) | ((size_t) len_oct[1] << 16) |
+                               ((size_t) len_oct[2] << 8) | len_oct[3];
+                    } else {
+                        blen = ((size_t)(b1 - 192) << 8) + len_oct[0] + 192;
+                    }
                 } else {
                     blen = 0;
                     for (size_t i = 0; i < len_need; i++) {
@@ -1190,23 +1196,23 @@ armored_dst_finish(pgp_dest_t *dst)
 
     /* RFC 9580, 6.1: the CRC24 footer must not be generated for the armored
      * version 6 keys, version 6 signature sequences, and the messages ending
-     * with a version 2 SEIPD packet. */
-    if (param->tracker.skip_crc()) {
-        return param->writedst->werr;
+     * with a version 2 SEIPD packet. The trailer below is written either way:
+     * without it the armored data cannot be parsed back. */
+    if (!param->tracker.skip_crc()) {
+        /* writing CRC and EOL */
+        // At this point crc_ctx is initialized, so call can't fail
+        buf[0] = CH_EQ;
+        try {
+            auto crc = param->crc_ctx->finish();
+            armored_encode3(&buf[1], crc.data());
+        } catch (const std::exception &e) {
+            RNP_LOG("%s", e.what());
+        }
+        dst_write(param->writedst, buf, 5);
+        armor_write_eol(param);
     }
-    /* writing CRC and EOL */
-    // At this point crc_ctx is initialized, so call can't fail
-    buf[0] = CH_EQ;
-    try {
-        auto crc = param->crc_ctx->finish();
-        armored_encode3(&buf[1], crc.data());
-    } catch (const std::exception &e) {
-        RNP_LOG("%s", e.what());
-    }
-    dst_write(param->writedst, buf, 5);
-    armor_write_eol(param);
 
-    /* writing armor header */
+    /* writing armor trailer */
     armor_write_message_header(param, true);
     armor_write_eol(param);
     return param->writedst->werr;
