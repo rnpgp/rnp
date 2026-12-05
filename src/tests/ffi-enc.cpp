@@ -3045,7 +3045,7 @@ TEST_F(rnp_tests, test_ffi_decrypt_v2_seipd_multi_chunk)
         for (size_t dsize : {(size_t) 300, (size_t) 16 * 1024 + 1}) {
             std::vector<uint8_t> data(dsize);
             for (size_t i = 0; i < dsize; i++) {
-                data[i] = (uint8_t) (i * 7 + dsize);
+                data[i] = (uint8_t)(i * 7 + dsize);
             }
             std::vector<uint8_t> msg;
             std::vector<uint8_t> out;
