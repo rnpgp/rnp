@@ -26,6 +26,8 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 NO_LINK=0
 TARBALL=""
 for arg in "$@"; do
@@ -63,14 +65,22 @@ echo "PASS naming: $TARBALL_BASENAME"
 # Filename: rnp-v<version>-<triple-as-dashed>-<backend>.tar.gz
 # Strip the leading `rnp-v` and trailing `.tar.gz`, then split:
 #   * backend = last `-`-delimited token
-#   * version = first `-`-delimited token (bare version, no leading v)
-#   * target = everything between them
+#   * target = the known target triple (ci/targets/*.env) the rest ends with,
+#     since the version may contain `-` as well (0.19.0-rc.1)
+#   * version = everything before the target
 STEM="${TARBALL_BASENAME%.tar.gz}"           # rnp-v<...>-<backend>
 STEM="${STEM#rnp-v}"                          # <version>-<triple>-<backend>
 BACKEND="${STEM##*-}"                         # backend
 STEM="${STEM%-"$BACKEND"}"                    # <version>-<triple>
-VERSION="${STEM%%-*}"                         # first token (bare version)
-TARGET="${STEM#"${VERSION}-"}"                # everything after first -
+TARGET=""
+for target_file in "$SCRIPT_DIR"/targets/*.env; do
+    triple="$(basename "$target_file" .env)"
+    if [[ "$STEM" == *-"$triple" ]]; then
+        TARGET="$triple"
+        break
+    fi
+done
+VERSION="${STEM%-"$TARGET"}"                 # bare version, no leading v
 
 if [[ ! "$BACKEND" =~ ^(botan|openssl)$ ]]; then
     echo "FAIL: backend '$BACKEND' must be botan or openssl" >&2

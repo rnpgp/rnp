@@ -34,6 +34,22 @@
   Argon2 key protection where the backend and the recipients allow it. Configure
   with `-DENABLE_CRYPTO_REFRESH=OFF` for the legacy behavior; note that the
   crypto-refresh requires Botan 3.6+ or OpenSSL 3.x.
+* The post-quantum cryptography support (ML-KEM, ML-DSA and SLH-DSA composites
+  for version 6 keys) is now enabled by default (`ENABLE_PQC=Auto`): configure
+  turns it on when the crypto backend provides the algorithms (Botan 3.10+ with
+  the required modules, or OpenSSL 3.5+) and off with a notice otherwise, so
+  builds against older libraries are unaffected. Use `-DENABLE_PQC=ON` to make
+  the backend checks fatal or `-DENABLE_PQC=OFF` to leave the algorithms out.
+* The prebuilt static-library tarballs are built against Botan 3.14.1 and
+  OpenSSL 3.6.5, and are signed with rnp itself (the build of the released
+  source) instead of GnuPG, which allows a version 6 release key with
+  post-quantum subkeys that GnuPG cannot read. Every tarball carries two detached signatures, `.asc`
+  made by the classical signing subkey and `.pq.asc` by the post-quantum
+  signing key. A release build fails when the key (the `RNP_RELEASE_PGP_KEY`
+  and `RNP_RELEASE_PGP_PASSPHRASE` repository secrets) is missing, when a
+  signer class is absent, or when a signing key expires within 90 days, so a
+  release can no longer carry unsigned or soon-expiring signatures. A monthly
+  `key-lifecycle` workflow checks the published key 45 days ahead.
 
 #### Security
 

@@ -18,6 +18,8 @@
 # Output:
 #   $env:RNP_ARTIFACT_DIR\rnp-<version>-x86_64-pc-windows-msvc-<backend>.tar.gz
 #   $env:RNP_ARTIFACT_DIR\rnp-<version>-x86_64-pc-windows-msvc-<backend>.sha256
+#   $env:RNP_ARTIFACT_DIR\rnp-<version>-x86_64-pc-windows-msvc-<backend>.tar.gz.asc      (classical
+#   $env:RNP_ARTIFACT_DIR\rnp-<version>-x86_64-pc-windows-msvc-<backend>.tar.gz.pq.asc  signatures, see lib/sign.ps1)
 #
 # Notes:
 #   * Uses the x64-windows-static vcpkg triplet — every dep is compiled
@@ -292,22 +294,14 @@ $hash = (Get-FileHash -Path $Tarball -Algorithm SHA256).Hash.ToLower()
 "$hash  $TarballName.tar.gz" |
     Set-Content -Path (Join-Path $ArtifactDir "$TarballName.sha256") -Encoding ascii
 
-# GPG detached signature if a key is configured. Most Windows runners
-# ship gpg via Git for Windows; if absent, this step is skipped.
-if ($env:RNP_GPG_KEY_ID) {
-    $gpg = Get-Command gpg -ErrorAction SilentlyContinue
-    if ($gpg) {
-        Write-Host "Signing $Tarball with key $env:RNP_GPG_KEY_ID"
-        & $gpg.Source --batch --yes --detach-sign --armor `
-            --local-user $env:RNP_GPG_KEY_ID `
-            --output (Join-Path $ArtifactDir "$TarballName.tar.gz.asc") `
-            $Tarball
-    } else {
-        Write-Host 'gpg not found in PATH; skipping GPG signature.'
-    }
-} else {
-    Write-Host 'RNP_GPG_KEY_ID not set; skipping GPG signature.'
-}
+# PGP detached signatures, made with the rnp built above: see lib/sign.ps1
+# (the PowerShell counterpart of lib/sign.sh). A release (tag) build must
+# produce both signatures; other builds skip them when no key is configured.
+$RnpExe = Join-Path $RnpBuild 'src\rnp\rnp.exe'
+$RnpkeysExe = Join-Path $RnpBuild 'src\rnpkeys\rnpkeys.exe'
+$pgpRequired = ($env:RNP_PGP_REQUIRED -eq '1')
+. (Join-Path $ScriptDir 'lib\sign.ps1')
+Invoke-PgpSign $Tarball
 
 Write-Host ""
 Write-Host "=== Built: $Tarball ==="

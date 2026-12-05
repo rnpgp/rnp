@@ -1492,12 +1492,14 @@ TEST_F(rnp_tests, test_ffi_verify_v2_seipd_test_vector)
     assert_string_equal(
       file_to_str("decrypted").c_str(),
       "What we need from the grocery store:\n\n- tofu\n- vegetables\n- noodles\n");
-    assert_int_equal(unlink("decrypted"), 0);
 
     // cleanup
     rnp_input_destroy(input);
     rnp_output_destroy(output);
     rnp_op_verify_destroy(verify);
+    /* The output holds the file open until it is destroyed, and Windows
+     * does not allow removing an open file. */
+    assert_int_equal(unlink("decrypted"), 0);
     rnp_ffi_destroy(ffi);
 }
 
@@ -1574,9 +1576,11 @@ TEST_F(rnp_tests, test_ffi_decrypt_pqc_pkesk_test_vector)
         assert_non_null(input);
         assert_rnp_success(rnp_decrypt(ffi, input, output));
         assert_string_equal(file_to_str("decrypted").c_str(), "Testing\n");
-        assert_int_equal(unlink("decrypted"), 0);
         rnp_input_destroy(input);
         rnp_output_destroy(output);
+        /* The output holds the file open until it is destroyed, and Windows
+         * does not allow removing an open file. */
+        assert_int_equal(unlink("decrypted"), 0);
         rnp_ffi_destroy(ffi);
     }
 }
