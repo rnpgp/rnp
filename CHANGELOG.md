@@ -54,6 +54,11 @@
   RSA secret key and DSA key validation were skipped, and AEAD was disabled
   even though LibreSSL provides GCM. AEAD-GCM now works on LibreSSL, and the
   backend is covered by a continuous integration job.
+* Dump the salt of a version 6 One-Pass Signature packet as hex. The JSON packet dump
+  (`rnp --list-packets --json`) failed with an "invalid UTF-8 byte" error for practically
+  every message with a version 6 One-Pass Signature packet, because the random salt was
+  added as a string. The text dump printed the salt without its value and omitted the
+  fingerprint of the signing key.
 
 #### Changed
 

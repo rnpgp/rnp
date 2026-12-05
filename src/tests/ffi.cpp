@@ -2468,6 +2468,113 @@ TEST_F(rnp_tests, test_ffi_dump_multiple_armored_messages)
     rnp_ffi_destroy(ffi);
 }
 
+TEST_F(rnp_tests, test_ffi_dump_v6_one_pass_sig_salt)
+{
+#if defined(ENABLE_CRYPTO_REFRESH)
+    /* RFC 9580, section 5.4: the version 6 One-Pass Signature packet carries
+     * the hash salt and the fingerprint of the signing key. The salt octets
+     * were added to the JSON dump as a string, so the dump of any version 6
+     * signed message failed with an invalid UTF-8 error. The text dump printed
+     * the salt without its value and omitted the fingerprint. */
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+
+    /* One-Pass Signature packet of version 6 over SHA-256, so the salt is 16
+     * octets. The salt octets below are not valid UTF-8. */
+    const std::string    salt_hex = "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff";
+    std::vector<uint8_t> salt = rnp::hex_to_bin(salt_hex);
+    assert_int_equal(salt.size(), 16);
+
+    std::vector<uint8_t> pkt = {0xc4, 54, PGP_OPS_V6, PGP_SIG_BINARY};
+    pkt.push_back(PGP_HASH_SHA256);
+    pkt.push_back(PGP_PKA_EDDSA);
+    pkt.push_back(salt.size());
+    pkt.insert(pkt.end(), salt.begin(), salt.end());
+    /* the issuer fingerprint and the nested flag follow the salt */
+    pkt.resize(pkt.size() + PGP_FINGERPRINT_V6_SIZE + 1, 0);
+
+    rnp_input_t  input = NULL;
+    rnp_output_t output = NULL;
+    assert_rnp_success(rnp_input_from_memory(&input, pkt.data(), pkt.size(), false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_dump_packets_to_output(input, output, 0));
+    rnp_input_destroy(input);
+    uint8_t *buf = NULL;
+    size_t   len = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+    std::string dstr(buf, buf + len);
+    rnp_output_destroy(output);
+    assert_true(dstr.find("One-pass signature packet\n") != std::string::npos);
+    assert_true(dstr.find("version: 6\n") != std::string::npos);
+    assert_true(dstr.find("salt: 0x" + salt_hex + "\n") != std::string::npos);
+    assert_true(dstr.find("signing key fingerprint: 0x" + std::string(64, '0') +
+                          " (32 bytes)\n") != std::string::npos);
+
+    char *json = NULL;
+    assert_rnp_success(rnp_input_from_memory(&input, pkt.data(), pkt.size(), false));
+    assert_rnp_success(rnp_dump_packets_to_json(input, 0, &json));
+    rnp_input_destroy(input);
+    assert_non_null(json);
+    nlohmann::ordered_json jso = nlohmann::ordered_json::parse(json);
+    rnp_buffer_destroy(json);
+    assert_true(jso.is_array() && (jso.size() == 1));
+    assert_true(jso[0]["version"] == (int) PGP_OPS_V6);
+    assert_true(jso[0]["salt"] == salt_hex);
+
+    /* the dumps of a message signed with a version 6 key: the salt is random */
+    rnp_op_generate_t keygen = NULL;
+    assert_rnp_success(rnp_op_generate_create(&keygen, ffi, "EDDSA"));
+    assert_rnp_success(rnp_op_generate_set_v6_key(keygen));
+    assert_rnp_success(rnp_op_generate_execute(keygen));
+    rnp_key_handle_t key = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(keygen, &key));
+    rnp_op_generate_destroy(keygen);
+
+    const std::string data = "version 6 one-pass signature";
+    rnp_input_t       msgin = NULL;
+    rnp_output_t      msgout = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&msgin, (const uint8_t *) data.data(), data.size(), false));
+    assert_rnp_success(rnp_output_to_memory(&msgout, 0));
+    rnp_op_sign_t sign = NULL;
+    assert_rnp_success(rnp_op_sign_create(&sign, ffi, msgin, msgout));
+    assert_rnp_success(rnp_op_sign_add_signature(sign, key, NULL));
+    assert_rnp_success(rnp_op_sign_execute(sign));
+    rnp_op_sign_destroy(sign);
+    rnp_input_destroy(msgin);
+    assert_rnp_success(rnp_output_memory_get_buf(msgout, &buf, &len, false));
+    std::vector<uint8_t> msg(buf, buf + len);
+    rnp_output_destroy(msgout);
+
+    json = NULL;
+    assert_rnp_success(rnp_input_from_memory(&input, msg.data(), msg.size(), false));
+    assert_rnp_success(rnp_dump_packets_to_json(input, 0, &json));
+    rnp_input_destroy(input);
+    assert_non_null(json);
+    jso = nlohmann::ordered_json::parse(json);
+    rnp_buffer_destroy(json);
+    /* the One-Pass Signature, Literal Data and Signature packets */
+    assert_true(jso.is_array() && (jso.size() == 3));
+    assert_true(jso[0]["version"] == (int) PGP_OPS_V6);
+    std::string msg_salt = jso[0]["salt"];
+    assert_false(msg_salt.empty());
+
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_input_from_memory(&input, msg.data(), msg.size(), false));
+    assert_rnp_success(rnp_dump_packets_to_output(input, output, 0));
+    rnp_input_destroy(input);
+    assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+    dstr = std::string(buf, buf + len);
+    rnp_output_destroy(output);
+    assert_true(dstr.find("salt: 0x" + msg_salt + "\n") != std::string::npos);
+    assert_true(dstr.find("signing key fingerprint: 0x" + jso[0]["signer"].get<std::string>() +
+                          " (32 bytes)\n") != std::string::npos);
+
+    rnp_key_handle_destroy(key);
+    rnp_ffi_destroy(ffi);
+#endif
+}
+
 TEST_F(rnp_tests, test_ffi_key_userid_dump_has_no_special_chars)
 {
     rnp_ffi_t              ffi = NULL;
