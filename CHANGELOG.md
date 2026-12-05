@@ -30,6 +30,10 @@
   omitted for version 6 keys, version 6 signature sequences and version 2 SEIPD
   messages. Such armored output, including rnp's own version 6 detached signatures,
   could not be read back without the trailer.
+* Omit the CRC24 footer, as RFC 9580 requires, also from armored version 6 keys and
+  signature sequences which contain a packet of 8384 octets or more, such as the
+  signature packets of a SLH-DSA key. The footer was kept for them because the
+  four-octet packet length was read incorrectly.
 
 #### Changed
 

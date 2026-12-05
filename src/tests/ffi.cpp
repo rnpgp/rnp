@@ -6131,6 +6131,63 @@ TEST_F(rnp_tests, test_ffi_armor_crc24_suppression)
         assert_true(armor_has_trailer(res));
         assert_true(armor_detached_signature_verifies(ffi, res, "crc24 test data"));
     }
+
+    /* A packet of 8384 octets or more has a four-octet length in its header, as
+     * the signature packets of a SLH-DSA key do. The decision about the footer
+     * must look at the packets which follow such a header, so the result must
+     * read back without the footer. */
+    std::string raw_armor;
+    auto        armor_raw_fn = [&](const std::string &raw, const char *type) {
+        rnp_input_t  in = NULL;
+        rnp_output_t memout = NULL;
+        assert_rnp_success(
+          rnp_input_from_memory(&in, (const uint8_t *) raw.data(), raw.size(), false));
+        assert_rnp_success(rnp_output_to_memory(&memout, 0));
+        assert_rnp_success(rnp_enarmor(in, memout, type));
+        rnp_input_destroy(in);
+        uint8_t *buf = NULL;
+        size_t   len = 0;
+        assert_rnp_success(rnp_output_memory_get_buf(memout, &buf, &len, false));
+        raw_armor.assign((char *) buf, len);
+        rnp_output_destroy(memout);
+    };
+    auto dearmors_to_fn = [&](const std::string &armored, const std::string &raw) {
+        rnp_input_t  in = NULL;
+        rnp_output_t memout = NULL;
+        uint8_t *    buf = NULL;
+        size_t       len = 0;
+        bool         res = false;
+        if (!rnp_input_from_memory(
+              &in, (const uint8_t *) armored.data(), armored.size(), false) &&
+            !rnp_output_to_memory(&memout, 0) && !rnp_dearmor(in, memout) &&
+            !rnp_output_memory_get_buf(memout, &buf, &len, false)) {
+            res = (len == raw.size()) && !memcmp(buf, raw.data(), len);
+        }
+        rnp_input_destroy(in);
+        rnp_output_destroy(memout);
+        return res;
+    };
+    /* version 6 Signature packet of 17195 octets: the size of a signature packet
+     * of a SLH-DSA-SHAKE-128f key, with only the version octet filled in */
+    std::string sig("\xc2\xff\x00\x00\x43\x2b\x06", 7);
+    sig.append(0x432b - 1, '\0');
+
+    /* sequence of version 6 signatures */
+    armor_raw_fn(sig, "signature");
+    assert_false(armor_has_crc24(raw_armor));
+    assert_true(armor_has_trailer(raw_armor));
+    assert_true(dearmors_to_fn(raw_armor, sig));
+
+    /* version 6 Transferable Public Key: the public key packet is followed by
+     * the signature */
+    std::string tpk("\xc6\x2a\x06", 3);
+    tpk.append(0x2a - 1, '\0');
+    tpk += sig;
+    armor_raw_fn(tpk, "public key");
+    assert_false(armor_has_crc24(raw_armor));
+    assert_true(armor_has_trailer(raw_armor));
+    assert_true(dearmors_to_fn(raw_armor, tpk));
+
     rnp_key_handle_destroy(v6key);
 #endif
 
