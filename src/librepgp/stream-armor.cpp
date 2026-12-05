@@ -246,7 +246,13 @@ struct armor_crc_tracker_t {
                 /* all length octets collected */
                 size_t blen;
                 if (new_fmt) {
-                    blen = ((size_t)(b1 - 192) << 8) + len_oct[0] + 192;
+                    if (b1 == 255) {
+                        /* four-octet length */
+                        blen = ((size_t) len_oct[0] << 24) | ((size_t) len_oct[1] << 16) |
+                               ((size_t) len_oct[2] << 8) | len_oct[3];
+                    } else {
+                        blen = ((size_t)(b1 - 192) << 8) + len_oct[0] + 192;
+                    }
                 } else {
                     blen = 0;
                     for (size_t i = 0; i < len_need; i++) {
