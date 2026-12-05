@@ -319,14 +319,14 @@ aead_alg_supported(int alg)
 {
     switch (alg) {
     case PGP_AEAD_NONE:
-#if defined(ENABLE_AEAD)
-#if !defined(CRYPTO_BACKEND_OPENSSL)
+#if defined(ENABLE_AEAD_EAX)
     case PGP_AEAD_EAX:
 #endif
+#if defined(ENABLE_AEAD_OCB)
     case PGP_AEAD_OCB:
+#endif
 #if defined(ENABLE_AEAD_GCM)
     case PGP_AEAD_GCM:
-#endif
 #endif
         return true;
     default:

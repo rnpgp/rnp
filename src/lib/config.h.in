@@ -65,6 +65,12 @@
 #ifndef ENABLE_AEAD
 #cmakedefine ENABLE_AEAD
 #endif
+#ifndef ENABLE_AEAD_EAX
+#cmakedefine ENABLE_AEAD_EAX
+#endif
+#ifndef ENABLE_AEAD_OCB
+#cmakedefine ENABLE_AEAD_OCB
+#endif
 #ifndef ENABLE_AEAD_GCM
 #cmakedefine ENABLE_AEAD_GCM
 #endif
