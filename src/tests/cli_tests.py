@@ -52,7 +52,7 @@ RNP_TWOFISH = True
 RNP_BRAINPOOL = True
 RNP_AEAD_EAX = True
 RNP_AEAD_OCB = True
-RNP_AEAD_OCB_AES = False
+RNP_AEAD_GCM = True
 RNP_AEAD = True
 RNP_IDEA = True
 RNP_BLOWFISH = True
@@ -975,7 +975,7 @@ def gpg_check_features():
     print('GPG_BRAINPOOL: ' + str(GPG_BRAINPOOL))
 
 def rnp_check_features():
-    global RNP_TWOFISH, RNP_BRAINPOOL, RNP_AEAD, RNP_AEAD_EAX, RNP_AEAD_OCB, RNP_AEAD_OCB_AES, RNP_IDEA, RNP_BLOWFISH, RNP_CAST5, RNP_RIPEMD160, RNP_PQC, RNP_SM2, RNP_CRYPTO_REFRESH, RNP_BZIP2
+    global RNP_TWOFISH, RNP_BRAINPOOL, RNP_AEAD, RNP_AEAD_EAX, RNP_AEAD_OCB, RNP_AEAD_GCM, RNP_IDEA, RNP_BLOWFISH, RNP_CAST5, RNP_RIPEMD160, RNP_PQC, RNP_SM2, RNP_CRYPTO_REFRESH, RNP_BZIP2
     global RNP_BOTAN_OCB_AV
     global RNP_BACKEND
     ret, out, _ = run_proc(RNP, ['--version'])
@@ -984,10 +984,10 @@ def rnp_check_features():
     # AEAD
     RNP_AEAD_EAX = re.match(r'(?s)^.*AEAD:.*EAX.*', out) is not None
     RNP_AEAD_OCB = re.match(r'(?s)^.*AEAD:.*OCB.*', out) is not None
-    RNP_AEAD = RNP_AEAD_EAX or RNP_AEAD_OCB
+    RNP_AEAD_GCM = re.match(r'(?s)^.*AEAD:.*GCM.*', out) is not None
+    RNP_AEAD = RNP_AEAD_EAX or RNP_AEAD_OCB or RNP_AEAD_GCM
     # The openssl crypto backend reports itself as OpenSSL or LibreSSL
     openssl_backend = re.match(r'(?s)^.*Backend.*(OpenSSL|LibreSSL).*', out) is not None
-    RNP_AEAD_OCB_AES = RNP_AEAD_OCB and openssl_backend
     # OpenSSL backend
     if openssl_backend:
         RNP_BACKEND = 'openssl'
@@ -1029,7 +1029,7 @@ def rnp_check_features():
     print('RNP_BRAINPOOL: ' + str(RNP_BRAINPOOL))
     print('RNP_AEAD_EAX: ' + str(RNP_AEAD_EAX))
     print('RNP_AEAD_OCB: ' + str(RNP_AEAD_OCB))
-    print('RNP_AEAD_OCB_AES: ' + str(RNP_AEAD_OCB_AES))
+    print('RNP_AEAD_GCM: ' + str(RNP_AEAD_GCM))
     print('RNP_BOTAN_OCB_AV: ' + str(RNP_BOTAN_OCB_AV))
     print('RNP_PQC: ' + str(RNP_PQC))
 
@@ -1074,7 +1074,8 @@ def key_path(file_base_name, secret):
 
 def rnp_supported_ciphers(aead = False):
     ciphers = ['AES', 'AES192', 'AES256']
-    if aead and RNP_AEAD_OCB_AES:
+    # AEAD on the OpenSSL backend supports AES only
+    if aead and RNP_BACKEND == 'openssl':
         return ciphers
     ciphers += ['CAMELLIA128', 'CAMELLIA192', 'CAMELLIA256']
     if RNP_TWOFISH:
@@ -4694,9 +4695,13 @@ class Encryption(unittest.TestCase):
         if not RNP_AEAD:
             self.skipTest('AEAD is not available for RNP - skipping.')
         CIPHERS = rnp_supported_ciphers(True)
-        AEADS = [None, 'eax', 'ocb']
-        if not RNP_AEAD_EAX:
-            AEADS.remove('eax')
+        AEADS = [None]
+        if RNP_AEAD_EAX:
+            AEADS += ['eax']
+        if RNP_AEAD_OCB:
+            AEADS += ['ocb']
+        if RNP_AEAD_GCM:
+            AEADS += ['gcm']
         AEAD_C = list_upto(CIPHERS, Encryption.RUNS)
         AEAD_M = list_upto(AEADS, Encryption.RUNS)
         AEAD_B = list_upto([None, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16], Encryption.RUNS)
@@ -4708,7 +4713,9 @@ class Encryption(unittest.TestCase):
                                                AEAD_M, AEAD_B, Encryption.Z_R):
             if RNP_BOTAN_OCB_AV and (aead == 'ocb') and (size > 30000):
                 continue
-            rnp_sym_encryption_rnp_aead(size, cipher, z, [aead, bits], GPG_AEAD)
+            # GnuPG has no GCM, and the bare --aead default is OCB only when available
+            usegpg = GPG_AEAD and (aead != 'gcm') and (aead is not None or RNP_AEAD_OCB)
+            rnp_sym_encryption_rnp_aead(size, cipher, z, [aead, bits], usegpg)
 
     def test_sym_encryption_aead_def_mode(self):
         if not RNP_AEAD:
@@ -4716,12 +4723,15 @@ class Encryption(unittest.TestCase):
 
         src, enc = reg_workfiles('cleartext', '.txt', '.enc')
         random_text(src, 20000)
-        # Check whether by default OCB is selected
+        # Check that the default is OCB when available, and GCM otherwise
         ret, _, _ = run_proc(RNP, ['--homedir', RNPDIR, '--password', PASSWORD, '--output', enc, '--aead', '-z', '0', '-c', src])
         self.assertEqual(ret, 0)
         ret, out, _ = run_proc(RNP, ['--homedir', RNPDIR, '--list-packets', enc])
         self.assertEqual(ret, 0)
-        self.assertRegex(out, r'(?s)^.*AEAD\-encrypted data packet.*aead algorithm: 2 \(OCB\)')
+        if RNP_AEAD_OCB:
+            self.assertRegex(out, r'(?s)^.*AEAD\-encrypted data packet.*aead algorithm: 2 \(OCB\)')
+        else:
+            self.assertRegex(out, r'(?s)^.*AEAD\-encrypted data packet.*aead algorithm: 3 \(GCM\)')
         # Try to use EAX and see whether there is a warning
         remove_files(enc)
         ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--password', PASSWORD, '--output', enc, '--aead=eax', '-z', '0', '-c', src])
@@ -4735,8 +4745,8 @@ class Encryption(unittest.TestCase):
     def test_sym_encrypted__rnp_aead_botan_crash(self):
         if RNP_BOTAN_OCB_AV:
             return
-        if not RNP_AEAD:
-            self.skipTest('AEAD is not available for RNP - skipping.')
+        if not RNP_AEAD_OCB:
+            self.skipTest('AEAD-OCB is not available for RNP - skipping.')
         dst, = reg_workfiles('cleartext', '.txt')
         rnp_decrypt_file(data_path('test_messages/message.aead-windows-issue'), dst)
         remove_files(dst)
@@ -4757,9 +4767,10 @@ class Encryption(unittest.TestCase):
         else:
             self.assertEqual(ret, 1)
             self.assertRegex(err, r'(?s)^.*Invalid AEAD algorithm: EAX')
-        # Check non-AES OCB mode
-        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--password', PASSWORD, '--output', enc, '--cipher', 'CAMELLIA192', '--aead=ocb', '--aead-chunk-bits', '2', '-z', '0', '-c', src])
-        if RNP_AEAD_OCB_AES:
+        # Check non-AES AEAD mode
+        aead_opt = '--aead=ocb' if RNP_AEAD_OCB else '--aead=gcm'
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--password', PASSWORD, '--output', enc, '--cipher', 'CAMELLIA192', aead_opt, '--aead-chunk-bits', '2', '-z', '0', '-c', src])
+        if RNP_BACKEND == 'openssl':
             self.assertEqual(ret, 1)
             self.assertRegex(
               err, r'(?s)^.*Only AES with the OCB or GCM mode is supported by the OpenSSL backend')
@@ -4767,8 +4778,8 @@ class Encryption(unittest.TestCase):
             self.assertEqual(ret, 0)
             rnp_decrypt_file(enc, dst)
             remove_files(dst, enc)
-        # Check default (AES) OCB
-        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--password', PASSWORD, '--output', enc, '--aead=ocb', '--aead-chunk-bits', '2', '-z', '0', '-c', src])
+        # Check the default (AES) AEAD mode
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--password', PASSWORD, '--output', enc, '--aead', '--aead-chunk-bits', '2', '-z', '0', '-c', src])
         self.assertEqual(ret, 0)
         rnp_decrypt_file(enc, dst)
         remove_files(src, dst, enc)
@@ -4779,7 +4790,7 @@ class Encryption(unittest.TestCase):
             self.assertEqual(ret, 0)
             rnp_decrypt_file(enc, dst)
             remove_files(dst, enc)
-        if RNP_AEAD_OCB:
+        if RNP_AEAD:
             ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--password', PASSWORD, '--output', enc, '--aead-chunk-bits', '2', '-z', '0', '-c', src])
             self.assertEqual(ret, 0)
             rnp_decrypt_file(enc, dst)
@@ -4793,6 +4804,8 @@ class Encryption(unittest.TestCase):
             aead += [['eax']]
         if RNP_AEAD_OCB:
             aead += [['ocb']]
+        if RNP_AEAD_GCM:
+            aead += [['gcm']]
         return list_upto(aead, runs)
 
     def gpg_supports(self, aead):
@@ -4800,7 +4813,11 @@ class Encryption(unittest.TestCase):
             return False
         if (aead == ['ocb']) and not GPG_AEAD_OCB:
             return False
-        if (aead == [None]) and not GPG_AEAD_OCB:
+        # GnuPG has no GCM
+        if aead == ['gcm']:
+            return False
+        # the bare --aead default is OCB only when OCB is available
+        if (aead == [None]) and (not GPG_AEAD_OCB or not RNP_AEAD_OCB):
             return False
         return True
 
@@ -5170,7 +5187,8 @@ class Encryption(unittest.TestCase):
         # List packets
         ret, out, _ = run_proc(RNP, ['--list-packets', enc])
         self.assertEqual(ret, 0)
-        self.assertRegex(out, r'(?s)^.*tag 20, partial len.*AEAD-encrypted data packet.*version: 1.*AES-256.*OCB.*chunk size: 12.*')
+        aeadname = 'OCB' if RNP_AEAD_OCB else 'GCM'
+        self.assertRegex(out, r'(?s)^.*tag 20, partial len.*AEAD-encrypted data packet.*version: 1.*AES-256.*' + aeadname + r'.*chunk size: 12.*')
         # Attempt to encrypt with too high AEAD bits value
         ret, _, err = run_proc(RNP, ['--keyfile', pubkey, '-r', 'alice', '--aead', '--aead-chunk-bits', '17', '-e', src, '--output', enc])
         self.assertEqual(ret, 2)

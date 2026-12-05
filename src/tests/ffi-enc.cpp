@@ -2849,6 +2849,7 @@ encrypt_aead_password(rnp_ffi_t                   ffi,
                       const std::vector<uint8_t> &data,
                       bool                        seipdv2,
                       int                         bits,
+                      const char *                aead,
                       std::vector<uint8_t> &      msg)
 {
     rnp_input_t      input = NULL;
@@ -2859,7 +2860,7 @@ encrypt_aead_password(rnp_ffi_t                   ffi,
     assert_rnp_success(rnp_op_encrypt_create(&op, ffi, input, output));
     assert_rnp_success(rnp_op_encrypt_add_password(op, "password", NULL, 0, NULL));
     assert_rnp_success(rnp_op_encrypt_set_cipher(op, "AES256"));
-    assert_rnp_success(rnp_op_encrypt_set_aead(op, "OCB"));
+    assert_rnp_success(rnp_op_encrypt_set_aead(op, aead));
     assert_rnp_success(rnp_op_encrypt_set_aead_bits(op, bits));
     assert_rnp_success(rnp_op_encrypt_set_compression(op, "Uncompressed", 0));
 #if defined(ENABLE_CRYPTO_REFRESH)
@@ -2902,9 +2903,11 @@ decrypt_to_vector(rnp_ffi_t ffi, const std::vector<uint8_t> &msg, std::vector<ui
 
 TEST_F(rnp_tests, test_ffi_decrypt_aead_chunk_buf_size)
 {
-    if (!aead_ocb_enabled()) {
-        GTEST_SKIP() << "AEAD-OCB support is disabled, skipping.";
+    const char *aead = aead_ocb_enabled() ? "OCB" : (aead_gcm_enabled() ? "GCM" : NULL);
+    if (!aead) {
+        GTEST_SKIP() << "AEAD support is disabled, skipping.";
     }
+    uint8_t   aead_id = aead[0] == 'O' ? PGP_AEAD_OCB : PGP_AEAD_GCM;
     rnp_ffi_t ffi = NULL;
     assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
     assert_rnp_success(
@@ -2924,12 +2927,12 @@ TEST_F(rnp_tests, test_ffi_decrypt_aead_chunk_buf_size)
         /* 16 is the largest chunk size octet rnp writes */
         std::vector<uint8_t> msg;
         std::vector<uint8_t> out;
-        encrypt_aead_password(ffi, data, seipdv2, 16, msg);
+        encrypt_aead_password(ffi, data, seipdv2, 16, aead, msg);
         assert_rnp_success(decrypt_to_vector(ffi, msg, out));
         assert_true(out == data);
 
-        /* version, AES256, OCB, chunk size octet of the encrypted data packet */
-        const uint8_t hdr[4] = {(uint8_t)(seipdv2 ? 2 : 1), 9, 2, 16};
+        /* version, AES256, AEAD algorithm, chunk size octet of the encrypted data packet */
+        const uint8_t hdr[4] = {(uint8_t)(seipdv2 ? 2 : 1), 9, aead_id, 16};
         auto          pos = std::search(msg.begin(), msg.end(), hdr, hdr + 4);
         assert_true(pos != msg.end());
         size_t off = pos - msg.begin() + 3;

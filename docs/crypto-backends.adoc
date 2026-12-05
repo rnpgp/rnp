@@ -106,7 +106,7 @@ default.
 | RIPEMD-160 | yes | yes (3.0.7+ in default) | yes | yes
 | SM2, SM3, SM4 (`ENABLE_SM2`) | no | no | no | yes
 | AES-OCB (AEAD-OCB) | yes | yes | no | yes
-| AES-GCM (AEAD-GCM) | yes | yes | no, `ENABLE_AEAD` is off | yes
+| AES-GCM (AEAD-GCM) | yes | yes | yes | yes
 | AEAD-EAX | no | no | no | yes
 | HKDF | yes | yes | yes | yes
 | SHA-3 | yes | yes | yes | yes
@@ -159,12 +159,13 @@ functionality, in addition to the per-backend cells above:
   (https://github.com/openssl/openssl/issues/2046[upstream won't add it]).
 * **AEAD-EAX** — not supported by any OpenSSL fork.
 * **AEAD-OCB** — supported by OpenSSL and Botan, but not by LibreSSL.
-* **AEAD on LibreSSL** — on an OpenSSL-family backend rnp decides the state of
-  `ENABLE_AEAD` by probing for the OCB ciphers. LibreSSL has none, so a default
-  build against LibreSSL turns the whole AEAD feature off, GCM included, and
-  `rnp --version` reports `AEAD: None`. Such a build can neither create nor
-  read AEAD-encrypted packets. An explicit `-DENABLE_AEAD=On` is refused, since
-  the OCB ciphers that the check asks for are missing.
+* **AEAD-OCB on LibreSSL** — LibreSSL has no OCB ciphers, but it does have
+  GCM. On an OpenSSL-family backend rnp probes for the OCB and GCM ciphers
+  separately and turns `ENABLE_AEAD` on when at least one of the two is
+  present. A default build against LibreSSL therefore has AEAD-GCM without
+  OCB, and `rnp --version` reports the modes that the build supports. An
+  explicit `-DENABLE_AEAD=On` succeeds whenever at least one mode is
+  available; it is refused only when the library has neither OCB nor GCM.
 
 == Provider and legacy model
 
