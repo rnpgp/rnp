@@ -49,6 +49,8 @@ const char *usage =
   "  -V, --version           Print RNP version information.\n"
   "  -g, --generate-key      Generate a new keypair (default is RSA).\n"
   "    --userid              Specify key's userid.\n"
+  "    --alg                 Set primary key algorithm (default is RSA).\n"
+  "    --sub-alg             Add a subkey with the specified algorithm.\n"
   "    --expert              Select key type, size, and additional parameters.\n"
   "    --numbits             Override default key size (2048).\n"
   "    --expiration          Set key and subkey expiration time.\n"
@@ -125,6 +127,8 @@ struct option options[] = {
   {"home", required_argument, NULL, OPT_HOMEDIR},
   {"homedir", required_argument, NULL, OPT_HOMEDIR},
   {"numbits", required_argument, NULL, OPT_NUMBITS},
+  {"alg", required_argument, NULL, OPT_ALG},
+  {"sub-alg", required_argument, NULL, OPT_SUB_ALG},
   {"s2k-iterations", required_argument, NULL, OPT_S2K_ITER},
   {"s2k-msec", required_argument, NULL, OPT_S2K_MSEC},
   {"expiration", required_argument, NULL, OPT_EXPIRATION},
@@ -527,6 +531,12 @@ setoption(rnp_cfg &cfg, optdefs_t *cmd, int val, const char *arg)
         cfg.set_int(CFG_NUMBITS, bits);
         return true;
     }
+    case OPT_ALG:
+        cfg.set_str(CFG_KG_PRIMARY_ALG, arg);
+        return true;
+    case OPT_SUB_ALG:
+        cfg.set_str(CFG_KG_SUBKEY_ALG, arg);
+        return true;
     case OPT_ALLOW_WEAK_HASH:
         cfg.set_bool(CFG_WEAK_HASH, true);
         return true;

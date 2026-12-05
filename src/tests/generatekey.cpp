@@ -1039,6 +1039,48 @@ TEST_F(rnp_tests, generatekeyECDSA_explicitlySetUnknownDigest_ShouldFail)
     rnp.end();
 }
 
+TEST_F(rnp_tests, rnpkeys_generatekey_nonInteractiveAlgFlags)
+{
+    /* Default (no --alg / --sub-alg) keeps RSA primary + RSA subkey */
+    {
+        rnp_cfg ops;
+        ops.set_int(CFG_NUMBITS, 2048);
+        ops.set_int(CFG_S2K_ITER, 1);
+        assert_true(cli_rnp_set_generate_params(ops));
+        assert_true(
+          check_cfg_props(ops, RNP_ALGNAME_RSA, RNP_ALGNAME_RSA, NULL, NULL, 2048, 2048));
+    }
+
+    /* Preset primary --alg without --sub-alg does not add an implicit RSA subkey */
+    {
+        rnp_cfg ops;
+        ops.set_int(CFG_NUMBITS, 2048);
+        ops.set_int(CFG_S2K_ITER, 1);
+        ops.set_str(CFG_KG_PRIMARY_ALG, RNP_ALGNAME_EDDSA);
+        assert_true(cli_rnp_set_generate_params(ops));
+        assert_string_equal(ops.get_cstr(CFG_KG_PRIMARY_ALG), RNP_ALGNAME_EDDSA);
+        assert_false(ops.has(CFG_KG_PRIMARY_BITS));
+        assert_false(ops.has(CFG_KG_SUBKEY_ALG));
+    }
+
+#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
+    /* Preset PQC primary + subkey selects v6 and skips bits */
+    {
+        rnp_cfg ops;
+        ops.set_int(CFG_NUMBITS, 2048);
+        ops.set_int(CFG_S2K_ITER, 1);
+        ops.set_str(CFG_KG_PRIMARY_ALG, RNP_ALGNAME_DILITHIUM3_ED25519);
+        ops.set_str(CFG_KG_SUBKEY_ALG, RNP_ALGNAME_KYBER768_X25519);
+        assert_true(cli_rnp_set_generate_params(ops));
+        assert_string_equal(ops.get_cstr(CFG_KG_PRIMARY_ALG), RNP_ALGNAME_DILITHIUM3_ED25519);
+        assert_string_equal(ops.get_cstr(CFG_KG_SUBKEY_ALG), RNP_ALGNAME_KYBER768_X25519);
+        assert_false(ops.has(CFG_KG_PRIMARY_BITS));
+        assert_false(ops.has(CFG_KG_SUBKEY_BITS));
+        assert_true(ops.get_bool(CFG_KG_V6_KEY));
+    }
+#endif
+}
+
 /* This tests some of the mid-level key generation functions and their
  * generated sigs in the keyring.
  */

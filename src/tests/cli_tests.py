@@ -5008,6 +5008,56 @@ class Encryption(unittest.TestCase):
         clear_workfiles()
         shutil.rmtree(RNPDIR_PQC, ignore_errors=True)
 
+    def test_pqc_list_packets_labels(self):
+        if not (RNP_PQC and RNP_CRYPTO_REFRESH):
+            return
+        cases = [
+            ('draft-ietf-openpgp-pqc/v6-mldsa-65-sample-pk.asc',
+             ['ML-DSA-65 + Ed25519', 'ML-KEM-768 + X25519']),
+            ('draft-ietf-openpgp-pqc/v6-mldsa-87-sample-pk.asc',
+             ['ML-DSA-87 + Ed448', 'ML-KEM-1024 + X448']),
+            ('draft-ietf-openpgp-pqc-nist-bp-comp/pubkey-primary41-sub37.asc',
+             ['ML-DSA-65 + NIST P-384', 'ML-KEM-768 + NIST P-384']),
+            ('draft-ietf-openpgp-pqc-nist-bp-comp/pubkey-primary42-sub38.asc',
+             ['ML-DSA-87 + NIST P-521', 'ML-KEM-1024 + NIST P-521']),
+        ]
+        if RNP_BRAINPOOL:
+            cases.extend([
+                ('draft-ietf-openpgp-pqc-nist-bp-comp/pubkey-primary43-sub39.asc',
+                 ['ML-DSA-65 + brainpoolP384r1', 'ML-KEM-768 + brainpoolP384r1']),
+                ('draft-ietf-openpgp-pqc-nist-bp-comp/pubkey-primary44-sub40.asc',
+                 ['ML-DSA-87 + brainpoolP512r1', 'ML-KEM-1024 + brainpoolP512r1']),
+            ])
+        for rel, expected in cases:
+            ret, out, err = run_proc(RNP, ['--list-packets', data_path(rel)])
+            self.assertEqual(ret, 0, err)
+            for label in expected:
+                self.assertIn(label, out, f'{label} missing from --list-packets of {rel}')
+
+    def test_pqc_keygen_non_interactive(self):
+        if not (RNP_PQC and RNP_CRYPTO_REFRESH):
+            return
+        homedir = RNPDIR + '_pqc_cli_alg'
+        os.mkdir(homedir, 0o700)
+        try:
+            uid = 'pqc-cli-alg@rnp'
+            ret, out, err = run_proc(
+                RNPK,
+                ['--homedir', homedir, '--password', PASSWORD, '--notty',
+                 '--userid', uid, '--alg', 'ML-DSA-65+ED25519',
+                 '--sub-alg', 'ML-KEM-768+X25519', '--generate-key'])
+            self.assertEqual(ret, 0, err)
+            self.assertIn('ML-DSA-65+ED25519', out)
+            self.assertIn('ML-KEM-768+X25519', out)
+            src, dst, dec = reg_workfiles('pqc_cli_alg', '.txt', '.rnp', '.dec')
+            random_text(src, 1024)
+            rnp_encrypt_and_sign_file(src, dst, [uid], [], [uid], [PASSWORD],
+                                      aead=['ocb'], homedir=homedir)
+            rnp_decrypt_file(dst, dec, password=PASSWORD, homedir=homedir)
+            compare_files(src, dec, RNP_DATA_DIFFERS)
+            clear_workfiles()
+        finally:
+            shutil.rmtree(homedir, ignore_errors=True)
 
     def test_encryption_weird_userids_special_1(self):
         uid = WEIRD_USERID_SPECIAL_CHARS
