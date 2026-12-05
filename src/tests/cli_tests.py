@@ -3408,29 +3408,35 @@ class Misc(unittest.TestCase):
         self.assertNotRegex(err, r'(?is)^.*pgp_sa_to_openssl_string.*$')
         self.assertNotRegex(err, r'(?is)^.*unknown.*$')
 
-        # In case when there are several openssl installations
+        # In case when there are several openssl or botan installations
         # testing environment is supposed to point to the right one
-        # through OPENSSL_ROOT_DIR environment variable
+        # through RNP_TESTS_OPENSSL_ROOT or RNP_TESTS_BOTAN_ROOT environment variable
         if is_windows():
             backend_prog += '.exe'
         backend_prog_ext = None
         if openssl_root is not None:
             backend_prog_ext = shutil.which(backend_prog, path = openssl_root + '/bin')
         else:
-        # In all other cases
-        # check that botan or openssl executable binary exists in PATH
-            backend_prog_ext = shutil.which(backend_prog)
-            # Distro packages install botan2 and botan3 as separate binaries
-            # (botan2, botan3); the plain `botan` symlink may point at either.
-            # If rnp was built against botan 3.x but PATH's `botan` is botan2
-            # (or vice versa), look up the versioned binary that matches.
-            if backend_prog == 'botan' and backend_prog_ext is not None:
-                rnp_botan_major = match.group(1).split('.')[0]
-                versioned = 'botan' + rnp_botan_major
-                if versioned != 'botan':
-                    versioned_ext = shutil.which(versioned)
-                    if versioned_ext is not None:
-                        backend_prog_ext = versioned_ext
+            # Check for the botan binary next to the installation rnp was built
+            # with, so a different botan binary in PATH does not fail the check
+            botan_root = os.getenv('RNP_TESTS_BOTAN_ROOT')
+            if botan_root is not None:
+                backend_prog_ext = shutil.which(backend_prog, path = botan_root + '/bin')
+            if backend_prog_ext is None:
+            # In all other cases
+            # check that botan or openssl executable binary exists in PATH
+                backend_prog_ext = shutil.which(backend_prog)
+                # Distro packages install botan2 and botan3 as separate binaries
+                # (botan2, botan3); the plain `botan` symlink may point at either.
+                # If rnp was built against botan 3.x but PATH's `botan` is botan2
+                # (or vice versa), look up the versioned binary that matches.
+                if backend_prog == 'botan' and backend_prog_ext is not None:
+                    rnp_botan_major = match.group(1).split('.')[0]
+                    versioned = 'botan' + rnp_botan_major
+                    if versioned != 'botan':
+                        versioned_ext = shutil.which(versioned)
+                        if versioned_ext is not None:
+                            backend_prog_ext = versioned_ext
 
         if backend_prog_ext is None:
             return
