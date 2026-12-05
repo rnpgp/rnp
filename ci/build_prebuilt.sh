@@ -95,7 +95,7 @@ fi
 
 # Portable in-place sed. GNU sed accepts `sed -i` with no backup arg;
 # BSD sed requires `sed -i ''`. Probe by checking the --version output.
-if sed --version 2>&1 | grep -q "GNU sed"; then
+if grep -q "GNU sed" < <(sed --version 2>&1); then
     SED_INPLACE=(sed -i)
 else
     SED_INPLACE=(sed -i '')

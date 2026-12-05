@@ -6,9 +6,9 @@ name: msan
 # first, then librnp and the test suite against them (Botan backend only, to
 # keep the number of instrumented dependencies manageable).
 #
-# Reports are collected with halt_on_error=0 and the step fails on any new
-# finding; one known third-party report (Botan's secp521r1 table construction,
-# see the Run tests step) is tolerated until Botan fixes it.
+# A report aborts the test process that hits it. The reports are collected
+# from the verbose test log, and the Run tests step fails on any report and on
+# any failing test.
 #
 # Runs on a weekly schedule and on demand only, so it does not add load to
 # per-PR CI. It also runs on pull requests that touch this file, so workflow
@@ -37,7 +37,7 @@ jobs:
     env:
       CC: clang
       CXX: clang++
-      BOTAN_VERSION: 3.13.0
+      BOTAN_VERSION: 3.14.1
       LLVM_VERSION: 18.1.8
       MSAN_PREFIX: /usr/local/msan
     steps:
@@ -135,34 +135,22 @@ jobs:
       - name: Run tests
         run: |
           set -o pipefail
-          # One known third-party finding (randombit/botan#6086): the Botan
-          # 3.13.0 secp521r1 BEEA inversion reads uninitialized word padding
-          # during base-mul table construction, aborting every test process
-          # that first touches P-521 (~20 tests). Recoverable checks are not
-          # an option: the report sits inside a loop and under
-          # halt_on_error=0 prints continuously (hundreds of MB of log per run), so
-          # tests abort, ctest exits non-zero, and the scan below is the
-          # pass/fail gate for this step: it fails only on NEW reports.
-          #
-          # Verbose output is required so that reports from passing tests
-          # land in the log for the scan. test_validate_key_material and
-          # test_dsa_roundtrip are excluded: both ran clean under MSan but
-          # take 30-50 minutes each with origin tracking, which does not fit
-          # the scheduled budget.
-          # ctest may exit non-zero when tests abort; the scan below is the
-          # pass/fail gate for this step.
-          (ctest --test-dir build -R 'rnp_tests.test_' \
+          # Verbose output puts the text of every report into the log for the
+          # scan below. test_validate_key_material and test_dsa_roundtrip are
+          # excluded: both ran clean under MSan but take 30-50 minutes each
+          # with origin tracking, which does not fit the scheduled budget.
+          ctest_status=0
+          ctest --test-dir build -R 'rnp_tests.test_' \
             -E '_slow|timeout|validate_key_material|dsa_roundtrip' \
-            -V --output-on-failure | tee msan-tests.log || true)
+            -V --output-on-failure | tee msan-tests.log || ctest_status=$?
           python3 - <<'EOF'
           import re
           log = open('msan-tests.log', errors='replace').read()
           reports = re.findall(r'WARNING: MemorySanitizer.*?\n(.*?\n.*?\n)', log)
-          known = 'secp521r1'
-          new = [r for r in reports if known not in r]
-          print(f'MemorySanitizer reports: {len(reports)} total, {len(new)} new')
-          for r in new:
+          print(f'MemorySanitizer reports: {len(reports)} total')
+          for r in reports:
               print(r)
-          if new:
+          if reports:
               raise SystemExit(1)
           EOF
+          exit "${ctest_status}"
