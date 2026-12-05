@@ -26,6 +26,11 @@
   of silently dropping the remaining data and reporting success while the
   output is truncated. (#2590)
 * Do not mark cryptographically valid v3/v4/v5 signatures as invalid only because of mismatching left 16 bits of the hash (v6 signatures are still rejected, as required by RFC 9580). Fixes import of some real-world keys (#2191).
+* Fix the OpenSSL backend when it is built against LibreSSL: ECDH key wrap and
+  Ed25519 keys did not work, exported X25519 secret keys were not clamped,
+  RSA secret key and DSA key validation were skipped, and AEAD was disabled
+  even though LibreSSL provides GCM. AEAD-GCM now works on LibreSSL, and the
+  backend is covered by a continuous integration job.
 
 #### Changed
 

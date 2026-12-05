@@ -205,9 +205,34 @@ dl_validate_key(rnp::ossl::evp::PKey &pkey, const pgp::mpi *x)
     }
 #if defined(LIBRESSL_VERSION_NUMBER)
     /* EVP_PKEY_param_check / EVP_PKEY_public_check are OpenSSL-internal APIs
-     * not exposed by LibreSSL or BoringSSL. rnp callers perform higher-level
-     * validation elsewhere, so on these backends we skip the lower-level
-     * checks and only run the manual private-key sanity check below. */
+     * not exposed by LibreSSL or BoringSSL, so the parameters and the public key
+     * are checked through the DH functions LibreSSL does export. */
+    auto dh = EVP_PKEY_get0_DH(pkey.get());
+    if (!dh) {
+        /* LCOV_EXCL_START */
+        RNP_LOG("Failed to get DH key.");
+        return RNP_ERROR_GENERIC;
+        /* LCOV_EXCL_END */
+    }
+    int codes = 0;
+    /* returns 0 only when it could not complete the checks */
+    if (DH_check(dh, &codes) <= 0) {
+        RNP_LOG("Param validation failed: %lu (%s)",
+                ERR_peek_last_error(),
+                rnp::ossl::latest_err()); // LCOV_EXCL_LINE
+        return RNP_ERROR_GENERIC;
+    }
+    /* ElGamal specification doesn't seem to restrict P to the safe prime */
+    codes &= ~DH_CHECK_P_NOT_SAFE_PRIME;
+    if (codes) {
+        RNP_LOG("Invalid DH parameters: %d", codes);
+        return RNP_ERROR_GENERIC;
+    }
+    const rnp::bn pub(DH_get0_pub_key(dh));
+    if (!pub || (DH_check_pub_key(dh, pub.c_get(), &codes) <= 0) || codes) {
+        RNP_LOG("Public key validation failed: %d", codes);
+        return RNP_ERROR_GENERIC;
+    }
     if (!x) {
         return RNP_SUCCESS;
     }

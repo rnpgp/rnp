@@ -245,6 +245,9 @@ TEST_F(rnp_tests, test_cipher_idea)
 
 TEST_F(rnp_tests, test_cipher_aes_128_ocb)
 {
+    if (!aead_ocb_enabled()) {
+        GTEST_SKIP() << "AEAD-OCB support is disabled, skipping.";
+    }
     // RFC 7253 -- Appendix A -- Sample Results
     // ( The first ten test sets )
     test_cipher(PGP_SA_AES_128,
