@@ -25,6 +25,7 @@
  */
 
 #include <crypto/common.h>
+#include "crypto/ecdh_utils.h"
 #include "rnp.h"
 #include <librepgp/stream-packet.h>
 #include <librepgp/stream-key.h>
@@ -521,6 +522,25 @@ TEST_F(rnp_tests, ecdh_decryptionNegativeCases)
       dynamic_cast<pgp::ECDHKeyMaterial &>(*ecdh_key1.material));
     key1_mod.set_key_wrap_alg(PGP_SA_IDEA);
     assert_int_equal(key1_mod.decrypt(global_ctx, res, enc), RNP_ERROR_NOT_SUPPORTED);
+}
+
+TEST_F(rnp_tests, ecdh_unpad_pkcs7_invalid_length)
+{
+    /* The trailing octet is the PKCS#7 padding length and is fully controlled by whoever
+     * wrapped the session key, so a length past the buffer end must be rejected. */
+    for (size_t pad = MAX_SESSION_KEY_SIZE + 1; pad <= 0xff; pad++) {
+        rnp::secure_bytes buf(MAX_SESSION_KEY_SIZE, 0);
+        buf.back() = (uint8_t) pad;
+        assert_false(pgp::ecdh::unpad_pkcs7(buf));
+    }
+    /* Zero is not a valid padding length either. */
+    rnp::secure_bytes zeroes(MAX_SESSION_KEY_SIZE, 0);
+    assert_false(pgp::ecdh::unpad_pkcs7(zeroes));
+    /* Well-formed padding is still stripped. */
+    rnp::secure_bytes padded(32, 1);
+    pgp::ecdh::pad_pkcs7(padded, 8);
+    assert_true(pgp::ecdh::unpad_pkcs7(padded));
+    assert_int_equal(padded.size(), 32);
 }
 
 TEST_F(rnp_tests, sm2_roundtrip)
