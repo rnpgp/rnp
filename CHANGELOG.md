@@ -26,6 +26,11 @@
   of silently dropping the remaining data and reporting success while the
   output is truncated. (#2590)
 * Do not mark cryptographically valid v3/v4/v5 signatures as invalid only because of mismatching left 16 bits of the hash (v6 signatures are still rejected, as required by RFC 9580). Fixes import of some real-world keys (#2191).
+* Dump the salt of a version 6 One-Pass Signature packet as hex. The JSON packet dump
+  (`rnp --list-packets --json`) failed with an "invalid UTF-8 byte" error for practically
+  every message with a version 6 One-Pass Signature packet, because the random salt was
+  added as a string. The text dump printed the salt without its value and omitted the
+  fingerprint of the signing key.
 
 #### Changed
 

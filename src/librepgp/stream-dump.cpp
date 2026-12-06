@@ -1478,7 +1478,7 @@ DumpContextDst::dump_one_pass()
     dst_print_palg(dst, NULL, onepass.palg);
 #if defined(ENABLE_CRYPTO_REFRESH)
     if (onepass.version == PGP_OPS_V6) {
-        dst_print_vec(dst, "salt", onepass.salt, false);
+        dst_print_hex(dst, "salt", onepass.salt.data(), onepass.salt.size(), false);
     }
 #endif
     if (onepass.version == PGP_OPS_V3) {
@@ -1486,7 +1486,7 @@ DumpContextDst::dump_one_pass()
     }
 #if defined(ENABLE_CRYPTO_REFRESH)
     if (onepass.version == PGP_OPS_V6) {
-        dst_print_fp(dst, NULL, onepass.fp);
+        dst_print_fp(dst, "signing key fingerprint", onepass.fp);
     }
 #endif
     dst_printf(dst, "nested: %d\n", (int) onepass.nested);
@@ -2631,8 +2631,7 @@ DumpContextJson::dump_one_pass(nlohmann::ordered_json &pkt)
     }
 #if defined(ENABLE_CRYPTO_REFRESH)
     if (onepass.version == PGP_OPS_V6 &&
-        !rnp::json::add(
-          pkt, "salt", (const char *) onepass.salt.data(), onepass.salt.size())) {
+        !rnp::json::add_hex(pkt, "salt", onepass.salt.data(), onepass.salt.size())) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
 #endif
