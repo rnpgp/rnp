@@ -26,6 +26,7 @@
 
 #include <memory>
 #include <sstream>
+#include <streambuf>
 #include <string.h>
 #include <stdlib.h>
 #include <limits.h>
@@ -37,6 +38,7 @@
 
 #include "crypto/common.h"
 #include "crypto/mem.h"
+#include "crypto/secure_bytes.h"
 #include "crypto/cipher.hpp"
 #include "key.hpp"
 #include "time-utils.h"
@@ -52,6 +54,75 @@ using namespace sexp;
 #define G10_SHA1_HASH_SIZE 20
 
 #define G10_PROTECTED_AT_SIZE 15
+
+namespace {
+
+/* streambuf reading straight from the caller's buffer, so parsing does not copy the key data,
+ * which may be decrypted or unprotected, to the stream's internal storage */
+class sexp_istream_buf_t : public std::streambuf {
+  public:
+    sexp_istream_buf_t(const char *data, size_t len)
+    {
+        char *buf = const_cast<char *>(data);
+        setg(buf, buf, buf + len);
+    }
+};
+
+/* streambuf collecting the output in secure memory, so the secret key fields written through
+ * it are wiped when the buffer is released */
+class sexp_ostream_buf_t : public std::streambuf {
+  public:
+    const rnp::secure_bytes &
+    data() const noexcept
+    {
+        return data_;
+    }
+
+  protected:
+    int_type
+    overflow(int_type c) override
+    {
+        if (!traits_type::eq_int_type(c, traits_type::eof())) {
+            data_.push_back(static_cast<uint8_t>(traits_type::to_char_type(c)));
+        }
+        return traits_type::not_eof(c);
+    }
+
+    std::streamsize
+    xsputn(const char *s, std::streamsize n) override
+    {
+        data_.insert(data_.end(), s, s + n);
+        return n;
+    }
+
+  private:
+    rnp::secure_bytes data_;
+};
+
+/* Zero the bytes of a string of the s-expression tree. The strings are allocated by the sexp
+ * library and would be released without wiping otherwise. */
+void
+wipe_sexp_string(const sexp::sexp_simple_string_t &str) noexcept
+{
+    rnp::secure_wipe(const_cast<sexp::octet_t *>(str.data()), str.size());
+}
+
+void
+wipe_sexp_strings(sexp::sexp_list_t &list) noexcept
+{
+    for (auto &obj : list) {
+        if (auto *sub = obj->sexp_list_view()) {
+            wipe_sexp_strings(*sub);
+        } else if (auto *str = obj->sexp_string_view()) {
+            wipe_sexp_string(str->get_string());
+            if (str->has_presentation_hint()) {
+                wipe_sexp_string(str->get_presentation_hint());
+            }
+        }
+    }
+}
+
+} // namespace
 
 typedef struct format_info {
     pgp_symm_alg_t    cipher;
@@ -200,6 +271,17 @@ gnupg_sexp_t::add_sub()
     return res;
 }
 
+void
+gnupg_sexp_t::wipe() noexcept
+{
+    wipe_sexp_strings(*this);
+}
+
+gnupg_extended_private_key_t::~gnupg_extended_private_key_t()
+{
+    wipe_sexp_strings(key);
+}
+
 /*
  * Parse S-expression
  * https://people.csail.mit.edu/rivest/Sexp.txt
@@ -211,7 +293,8 @@ bool
 gnupg_sexp_t::parse(const char *r_bytes, size_t r_length, size_t depth)
 {
     bool               res = false;
-    std::istringstream iss(std::string(r_bytes, r_length));
+    sexp_istream_buf_t buf(r_bytes, r_length);
+    std::istream       iss(&buf);
     try {
         sexp_input_stream_t sis(&iss, depth);
         sexp_list_t::parse(sis.set_byte_size(8)->get_char());
@@ -231,7 +314,8 @@ bool
 gnupg_extended_private_key_t::parse(const char *r_bytes, size_t r_length, size_t depth)
 {
     bool               res = false;
-    std::istringstream iss(std::string(r_bytes, r_length));
+    sexp_istream_buf_t buf(r_bytes, r_length);
+    std::istream       iss(&buf);
     try {
         ext_key_input_stream_t g23_is(&iss, depth);
         g23_is.scan(*this);
@@ -345,6 +429,8 @@ gnupg_sexp_t::add_mpi(const std::string &name, const pgp::mpi &mpi)
             data.assign(mpi.data() + idx, mpi.data() + len);
         }
         value_block->set_string(data);
+        /* the copy is kept in the tree, so the original must not remain in memory */
+        wipe_sexp_string(data);
     }
 }
 
@@ -494,15 +580,14 @@ decrypt_protected_section(const sexp_simple_string_t &encrypted_data,
                           uint8_t *                   associated_data,
                           size_t                      associated_data_len)
 {
-    const format_info *     info = NULL;
-    unsigned                keysize = 0;
-    uint8_t                 derived_key[PGP_MAX_KEY_SIZE];
-    uint8_t *               decrypted_data = NULL;
-    size_t                  decrypted_data_len = 0;
-    size_t                  output_written = 0;
-    size_t                  input_consumed = 0;
-    std::unique_ptr<Cipher> dec;
-    bool                    ret = false;
+    const format_info *                          info = NULL;
+    unsigned                                     keysize = 0;
+    rnp::secure_array<uint8_t, PGP_MAX_KEY_SIZE> derived_key;
+    rnp::secure_bytes                            decrypted_data;
+    size_t                                       output_written = 0;
+    size_t                                       input_consumed = 0;
+    std::unique_ptr<Cipher>                      dec;
+    bool                                         ret = false;
 
     const char *decrypted_bytes;
     size_t      s_exp_len;
@@ -526,7 +611,7 @@ decrypt_protected_section(const sexp_simple_string_t &encrypted_data,
 
     // derive the key
     if (pgp_s2k_iterated(prot.s2k.hash_alg,
-                         derived_key,
+                         derived_key.data(),
                          keysize,
                          password.c_str(),
                          prot.s2k.salt,
@@ -536,16 +621,11 @@ decrypt_protected_section(const sexp_simple_string_t &encrypted_data,
     }
 
     // decrypt
-    decrypted_data = (uint8_t *) malloc(encrypted_data.size());
-    if (!decrypted_data) {
-        /* LCOV_EXCL_START */
-        RNP_LOG("can't allocate memory");
-        goto done;
-        /* LCOV_EXCL_END */
-    }
+    /* the whole buffer is wiped on release, including the output of a failed decryption */
+    decrypted_data = rnp::secure_bytes(encrypted_data.size(), 0);
     dec = Cipher::decryption(
       info->cipher, info->cipher_mode, info->tag_length, info->disable_padding);
-    if (!dec || !dec->set_key(derived_key, keysize)) {
+    if (!dec || !dec->set_key(derived_key.data(), keysize)) {
         goto done;
     }
     if (associated_data != nullptr && associated_data_len != 0) {
@@ -557,7 +637,7 @@ decrypt_protected_section(const sexp_simple_string_t &encrypted_data,
     if (!dec->set_iv(prot.iv, info->iv_size)) {
         goto done;
     }
-    if (!dec->finish(decrypted_data,
+    if (!dec->finish(decrypted_data.data(),
                      encrypted_data.size(),
                      &output_written,
                      encrypted_data.data(),
@@ -565,9 +645,8 @@ decrypt_protected_section(const sexp_simple_string_t &encrypted_data,
                      &input_consumed)) {
         goto done;
     }
-    decrypted_data_len = output_written;
-    s_exp_len = decrypted_data_len;
-    decrypted_bytes = (const char *) decrypted_data;
+    s_exp_len = output_written;
+    decrypted_bytes = (const char *) decrypted_data.data();
 
     // parse and validate the decrypted s-exp
 
@@ -581,10 +660,10 @@ decrypt_protected_section(const sexp_simple_string_t &encrypted_data,
     ret = true;
 done:
     if (!ret) {
+        /* wipe the strings of a partially parsed tree before they are released */
+        r_s_exp.wipe();
         r_s_exp.clear();
     }
-    secure_clear(decrypted_data, decrypted_data_len);
-    free(decrypted_data);
     return ret;
 }
 
@@ -986,12 +1065,14 @@ gnupg_sexp_t::write(pgp_dest_t &dst) const noexcept
 {
     bool res = false;
     try {
-        std::ostringstream   oss(std::ios_base::binary);
+        /* the serialized key may have the secret key fields in the clear, so it is built up
+         * in secure memory */
+        sexp_ostream_buf_t   buf;
+        std::ostream         oss(&buf);
         sexp_output_stream_t os(&oss);
         print_canonical(&os);
-        const std::string &s = oss.str();
-        const char *       ss = s.c_str();
-        dst_write(&dst, ss, s.size());
+        const rnp::secure_bytes &data = buf.data();
+        dst_write(&dst, data.data(), data.size());
         res = (dst.werr == RNP_SUCCESS);
 
     } catch (...) {
