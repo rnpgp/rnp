@@ -41,12 +41,22 @@
 namespace pgp {
 namespace ecdh {
 
-static const struct ecdh_wrap_alg_map_t {
-    pgp_symm_alg_t alg;
-    const char *   name;
-} ecdh_wrap_alg_map[] = {{PGP_SA_AES_128, "aes128-wrap"},
-                         {PGP_SA_AES_192, "aes192-wrap"},
-                         {PGP_SA_AES_256, "aes256-wrap"}};
+/* LibreSSL registers the RFC 3394 ciphers under their id-aesNNN-wrap names only,
+ * so the lookup goes through the accessor functions instead of the name table. */
+static const EVP_CIPHER *
+wrap_cipher(pgp_symm_alg_t wrap_alg)
+{
+    switch (wrap_alg) {
+    case PGP_SA_AES_128:
+        return EVP_aes_128_wrap();
+    case PGP_SA_AES_192:
+        return EVP_aes_192_wrap();
+    case PGP_SA_AES_256:
+        return EVP_aes_256_wrap();
+    default:
+        return NULL;
+    }
+}
 
 rnp_result_t
 validate_key(rnp::RNG &rng, const ec::Key &key, bool secret)
@@ -111,18 +121,10 @@ rfc3394_wrap_ctx(rnp::ossl::evp::CipherCtx &ctx,
                  bool                       decrypt)
 {
     /* get OpenSSL EVP cipher for key wrap */
-    const char *cipher_name = NULL;
-    ARRAY_LOOKUP_BY_ID(ecdh_wrap_alg_map, alg, name, wrap_alg, cipher_name);
-    if (!cipher_name) {
-        /* LCOV_EXCL_START */
-        RNP_LOG("Unsupported key wrap algorithm: %d", (int) wrap_alg);
-        return RNP_ERROR_NOT_SUPPORTED;
-        /* LCOV_EXCL_END */
-    }
-    const EVP_CIPHER *cipher = EVP_get_cipherbyname(cipher_name);
+    const EVP_CIPHER *cipher = wrap_cipher(wrap_alg);
     if (!cipher) {
         /* LCOV_EXCL_START */
-        RNP_LOG("Cipher %s is not supported by OpenSSL.", cipher_name);
+        RNP_LOG("Unsupported key wrap algorithm: %d", (int) wrap_alg);
         return RNP_ERROR_NOT_SUPPORTED;
         /* LCOV_EXCL_END */
     }

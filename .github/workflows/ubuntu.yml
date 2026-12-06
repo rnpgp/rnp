@@ -255,6 +255,64 @@ jobs:
           ulimit -s 256
           ctest --parallel 1 --test-dir build --output-on-failure -E '_slow$'
 
+  # LibreSSL leg of the OpenSSL backend. No runner image packages LibreSSL,
+  # so it is built from its release tarball (digest pinned) and rnp is
+  # configured against it with the default feature switches, which is what a
+  # user of this backend gets.
+  tests-libressl:
+    name: ubuntu-24.04 [CC gcc; openssl backend on LibreSSL; shared libs on; GnuPG stable]
+    runs-on: ubuntu-24.04
+    if: "!contains(github.event.head_commit.message, 'skip ci')"
+    timeout-minutes: 50
+    env:
+      CC: gcc
+      CXX: g++
+      LIBRESSL_VERSION: 4.4.1
+      LIBRESSL_SHA256: 290cdf1b53c086255dc302f118b98602a444e9ae6d11e9bfdd8c9b1b60aa3a22
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          submodules: true
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get -y update
+          sudo apt-get -y install cmake libbz2-dev asciidoctor
+
+      - name: Install LibreSSL
+        run: |
+          curl -fsSL -o "libressl-${LIBRESSL_VERSION}.tar.gz" \
+            "https://ftp.openbsd.org/pub/OpenBSD/LibreSSL/libressl-${LIBRESSL_VERSION}.tar.gz"
+          echo "${LIBRESSL_SHA256}  libressl-${LIBRESSL_VERSION}.tar.gz" | sha256sum --check -
+          tar -xf "libressl-${LIBRESSL_VERSION}.tar.gz"
+          cmake -S "libressl-${LIBRESSL_VERSION}" -B libressl-build \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_INSTALL_PREFIX="${HOME}/libressl" \
+                -DLIBRESSL_APPS=OFF -DLIBRESSL_TESTS=OFF
+          cmake --build libressl-build --parallel "$(nproc --all)"
+          cmake --install libressl-build
+
+      - name: Configure
+        run: |
+          echo CORES="$(nproc --all)" >> $GITHUB_ENV
+          cmake -B build   -DBUILD_SHARED_LIBS=on                    \
+                           -DCRYPTO_BACKEND=openssl                  \
+                           -DOPENSSL_ROOT_DIR="${HOME}/libressl"     \
+                           -DDOWNLOAD_GTEST=ON                       \
+                           -DCMAKE_BUILD_TYPE=Release -DENABLE_DOC=Off .
+
+      - name: Build
+        run: cmake --build build --parallel ${{ env.CORES }}
+
+      - name: Test
+        run: |
+          mkdir -p "build/Testing/Temporary"
+          cp "cmake/CTestCostData.txt" "build/Testing/Temporary"
+          export PATH="$PWD/build/src/lib:$PATH"
+          ctest --parallel 1 --test-dir build --output-on-failure -E '_slow$'
+
   cmake-offline-googletest-src:
     # pinned: ubuntu-latest migrated to 26.04, whose apt dropped botan2
     runs-on: ubuntu-24.04

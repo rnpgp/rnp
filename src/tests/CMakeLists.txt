@@ -267,6 +267,22 @@ function(add_cli_test suite)
       "RNP_TESTS_OPENSSL_ROOT=${ossl_root}"
     )
   endif()
+  if (CRYPTO_BACKEND_BOTAN AND BOTAN_INCLUDE_DIRS)
+    # Let the backend version test compare against the botan binary of the
+    # installation rnp was built with, ahead of whatever botan is first in PATH
+    list(GET BOTAN_INCLUDE_DIRS 0 _botan_include_dir)
+    if (EXISTS "${_botan_include_dir}")
+      get_filename_component(botan_root "${_botan_include_dir}" DIRECTORY)
+      get_filename_component(_botan_include_name "${_botan_include_dir}" NAME)
+      if (NOT _botan_include_name STREQUAL "include")
+        # distro packages put the headers in <prefix>/include/botan-3
+        get_filename_component(botan_root "${botan_root}" DIRECTORY)
+      endif()
+      list(APPEND _env
+        "RNP_TESTS_BOTAN_ROOT=${botan_root}"
+      )
+    endif()
+  endif()
 
   set_tests_properties(${_test_name} PROPERTIES
     TIMEOUT 3000

@@ -2873,6 +2873,21 @@ cli_rnp_encrypt_and_sign(const rnp_cfg &cfg,
         goto done;
     }
     aalg = cfg.has(CFG_AEAD) ? cfg.get_str(CFG_AEAD) : "None";
+    if (aalg.empty()) {
+        /* --aead without a value: use the first mode this build supports */
+        aalg = "None";
+        for (const char *alg : {"OCB", "GCM", "EAX"}) {
+            bool supported = false;
+            if (!rnp_supports_feature(RNP_FEATURE_AEAD_ALG, alg, &supported) && supported) {
+                aalg = alg;
+                break;
+            }
+        }
+        if (aalg == "None") {
+            ERR_MSG("No AEAD algorithm is supported by this build.");
+            goto done;
+        }
+    }
     if (rnp_op_encrypt_set_aead(op, aalg.c_str())) {
         goto done;
     }

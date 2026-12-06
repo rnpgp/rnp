@@ -222,6 +222,7 @@ static const id_str_pair aead_alg_map[] = {
   {PGP_AEAD_NONE, "None"},
   {PGP_AEAD_EAX, "EAX"},
   {PGP_AEAD_OCB, "OCB"},
+  {PGP_AEAD_GCM, "GCM"},
   {0x00, NULL},
 };
 

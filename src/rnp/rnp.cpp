@@ -66,7 +66,7 @@ static const char *usage =
   "appropriate).\n"
 #endif
   "    --cipher name         Specify symmetric cipher, used for encryption.\n"
-  "    --aead[=EAX, OCB]     Use AEAD for encryption.\n"
+  "    --aead[=EAX, OCB, GCM] Use AEAD for encryption.\n"
   "    -z 0..9               Set the compression level.\n"
   "    --[zip,zlib,bzip]     Use the corresponding compression algorithm.\n"
   "    --armor               Apply ASCII armor to the encryption/signing output.\n"
@@ -499,9 +499,11 @@ setoption(rnp_cfg &cfg, int val, const char *arg)
         std::string argstr = arg ? arg : "";
         if ((argstr == "1") || rnp::str_case_eq(argstr, "eax")) {
             argstr = "EAX";
-        } else if (argstr.empty() || (argstr == "2") || rnp::str_case_eq(argstr, "ocb")) {
+        } else if ((argstr == "2") || rnp::str_case_eq(argstr, "ocb")) {
             argstr = "OCB";
-        } else {
+        } else if ((argstr == "3") || rnp::str_case_eq(argstr, "gcm")) {
+            argstr = "GCM";
+        } else if (!argstr.empty()) {
             ERR_MSG("Wrong AEAD algorithm: %s", argstr.c_str());
             return false;
         }
