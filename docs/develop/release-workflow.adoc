@@ -94,8 +94,12 @@ tarball with the project's release PGP key (see link:../signing-keys.adoc[the
 signing keys page] for the public half). The signatures are made with the rnp
 built from the same source tree, not with GnuPG, because the release key is a
 version 6 key with post-quantum subkeys that GnuPG cannot read. The key comes
-from two repository secrets: `RNP_RELEASE_PGP_KEY` (the armored secret key)
-and `RNP_RELEASE_PGP_PASSPHRASE`. link:../../ci/lib/sign.sh[`ci/lib/sign.sh`]
+from three repository secrets: `RNP_RELEASE_PGP_KEY` and
+`RNP_RELEASE_PGP_KEY_2` hold the armored secret key in two parts, because a
+repository secret is limited to 48 KB and the armored key of a version 6 key
+is larger, and `RNP_RELEASE_PGP_PASSPHRASE` holds its passphrase. The two
+parts are split at a line boundary and joined before the import.
+link:../../ci/lib/sign.sh[`ci/lib/sign.sh`]
 imports it into a throwaway keyring, which is removed as soon as the
 signatures are written and verified.
 
@@ -127,8 +131,10 @@ each release is signed by a key that is valid on the day it is published:
   `openpgp_keys/` directories of the advisory sites, and point the
   `RNP_RELEASE_PGP_PUBLIC_KEY_URL` repository variable at the new file (its
   name carries the fingerprints of the primary and signing keys).
-. Store the armored secret key in the `RNP_RELEASE_PGP_KEY` secret and its
-  passphrase in `RNP_RELEASE_PGP_PASSPHRASE`, and remove the previous key
+. Store the armored secret key in the `RNP_RELEASE_PGP_KEY` and
+  `RNP_RELEASE_PGP_KEY_2` secrets, split at a line boundary when it exceeds
+  the 48 KB secret limit, store its passphrase in
+  `RNP_RELEASE_PGP_PASSPHRASE`, and remove the previous key
   material from the repository and organization secrets.
 
 link:.github/workflows/key-lifecycle.yml[`key-lifecycle.yml`] checks the

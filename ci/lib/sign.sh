@@ -8,6 +8,9 @@
 #
 # Environment:
 #   RNP_RELEASE_PGP_KEY         armored secret key(s) of the release PGP key
+#   RNP_RELEASE_PGP_KEY_2       second part of the armored secret key, for a
+#                               key that exceeds the 48 KB repository secret
+#                               limit and is split at a line boundary
 #   RNP_RELEASE_PGP_PASSPHRASE  passphrase of the secret key, may be empty
 #   RNP_PGP_REQUIRED=1          release build: a missing key, a missing signer
 #                               class or a failed signature is a hard error
@@ -96,7 +99,14 @@ pgp_list_signers() {
 # the usable signing keys. Returns 1 when no signature can be made; the
 # caller decides whether that is fatal (RNP_PGP_REQUIRED).
 pgp_sign_init() {
-    if [[ -z "${RNP_RELEASE_PGP_KEY:-}" ]]; then
+    local release_key="${RNP_RELEASE_PGP_KEY:-}"
+    if [[ -n "${RNP_RELEASE_PGP_KEY_2:-}" ]]; then
+        if [[ -n "$release_key" ]]; then
+            release_key+=$'\n'
+        fi
+        release_key+="$RNP_RELEASE_PGP_KEY_2"
+    fi
+    if [[ -z "$release_key" ]]; then
         if [[ "${RNP_PGP_REQUIRED:-0}" == "1" ]]; then
             pgp_error "RNP_RELEASE_PGP_KEY is not configured; release artifacts must be signed."
         else
@@ -112,7 +122,7 @@ pgp_sign_init() {
     pgp_homedir="$(mktemp -d)"
     chmod 700 "$pgp_homedir"
     local keyfile="$pgp_homedir/release-key.asc"
-    printf '%s\n' "$RNP_RELEASE_PGP_KEY" > "$keyfile"
+    printf '%s\n' "$release_key" > "$keyfile"
     local -a import_args=(--homedir "$pgp_homedir" --import "$keyfile" --notty)
     if ! "$RNPKEYS_CLI" "${import_args[@]}" ${pgp_pass_args[@]+"${pgp_pass_args[@]}"} \
         > "$pgp_homedir/import.log" 2>&1; then
