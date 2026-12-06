@@ -69,10 +69,11 @@ class pgp_sphincsplus_private_key_t {
         key_encoded_ = rnp::SecureBytes();
         is_initialized_ = false;
     }
-    std::vector<uint8_t>
+    /* the encoded private key is secret material, so it is handed out in secure memory */
+    rnp::SecureBytes
     get_encoded() const
     {
-        return key_encoded_.unlock();
+        return key_encoded_;
     };
 
   private:

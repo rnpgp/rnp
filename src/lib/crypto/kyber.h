@@ -48,6 +48,10 @@ class pgp_kyber_private_key_t {
                             size_t            key_encoded_len,
                             kyber_parameter_e mode);
     pgp_kyber_private_key_t(std::vector<uint8_t> const &key_encoded, kyber_parameter_e mode);
+    pgp_kyber_private_key_t(const rnp::SecureBytes &key_encoded, kyber_parameter_e mode)
+        : pgp_kyber_private_key_t(key_encoded.data(), key_encoded.size(), mode)
+    {
+    }
     pgp_kyber_private_key_t() = default;
 
     bool is_valid(rnp::RNG *rng) const;
@@ -55,10 +59,11 @@ class pgp_kyber_private_key_t {
     std::vector<uint8_t> decapsulate(rnp::RNG *     rng,
                                      const uint8_t *ciphertext,
                                      size_t         ciphertext_len);
-    std::vector<uint8_t>
+    /* the encoded private key is secret material, so it is handed out in secure memory */
+    rnp::SecureBytes
     get_encoded() const
     {
-        return key_encoded_.unlock();
+        return key_encoded_;
     };
 
     kyber_parameter_e

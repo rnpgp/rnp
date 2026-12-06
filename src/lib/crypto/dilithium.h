@@ -44,6 +44,11 @@ class pgp_dilithium_private_key_t {
                                 dilithium_parameter_e param);
     pgp_dilithium_private_key_t(std::vector<uint8_t> const &key_encoded,
                                 dilithium_parameter_e       param);
+    pgp_dilithium_private_key_t(const rnp::SecureBytes &key_encoded,
+                                dilithium_parameter_e   param)
+        : pgp_dilithium_private_key_t(key_encoded.data(), key_encoded.size(), param)
+    {
+    }
     pgp_dilithium_private_key_t() = default;
 
     bool is_valid(rnp::RNG *rng) const;
@@ -55,10 +60,11 @@ class pgp_dilithium_private_key_t {
     }
 
     std::vector<uint8_t> sign(rnp::RNG *rng, const uint8_t *msg, size_t msg_len) const;
-    std::vector<uint8_t>
+    /* the encoded private key is secret material, so it is handed out in secure memory */
+    rnp::SecureBytes
     get_encoded() const
     {
-        return key_encoded_.unlock();
+        return key_encoded_;
     };
 
   private:

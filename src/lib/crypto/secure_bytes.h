@@ -126,6 +126,13 @@ class SecureBytes {
         return data_.end();
     }
 
+    /* append the bytes of another secure byte string */
+    void
+    append(const SecureBytes &other)
+    {
+        data_.insert(data_.end(), other.data_.begin(), other.data_.end());
+    }
+
     std::vector<uint8_t>
     unlock() const
     {

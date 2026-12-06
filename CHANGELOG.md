@@ -86,6 +86,11 @@
 * Refuse to decrypt obsolete Symmetrically Encrypted Data packets (tag 9, no integrity protection) by default,
   as recommended by RFC 9580 section 5.7. Use `RNP_VERIFY_ALLOW_UNPROTECTED` flag for `rnp_op_verify_set_flags()`
   or `--allow-unprotected` CLI option to override. (#2136)
+* Wipe the buffers that hold cleartext secret key material before they are released: the raw
+  packet of a key, the memory buffers used to write a secret key packet in the OpenPGP and
+  G10 formats, the encoded post-quantum composite private keys, and the G10 secret key
+  s-expressions together with the output of a failed G10 decryption. Reported as
+  GHSA-vxmv-743j-cx55 by Ana Bobillo.
 
 #### FFI
 

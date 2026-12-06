@@ -8599,6 +8599,16 @@ add_json_native_key(nlohmann::ordered_json &jso, const Material &km, bool secret
 #endif
 
 #if defined(ENABLE_PQC)
+/* the private key encoding is returned in secure memory */
+static rnp_result_t
+add_json_bytes(nlohmann::ordered_json &jso, const char *name, const rnp::SecureBytes &data)
+{
+    if (!rnp::json::add_hex(jso, name, data.data(), data.size())) {
+        return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+    }
+    return RNP_SUCCESS;
+}
+
 /* Key material with the encoded public/private key: ML-KEM, ML-DSA, SLH-DSA */
 template <typename Material>
 static rnp_result_t

@@ -86,9 +86,9 @@ class pgp_kyber_ecdh_composite_private_key_t : public pgp_kyber_ecdh_composite_k
     pgp_kyber_ecdh_composite_private_key_t(const uint8_t *  key_encoded,
                                            size_t           key_encoded_len,
                                            pgp_pubkey_alg_t pk_alg);
-    pgp_kyber_ecdh_composite_private_key_t(std::vector<uint8_t> const &ecdh_key_encoded,
-                                           std::vector<uint8_t> const &kyber_key_encoded,
-                                           pgp_pubkey_alg_t            pk_alg);
+    pgp_kyber_ecdh_composite_private_key_t(const rnp::SecureBytes &ecdh_key_encoded,
+                                           const rnp::SecureBytes &kyber_key_encoded,
+                                           pgp_pubkey_alg_t        pk_alg);
     pgp_kyber_ecdh_composite_private_key_t(std::vector<uint8_t> const &key_encoded,
                                            pgp_pubkey_alg_t            pk_alg);
     pgp_kyber_ecdh_composite_private_key_t &operator=(
@@ -104,8 +104,9 @@ class pgp_kyber_ecdh_composite_private_key_t : public pgp_kyber_ecdh_composite_k
       const pgp_kyber_ecdh_encrypted_t *           enc,
       const pgp_kyber_ecdh_composite_public_key_t &ecdh_kyber_pub_key) const;
 
-    bool                 is_valid(rnp::RNG *rng) const;
-    std::vector<uint8_t> get_encoded() const;
+    bool is_valid(rnp::RNG *rng) const;
+    /* the encoded private key is secret material, so it is handed out in secure memory */
+    rnp::SecureBytes get_encoded() const;
 
     pgp_pubkey_alg_t
     pk_alg() const
@@ -118,7 +119,7 @@ class pgp_kyber_ecdh_composite_private_key_t : public pgp_kyber_ecdh_composite_k
     static size_t encoded_size(pgp_pubkey_alg_t pk_alg);
 
   private:
-    void parse_component_keys(std::vector<uint8_t> key_encoded);
+    void parse_component_keys(const uint8_t *key_encoded, size_t key_encoded_len);
 
     pgp_pubkey_alg_t pk_alg_;
 

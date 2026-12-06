@@ -2018,7 +2018,8 @@ MlkemEcdhKeyMaterial::write(pgp_packet_body_t &pkt) const
 void
 MlkemEcdhKeyMaterial::write_secret(pgp_packet_body_t &pkt) const
 {
-    pkt.add(key_.priv.get_encoded());
+    const rnp::SecureBytes encoded = key_.priv.get_encoded();
+    pkt.add(encoded.data(), encoded.size());
 }
 
 bool
@@ -2141,7 +2142,8 @@ DilithiumEccKeyMaterial::write(pgp_packet_body_t &pkt) const
 void
 DilithiumEccKeyMaterial::write_secret(pgp_packet_body_t &pkt) const
 {
-    pkt.add(key_.priv.get_encoded());
+    const rnp::SecureBytes encoded = key_.priv.get_encoded();
+    pkt.add(encoded.data(), encoded.size());
 }
 
 bool
@@ -2277,7 +2279,8 @@ SlhdsaKeyMaterial::write(pgp_packet_body_t &pkt) const
 void
 SlhdsaKeyMaterial::write_secret(pgp_packet_body_t &pkt) const
 {
-    pkt.add(key_.priv.get_encoded());
+    const rnp::SecureBytes encoded = key_.priv.get_encoded();
+    pkt.add(encoded.data(), encoded.size());
 }
 
 bool
