@@ -337,6 +337,20 @@ def clear_workfiles():
     remove_files(*TEST_WORKFILES)
     TEST_WORKFILES = []
 
+def find_backend_prog(prog, botan_major, search_dirs):
+    for directory in search_dirs:
+        # Distro packages install botan2 and botan3 as separate binaries
+        # (botan2, botan3); the plain `botan` symlink may point at either.
+        # The binary with the major version rnp was built with is preferred.
+        if botan_major:
+            versioned = shutil.which('botan' + botan_major, path = directory)
+            if versioned is not None:
+                return versioned
+        found = shutil.which(prog, path = directory)
+        if found is not None:
+            return found
+    return None
+
 def rnp_genkey_rsa(userid, bits=3072, pswd=PASSWORD):
     pipe = pswd_pipe(pswd)
     ret, _, err = run_proc(RNPK, ['--numbits', str(bits), '--homedir', RNPDIR, '--pass-fd', str(pipe),
@@ -3413,30 +3427,20 @@ class Misc(unittest.TestCase):
         # through RNP_TESTS_OPENSSL_ROOT or RNP_TESTS_BOTAN_ROOT environment variable
         if is_windows():
             backend_prog += '.exe'
-        backend_prog_ext = None
         if openssl_root is not None:
-            backend_prog_ext = shutil.which(backend_prog, path = openssl_root + '/bin')
+            search_dirs = [openssl_root + '/bin']
         else:
             # Check for the botan binary next to the installation rnp was built
             # with, so a different botan binary in PATH does not fail the check
+            search_dirs = [os.getenv('PATH')]
             botan_root = os.getenv('RNP_TESTS_BOTAN_ROOT')
             if botan_root is not None:
-                backend_prog_ext = shutil.which(backend_prog, path = botan_root + '/bin')
-            if backend_prog_ext is None:
-            # In all other cases
-            # check that botan or openssl executable binary exists in PATH
-                backend_prog_ext = shutil.which(backend_prog)
-                # Distro packages install botan2 and botan3 as separate binaries
-                # (botan2, botan3); the plain `botan` symlink may point at either.
-                # If rnp was built against botan 3.x but PATH's `botan` is botan2
-                # (or vice versa), look up the versioned binary that matches.
-                if backend_prog == 'botan' and backend_prog_ext is not None:
-                    rnp_botan_major = match.group(1).split('.')[0]
-                    versioned = 'botan' + rnp_botan_major
-                    if versioned != 'botan':
-                        versioned_ext = shutil.which(versioned)
-                        if versioned_ext is not None:
-                            backend_prog_ext = versioned_ext
+                search_dirs.insert(0, botan_root + '/bin')
+        # Distro packages install botan2 and botan3 as separate binaries
+        # (botan2, botan3); the plain `botan` symlink may point at either.
+        # The binary with the major version rnp was built with is preferred.
+        backend_major = match.group(1).split('.')[0] if backend_prog == 'botan' else None
+        backend_prog_ext = find_backend_prog(backend_prog, backend_major, search_dirs)
 
         if backend_prog_ext is None:
             return
