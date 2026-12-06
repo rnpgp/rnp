@@ -89,6 +89,66 @@ error_skippable(rnp_result_t ret, bool skiperrors) noexcept
     return skiperrors && (ret == RNP_ERROR_BAD_FORMAT);
 }
 
+/* rnp 0.18.x used the provisional identifiers 105 to 119 as constants of its own enum, so the
+ * constants no longer exist and the values are unknown to this version. Identifiers 105, 107
+ * and 109 lie in the private or experimental range 100 to 110 of the OpenPGP algorithm
+ * registry, and 111 to 119 are unassigned there, so no key that rnp 0.19.0 writes carries
+ * them. RFC 9980 specifies identifiers 30 to 36, and the Internet-Draft
+ * draft-ietf-openpgp-nist-bp-comp specifies identifiers 37 to 44. */
+const char *
+legacy_pqc_alg_description(pgp_pubkey_alg_t alg) noexcept
+{
+    switch ((int) alg) {
+    case 105:
+        return "algorithm 105 is the provisional post-quantum identifier that rnp 0.18.x "
+               "used for ML-KEM-768 + X25519, which RFC 9980 replaced with identifier 35";
+    case 107:
+        return "algorithm 107 is the provisional post-quantum identifier that rnp 0.18.x "
+               "used for ML-DSA-65 + Ed25519, which RFC 9980 replaced with identifier 30";
+    case 109:
+        return "algorithm 109 is the provisional post-quantum identifier that rnp 0.18.x "
+               "used for SLH-DSA-SHA2, which RFC 9980 did not standardize";
+    case 111:
+        return "algorithm 111 is the provisional post-quantum identifier that rnp 0.18.x "
+               "used for ML-KEM-768 + NIST P-256, which rnp 0.19.0 replaced with ML-KEM-768 "
+               "+ NIST P-384 under identifier 37";
+    case 112:
+        return "algorithm 112 is the provisional post-quantum identifier that rnp 0.18.x "
+               "used for ML-KEM-1024 + NIST P-384, which rnp 0.19.0 replaced with "
+               "ML-KEM-1024 + NIST P-521 under identifier 38";
+    case 113:
+        return "algorithm 113 is the provisional post-quantum identifier that rnp 0.18.x "
+               "used for ML-KEM-768 + brainpoolP256r1, which rnp 0.19.0 replaced with "
+               "ML-KEM-768 + brainpoolP384r1 under identifier 39";
+    case 114:
+        return "algorithm 114 is the provisional post-quantum identifier that rnp 0.18.x "
+               "used for ML-KEM-1024 + brainpoolP384r1, which rnp 0.19.0 replaced with "
+               "ML-KEM-1024 + brainpoolP512r1 under identifier 40";
+    case 115:
+        return "algorithm 115 is the provisional post-quantum identifier that rnp 0.18.x "
+               "used for ML-DSA-65 + NIST P-256, which rnp 0.19.0 replaced with ML-DSA-65 + "
+               "NIST P-384 under identifier 41";
+    case 116:
+        return "algorithm 116 is the provisional post-quantum identifier that rnp 0.18.x "
+               "used for ML-DSA-87 + NIST P-384, which rnp 0.19.0 replaced with ML-DSA-87 + "
+               "NIST P-521 under identifier 42";
+    case 117:
+        return "algorithm 117 is the provisional post-quantum identifier that rnp 0.18.x "
+               "used for ML-DSA-65 + brainpoolP256r1, which rnp 0.19.0 replaced with "
+               "ML-DSA-65 + brainpoolP384r1 under identifier 43";
+    case 118:
+        return "algorithm 118 is the provisional post-quantum identifier that rnp 0.18.x "
+               "used for ML-DSA-87 + brainpoolP384r1, which rnp 0.19.0 replaced with "
+               "ML-DSA-87 + brainpoolP512r1 under identifier 44";
+    case 119:
+        return "algorithm 119 is the provisional post-quantum identifier that rnp 0.18.x "
+               "used for SLH-DSA-SHAKE, which RFC 9980 replaced with identifiers 32, 33 and "
+               "34 (SLH-DSA-SHAKE-128s, 128f and 256s)";
+    default:
+        return nullptr;
+    }
+}
+
 /* RFC 9580, 4.3: packets with type IDs 40-63 are non-critical, so packets of
  * these types unknown to us MUST be ignored when encountered in a packet
  * sequence. This also covers padding packets (5.14), which must be ignored
@@ -1227,7 +1287,12 @@ pgp_key_pkt_t::parse(pgp_source_t &src)
          * algorithm when the build has ENABLE_PQC off, issue #2370). The whole
          * packet is already framed and read, so skip the rest of it and let the
          * caller skip the key while continuing with the rest of the keyring. */
-        RNP_LOG("unknown key algorithm: %d", (int) alg);
+        const char *legacy = legacy_pqc_alg_description(alg);
+        if (legacy) {
+            RNP_LOG("%s; the key cannot be read and must be regenerated", legacy);
+        } else {
+            RNP_LOG("unknown key algorithm: %d", (int) alg);
+        }
         pkt.skip(pkt.left());
         return RNP_ERROR_NOT_SUPPORTED;
     }
