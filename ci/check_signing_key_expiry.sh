@@ -2,10 +2,11 @@
 # ci/check_signing_key_expiry.sh
 #
 # Checks the release PGP key through its public half: fails when a signing
-# key is expired or revoked, when one expires within the given number of
-# days, or when a signer class (classical or post-quantum) is missing. The
-# monthly key-lifecycle workflow runs it with 45 days; the release build
-# applies the same rule through RNP_PGP_MIN_DAYS in ci/lib/sign.sh.
+# key is expired, when one expires within the given number of days, or when a
+# signer class (classical or post-quantum) is missing. A revoked signing key
+# was retired on purpose and is skipped, as in ci/lib/sign.sh. The monthly
+# key-lifecycle workflow runs it with 45 days; the release build applies the
+# same rule through RNP_PGP_MIN_DAYS in ci/lib/sign.sh.
 #
 # Usage: ci/check_signing_key_expiry.sh <public-key-file> [min-days]
 #   RNP_CLI, RNPKEYS_CLI   rnp and rnpkeys built with post-quantum support
