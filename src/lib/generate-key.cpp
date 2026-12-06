@@ -65,8 +65,9 @@ load_generated_g10_key(pgp_key_t *           dst,
     if (!key_store) {
         return false;
     }
-    /* Write g10 seckey */
+    /* Write g10 seckey. It is written unprotected, so the buffer must be wiped on release */
     rnp::MemoryDest memdst(NULL, 0);
+    memdst.set_secure(true);
     if (!g10_write_seckey(&memdst.dst(), newkey, NULL, ctx)) {
         RNP_LOG("failed to write generated seckey");
         return false;
