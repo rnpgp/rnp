@@ -2304,8 +2304,10 @@ TEST_F(rnp_tests, test_ffi_key_self_certification_features)
     sig_creation += sig_diff;
     rnp_uid_handle_t uid = NULL;
     assert_rnp_success(rnp_key_get_uid_handle_at(key, 0, &uid));
-    /* Create key certification with default fields to check later */
+    /* Create key certification with default fields to check later.
+     * The creation time is stamped when the signature is signed. */
     rnp_signature_handle_t newsig = NULL;
+    uint32_t               signed_at = ::time(NULL);
     assert_rnp_success(rnp_key_certification_create(key, uid, NULL, &newsig));
     assert_rnp_success(rnp_key_signature_sign(newsig));
     rnp_signature_handle_destroy(newsig);
@@ -2476,12 +2478,12 @@ TEST_F(rnp_tests, test_ffi_key_self_certification_features)
     assert_rnp_success(rnp_signature_is_valid(newsig, 0));
     assert_true(check_sig_hash(newsig, DEFAULT_HASH_ALG));
     assert_true(check_sig_type(newsig, "certification (positive)"));
-    uint32_t now = ::time(NULL);
     assert_rnp_failure(rnp_signature_get_creation(NULL, &check));
     assert_rnp_failure(rnp_signature_get_creation(newsig, NULL));
     assert_rnp_failure(rnp_key_signature_set_creation(newsig, 0));
     assert_rnp_success(rnp_signature_get_creation(newsig, &check));
-    assert_true(check >= now - 10);
+    assert_true(check >= signed_at);
+    assert_true(check <= ::time(NULL));
     assert_rnp_failure(rnp_signature_get_key_expiration(NULL, &check));
     assert_rnp_failure(rnp_signature_get_key_expiration(newsig, NULL));
     assert_rnp_failure(rnp_key_signature_set_key_expiration(newsig, 10000));
@@ -2670,7 +2672,7 @@ TEST_F(rnp_tests, test_ffi_key_self_certification_features)
     assert_true(check_sig_hash(newsig, DEFAULT_HASH_ALG));
     assert_true(check_sig_type(newsig, "certification (positive)"));
     assert_rnp_success(rnp_signature_get_creation(newsig, &check));
-    assert_true(check >= now - 20);
+    assert_true(check >= signed_at);
     rnp_signature_handle_destroy(newsig);
 
     assert_rnp_success(rnp_uid_get_signature_at(uid, 2, &newsig));

@@ -632,19 +632,21 @@ TEST_F(rnp_tests, test_ffi_key_set_expiry)
     assert_rnp_success(
       rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password"));
     uint32_t creation = 0;
+    /* The re-signing below takes a long time under a sanitizer build, so the
+       expiration windows are wide enough for the key to outlive the checks */
     assert_rnp_success(rnp_key_get_creation(key, &creation));
     creation = time(NULL) - creation;
-    assert_rnp_success(rnp_key_set_expiration(key, creation + 8));
+    assert_rnp_success(rnp_key_set_expiration(key, creation + 300));
     assert_rnp_success(rnp_key_get_expiration(key, &expiry));
-    assert_int_equal(expiry, creation + 8);
+    assert_int_equal(expiry, creation + 300);
     locked = false;
     assert_rnp_success(rnp_key_is_locked(key, &locked));
     assert_true(locked);
     assert_rnp_success(rnp_key_get_creation(sub, &creation));
     creation = time(NULL) - creation;
-    assert_rnp_success(rnp_key_set_expiration(sub, creation + 3));
+    assert_rnp_success(rnp_key_set_expiration(sub, creation + 150));
     assert_rnp_success(rnp_key_get_expiration(sub, &expiry));
-    assert_int_equal(expiry, creation + 3);
+    assert_int_equal(expiry, creation + 150);
     locked = false;
     assert_rnp_success(rnp_key_is_locked(sub, &locked));
     assert_true(locked);
