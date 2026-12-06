@@ -295,10 +295,11 @@ must avoid:
 
 | `rsa_ossl.cpp`, `dl_ossl.cpp`, `ec_ossl.cpp` (key validation)
 | Replaces the `EVP_PKEY_check` family with the checks LibreSSL exports:
-  `RSA_check_key()` for RSA secret keys, `DH_check()` and
-  `DH_check_pub_key()` for DSA parameters and public keys. Elliptic-curve
-  keys are validated through point decoding on load, and Ed25519 keys are
-  checked for their header and length only.
+  `DH_check()` and `DH_check_pub_key()` for DSA parameters and public keys.
+  RSA secret keys take the same path as with OpenSSL 1.1.1: rnp checks the
+  relations between their secret and public fields itself, without u.
+  Elliptic-curve keys are validated through point decoding on load, and
+  Ed25519 keys are checked for their header and length only.
 
 | `dsa_ossl.cpp`
 | Uses `EVP_PKEY_CTX_ctrl` directly. LibreSSL ships the control

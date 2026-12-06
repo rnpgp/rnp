@@ -89,6 +89,13 @@
   signer class is absent, or when a signing key expires within 90 days, so a
   release can no longer carry unsigned or soon-expiring signatures. A monthly
   `key-lifecycle` workflow checks the published key 45 days ahead.
+* OpenSSL backend: validate an RSA secret key by the relations between its
+  secret and public fields (n = p * q, e * d = 1 mod lcm(p - 1, q - 1), and
+  u * p = 1 mod q with OpenSSL 3) without testing p and q for primality. With
+  OpenSSL 3 those tests took about 270 ms for a 4096-bit key each time a protected
+  key was used. In `ENABLE_FIPS_MODE` builds, and when OpenSSL takes RSA keys from a
+  FIPS provider, the provider still validates the key pair. OpenSSL 1.1.1 and
+  LibreSSL get the same relations, without u.
 
 #### Security
 
