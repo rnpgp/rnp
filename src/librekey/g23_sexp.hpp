@@ -40,6 +40,14 @@ class gnupg_sexp_t : public sexp::sexp_list_t {
     rnp::secure_bytes write_padded(size_t padblock) const;
 
   public:
+    /* The tree may hold the secret key fields, so all of its strings are wiped before the tree
+     * is released or discarded. */
+    void wipe() noexcept;
+    ~gnupg_sexp_t() override
+    {
+        wipe();
+    }
+
     void
     add(const std::string &str)
     {
@@ -66,6 +74,9 @@ class gnupg_sexp_t : public sexp::sexp_list_t {
 class gnupg_extended_private_key_t : public ext_key_format::extended_private_key_t {
   public:
     bool parse(const char *r_bytes, size_t r_length, size_t depth = 1);
+    /* the parsed key may have the secret key fields in the clear, so they are wiped before
+     * the tree is released */
+    ~gnupg_extended_private_key_t();
 };
 
 #endif
