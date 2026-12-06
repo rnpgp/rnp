@@ -179,6 +179,54 @@ functionality, in addition to the per-backend cells above:
   explicit `-DENABLE_AEAD=On` succeeds whenever at least one mode is
   available; it is refused only when the library has neither OCB nor GCM.
 
+[[legacy-pqc-identifiers]]
+== Post-quantum keys made with rnp 0.18.x
+
+rnp 0.18.x implemented the post-quantum algorithms while their OpenPGP
+specification was still a draft, so it used provisional public key algorithm
+identifiers of its own. https://www.ietf.org/rfc/rfc9980.txt[RFC 9980] then
+assigned the final identifiers for ML-KEM-768 + X25519, ML-DSA-65 + Ed25519
+and the three SLH-DSA-SHAKE parameter sets, and the Internet-Draft
+https://datatracker.ietf.org/doc/draft-ietf-openpgp-nist-bp-comp/[draft-ietf-openpgp-nist-bp-comp]
+specifies identifiers 37 to 44 for the composites with the NIST and Brainpool
+curves. rnp 0.19.0 uses both sets. The composite algorithms also pair ML-KEM
+and ML-DSA with other elliptic curves than rnp 0.18.x did, so a key made with
+rnp 0.18.x cannot be converted. rnp 0.19.0 recognizes the provisional
+identifier and skips the key with a message that names the identifier and its
+replacement, and the key must be generated again.
+
+[cols="1,1,3", options="header"]
+|===
+| rnp 0.18.x identifier | Identifier in rnp 0.19.0 | Algorithm in rnp 0.18.x, and what rnp 0.19.0 specifies instead
+| 105 | 35 | ML-KEM-768 + X25519, unchanged
+| 107 | 30 | ML-DSA-65 + Ed25519, unchanged
+| 109 | none | SLH-DSA-SHA2, which RFC 9980 does not include
+| 111 | 37 | ML-KEM-768 + NIST P-256, replaced by ML-KEM-768 + NIST P-384
+| 112 | 38 | ML-KEM-1024 + NIST P-384, replaced by ML-KEM-1024 + NIST P-521
+| 113 | 39 | ML-KEM-768 + brainpoolP256r1, replaced by ML-KEM-768 + brainpoolP384r1
+| 114 | 40 | ML-KEM-1024 + brainpoolP384r1, replaced by ML-KEM-1024 + brainpoolP512r1
+| 115 | 41 | ML-DSA-65 + NIST P-256, replaced by ML-DSA-65 + NIST P-384
+| 116 | 42 | ML-DSA-87 + NIST P-384, replaced by ML-DSA-87 + NIST P-521
+| 117 | 43 | ML-DSA-65 + brainpoolP256r1, replaced by ML-DSA-65 + brainpoolP384r1
+| 118 | 44 | ML-DSA-87 + brainpoolP384r1, replaced by ML-DSA-87 + brainpoolP512r1
+| 119 | 32, 33, 34 | SLH-DSA-SHAKE, split into SLH-DSA-SHAKE-128s, SLH-DSA-SHAKE-128f and SLH-DSA-SHAKE-256s
+|===
+
+Identifiers 106 and 108 were reserved in the rnp 0.18.x sources for
+ML-KEM-1024 + X448 and ML-DSA-87 + Ed448, but were never enabled, so rnp 0.18.x
+could not write a key with one of them. rnp 0.17.x and earlier did not include
+the post-quantum algorithms.
+
+A keyring that contains such a key still loads, because the key is skipped
+and the remaining keys are read. The skipped key does not appear in the
+results of `rnpkeys --import`, so importing a file that contains only such a
+key reports zero keys processed. To see which key was skipped and why, run
+`rnp --list-packets` on the exported key: the explanation follows the packet
+header. The same text is written to the log when the key is loaded or
+imported, for example with
+`RNP_LOG_CONSOLE=1 rnpkeys --import key.asc`. A release build writes the log
+only when the `RNP_LOG_CONSOLE` variable is set to a value other than `0`.
+
 == Provider and legacy model
 
 OpenSSL 3.x introduced the provider system: algorithms live in loadable

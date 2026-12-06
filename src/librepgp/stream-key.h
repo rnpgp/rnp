@@ -118,6 +118,21 @@ typedef struct pgp_key_sequence_t {
  */
 bool error_skippable(rnp_result_t ret, bool skiperrors) noexcept;
 
+/**
+ * @brief Describe a provisional post-quantum algorithm identifier used by rnp 0.18.x.
+ *
+ * rnp 0.18.x used public key algorithm identifiers 105 to 119 for the post-quantum
+ * algorithms while their specification was still a draft. RFC 9980 specifies identifiers 30
+ * to 36, and the Internet-Draft draft-ietf-openpgp-nist-bp-comp specifies identifiers 37 to
+ * 44. The composite algorithms also use other elliptic curves now, so a key that carries a
+ * provisional identifier cannot be read. The identifiers are recognized to explain why such
+ * a key is skipped.
+ *
+ * @param alg public key algorithm identifier from a key packet
+ * @return a description of the identifier, or nullptr if alg is not one of them
+ */
+const char *legacy_pqc_alg_description(pgp_pubkey_alg_t alg) noexcept;
+
 /* Process single primary key or subkey, skipping all key-related packets on error.
    If key.key.tag is zero, then (on success) result is subkey and it is stored in
    key.subkeys[0].
