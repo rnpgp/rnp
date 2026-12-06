@@ -24,6 +24,7 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#include <algorithm>
 #include <crypto/common.h>
 #include "rnp.h"
 #include <librepgp/stream-packet.h>
@@ -1009,6 +1010,26 @@ class EDDSATestKeyMaterial : public EDDSAKeyMaterial {
 
 #define KEYS "data/test_validate_key_material/"
 
+#if defined(CRYPTO_BACKEND_OPENSSL3)
+/* a + b, without a leading zero byte */
+static pgp::mpi
+mpi_add(const pgp::mpi &a, const pgp::mpi &b)
+{
+    std::vector<uint8_t> sum(std::max(a.size(), b.size()) + 1, 0);
+    unsigned             carry = 0;
+    for (size_t i = 0; i < sum.size(); i++) {
+        carry += i < a.size() ? a[a.size() - 1 - i] : 0;
+        carry += i < b.size() ? b[b.size() - 1 - i] : 0;
+        sum[sum.size() - 1 - i] = static_cast<uint8_t>(carry & 0xff);
+        carry >>= 8;
+    }
+    size_t   skip = sum[0] ? 0 : 1;
+    pgp::mpi res;
+    res.assign(sum.data() + skip, sum.size() - skip);
+    return res;
+}
+#endif
+
 TEST_F(rnp_tests, test_validate_key_material)
 {
     pgp_key_pkt_t key;
@@ -1067,6 +1088,62 @@ TEST_F(rnp_tests, test_validate_key_material)
     rkey.rsa().q[rkey.rsa().q.size() - 1] -= 2;
     rkey.validate(global_ctx);
     assert_true(rkey.valid());
+#if !defined(CRYPTO_BACKEND_BOTAN)
+    /* Botan builds the secret key from p, q and e only */
+    rkey.rsa().n[rkey.rsa().n.size() - 1] += 2;
+    rkey.validate(global_ctx);
+    assert_false(rkey.valid());
+    rkey.rsa().n[rkey.rsa().n.size() - 1] -= 2;
+    rkey.rsa().d[rkey.rsa().d.size() - 1] += 2;
+    rkey.validate(global_ctx);
+    assert_false(rkey.valid());
+    rkey.rsa().d[rkey.rsa().d.size() - 1] -= 2;
+    {
+        auto          n = rkey.rsa().n;
+        auto          d = rkey.rsa().d;
+        auto          p = rkey.rsa().p;
+        auto          q = rkey.rsa().q;
+        const uint8_t num[] = {1, 2, 3, 4, 6};
+        /* p = 1, with n = p * q */
+        rkey.rsa().n = q;
+        rkey.rsa().p.assign(&num[0], 1);
+        rkey.validate(global_ctx);
+        assert_false(rkey.valid());
+        /* n = 2 * 2: lcm(p - 1, q - 1) is 1 */
+        rkey.rsa().n.assign(&num[3], 1);
+        rkey.rsa().p.assign(&num[1], 1);
+        rkey.rsa().q.assign(&num[1], 1);
+        rkey.validate(global_ctx);
+        assert_false(rkey.valid());
+        /* n = 2 * 3: p - 1 is 1, and e * d is not 1 mod q - 1 */
+        rkey.rsa().n.assign(&num[4], 1);
+        rkey.rsa().q.assign(&num[2], 1);
+        rkey.rsa().d.assign(&num[1], 1);
+        rkey.validate(global_ctx);
+        assert_false(rkey.valid());
+        rkey.rsa().n = n;
+        rkey.rsa().d = d;
+        rkey.rsa().p = p;
+        rkey.rsa().q = q;
+    }
+#if defined(CRYPTO_BACKEND_OPENSSL3)
+    /* u is used, and checked, with OpenSSL 3 only */
+    rkey.rsa().u[rkey.rsa().u.size() - 1] += 1;
+    rkey.validate(global_ctx);
+    assert_false(rkey.valid());
+    rkey.rsa().u[rkey.rsa().u.size() - 1] -= 1;
+    {
+        /* u must be reduced mod q */
+        auto u = rkey.rsa().u;
+        rkey.rsa().u = mpi_add(u, rkey.rsa().q);
+        rkey.validate(global_ctx);
+        assert_false(rkey.valid());
+        rkey.rsa().u = u;
+    }
+#endif
+    rkey.validate(global_ctx);
+    assert_true(rkey.valid());
+#endif
     key = pgp_key_pkt_t();
 
     assert_true(read_key_pkt(&key, KEYS "rsa-ssb.pgp"));
@@ -1089,6 +1166,62 @@ TEST_F(rnp_tests, test_validate_key_material)
     rkey.rsa().q[rkey.rsa().q.size() - 1] -= 2;
     rkey.validate(global_ctx);
     assert_true(rkey.valid());
+#if !defined(CRYPTO_BACKEND_BOTAN)
+    /* Botan builds the secret key from p, q and e only */
+    rkey.rsa().n[rkey.rsa().n.size() - 1] += 2;
+    rkey.validate(global_ctx);
+    assert_false(rkey.valid());
+    rkey.rsa().n[rkey.rsa().n.size() - 1] -= 2;
+    rkey.rsa().d[rkey.rsa().d.size() - 1] += 2;
+    rkey.validate(global_ctx);
+    assert_false(rkey.valid());
+    rkey.rsa().d[rkey.rsa().d.size() - 1] -= 2;
+    {
+        auto          n = rkey.rsa().n;
+        auto          d = rkey.rsa().d;
+        auto          p = rkey.rsa().p;
+        auto          q = rkey.rsa().q;
+        const uint8_t num[] = {1, 2, 3, 4, 6};
+        /* p = 1, with n = p * q */
+        rkey.rsa().n = q;
+        rkey.rsa().p.assign(&num[0], 1);
+        rkey.validate(global_ctx);
+        assert_false(rkey.valid());
+        /* n = 2 * 2: lcm(p - 1, q - 1) is 1 */
+        rkey.rsa().n.assign(&num[3], 1);
+        rkey.rsa().p.assign(&num[1], 1);
+        rkey.rsa().q.assign(&num[1], 1);
+        rkey.validate(global_ctx);
+        assert_false(rkey.valid());
+        /* n = 2 * 3: p - 1 is 1, and e * d is not 1 mod q - 1 */
+        rkey.rsa().n.assign(&num[4], 1);
+        rkey.rsa().q.assign(&num[2], 1);
+        rkey.rsa().d.assign(&num[1], 1);
+        rkey.validate(global_ctx);
+        assert_false(rkey.valid());
+        rkey.rsa().n = n;
+        rkey.rsa().d = d;
+        rkey.rsa().p = p;
+        rkey.rsa().q = q;
+    }
+#if defined(CRYPTO_BACKEND_OPENSSL3)
+    /* u is used, and checked, with OpenSSL 3 only */
+    rkey.rsa().u[rkey.rsa().u.size() - 1] += 1;
+    rkey.validate(global_ctx);
+    assert_false(rkey.valid());
+    rkey.rsa().u[rkey.rsa().u.size() - 1] -= 1;
+    {
+        /* u must be reduced mod q */
+        auto u = rkey.rsa().u;
+        rkey.rsa().u = mpi_add(u, rkey.rsa().q);
+        rkey.validate(global_ctx);
+        assert_false(rkey.valid());
+        rkey.rsa().u = u;
+    }
+#endif
+    rkey.validate(global_ctx);
+    assert_true(rkey.valid());
+#endif
     key = pgp_key_pkt_t();
 
     /* DSA-ElGamal key */

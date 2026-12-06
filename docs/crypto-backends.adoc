@@ -209,7 +209,7 @@ must avoid:
 | `elgamal_ossl.cpp` (secret BIGNUMs)
 | Uses `BN_new` (not `BN_secure_new`).
 
-| `ec_ossl.cpp`, `rsa_ossl.cpp`, `dl_ossl.cpp`
+| `ec_ossl.cpp`, `dl_ossl.cpp`
 | Skip the `EVP_PKEY_check` family of low-level key checks; rnp's
   callers perform higher-level sanity checks elsewhere.
 

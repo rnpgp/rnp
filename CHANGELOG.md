@@ -34,6 +34,13 @@
   Argon2 key protection where the backend and the recipients allow it. Configure
   with `-DENABLE_CRYPTO_REFRESH=OFF` for the legacy behavior; note that the
   crypto-refresh requires Botan 3.6+ or OpenSSL 3.x.
+* OpenSSL backend: validate an RSA secret key by the relations between its
+  secret and public fields (n = p * q, e * d = 1 mod lcm(p - 1, q - 1), and
+  u * p = 1 mod q with OpenSSL 3) without testing p and q for primality. With
+  OpenSSL 3 those tests took about 270 ms for a 4096-bit key each time a protected
+  key was used. In `ENABLE_FIPS_MODE` builds, and when OpenSSL takes RSA keys from a
+  FIPS provider, the provider still validates the key pair. With LibreSSL, RSA
+  secret keys were not validated; inconsistent ones are now rejected.
 
 #### Security
 
