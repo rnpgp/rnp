@@ -30,9 +30,12 @@ the `sha256sum -c` format:
 <64 hex chars>  <filename>
 ----
 
-When GPG signing is configured (via the `RNP_RELEASE_GPG_KEY`
-repository secret), a detached signature `<filename>.asc` MUST also
-accompany every tarball.
+On a release (tag) build two detached PGP signatures MUST accompany every
+tarball, both made by the `rnp` built from the released source with the
+release key (`RNP_RELEASE_PGP_KEY` and `RNP_RELEASE_PGP_KEY_2` repository
+secrets): `<filename>.asc` by the classical signing subkeys and
+`<filename>.pq.asc` by the post-quantum
+signing key. Either is optional on other builds, when no key is configured.
 
 == Top-level layout
 
@@ -44,7 +47,8 @@ rnp-v<version>-<target>-<backend>/
 ├── include/                  # required
 ├── lib/                      # required
 ├── MANIFEST.txt              # required
-└── MANIFEST.txt.asc          # optional; only when GPG signing is configured
+├── MANIFEST.txt.asc          # optional; only when PGP signing is configured
+└── MANIFEST.txt.pq.asc       # optional; the post-quantum signature
 ----
 
 == `include/`

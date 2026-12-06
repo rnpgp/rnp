@@ -1,0 +1,75 @@
+name: key-lifecycle
+
+# Monthly check of the release PGP key through its public half: every signing
+# key must stay valid for at least 45 more days, and both signer classes
+# (classical and post-quantum) must be present, so that a release can always
+# be signed with both signatures. The job fails with an ::error:: message
+# when the signing key has to be rotated.
+#
+# The public key is downloaded from the URL in the RNP_RELEASE_PGP_PUBLIC_KEY_URL
+# repository variable; without the variable the current key published at
+# https://www.rnpgp.org/openpgp_keys/ is used (the key files live under the
+# stable /openpgp_keys/ prefix). Update the variable after a
+# rotation (the file name carries the fingerprints of the new key).
+#
+# rnp is built from this tree with ci/build_prebuilt.sh: a packaged rnp has
+# no post-quantum support and cannot read a version 6 key.
+
+on:
+  schedule:
+    # first day of every month at 06:00 UTC
+    - cron: '0 6 1 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  signing-key-expiry:
+    name: Release PGP signing key expiry
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      RNP_ARTIFACT_DIR: ${{ github.workspace }}/work/artifacts
+      CCACHE_DIR: ${{ github.workspace }}/work/.ccache
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          submodules: true
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake python3 xz-utils pkg-config curl ccache
+
+      - name: Cache ccache
+        uses: actions/cache@v6
+        with:
+          path: ${{ github.workspace }}/work/.ccache
+          key: ccache-key-lifecycle-${{ github.sha }}
+          restore-keys: |
+            ccache-key-lifecycle-
+
+      # Only the rnp and rnpkeys binaries are needed; the `rnp` phase builds
+      # the common dependencies inline when they are missing.
+      - name: Build rnp
+        run: |
+          bash ci/build_prebuilt.sh rnp botan v0.0.0+keycheck x86_64-unknown-linux-gnu \
+            "$GITHUB_WORKSPACE/work"
+
+      - name: Fetch the published release key
+        env:
+          KEY_URL: ${{ vars.RNP_RELEASE_PGP_PUBLIC_KEY_URL || 'https://www.rnpgp.org/openpgp_keys/23D663C894A197250E9E8A4F0530FAAB6619692940B83980EEED19112E4FF254-DD3A84BC33C9B26CC3AFF27A4F6DE2E5555289DC5140278558B54E1C4424B939.asc' }}
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/release-key.asc" "$KEY_URL"
+          head -1 "$RUNNER_TEMP/release-key.asc"
+          grep -c "END PGP PUBLIC KEY BLOCK" "$RUNNER_TEMP/release-key.asc"
+
+      - name: Check the signing keys
+        run: |
+          export RNP_CLI="$GITHUB_WORKSPACE/work/rnp-build/src/rnp/rnp"
+          export RNPKEYS_CLI="$GITHUB_WORKSPACE/work/rnp-build/src/rnpkeys/rnpkeys"
+          bash ci/check_signing_key_expiry.sh "$RUNNER_TEMP/release-key.asc" 45

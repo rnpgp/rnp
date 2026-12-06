@@ -189,7 +189,7 @@ packagers.
 
 | `ENABLE_PQC`
 | `On` \| `Off` \| `Auto`
-| `Auto` (requires Botan 3.10+)
+| `Auto`: on with Botan 3.10+ or OpenSSL 3.5+ when the backend provides the algorithms, off with a notice otherwise (`On` makes the checks fatal)
 
 | `BUILD_SHARED_LIBS`
 | `On` \| `Off`

@@ -22,6 +22,8 @@
 # Output:
 #   $RNP_ARTIFACT_DIR/rnp-<version>-<target>-<backend>.tar.gz
 #   $RNP_ARTIFACT_DIR/rnp-<version>-<target>-<backend>.sha256
+#   $RNP_ARTIFACT_DIR/rnp-<version>-<target>-<backend>.tar.gz.asc      (classical
+#   $RNP_ARTIFACT_DIR/rnp-<version>-<target>-<backend>.tar.gz.pq.asc  signatures, see lib/sign.sh)
 #
 # The script runs natively on the runner matching the target triple
 # (no cross-compilation).
@@ -95,7 +97,7 @@ fi
 
 # Portable in-place sed. GNU sed accepts `sed -i` with no backup arg;
 # BSD sed requires `sed -i ''`. Probe by checking the --version output.
-if sed --version 2>&1 | grep -q "GNU sed"; then
+if grep -q "GNU sed" < <(sed --version 2>&1); then
     SED_INPLACE=(sed -i)
 else
     SED_INPLACE=(sed -i '')
@@ -186,8 +188,11 @@ rm -rf "$PREFIX"
 mkdir -p "$PREFIX/include" "$PREFIX/lib"
 mkdir -p "$RNP_ARTIFACT_DIR"
 
-# Source the GPG signing helper. sign_file() is called in package()
-# for both MANIFEST.txt and the tarball.
+# The artifacts are signed with the rnp built from this source tree (see
+# build_rnp for the build directory). sign_file() is called in package() for
+# both MANIFEST.txt and the tarball; pgp_sign_done() follows.
+export RNP_CLI="${RNP_CLI:-$WORK/rnp-build/src/rnp/rnp}"
+export RNPKEYS_CLI="${RNPKEYS_CLI:-$WORK/rnp-build/src/rnpkeys/rnpkeys}"
 # shellcheck disable=SC1091
 source "${SCRIPT_DIR}/lib/sign.sh"
 
@@ -472,10 +477,12 @@ EOF
     (cd "$RNP_ARTIFACT_DIR" && "${SHA256_CMD[@]}" "$tarball_name.tar.gz" > "$tarball_name.sha256")
 
     sign_file "$RNP_ARTIFACT_DIR/$tarball_name.tar.gz"
+    # The throwaway keyring with the release key is not needed beyond this.
+    pgp_sign_done
 
     echo
     echo "=== Built: $RNP_ARTIFACT_DIR/$tarball_name.tar.gz ==="
-    ls -la "$RNP_ARTIFACT_DIR/$tarball_name.tar.gz"
+    ls -la "$RNP_ARTIFACT_DIR/$tarball_name.tar.gz"*
 }
 
 case "$MODE" in

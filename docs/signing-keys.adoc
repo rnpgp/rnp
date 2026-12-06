@@ -3,3 +3,48 @@
 
 The current OpenPGP key used for signing source code for RNP is hosted at
 https://www.rnpgp.org/openpgp_keys/[rnpgp.org^].
+
+Every prebuilt release tarball carries two detached signatures made with rnp:
+`<name>.asc` by the classical signing subkeys and `<name>.pq.asc` by the
+post-quantum signing key of the release key. Both are verified with
+`rnp --verify <signature> --source <tarball>` after importing the public key;
+see link:develop/release-workflow.adoc[the release workflow] for the key
+rotation.
+
+== The 2026 release key
+
+The 2026 release key is a version 6 key with these components:
+
+[cols="2,2,3",options="header"]
+|===
+| Component | Algorithm | Use
+
+| Primary key
+| ML-DSA-87 + Ed448
+| Certifies the key and signs `<name>.pq.asc`
+
+| Encryption subkey
+| ML-KEM-1024 + X448
+| Encryption
+
+| Classical signing subkey
+| RSA-4096 with SHA-512
+| Signs `<name>.asc`
+
+| Classical signing subkey
+| ECDSA NIST P-384 with SHA-512
+| Signs `<name>.asc`
+
+| Retired signing subkey
+| Ed25519, revoked 2026-12-06
+| Superseded by the two classical signing subkeys
+|===
+
+The primary key and the encryption subkey are the recommended RFC 9980
+composites, ML-DSA-87 for signatures and ML-KEM-1024 for key establishment,
+which are also the CNSA 2.0 algorithms. The two classical signing subkeys are
+the interim fallback for verifiers without post-quantum support, at the NSA
+base sizes of RSA 3K or P-384 or larger. NIST IR 8547 deprecates every
+quantum-vulnerable public key algorithm, whatever its size, after 2030 and
+disallows it after 2035, so the classical class must be retired by 2030 at
+the latest; the post-quantum signature remains valid on its own.
