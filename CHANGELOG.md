@@ -59,6 +59,12 @@
   every message with a version 6 One-Pass Signature packet, because the random salt was
   added as a string. The text dump printed the salt without its value and omitted the
   fingerprint of the signing key.
+* Recognize the provisional public key algorithm identifiers 105 to 119 that rnp 0.18.x
+  used for the post-quantum algorithms while their specification was still a draft. A key
+  with one of them is skipped with a message that names the identifier and its replacement
+  in rnp 0.19.0, both in the `rnp --list-packets` output and in the log. The key cannot be
+  read and must be generated again, see "Post-quantum keys made with rnp 0.18.x" in
+  `docs/crypto-backends.adoc`.
 
 #### Changed
 
