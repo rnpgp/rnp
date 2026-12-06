@@ -73,6 +73,10 @@ function Invoke-PgpSign([string]$Path) {
             if ($rest -match '\[REVOKED\]') { $status = 'revoked' }
             $fp = ($lines[$i + 1] -replace '\s', '')
             if ($fp -notmatch '^[0-9A-Fa-f]+$') { continue }
+            if ($status -eq 'revoked') {
+                Write-Host "Skipping the revoked signing key $fp ($alg)."
+                continue
+            }
             if ($status -ne 'valid') { throw "The signing key $fp ($alg) is $status." }
             $class = 'classical'
             if ($alg -match 'ML-DSA|SLH-DSA') { $class = 'pq' }
@@ -97,6 +101,7 @@ function Invoke-PgpSign([string]$Path) {
                 continue
             }
             $signArgs = @('--homedir', $pgpHome, '--sign', '--detach', '--armor', '--notty', '--overwrite')
+            if ($class -eq 'classical') { $signArgs += @('--hash', 'SHA512') }
             if ($env:RNP_RELEASE_PGP_PASSPHRASE) {
                 $signArgs += @('--password', $env:RNP_RELEASE_PGP_PASSPHRASE)
             }

@@ -118,9 +118,12 @@ each release is signed by a key that is valid on the day it is published:
   offers the post-quantum primary keys, for instance
   `(ML-DSA-87 + Ed448) + (ML-KEM-1024 + X448)`. Since `rnpkeys` cannot add a
   post-quantum signing subkey to an existing key, the post-quantum signing
-  key is the primary key, and the classical signing subkey is added to it
-  with `rnpkeys --edit-key <fingerprint> --add-subkey --expert` (EdDSA).
-. Publish the public half at https://www.rnpgp.org/openpgp-keys/ and in the
+  key is the primary key. The classical signing subkeys (RSA-4096 and
+  ECDSA P-384) are added to it through the subkey generation API, which can
+  set the signing key flags that `rnpkeys --add-subkey` cannot. Retire a
+  replaced signing subkey by revoking it rather than removing it, so the
+  signatures it made stay attributable.
+. Publish the public half at https://www.rnpgp.org/openpgp_keys/ and in the
   `openpgp_keys/` directories of the advisory sites, and point the
   `RNP_RELEASE_PGP_PUBLIC_KEY_URL` repository variable at the new file (its
   name carries the fingerprints of the primary and signing keys).
@@ -133,7 +136,10 @@ published key on the first day of every month with
 link:../../ci/check_signing_key_expiry.sh[`ci/check_signing_key_expiry.sh`],
 and fails when a signing key expires within 45 days or a signer class is
 missing, which leaves time for the rotation. The same check runs on every
-tag build with the 90 day limit.
+tag build with the 90 day limit. A revoked signing key was retired on
+purpose and is skipped by both checks. The classical signing class is an
+interim fallback that must be retired by 2030, as described on
+link:../signing-keys.adoc[the signing keys page].
 
 == Release provenance and SLSA Build Level 3
 

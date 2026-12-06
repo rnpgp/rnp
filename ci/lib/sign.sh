@@ -46,8 +46,9 @@ pgp_fail() {
 
 # pgp_list_signers <homedir> [as-of-date] [secret]
 # Prints "class fingerprint status algorithm" for every signing key, as rnp
-# sees the keyring at the optional date (YYYY-MM-DD). A key that is expired or
-# revoked at that date is reported with that status instead of "valid".
+# sees the keyring at the optional date (YYYY-MM-DD). A key that is expired at
+# that date is reported with that status instead of "valid"; a key that is
+# revoked was retired on purpose and is skipped entirely.
 pgp_list_signers() {
     local -a args=(--homedir "$1" --list-keys --notty)
     if [[ "${3:-}" == "secret" ]]; then
@@ -80,6 +81,10 @@ pgp_list_signers() {
             }
             gsub(/[[:space:]]/, "", fp)
             if (fp !~ /^[0-9A-Fa-f]+$/) {
+                next
+            }
+            if (status == "revoked") {
+                print "Skipping the revoked signing key " fp " (" alg ")" > "/dev/stderr"
                 next
             }
             class = (alg ~ /ML-DSA|SLH-DSA/) ? "pq" : "classical"
@@ -183,6 +188,11 @@ pgp_sign_with() {
         return 0
     fi
     local -a args=(--homedir "$pgp_homedir" --sign --detach --armor --notty --overwrite)
+    if [[ "$class" == "classical" ]]; then
+        # The interim classical class uses SHA-512, the CNSA 1.0 base for
+        # software signing with RSA or P-384.
+        args+=(--hash SHA512)
+    fi
     args+=(${pgp_pass_args[@]+"${pgp_pass_args[@]}"})
     local fp
     for fp in "${signers[@]}"; do
