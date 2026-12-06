@@ -372,8 +372,9 @@ jobs:
         shell: bash
         env:
           RNP_RELEASE_PGP_KEY: ${{ secrets.RNP_RELEASE_PGP_KEY }}
+          RNP_RELEASE_PGP_KEY_2: ${{ secrets.RNP_RELEASE_PGP_KEY_2 }}
         run: |
-          if [ -z "$RNP_RELEASE_PGP_KEY" ]; then
+          if [ -z "$RNP_RELEASE_PGP_KEY$RNP_RELEASE_PGP_KEY_2" ]; then
             if [ "$RNP_PGP_REQUIRED" = "1" ]; then
               echo "::error::RNP_RELEASE_PGP_KEY is not configured; release artifacts cannot be signed."
               exit 1
@@ -427,6 +428,7 @@ jobs:
         if: runner.os != 'Windows'
         env:
           RNP_RELEASE_PGP_KEY: ${{ secrets.RNP_RELEASE_PGP_KEY }}
+          RNP_RELEASE_PGP_KEY_2: ${{ secrets.RNP_RELEASE_PGP_KEY_2 }}
           RNP_RELEASE_PGP_PASSPHRASE: ${{ secrets.RNP_RELEASE_PGP_PASSPHRASE }}
         run: |
           # See build-deps step for why $GITHUB_WORKSPACE is used
@@ -451,6 +453,7 @@ jobs:
         shell: bash
         env:
           RNP_RELEASE_PGP_KEY: ${{ secrets.RNP_RELEASE_PGP_KEY }}
+          RNP_RELEASE_PGP_KEY_2: ${{ secrets.RNP_RELEASE_PGP_KEY_2 }}
           RNP_RELEASE_PGP_PASSPHRASE: ${{ secrets.RNP_RELEASE_PGP_PASSPHRASE }}
         run: |
           mkdir -p "$RNP_ARTIFACT_DIR"

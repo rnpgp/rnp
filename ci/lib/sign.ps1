@@ -9,6 +9,9 @@
 # Environment:
 #   RNP_CLI, RNPKEYS_CLI         rnp and rnpkeys executables (direct run only)
 #   RNP_RELEASE_PGP_KEY          armored secret key(s) of the release PGP key
+#   RNP_RELEASE_PGP_KEY_2        second part of the armored secret key, for a
+#                                key that exceeds the 48 KB repository secret
+#                                limit and is split at a line boundary
 #   RNP_RELEASE_PGP_PASSPHRASE   passphrase of the secret key, may be empty
 #   RNP_PGP_REQUIRED=1           release build: a missing key, a missing signer
 #                                 class or a failed signature is a hard error
@@ -22,7 +25,12 @@
 param([string]$Path)
 
 function Invoke-PgpSign([string]$Path) {
-    if (-not $env:RNP_RELEASE_PGP_KEY) {
+    $releaseKey = $env:RNP_RELEASE_PGP_KEY
+    if ($env:RNP_RELEASE_PGP_KEY_2) {
+        if ($releaseKey) { $releaseKey += "`n" }
+        $releaseKey += $env:RNP_RELEASE_PGP_KEY_2
+    }
+    if (-not $releaseKey) {
         if ($pgpRequired) {
             throw 'RNP_RELEASE_PGP_KEY is not configured; release artifacts must be signed.'
         }
@@ -43,7 +51,7 @@ function Invoke-PgpSign([string]$Path) {
             $common += @('--password', $env:RNP_RELEASE_PGP_PASSPHRASE)
         }
         $keyFile = Join-Path $pgpHome 'release-key.asc'
-        [System.IO.File]::WriteAllText($keyFile, $env:RNP_RELEASE_PGP_KEY + "`n")
+        [System.IO.File]::WriteAllText($keyFile, $releaseKey + "`n")
         & $RnpkeysExe @common --import $keyFile
         if ($LASTEXITCODE -ne 0) { throw 'Importing the release PGP key failed.' }
         Remove-Item -Force $keyFile

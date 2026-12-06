@@ -252,9 +252,9 @@ sha256sum -c rnp-v0.18.1-x86_64-unknown-linux-gnu-botan.sha256
 ----
 
 Each tarball also ships with two detached PGP signatures made in CI with the
-project's release key (the `RNP_RELEASE_PGP_KEY` and
+project's release key (the `RNP_RELEASE_PGP_KEY`, `RNP_RELEASE_PGP_KEY_2` and
 `RNP_RELEASE_PGP_PASSPHRASE` repository secrets): `.asc` is made by the
-classical signing subkey and `.pq.asc` by the post-quantum signing key of the
+classical signing subkeys and `.pq.asc` by the post-quantum signing key of the
 release key. A tag build fails when the key is not configured or either
 signature cannot be produced, so a release cannot carry unsigned tarballs.
 The release key is a version 6 key with post-quantum subkeys, which GnuPG
