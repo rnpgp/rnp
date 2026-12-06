@@ -4377,6 +4377,10 @@ RNP_API const char *rnp_backend_version();
 #define RNP_KEYSTORE_G10 ("G10")
 #define RNP_KEYSTORE_GPG21 ("GPG21")
 
+#if defined(__cplusplus)
+extern "C" {
+#endif
+
 /**
  * @brief Parameters for the human-readable entropy encoding utility
  *        (rnp_entropy_encode_human_readable and friends).
@@ -4550,5 +4554,10 @@ RNP_API rnp_result_t rnp_backup_archive_load(rnp_ffi_t        ffi,
                                              rnp_input_t      input,
                                              rnp_key_handle_t decryption_key,
                                              rnp_key_handle_t signing_key_public);
+
+#if defined(__cplusplus)
+}
+
+#endif
 
 #endif
