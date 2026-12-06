@@ -133,6 +133,7 @@ set(RNP_TEST_SOURCES
   log-switch.cpp
   partial-length.cpp
   pipe.cpp
+  pqc-legacy.cpp
   rnp_tests.cpp
   rng-randomness.cpp
   s2k-iterations.cpp

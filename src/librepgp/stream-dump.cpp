@@ -39,6 +39,7 @@
 #include "stream-def.h"
 #include "stream-dump.h"
 #include "stream-armor.h"
+#include "stream-key.h"
 #include "stream-packet.h"
 #include "stream-parse.h"
 #include "types.h"
@@ -1169,6 +1170,10 @@ DumpContextDst::dump_key()
     pgp_key_pkt_t key;
     auto          ret = key.parse(src);
     if (ret) {
+        const char *legacy = legacy_pqc_alg_description(key.alg);
+        if (legacy) {
+            dst_printf(dst, "%s; the key cannot be read and must be regenerated\n\n", legacy);
+        }
         return ret;
     }
 

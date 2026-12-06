@@ -26,6 +26,12 @@
   of silently dropping the remaining data and reporting success while the
   output is truncated. (#2590)
 * Do not mark cryptographically valid v3/v4/v5 signatures as invalid only because of mismatching left 16 bits of the hash (v6 signatures are still rejected, as required by RFC 9580). Fixes import of some real-world keys (#2191).
+* Recognize the provisional public key algorithm identifiers 105 to 119 that rnp 0.18.x
+  used for the post-quantum algorithms while their specification was still a draft. A key
+  with one of them is skipped with a message that names the identifier and its replacement
+  in rnp 0.19.0, both in the `rnp --list-packets` output and in the log. The key cannot be
+  read and must be generated again, see "Post-quantum keys made with rnp 0.18.x" in
+  `docs/crypto-backends.adoc`.
 
 #### Changed
 
