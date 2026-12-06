@@ -56,6 +56,11 @@
   by itself mean that an encryption layer was present; use the verify operation to read
   protection info. This does not change decryption of literal, compressed, signed, MDC,
   or AEAD data. (#1826)
+* Declare `rnp_entropy_encode_human_readable()`, `rnp_entropy_decode_human_readable()`,
+  `rnp_entropy_encoding_validate()`, `rnp_backup_archive_create()` and
+  `rnp_backup_archive_load()` inside the `extern "C"` block of `rnp/rnp.h`. They were
+  declared after its closing brace, so a C++ consumer such as Thunderbird resolved them to
+  mangled names and failed to link. (#2617)
 
 ### 0.18.1 [2025-11-21]
 
