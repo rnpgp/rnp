@@ -98,14 +98,19 @@ class ecdh_kem_private_key_t : public ec_key_t {
   public:
     ecdh_kem_private_key_t(uint8_t *key_buf, size_t key_buf_len, pgp_curve_t curve);
     ecdh_kem_private_key_t(std::vector<uint8_t> key_buf, pgp_curve_t curve);
+    ecdh_kem_private_key_t(const rnp::SecureBytes &key_buf, pgp_curve_t curve)
+        : ec_key_t(curve), key_(key_buf.data(), key_buf.data() + key_buf.size())
+    {
+    }
     ecdh_kem_private_key_t() = default;
 
     bool is_valid(rnp::RNG *rng) const;
 
-    std::vector<uint8_t>
+    /* the encoded private key is secret material, so it is handed out in secure memory */
+    rnp::SecureBytes
     get_encoded() const
     {
-        return key_.unlock();
+        return key_;
     }
 
     std::vector<uint8_t> get_pubkey_encoded(rnp::RNG *rng) const;
@@ -157,14 +162,19 @@ class exdsa_private_key_t : public ec_key_t {
   public:
     exdsa_private_key_t(uint8_t *key_buf, size_t key_buf_len, pgp_curve_t curve);
     exdsa_private_key_t(std::vector<uint8_t> key_buf, pgp_curve_t curve);
+    exdsa_private_key_t(const rnp::SecureBytes &key_buf, pgp_curve_t curve)
+        : ec_key_t(curve), key_(key_buf.data(), key_buf.data() + key_buf.size())
+    {
+    }
     exdsa_private_key_t() = default;
 
     bool is_valid(rnp::RNG *rng) const;
 
-    std::vector<uint8_t>
+    /* the encoded private key is secret material, so it is handed out in secure memory */
+    rnp::SecureBytes
     get_encoded() const
     {
-        return key_.unlock();
+        return key_;
     }
 
     rnp_result_t sign(rnp::RNG *            rng,

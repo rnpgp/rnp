@@ -233,20 +233,20 @@ pgp_kyber_ecdh_composite_private_key_t::pgp_kyber_ecdh_composite_private_key_t(
   const uint8_t *key_encoded, size_t key_encoded_len, pgp_pubkey_alg_t pk_alg)
     : pk_alg_(pk_alg)
 {
-    parse_component_keys(std::vector<uint8_t>(key_encoded, key_encoded + key_encoded_len));
+    parse_component_keys(key_encoded, key_encoded_len);
 }
 
 pgp_kyber_ecdh_composite_private_key_t::pgp_kyber_ecdh_composite_private_key_t(
   std::vector<uint8_t> const &key_encoded, pgp_pubkey_alg_t pk_alg)
     : pk_alg_(pk_alg)
 {
-    parse_component_keys(key_encoded);
+    parse_component_keys(key_encoded.data(), key_encoded.size());
 }
 
 pgp_kyber_ecdh_composite_private_key_t::pgp_kyber_ecdh_composite_private_key_t(
-  std::vector<uint8_t> const &ecdh_key_encoded,
-  std::vector<uint8_t> const &kyber_key_encoded,
-  pgp_pubkey_alg_t            pk_alg)
+  const rnp::SecureBytes &ecdh_key_encoded,
+  const rnp::SecureBytes &kyber_key_encoded,
+  pgp_pubkey_alg_t        pk_alg)
     : pk_alg_(pk_alg)
 {
     if (ecdh_curve_privkey_size(pk_alg_to_curve_id(pk_alg)) != ecdh_key_encoded.size() ||
@@ -297,9 +297,10 @@ pgp_kyber_ecdh_composite_private_key_t::encoded_size(pgp_pubkey_alg_t pk_alg)
 }
 
 void
-pgp_kyber_ecdh_composite_private_key_t::parse_component_keys(std::vector<uint8_t> key_encoded)
+pgp_kyber_ecdh_composite_private_key_t::parse_component_keys(const uint8_t *key_encoded,
+                                                             size_t         key_encoded_len)
 {
-    if (key_encoded.size() != encoded_size(pk_alg_)) {
+    if (key_encoded_len != encoded_size(pk_alg_)) {
         RNP_LOG("ML-KEM composite key format invalid: length mismatch");
         throw rnp::rnp_exception(RNP_ERROR_BAD_PARAMETERS);
     }
@@ -309,9 +310,9 @@ pgp_kyber_ecdh_composite_private_key_t::parse_component_keys(std::vector<uint8_t
     size_t            split_at = ecdh_curve_privkey_size(pk_alg_to_curve_id(pk_alg_));
 
     kyber_key_ = std::unique_ptr<pgp_kyber_private_key_t>(new pgp_kyber_private_key_t(
-      key_encoded.data() + split_at, key_encoded.size() - split_at, kyber_param));
-    ecdh_key_ = std::unique_ptr<ecdh_kem_private_key_t>(
-      new ecdh_kem_private_key_t(key_encoded.data(), split_at, ecdh_curve));
+      rnp::SecureBytes(key_encoded + split_at, key_encoded + key_encoded_len), kyber_param));
+    ecdh_key_ = std::unique_ptr<ecdh_kem_private_key_t>(new ecdh_kem_private_key_t(
+      rnp::SecureBytes(key_encoded, key_encoded + split_at), ecdh_curve));
 
     is_initialized_ = true;
 }
@@ -449,17 +450,15 @@ pgp_kyber_ecdh_composite_private_key_t::secure_clear()
     is_initialized_ = false;
 }
 
-std::vector<uint8_t>
+rnp::SecureBytes
 pgp_kyber_ecdh_composite_private_key_t::get_encoded() const
 {
     initialized_or_throw();
-    std::vector<uint8_t> result;
-    std::vector<uint8_t> ecdh_key_encoded = ecdh_key_->get_encoded();
-    std::vector<uint8_t> kyber_key_encoded = kyber_key_->get_encoded();
+    rnp::SecureBytes ecdh_key_encoded = ecdh_key_->get_encoded();
+    rnp::SecureBytes kyber_key_encoded = kyber_key_->get_encoded();
 
-    result.insert(result.end(), std::begin(ecdh_key_encoded), std::end(ecdh_key_encoded));
-    result.insert(result.end(), std::begin(kyber_key_encoded), std::end(kyber_key_encoded));
-    return result;
+    ecdh_key_encoded.append(kyber_key_encoded);
+    return ecdh_key_encoded;
 };
 
 pgp_kyber_ecdh_composite_public_key_t::pgp_kyber_ecdh_composite_public_key_t(

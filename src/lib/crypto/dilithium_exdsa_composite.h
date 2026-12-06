@@ -83,10 +83,9 @@ class pgp_dilithium_exdsa_composite_private_key_t
     pgp_dilithium_exdsa_composite_private_key_t(const uint8_t *  key_encoded,
                                                 size_t           key_encoded_len,
                                                 pgp_pubkey_alg_t pk_alg);
-    pgp_dilithium_exdsa_composite_private_key_t(
-      std::vector<uint8_t> const &exdsa_key_encoded,
-      std::vector<uint8_t> const &dilithium_key_encoded,
-      pgp_pubkey_alg_t            pk_alg);
+    pgp_dilithium_exdsa_composite_private_key_t(const rnp::SecureBytes &exdsa_key_encoded,
+                                                const rnp::SecureBytes &dilithium_key_encoded,
+                                                pgp_pubkey_alg_t        pk_alg);
     pgp_dilithium_exdsa_composite_private_key_t(std::vector<uint8_t> const &key_encoded,
                                                 pgp_pubkey_alg_t            pk_alg);
     pgp_dilithium_exdsa_composite_private_key_t &operator=(
@@ -101,7 +100,8 @@ class pgp_dilithium_exdsa_composite_private_key_t
                       const uint8_t *                  msg,
                       size_t                           msg_len) const;
 
-    std::vector<uint8_t> get_encoded() const;
+    /* the encoded private key is secret material, so it is handed out in secure memory */
+    rnp::SecureBytes get_encoded() const;
 
     pgp_pubkey_alg_t
     pk_alg() const
@@ -115,7 +115,7 @@ class pgp_dilithium_exdsa_composite_private_key_t
     static size_t encoded_size(pgp_pubkey_alg_t pk_alg);
 
   private:
-    void parse_component_keys(std::vector<uint8_t> key_encoded);
+    void parse_component_keys(const uint8_t *key_encoded, size_t key_encoded_len);
 
     pgp_pubkey_alg_t pk_alg_;
 

@@ -212,14 +212,14 @@ pgp_dilithium_exdsa_composite_private_key_t::pgp_dilithium_exdsa_composite_priva
   const uint8_t *key_encoded, size_t key_encoded_len, pgp_pubkey_alg_t pk_alg)
     : pk_alg_(pk_alg)
 {
-    parse_component_keys(std::vector<uint8_t>(key_encoded, key_encoded + key_encoded_len));
+    parse_component_keys(key_encoded, key_encoded_len);
 }
 
 pgp_dilithium_exdsa_composite_private_key_t::pgp_dilithium_exdsa_composite_private_key_t(
   std::vector<uint8_t> const &key_encoded, pgp_pubkey_alg_t pk_alg)
     : pk_alg_(pk_alg)
 {
-    parse_component_keys(key_encoded);
+    parse_component_keys(key_encoded.data(), key_encoded.size());
 }
 
 /* copy assignment operator is used on key materials struct and thus needs to be defined for
@@ -250,9 +250,9 @@ pgp_dilithium_exdsa_composite_private_key_t::pgp_dilithium_exdsa_composite_priva
 }
 
 pgp_dilithium_exdsa_composite_private_key_t::pgp_dilithium_exdsa_composite_private_key_t(
-  std::vector<uint8_t> const &exdsa_key_encoded,
-  std::vector<uint8_t> const &dilithium_key_encoded,
-  pgp_pubkey_alg_t            pk_alg)
+  const rnp::SecureBytes &exdsa_key_encoded,
+  const rnp::SecureBytes &dilithium_key_encoded,
+  pgp_pubkey_alg_t        pk_alg)
     : pk_alg_(pk_alg)
 {
     if (exdsa_curve_privkey_size(pk_alg_to_curve_id(pk_alg)) != exdsa_key_encoded.size() ||
@@ -276,10 +276,10 @@ pgp_dilithium_exdsa_composite_private_key_t::encoded_size(pgp_pubkey_alg_t pk_al
 }
 
 void
-pgp_dilithium_exdsa_composite_private_key_t::parse_component_keys(
-  std::vector<uint8_t> key_encoded)
+pgp_dilithium_exdsa_composite_private_key_t::parse_component_keys(const uint8_t *key_encoded,
+                                                                  size_t key_encoded_len)
 {
-    if (key_encoded.size() != encoded_size(pk_alg_)) {
+    if (key_encoded_len != encoded_size(pk_alg_)) {
         RNP_LOG("ML-DSA composite key format invalid: length mismatch");
         throw rnp::rnp_exception(RNP_ERROR_BAD_PARAMETERS);
     }
@@ -290,25 +290,23 @@ pgp_dilithium_exdsa_composite_private_key_t::parse_component_keys(
 
     dilithium_key_ =
       std::unique_ptr<pgp_dilithium_private_key_t>(new pgp_dilithium_private_key_t(
-        key_encoded.data() + split_at, key_encoded.size() - split_at, dilithium_param));
+        rnp::SecureBytes(key_encoded + split_at, key_encoded + key_encoded_len),
+        dilithium_param));
     exdsa_key_ = std::unique_ptr<exdsa_private_key_t>(
-      new exdsa_private_key_t(key_encoded.data(), split_at, curve));
+      new exdsa_private_key_t(rnp::SecureBytes(key_encoded, key_encoded + split_at), curve));
 
     is_initialized_ = true;
 }
 
-std::vector<uint8_t>
+rnp::SecureBytes
 pgp_dilithium_exdsa_composite_private_key_t::get_encoded() const
 {
     initialized_or_throw();
-    std::vector<uint8_t> result;
-    std::vector<uint8_t> exdsa_key_encoded = exdsa_key_->get_encoded();
-    std::vector<uint8_t> dilithium_key_encoded = dilithium_key_->get_encoded();
+    rnp::SecureBytes exdsa_key_encoded = exdsa_key_->get_encoded();
+    rnp::SecureBytes dilithium_key_encoded = dilithium_key_->get_encoded();
 
-    result.insert(result.end(), std::begin(exdsa_key_encoded), std::end(exdsa_key_encoded));
-    result.insert(
-      result.end(), std::begin(dilithium_key_encoded), std::end(dilithium_key_encoded));
-    return result;
+    exdsa_key_encoded.append(dilithium_key_encoded);
+    return exdsa_key_encoded;
 };
 
 rnp_result_t
