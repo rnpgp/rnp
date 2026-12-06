@@ -26,8 +26,8 @@
 #ifndef RNP_RAWPACKET_HPP_
 #define RNP_RAWPACKET_HPP_
 
-#include <vector>
 #include "types.h"
+#include "crypto/mem.h"
 #include "librepgp/stream-common.h"
 
 typedef struct pgp_key_pkt_t    pgp_key_pkt_t;
@@ -35,8 +35,10 @@ typedef struct pgp_userid_pkt_t pgp_userid_pkt_t;
 
 namespace rnp {
 class RawPacket {
-    pgp_pkt_type_t       tag_;
-    std::vector<uint8_t> data_;
+    pgp_pkt_type_t tag_;
+    /* for an unprotected key the packet has the secret key fields in the clear, so the
+     * storage is always wiped on release */
+    rnp::secure_bytes data_;
 
   public:
     RawPacket() : tag_(PGP_PKT_RESERVED){};
@@ -45,7 +47,7 @@ class RawPacket {
     RawPacket(pgp_key_pkt_t &key);
     RawPacket(const pgp_userid_pkt_t &uid);
 
-    const std::vector<uint8_t> &
+    const rnp::secure_bytes &
     data() const noexcept
     {
         return data_;

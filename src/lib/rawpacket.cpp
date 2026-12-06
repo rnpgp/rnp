@@ -39,15 +39,20 @@ RawPacket::RawPacket(const uint8_t *data, size_t len, pgp_pkt_type_t atag) : tag
 
 RawPacket::RawPacket(const pgp::pkt::Signature &sig)
 {
-    data_ = sig.write();
+    std::vector<uint8_t> bytes = sig.write();
+    data_.assign(bytes.begin(), bytes.end());
     tag_ = PGP_PKT_SIGNATURE;
 }
 
 RawPacket::RawPacket(pgp_key_pkt_t &key)
 {
+    /* the packet may contain the secret key fields in the clear, so the temporary buffer
+     * must be wiped as well */
     rnp::MemoryDest dst;
+    dst.set_secure(true);
     key.write(dst.dst());
-    data_ = dst.to_vector();
+    const uint8_t *mem = static_cast<const uint8_t *>(dst.memory());
+    data_.assign(mem, mem + dst.writeb());
     tag_ = key.tag;
 }
 
@@ -55,7 +60,8 @@ RawPacket::RawPacket(const pgp_userid_pkt_t &uid)
 {
     rnp::MemoryDest dst;
     uid.write(dst.dst());
-    data_ = dst.to_vector();
+    const uint8_t *mem = static_cast<const uint8_t *>(dst.memory());
+    data_.assign(mem, mem + dst.writeb());
     tag_ = uid.tag;
 }
 

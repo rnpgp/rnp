@@ -1367,6 +1367,7 @@ rnp_key_store_gnupg_sexp_to_dst(rnp::Key &key, pgp_dest_t &dest)
         RNP_LOG("incorrect format: %d", static_cast<int>(key.format));
         return false;
     }
-    dst_write(dest, key.rawpkt().data());
+    const rnp::secure_bytes &raw = key.rawpkt().data();
+    dst_write(&dest, raw.data(), raw.size());
     return dest.werr == RNP_SUCCESS;
 }

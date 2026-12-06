@@ -68,7 +68,7 @@ pgp_key_pkt_t *
 pgp_decrypt_seckey_pgp(const RawPacket &raw, const pgp_key_pkt_t &pubkey, const char *password)
 {
     try {
-        MemorySource src(raw.data());
+        MemorySource src(raw.data().data(), raw.data().size(), false);
         auto         res = std::unique_ptr<pgp_key_pkt_t>(new pgp_key_pkt_t());
         if (res->parse(src.src()) || decrypt_secret_key(res.get(), password)) {
             return NULL;
@@ -144,7 +144,10 @@ Key::write_sec_rawpkt(pgp_key_pkt_t &seckey, const std::string &password, Securi
 {
     // encrypt+write the key in the appropriate format
     try {
+        /* with an empty password the secret key fields are written in the clear, so the
+         * buffer must be wiped on release */
         MemoryDest memdst;
+        memdst.set_secure(true);
         switch (format) {
         case KeyFormat::GPG:
         case KeyFormat::KBX:
