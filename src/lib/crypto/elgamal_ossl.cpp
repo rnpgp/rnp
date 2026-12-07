@@ -116,7 +116,10 @@ Key::validate(bool secret) const noexcept
 static bool
 pkcs1v15_pad(mpi &out, size_t psize, const rnp::secure_bytes &in)
 {
-    assert(psize >= in.size() + 11);
+    /* 00 02, at least 8 non-zero random bytes, 00, then the data */
+    if (psize < in.size() + 11) {
+        return false;
+    }
     out.resize(psize);
     out[0] = 0x00;
     out[1] = 0x02;
@@ -169,10 +172,8 @@ Key::encrypt_pkcs1(rnp::RNG &rng, Encrypted &out, const rnp::secure_bytes &in) c
 {
     mpi mm{};
     if (!pkcs1v15_pad(mm, p.size(), in)) {
-        /* LCOV_EXCL_START */
         RNP_LOG("Failed to add PKCS1 v1.5 padding.");
         return RNP_ERROR_BAD_PARAMETERS;
-        /* LCOV_EXCL_END */
     }
     rnp::ossl::BNCtx ctx(BN_CTX_new());
     if (!ctx) {

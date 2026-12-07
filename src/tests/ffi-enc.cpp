@@ -2402,6 +2402,71 @@ TEST_F(rnp_tests, test_ffi_decrypt_small_eg)
     rnp_ffi_destroy(ffi);
 }
 
+/* Encrypt a short message to the recipient's key, using the given cipher.
+ * On success outlen is set to the size of the produced message. */
+static rnp_result_t
+encrypt_to_key(rnp_ffi_t ffi, const char *keyid, const char *cipher, size_t &outlen)
+{
+    rnp_key_handle_t key = NULL;
+    rnp_input_t      input = NULL;
+    rnp_output_t     output = NULL;
+    rnp_op_encrypt_t op = NULL;
+    outlen = 0;
+    rnp_result_t res = rnp_locate_key(ffi, "keyid", keyid, &key);
+    if (res) {
+        return res;
+    }
+    res = rnp_input_from_memory(&input, (const uint8_t *) "data1", 5, true);
+    if (!res) {
+        res = rnp_output_to_memory(&output, 0);
+    }
+    if (!res) {
+        res = rnp_op_encrypt_create(&op, ffi, input, output);
+    }
+    if (!res) {
+        res = rnp_op_encrypt_add_recipient(op, key);
+    }
+    if (!res) {
+        res = rnp_op_encrypt_set_cipher(op, cipher);
+    }
+    if (!res) {
+        res = rnp_op_encrypt_execute(op);
+    }
+    if (!res) {
+        uint8_t *buf = NULL;
+        res = rnp_output_memory_get_buf(output, &buf, &outlen, false);
+    }
+    rnp_op_encrypt_destroy(op);
+    rnp_output_destroy(output);
+    rnp_input_destroy(input);
+    rnp_key_handle_destroy(key);
+    return res;
+}
+
+/* GHSA-h3g3-hx4r-pr2f: the prime of an ElGamal key must be long enough to hold the
+ * session key material together with at least 8 bytes of the PKCS#1 v1.5 padding.
+ * Encryption to a key with a shorter prime must fail instead of writing past the
+ * padding buffer. */
+TEST_F(rnp_tests, test_ffi_encrypt_short_eg_key)
+{
+    rnp_ffi_t ffi = NULL;
+    size_t    outlen = 0;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_true(import_pub_keys(ffi, "data/test_key_edge_cases/key-eg-288-pub.pgp"));
+    assert_true(import_pub_keys(ffi, "data/test_key_edge_cases/key-eg-368-pub.pgp"));
+    /* the 36 bytes of the 288-bit prime cannot hold the 35 bytes of the AES-256
+     * session key material and 8 bytes of padding */
+    assert_rnp_failure(encrypt_to_key(ffi, "8e3c5c36a3f637ed", "AES256", outlen));
+    assert_int_equal(outlen, 0);
+    /* the 19 bytes of the AES-128 session key material do fit */
+    assert_rnp_success(encrypt_to_key(ffi, "8e3c5c36a3f637ed", "AES128", outlen));
+    assert_true(outlen > 0);
+    /* the 46 bytes of the 368-bit prime leave exactly 8 bytes of padding for AES-256 */
+    assert_rnp_success(encrypt_to_key(ffi, "5ccb8caa9aed3f6d", "AES256", outlen));
+    assert_true(outlen > 0);
+    rnp_ffi_destroy(ffi);
+}
+
 /* Regression test for encrypted_try_key() (src/librepgp/stream-parse.cpp):
  * a PKESK whose RSA session-key material decrypts (PKCS#1 v1.5) to a zero-length
  * buffer must be rejected cleanly. decrypt() can report success yet return an
