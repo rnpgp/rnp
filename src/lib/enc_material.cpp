@@ -189,7 +189,7 @@ X448EncMaterial::parse(pgp_packet_body_t &pkt) noexcept
         return false;
     }
     uint8_t sess_len;
-    if (!pkt.get(sess_len)) {
+    if (!pkt.get(sess_len) || !sess_len) {
         RNP_LOG("failed to parse X448 PKESK (enc sesskey length)");
         return false;
     }
