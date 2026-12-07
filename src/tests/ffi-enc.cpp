@@ -3049,7 +3049,7 @@ TEST_F(rnp_tests, test_ffi_decrypt_v2_seipd_multi_chunk)
             }
             std::vector<uint8_t> msg;
             std::vector<uint8_t> out;
-            encrypt_aead_password(ffi, data, seipdv2, 6, msg);
+            encrypt_aead_password(ffi, data, seipdv2, 6, "OCB", msg);
             assert_rnp_success(decrypt_to_vector(ffi, msg, out));
             assert_true(out == data);
         }
