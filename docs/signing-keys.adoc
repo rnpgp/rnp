@@ -54,10 +54,6 @@ The 2026 release key is a version 6 key with these components:
 | Classical signing subkey
 | ECDSA NIST P-384 with SHA-512
 | Signs `<name>.asc`
-
-| Retired signing subkey
-| Ed25519, revoked 2026-12-06
-| Superseded by the two classical signing subkeys
 |===
 
 The primary key and the encryption subkey are the recommended RFC 9980
