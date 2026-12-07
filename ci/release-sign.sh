@@ -129,7 +129,7 @@ fi
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 export RNP_PGP_REQUIRED=1
 export RNP_PGP_MIN_DAYS=90
-# shellcheck source=lib/sign.sh
+# shellcheck disable=SC1091
 source "$script_dir/lib/sign.sh"
 
 shopt -s nullglob
