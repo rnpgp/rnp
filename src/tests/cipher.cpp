@@ -393,7 +393,7 @@ TEST_F(rnp_tests, raw_elgamal_short_key_encrypt_failure)
 {
     /* cipher algorithm byte, 32 byte key and the two byte checksum, as for AES-256 */
     rnp::secure_bytes in_b(35, 0x17);
-    auto make_key = [this](pgp::eg::Key &key, size_t psize) {
+    auto              make_key = [this](pgp::eg::Key &key, size_t psize) {
         key.p.resize(psize);
         global_ctx.rng.get(key.p.data(), key.p.size());
         /* the OpenSSL backend needs an odd modulus */
