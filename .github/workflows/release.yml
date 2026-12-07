@@ -113,39 +113,6 @@ jobs:
     permissions:
       contents: write
 
-  # Generate a single SHA256SUMS manifest over every published release
-  # asset. The artifacts themselves are published unsigned: the release
-  # officer verifies this manifest, signs the assets and the manifest
-  # locally with ci/release-sign.sh, and uploads the signatures to the
-  # same release. The signing key never reaches CI.
-  manifest:
-    name: SHA256SUMS manifest
-    needs: [release, prebuilt]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download release assets
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ env.RELEASE_TAG }}
-        run: |
-          set -euo pipefail
-          mkdir assets
-          gh release download "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --dir assets --clobber
-
-      - name: Generate and upload SHA256SUMS
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ env.RELEASE_TAG }}
-        run: |
-          set -euo pipefail
-          cd assets
-          # A manifest from a previous run, and any signatures already
-          # uploaded by ci/release-sign.sh, must not cover themselves.
-          rm -f SHA256SUMS SHA256SUMS.asc ./*.asc
-          sha256sum -- * > SHA256SUMS
-          cat SHA256SUMS
-          gh release upload "${RELEASE_TAG}" SHA256SUMS --repo "${GITHUB_REPOSITORY}" --clobber
-
   # Collect both the source tarball (from release) and all prebuilt
   # static-library tarballs (from prebuilt) into a single workflow
   # artifact so the reusable provenance workflow scans, validates,
