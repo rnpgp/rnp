@@ -388,6 +388,41 @@ TEST_F(rnp_tests, raw_elgamal_random_key_test_success)
     elgamal_roundtrip(key, global_ctx.rng);
 }
 
+/* GHSA-h3g3-hx4r-pr2f: p must leave room for the message and at least 8 padding bytes */
+TEST_F(rnp_tests, raw_elgamal_short_key_encrypt_failure)
+{
+    /* cipher algorithm byte, 32 byte key and the two byte checksum, as for AES-256 */
+    rnp::secure_bytes in_b(35, 0x17);
+    auto make_key = [this](pgp::eg::Key &key, size_t psize) {
+        key.p.resize(psize);
+        global_ctx.rng.get(key.p.data(), key.p.size());
+        /* the OpenSSL backend needs an odd modulus */
+        key.p[key.p.size() - 1] |= 1;
+        key.g.resize(1, 2);
+        /* any value below p and above 1 would do, so use 2 ^ 3 */
+        key.y.resize(1, 8);
+    };
+    for (size_t psize = 32; psize < in_b.size() + 11; psize++) {
+        pgp::eg::Key key;
+        make_key(key, psize);
+        pgp::eg::Encrypted enc = {{}};
+        assert_rnp_failure(key.encrypt_pkcs1(global_ctx.rng, enc, in_b));
+        assert_int_equal(enc.g.size(), 0);
+        assert_int_equal(enc.m.size(), 0);
+    }
+#if defined(CRYPTO_BACKEND_OPENSSL)
+    /* one byte more and exactly 8 non-zero padding bytes fit */
+    pgp::eg::Key key;
+    make_key(key, in_b.size() + 11);
+    pgp::eg::Encrypted enc = {{}};
+    assert_rnp_success(key.encrypt_pkcs1(global_ctx.rng, enc, in_b));
+    assert_true(enc.g.size() >= 1);
+    assert_true(enc.g.size() <= key.p.size());
+    assert_true(enc.m.size() >= 1);
+    assert_true(enc.m.size() <= key.p.size());
+#endif
+}
+
 TEST_F(rnp_tests, ecdsa_signverify_success)
 {
     const pgp_hash_alg_t hash_alg = PGP_HASH_SHA512;
