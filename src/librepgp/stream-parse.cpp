@@ -549,8 +549,8 @@ encrypted_start_aead_chunk(pgp_source_encrypted_param_t *param, size_t idx, bool
 
 #ifdef ENABLE_CRYPTO_REFRESH
     case rnp::AuthType::AEADv2:
-        /* set chunk index for additional data */
-        write_uint64(param->aead_ad + default_ad_len - 8, idx);
+        /* chunk index for the last chunk is already written at
+         * param->aead_ad + default_ad_len by the if (last) block above */
         std::vector<uint8_t> add_data_seipd_v2 = {
           static_cast<uint8_t>(PGP_PKT_SE_IP_DATA | PGP_PTAG_ALWAYS_SET | PGP_PTAG_NEW_FORMAT),
           static_cast<uint8_t>(param->seipdv2_hdr.version),
