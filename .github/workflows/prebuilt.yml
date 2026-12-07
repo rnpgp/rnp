@@ -202,6 +202,8 @@ jobs:
         if: matrix.target.container != ''
         shell: bash
         working-directory: ${{ github.workspace }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -eux
           git config --global --add safe.directory '*'
@@ -218,9 +220,18 @@ jobs:
           fi
           git init .
           git remote add origin "${{ github.event.repository.clone_url }}"
+          # The credential helper that actions/checkout installs does not reach the container,
+          # and a private repository cannot be fetched anonymously. Pass the token as the
+          # Authorization header instead, the way actions/checkout does, without tracing it.
+          { set +x; } 2>/dev/null
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
+          git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth"
+          unset auth
+          set -x
           git fetch --depth 1 origin "$ref"
           git checkout --force FETCH_HEAD
           git submodule update --init --recursive --depth 1
+          git config --global --unset-all http.https://github.com/.extraheader
 
       - name: Checkout rnp (no container)
         if: matrix.target.container == ''
@@ -337,6 +348,8 @@ jobs:
         if: matrix.target.container != ''
         shell: bash
         working-directory: ${{ github.workspace }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -eux
           git config --global --add safe.directory '*'
@@ -353,9 +366,18 @@ jobs:
           fi
           git init .
           git remote add origin "${{ github.event.repository.clone_url }}"
+          # The credential helper that actions/checkout installs does not reach the container,
+          # and a private repository cannot be fetched anonymously. Pass the token as the
+          # Authorization header instead, the way actions/checkout does, without tracing it.
+          { set +x; } 2>/dev/null
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
+          git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth"
+          unset auth
+          set -x
           git fetch --depth 1 origin "$ref"
           git checkout --force FETCH_HEAD
           git submodule update --init --recursive --depth 1
+          git config --global --unset-all http.https://github.com/.extraheader
 
       - name: Checkout rnp (no container)
         if: matrix.target.container == ''
