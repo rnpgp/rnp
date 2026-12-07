@@ -82,13 +82,6 @@ env:
   # build metadata) rather than `-` so the test parser's
   # version/target split (which splits on `-`) stays unambiguous.
   RELEASE_TAG: ${{ inputs.tag || 'v0.0.0+prtest' }}
-  # A release (tag) build must sign its artifacts with both signer classes of
-  # the release PGP key (classical and post-quantum), and rejects a signing
-  # key that expires within 90 days. "1" makes a missing key, a missing
-  # signer class or a failed signature a hard failure instead of a silent
-  # skip. Other builds skip signing when no key is configured.
-  RNP_PGP_REQUIRED: ${{ (inputs.tag != '' || startsWith(github.ref, 'refs/tags/')) && '1' || '0' }}
-  RNP_PGP_MIN_DAYS: ${{ (inputs.tag != '' || startsWith(github.ref, 'refs/tags/')) && '90' || '0' }}
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -386,26 +379,6 @@ jobs:
           ref: ${{ inputs.tag || github.event.pull_request.head.sha || github.ref }}
           submodules: recursive
 
-      # The artifacts are signed by ci/build_prebuilt.sh/.ps1 with the rnp they
-      # build, which imports RNP_RELEASE_PGP_KEY into a throwaway keyring right
-      # before signing (see ci/lib/sign.sh). Fail early on a release (tag) build
-      # when the key is not configured; other builds skip signing.
-      - name: Check release PGP signing key
-        shell: bash
-        env:
-          RNP_RELEASE_PGP_KEY: ${{ secrets.RNP_RELEASE_PGP_KEY }}
-          RNP_RELEASE_PGP_KEY_2: ${{ secrets.RNP_RELEASE_PGP_KEY_2 }}
-        run: |
-          if [ -z "$RNP_RELEASE_PGP_KEY$RNP_RELEASE_PGP_KEY_2" ]; then
-            if [ "$RNP_PGP_REQUIRED" = "1" ]; then
-              echo "::error::RNP_RELEASE_PGP_KEY is not configured; release artifacts cannot be signed."
-              exit 1
-            fi
-            echo "RNP_RELEASE_PGP_KEY is not configured; skipping PGP signing."
-            exit 0
-          fi
-          echo "RNP_RELEASE_PGP_KEY is configured; artifacts will be signed with rnp."
-
       # Restore the ccache dir for the rnp build (the deps are already
       # built; ccache only covers the rnp sources now).
       - name: Restore ccache (Linux/macOS)
@@ -444,14 +417,11 @@ jobs:
           name: deps-${{ matrix.target.triple }}
           path: ${{ github.workspace }}/work/prefix
 
-      # The release PGP key reaches the build scripts only here: they import
-      # it into a throwaway rnp keyring and remove it after signing.
+      # The artifacts are published unsigned: the release officer signs them
+      # locally with ci/release-sign.sh and uploads the signatures to the
+      # same release, so the signing key never reaches CI.
       - name: Build rnp + package (Linux/macOS)
         if: runner.os != 'Windows'
-        env:
-          RNP_RELEASE_PGP_KEY: ${{ secrets.RNP_RELEASE_PGP_KEY }}
-          RNP_RELEASE_PGP_KEY_2: ${{ secrets.RNP_RELEASE_PGP_KEY_2 }}
-          RNP_RELEASE_PGP_PASSPHRASE: ${{ secrets.RNP_RELEASE_PGP_PASSPHRASE }}
         run: |
           # See build-deps step for why $GITHUB_WORKSPACE is used
           # instead of ${{ github.workspace }} here.
@@ -473,10 +443,6 @@ jobs:
       - name: Build prebuilt static libraries (Windows)
         if: runner.os == 'Windows'
         shell: bash
-        env:
-          RNP_RELEASE_PGP_KEY: ${{ secrets.RNP_RELEASE_PGP_KEY }}
-          RNP_RELEASE_PGP_KEY_2: ${{ secrets.RNP_RELEASE_PGP_KEY_2 }}
-          RNP_RELEASE_PGP_PASSPHRASE: ${{ secrets.RNP_RELEASE_PGP_PASSPHRASE }}
         run: |
           mkdir -p "$RNP_ARTIFACT_DIR"
           pwsh -NoProfile -File "ci/build_prebuilt.ps1" \
