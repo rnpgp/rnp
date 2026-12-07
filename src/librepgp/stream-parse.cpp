@@ -1987,7 +1987,8 @@ encrypted_try_password(pgp_source_encrypted_param_t *param, const char *password
         }
 
         /* Decrypt header for CFB */
-        if (param->use_cfb() && !encrypted_decrypt_cfb_header(param, alg, keybuf.data(), true)) {
+        if (param->use_cfb() &&
+            !encrypted_decrypt_cfb_header(param, alg, keybuf.data(), true)) {
             continue;
         }
         if (!param->use_cfb() &&
