@@ -10,13 +10,13 @@
 #
 # How it works:
 #   1. download every asset of the release,
-#   2. verify each asset against the SHA256SUMS manifest the CI published,
+#   2. verify each asset against the per-file .sha256 companion the CI
+#      published next to it,
 #   3. optionally verify the signing binary against a recorded checksum,
 #   4. import the release PGP key into a throwaway keyring (wiped afterwards),
 #   5. sign every asset twice with ci/lib/sign.sh: <file>.asc carries the
-#      classical signatures and <file>.pq.asc the post-quantum ones,
-#   6. sign the SHA256SUMS manifest, and
-#   7. upload all signature files to the release.
+#      classical signatures and <file>.pq.asc the post-quantum ones, and
+#   6. upload all signature files to the release.
 #
 # Environment:
 #   RNP_CLI                      rnp binary used for signing (default: rnp on
@@ -105,17 +105,24 @@ if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
     exit 1
 fi
 gh release download "$TAG" --repo "$REPO" --dir "$work/assets" --clobber
-if [ ! -s "$work/assets/SHA256SUMS" ]; then
-    echo "ERROR: SHA256SUMS is not on the release yet; wait for the manifest job, then run again" >&2
-    exit 1
-fi
 
-# 4. Verify every asset against the manifest before signing anything.
+# 4. Verify every asset against its per-file .sha256 companion before
+#    signing anything. The CI attaches one to every tarball.
 cd "$work/assets"
 if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum --check SHA256SUMS
+    verify_cmd=(sha256sum -c)
 else
-    shasum -a 256 --check SHA256SUMS
+    verify_cmd=(shasum -a 256 -c)
+fi
+checked=0
+for sidecar in ./*.sha256; do
+    [ -f "$sidecar" ] || continue
+    "${verify_cmd[@]}" "$sidecar"
+    checked=$((checked + 1))
+done
+if [ "$checked" -eq 0 ]; then
+    echo "ERROR: the release carries no per-file .sha256 checksums to verify against" >&2
+    exit 1
 fi
 
 # 5. Sign every asset (twice: classical and post-quantum) and the manifest.
@@ -138,7 +145,6 @@ if [ "$signed" -eq 0 ]; then
     echo "ERROR: no artifacts to sign on release $TAG" >&2
     exit 1
 fi
-sign_file SHA256SUMS
 pgp_sign_done
 
 # 6. Upload the signatures to the same release.

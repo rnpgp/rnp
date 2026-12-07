@@ -13,8 +13,8 @@ rotation.
 
 == Where the signatures are made
 
-Release artifacts are published unsigned by CI, together with a `SHA256SUMS`
-manifest of every asset. The signatures are then computed on the release
+Release artifacts are published unsigned by CI, each one next to a
+per-file `.sha256` checksum. The signatures are then computed on the release
 officer's machine and uploaded to the same release, so the release key and its
 passphrase never reach CI or any third-party service:
 
@@ -22,13 +22,14 @@ passphrase never reach CI or any third-party service:
 ci/release-sign.sh v0.19.0-rc.1
 ....
 
-The script downloads and verifies the published assets, imports the local
-release key into a throwaway keyring that is wiped afterwards, signs every
-asset twice (classical and post-quantum) with ci/lib/sign.sh, signs the
-manifest, and uploads the signatures. Point `RNP_CLI` and `RNPKEYS_CLI` at a
-pinned, known-good rnp build (not the tree being released) and record their
-SHA-256 in `RNP_CLI_SHA256` and `RNPKEYS_CLI_SHA256`, which the script checks
-before signing anything. See ci/release-sign.sh for the environment it takes.
+The script downloads the published assets, verifies each one against its
+checksum companion, imports the local release key into a throwaway keyring
+that is wiped afterwards, signs every asset twice (classical and
+post-quantum) with ci/lib/sign.sh, and uploads the signatures. Point `RNP_CLI`
+and `RNPKEYS_CLI` at a pinned, known-good rnp build (not the tree being
+released) and record their SHA-256 in `RNP_CLI_SHA256` and
+`RNPKEYS_CLI_SHA256`, which the script checks before signing anything. See
+ci/release-sign.sh for the environment it takes.
 
 == The 2026 release key
 
