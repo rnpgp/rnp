@@ -1,9 +1,18 @@
 ## Changelog
 
-### Unreleased
+### 0.19.0-rc.1 [2026-12-08]
 
 #### Added
 
+* Support the standalone Ed448 and X448 algorithms for signing and encryption (#2355).
+* Add the `--export-autocrypt-key` command to `rnpkeys`, producing an Autocrypt-compatible
+  public key through `rnp_key_export_autocrypt()` (#2386).
+* Protect secret keys with Argon2 and AEAD: key protection and password-based encryption
+  (SKESK packets) can use the Argon2 S2K of the crypto-refresh, and secret key material can
+  be encrypted with an AEAD algorithm, as the crypto-refresh specifies (#2296).
+* Support the composite post-quantum algorithms with algorithm identifiers 37 to 44,
+  specified in draft-ietf-openpgp-nist-bp-comp, which pair ML-KEM and ML-DSA with NIST and
+  Brainpool elliptic curves (#2500).
 * Add `--alg` and `--sub-alg` options to `rnpkeys --generate-key` for non-interactive
   selection of primary and subkey algorithms (including RFC 9980 post-quantum algorithms
   such as `ML-DSA-65+ED25519` and `ML-KEM-768+X25519`).
@@ -24,6 +33,102 @@
 
 #### General
 
+* Fix signing failure after importing a public key whose expiration was updated: the
+  updated key is now synchronized into the secret keyring when a matching secret key
+  exists, so signing with that key succeeds again (#2383).
+* Speed up key validation and packet handling: the key validity check uses variable-time
+  division, removing a performance regression that made operations with large keys slow
+  (#2389), and packet input and output buffers use contiguous storage (#2299).
+* Skip keys with unknown or unsupported algorithms when loading a keyring instead of
+  failing the whole load; the rest of the key packet is consumed, so the keys after it
+  still load (#2370).
+* Import signatures that carry an unknown critical subpacket: the signature parses and is
+  marked invalid instead of failing the import, as RFC 9580 requires such a signature to
+  be treated as invalid rather than unparseable (#2223).
+* The packet dumper walks all armored messages in the input instead of stopping after the
+  first one, so `rnp --list-packets` shows the packets of every armored block (#2036).
+* Decrypt messages that use version 6 PKESK packets to version 4 ECDH Curve25519Legacy
+  keys, including anonymous recipients, as produced by rpgp-based clients such as
+  Delta Chat (#1770).
+* Ask for the password again, up to three attempts, when a wrong password is given during
+  decryption, instead of failing after the first attempt (#2415).
+* Windows: the `HOME` environment variable is honoured when locating the home directory
+  and a missing automatically detected home directory no longer aborts the program
+  (#2451); the command line tools receive arguments as Unicode and convert them once at
+  startup, so non-ASCII arguments and file names work (#2494, #2493); and MinGW
+  cross-compilation finds the `shlobj.h` header regardless of case (#2521).
+* Correct the algorithm name shown in the interactive key generation prompt
+  (`ML-KEM-768`) (#2475).
+* `rnp_output_memory_get_buf()` succeeds with an empty buffer when a memory output holds
+  no data, instead of failing, so callers can drain empty outputs uniformly (#2469).
+* The JSON output includes the key and signature material of version 6 and post-quantum
+  algorithms, which was previously left empty in `rnp_key_to_json()` and the packet dumps,
+  and non-UTF-8 strings from legacy keyrings are emitted as U+FFFD instead of failing the
+  dump (#2574, #2635).
+* Two version 6 signatures that differ only in their salt are no longer treated as the
+  same signature: the salt participates in signature equality and in the signature
+  identifier, so importing a second signature cannot silently replace the first (#2573).
+* Keep secret subkeys when a keyring holds a public-only primary key (for example an
+  offline primary assembled with `gpgsplit`): the secret subkey was reported as imported
+  but disappeared when the secret keyring was saved (#1469).
+* Adding a subkey to an existing key inherits the primary key's version, so a version 6
+  primary no longer receives a version 4 subkey, which RFC 9580 forbids (#2540).
+* Close small RFC 9980 compliance gaps: post-quantum keys advertise their preferred AEAD
+  ciphersuites also on version 4 keys, subkey binding signatures over post-quantum subkeys
+  made with MD5, SHA-1 or RIPEMD-160 are treated as invalid, and key generation uses the
+  canonical RFC 9980 algorithm names (#2433).
+* Improve Botan compatibility: the crypto-refresh and post-quantum code paths of the
+  Botan backend use Botan's stable C FFI instead of its C++ API (#2448), the last
+  deprecated API calls were replaced (#2530), builds work against Botan 4, PQC-only
+  configurations and minimized Botan module sets (#2568, #2456), RSA inputs are padded to
+  the modulus length that Botan 3.13 and newer require (#2466), source compatibility with
+  Botan 3.12 is restored (#2419), and keys that Botan 3.14 restricts to FIPS DSA sizes are
+  reported with an informative message (#2534).
+* Build and packaging fixes for consumers and packagers: an installed librnp is consumable
+  through `find_package(rnp)` and pkg-config with its transitive dependencies resolved
+  automatically (#2405, #2408), caller-provided CMake module paths are preserved (#2587),
+  man pages install to a relative destination so staged installs work and can be built
+  with asciidoctor, asciidoc-py or the pre-generated cache (#2522, #2479, #2418),
+  FetchContent and add_subdirectory consumers configure (#2551), BZip2 is optional (#2398),
+  pre-release version tags such as 0.19.0-rc.1 configure cleanly (#2612), the G10 key
+  store no longer needs MAXPATHLEN, so GNU/Hurd builds again (#2525), and logged source
+  paths survive the prefix mapping of reproducible builds (#2527).
+* The default PQC and crypto-refresh build compiles without warnings, and stricter
+  include hygiene fixes builds with hardened libc++ and MSVC configurations
+  (#2543, #2364, #2453, #2596).
+* Cross-compilation works for OpenHarmony, Android and other targets: the OpenSSL feature
+  detection probe runs through the configured cross-compiling emulator and links
+  statically where needed (#2396, #2438, #2473).
+* Documentation: add SUPPORT.md with the supported release streams and their support-until
+  dates (EU Cyber Resilience Act Article 14) and SECURITY.md with the private
+  vulnerability reporting channels, both listing the live CSAF 2.0 and OpenVEX feeds
+  published at https://cve.ribose.com/feeds/csaf/rnp.json and
+  https://cve.ribose.com/feeds/vex/rnp.json (#2592, #2593, #2595); document the
+  `--verify-cat` command (#2413), common OpenPGP workflow patterns (#2434), the Ribose
+  CLA (#2584), and align docs/crypto-backends.adoc with the CMake feature checks (#2572).
+* The published 2026 release signing key carries exactly the ML-DSA-87+Ed448 primary, the
+  RSA-4096 and P-384 signing subkeys and the ML-KEM-1024+X448 encryption subkey; the
+  unused Ed25519 signing subkey and its revocation were removed (#2637).
+* Continuous integration now covers far more platforms and configurations: ARM Linux,
+  Alpine, Windows 2025 and Windows ARM64, macOS 26, Android and OpenHarmony
+  cross-compiles, the secondary Linux architectures (riscv64, ppc64le, s390x, armv7,
+  i686), coverage uploads for Windows and 32-bit Debian, unit tests under a 256 KiB
+  stack, and a MemorySanitizer leg (Botan 3.14.1) that fails on any report; retiring
+  GitHub runner images were migrated off before their deprecation dates
+  (#2416, #2474, #2571, #2495, #2496, #2549, #2619, #2547).
+* Fuzzing coverage grows: the fuzz targets build under the OpenSSL backend, and new
+  targets exercise FFI operation sequences, message encryption, and the key management
+  and key update and merge paths; the Botan fuzzers are built and run in-repo instead of
+  delegating to a broken oss-fuzz pin (#2426, #2514, #2548, #2570, #2633).
+* Continuous integration efficiency and hygiene: the long matrix is skipped when only
+  public headers change, container workflows use ccache, gpg-based tests retry transient
+  GnuPG agent failures, lint gained linelint and the OpenSSF Scorecard, and the Codecov
+  token moved from the workflow into a repository secret (#2627, #2454, #2476, #2480,
+  #2483, #2490, #2491, #2513).
+* Release provenance and supply chain: releases are produced by an automated
+  tag-triggered workflow (#2407), all release artifacts are staged for SLSA provenance
+  attestation, and SBOM manifests are written for every component of the prebuilt
+  tarballs (#2589).
 * Fix shifted curve names for RFC 9980 post-quantum composite algorithms in `rnp --list-packets` output.
 * Enforce OpenSSL 3.5+ at both CMake configure time and compile time when building with `ENABLE_PQC=ON`.
 * Enable PQC in the OpenSSL prebuilt libraries (including Windows MSVC) and verify PQC support in `ci/test_prebuilt.sh`.
@@ -68,6 +173,25 @@
 
 #### Changed
 
+* The OpenSSL backend implements the crypto-refresh and the post-quantum algorithms
+  (version 6 keys and signatures, version 2 SEIPD, Argon2, and the ML-KEM, ML-DSA and
+  SLH-DSA composites, which require OpenSSL 3.5+), so these features are no longer
+  limited to the Botan backend (#2392).
+* librnp no longer depends on json-c: JSON handling uses a vendored nlohmann/json header,
+  removing the external dependency for packagers and consumers (#2366, #2439, #2484).
+* `rnp_key_export_autocrypt()` selects up to two encryption subkeys when no subkey is
+  specified: one traditional and one post-quantum (ML-KEM-768+X25519), following the
+  Autocrypt post-quantum proposal (#2482).
+* In crypto-refresh builds, `rnp_op_sign_set_file_name()`, `rnp_op_sign_set_file_mtime()`
+  and the `rnp_op_encrypt_*` equivalents reject non-default values with
+  `RNP_ERROR_NOT_SUPPORTED`, because RFC 9580 literal packets inside version 2 SEIPD
+  messages carry neither a file name nor a modification time; the default values remain
+  accepted (#2470).
+* Release artifacts are published unsigned, each next to its SHA256 checksum file, and are
+  signed locally after publication: the signing script verifies the rnp binaries against
+  recorded checksums, imports the release key into a throwaway keyring that is wiped
+  afterwards, and attaches the detached signatures to every asset, so the signing key
+  never reaches the continuous integration environment (#2636).
 * The crypto-refresh (RFC 9580) support is now enabled by default, producing
   version 6 keys and signatures, AEAD-protected version 2 SEIPD messages and
   Argon2 key protection where the backend and the recipients allow it. Configure
@@ -80,15 +204,16 @@
   builds against older libraries are unaffected. Use `-DENABLE_PQC=ON` to make
   the backend checks fatal or `-DENABLE_PQC=OFF` to leave the algorithms out.
 * The prebuilt static-library tarballs are built against Botan 3.14.1 and
-  OpenSSL 3.6.5, and are signed with rnp itself (the build of the released
-  source) instead of GnuPG, which allows a version 6 release key with
-  post-quantum subkeys that GnuPG cannot read. Every tarball carries two detached signatures, `.asc`
-  made by the classical signing subkey and `.pq.asc` by the post-quantum
-  signing key. A release build fails when the key (the `RNP_RELEASE_PGP_KEY`
-  and `RNP_RELEASE_PGP_PASSPHRASE` repository secrets) is missing, when a
-  signer class is absent, or when a signing key expires within 90 days, so a
-  release can no longer carry unsigned or soon-expiring signatures. A monthly
-  `key-lifecycle` workflow checks the published key 45 days ahead.
+  OpenSSL 3.6.5. Every tarball carries two detached signatures made with rnp
+  (a version 6 release key with post-quantum subkeys that GnuPG cannot read):
+  `.asc` by the classical signing subkeys and `.pq.asc` by the post-quantum
+  signing key. The release workflow publishes the artifacts unsigned and a
+  release officer signs them on a controlled machine with
+  `ci/release-sign.sh`, which verifies the per-file checksums, checks the
+  signing binaries against recorded checksums, refuses a missing signer class
+  or a signing key that expires within 90 days, and uploads the signatures,
+  so the release key never reaches CI. A monthly `key-lifecycle` workflow
+  checks the published key 45 days ahead.
 * OpenSSL backend: validate an RSA secret key by the relations between its
   secret and public fields (n = p * q, e * d = 1 mod lcm(p - 1, q - 1), and
   u * p = 1 mod q with OpenSSL 3) without testing p and q for primality. With
@@ -99,6 +224,82 @@
 
 #### Security
 
+* Release the plaintext of an AEAD-protected message only after the authentication tag of
+  its chunk is verified. Previously the decrypted data of intermediate reads within a
+  chunk was handed to the caller before authentication, so a corrupted or manipulated
+  message could be processed as unauthenticated data (#807).
+* Harden AEAD resource and header handling: the plaintext buffer of a chunk grows with the
+  decrypted data instead of being allocated up front from the unauthenticated chunk size
+  octet, which could request an excessively large allocation from a small message (#2507);
+  a version 2 SEIPD chunk size octet above 16 is rejected on import, as RFC 9580 requires,
+  while the legacy AEAD path keeps its legal range (#2630); and the chunk index is written
+  into the associated data only on the AEAD version 1 path, where the packet format has an
+  index field (#2635).
+* Skip the legacy CFB quick-check prefix comparison for public-key session keys on
+  MDC-protected data and report the failure at the MDC check instead, removing the
+  decryption oracle that the distinct quick-check error provided on the legacy CFB path
+  (RFC 4880, section 13.9) (#2634).
+* Validate public-key session keys during decryption: an empty decrypted session key is
+  rejected instead of being used (#2515), the PKCS#7 padding length of an ECDH session key
+  is rejected when it is out of range instead of computing an underflowed buffer size
+  (#2626), encryption to an ElGamal key whose prime is too small for the PKCS#1 v1.5
+  padding fails instead of computing an underflowed padding length (#2632), the ECDH
+  public point of a Botan-backend key is bounds-checked before its coordinates are read
+  (#2390), and zero-length X448 session keys are rejected at parse time (#2635).
+* Bound the resources needed to parse signatures: the nesting depth of EmbeddedSignature
+  subpackets is limited (#2512), the r and s of a DSA signature are bounded by q in the
+  OpenSSL backend verification instead of overflowing a heap buffer (#2506), the key
+  version octet of a hashed issuer fingerprint subpacket must match the signature version
+  for version 4 and 6 signatures (#2559), and packet tag 0, which RFC 4880 reserves, is
+  rejected (#2397).
+* Keep using the mitigated digest when the SHA-1 collision detection flags a colliding
+  prefix: verification now fails cleanly instead of checking the signature against a
+  zero digest, which made verification independent of the signer's private key and could
+  let a forged signature verify with the public key alone (#2586).
+* Honour only revocations and subkey bindings made by authorised signers (the key itself
+  or its designated revokers), select the latest valid binding, and prioritise a
+  compromised revocation over softer revocation reasons when computing a key's status.
+  Previously revocations and bindings made by unrelated keys were honoured, and the wrong
+  signature among a key's own could win (#2528).
+* Require the primary key binding signature (back-signature) of a signing subkey also when
+  its binding signature carries no key flags, so the signing subkey of someone else's key
+  cannot be attached to another certificate and its signatures accepted from the copier's
+  key (#2516).
+* Keep tampered copies of a key from misleading validation: the critical bit of a signature
+  subpacket is honoured only in the hashed area, so adding an unknown critical subpacket or
+  a critical notation to the unhashed area of a relayed signature, for example a key
+  revocation, can no longer invalidate it (#2585), and a certification copied under another
+  userid is dropped instead of being reported valid under the userid it was not made for
+  (#2523).
+* Only re-sign verified self-signatures when updating a key's expiration, so an invalid
+  signature planted in a relayed copy of a key can never be turned into a valid
+  self-signature of the owner's key (#2605).
+* Bound the work and memory needed to parse untrusted input: decompressed data is limited
+  during message processing (16 GiB by default, adjustable per operation with the new
+  `rnp_op_verify_set_output_limit()`) (#2555) and decompressed data and packet counts are
+  capped during dumping, so decompression bombs no longer exhaust memory in
+  `rnp --list-packets` (#2477); 32-bit length wraparounds in the photo attribute parser
+  (#2557), the version 6 hashed subpacket length check (#2577) and the raw packet dump
+  (#2582) are fixed; the base64 padding table is indexed as unsigned, so a byte with the
+  high bit set cannot index before the table (#2581, #2635); malformed dash-escaped lines
+  in cleartext messages are rejected (#2635); and the hex dump of a packet field no longer
+  drops its last byte or crashes on an empty field (#2538).
+* Replace release-only assertions with explicit checks and validate key material
+  strictly: a version 4 key packet too large for its fingerprint format and a composite
+  ciphertext of the wrong length are rejected (#2541), public key packets with trailing
+  bytes are rejected and DSA keys are validated with the strong check (#2542), OpenSSL raw
+  key size queries are checked (#2544), the key id of a fingerprint is always initialized
+  (#2553), notation data flag octets are zero-initialized so signing the same data stays
+  deterministic (#2556), and the FFI signature getters and the ML-KEM and ML-DSA entry
+  points guard against missing inner objects (#2630).
+* Keep cleartext secret key material in secure memory and scrub it through the backend's
+  secure allocator on every release: the raw key packet, the OpenPGP and G10 secret key
+  write buffers, the encoded post-quantum private keys and the G10 secret key
+  s-expressions, together with the OpenSSL backend's private scalars, KEM shared secrets
+  and derived values (#2629).
+* On Windows, the command line tools verify the signatures of the DLLs loaded from their
+  own directory at startup and refuse to run when one is not validly signed, as defense in
+  depth against DLL side-loading (#2411).
 * Ignore unknown non-critical packets (type IDs 40-63) and padding packets wherever they are
   encountered in key sequences and messages, as required by RFC 9580 sections 4.3 and 5.14.
   Unknown critical packets still invalidate the whole sequence. (#2561)
@@ -112,11 +313,39 @@
 * Wipe the buffers that hold cleartext secret key material before they are released: the raw
   packet of a key, the memory buffers used to write a secret key packet in the OpenPGP and
   G10 formats, the encoded post-quantum composite private keys, and the G10 secret key
-  s-expressions together with the output of a failed G10 decryption. Reported as
-  GHSA-vxmv-743j-cx55 by Ana Bobillo.
+  s-expressions together with the output of a failed G10 decryption. The issue was reported
+  through a coordinated vulnerability disclosure process.
 
 #### FFI
 
+* Add the missing strings for the `RNP_ERROR_SIG_*` result codes to `rnp_result_to_string()`,
+  so signature validation failures reported through `rnp_signature_error_at()` and
+  `rnp_op_verify_signature_get_status()` can be turned into meaningful messages (#2403).
+* `rnp_op_verify_get_used_recipient()` reports the used recipient also when it is hidden (#1275).
+* `rnp_signature_get_revoker()` returns NULL instead of an empty string when the signature
+  has no revocation-key subpacket (#2468).
+* `rnp_key_is_compromised()`, `rnp_key_is_retired()` and `rnp_key_is_superseded()` succeed
+  with false for a key that is not revoked, instead of reporting `RNP_ERROR_BAD_PARAMETERS`,
+  matching the sibling predicates (#2467).
+* Add `rnp_uid_get_photo()` to read the image of a User Attribute (Photo ID) packet,
+  returning the image bytes and the detected format (JPEG or PNG) (#13).
+* Add `rnp_get_security_rule_count()` and `rnp_get_security_rule_at()` to enumerate the
+  rules of the active security profile, and the `ENABLE_FIPS_MODE` build option with
+  `rnp_is_fips_mode_enabled()`, which tightens the default security profile to
+  FIPS-approved algorithms on the OpenSSL backend (#2424).
+* Add the entropy encoding building blocks `rnp_entropy_encode_human_readable()`,
+  `rnp_entropy_decode_human_readable()` and `rnp_entropy_encoding_validate()` for
+  human-transcribable random material with optional group identifiers and checksums, and
+  the backup archive building blocks `rnp_backup_archive_create()` and
+  `rnp_backup_archive_load()` (#2435).
+* Add `rnp_key_protect_ex()` with the `rnp_protection_params_t` structure to protect a
+  secret key with explicit S2K parameters, including Argon2 and AEAD encryption
+  (#2431, #2432).
+* Report a failed session-key decryption as `RNP_ERROR_DECRYPT_FAILED` instead of
+  `RNP_ERROR_NO_SUITABLE_KEY` when a matching secret key was found and used (#2503).
+* `rnp_generate_key_json()` applies the `expiration` field of the key generation
+  specification; previously it silently used the default expiration, and values that do
+  not fit in 32 bits are rejected instead of ignored (#2583).
 * Define the RFC 9980 `RNP_ALGNAME_*` post-quantum algorithm name macros unconditionally in `<rnp/rnp.h>` so callers do not need `RNP_EXPERIMENTAL_PQC` defined just to reference algorithm names; use `rnp_supports_feature()` to query runtime availability.
 * When a Symmetrically Encrypted Data packet is refused, `rnp_op_verify_get_protection_info()`
   reports mode `cfb`, cipher `unknown`, and valid false. Decryption still fails with
