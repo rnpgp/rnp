@@ -1226,6 +1226,24 @@ class Keystore(unittest.TestCase):
         ret, _, err = run_proc(RNPK, ['--homedir', emptydir2, '--list-keys'])
         self.assertRegex(err, r'(?s)^.*Keyring directory.*is empty.*')
 
+    def test_generate_primary_only_persisted(self):
+        '''
+        Key generation with --alg and without --sub-alg must generate and
+        persist the primary key only, see issue #2650: the key used to be
+        printed and then silently discarded.
+        '''
+        clear_keyrings()
+        params = ['--homedir', RNPDIR, '--password=', '--userid', 'primary_only@rnp',
+                  '--alg', 'RSA', '--generate-key']
+        ret, out, _ = run_proc(RNPK, params)
+        self.assertEqual(ret, 0, KEY_GEN_FAILED)
+        self.assertRegex(out, r'(?s)^.*RSA.*primary_only@rnp.*')
+        # The key must be persisted: list-keys reads the keyrings from disk
+        ret, out, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--list-keys'])
+        self.assertEqual(ret, 0, KEY_LIST_FAILED)
+        self.assertRegex(out, r'(?s)^.*pub.*RSA.*primary_only@rnp.*')
+        self.assertNotRegex(out, r'(?s)^.*ssb.*')
+
     def test_rnpkeys_keygen_invalid_parameters(self):
         # Pass invalid numbits
         ret, _, err = run_proc(RNPK, ['--numbits', 'wrong', '--homedir', RNPDIR, '--password', 'password',

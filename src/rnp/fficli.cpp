@@ -1639,8 +1639,8 @@ cli_rnp_generate_key(cli_rnp_t *rnp, const char *username)
     }
 
     if (!cfg.has(CFG_KG_SUBKEY_ALG)) {
-        res = true;
-        goto done;
+        /* No subkey was requested: protect and save the primary key below. */
+        goto protect;
     }
 
     rnp_op_generate_destroy(genkey);
@@ -1727,6 +1727,7 @@ cli_rnp_generate_key(cli_rnp_t *rnp, const char *username)
     }
 #endif
 
+protect:
     // protect
 #if defined(ENABLE_PQC)
     for (auto key : {primary, subkey, subkey2}) {
