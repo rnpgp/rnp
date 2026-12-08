@@ -236,6 +236,21 @@ if (NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR CMAKE_CXX_COMPILER_VERSION VERS
   set_target_properties(rnp_tests PROPERTIES CXX_VISIBILITY_PRESET hidden)
 endif()
 
+# Issue #2347: on Windows the stack size of a process is decided at link time,
+# so a limited-stack run has to be baked into the executable instead of being
+# applied from the shell, as the ulimit -s of the Linux leg does.
+if (RNP_TEST_STACK_SIZE)
+  if (MSVC)
+    target_link_options(rnp_tests PRIVATE "/STACK:${RNP_TEST_STACK_SIZE}")
+  elseif (MINGW)
+    target_link_options(rnp_tests PRIVATE "-Wl,--stack,${RNP_TEST_STACK_SIZE}")
+  else()
+    message(WARNING
+      "RNP_TEST_STACK_SIZE is only supported on Windows (MSVC and MinGW); it is ignored here."
+    )
+  endif()
+endif()
+
 gtest_discover_tests(rnp_tests
   PROPERTIES
     FIXTURES_REQUIRED testdata
