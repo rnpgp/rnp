@@ -88,8 +88,11 @@ RNP_UNP=$(find "${RNP_CHK}" -mindepth 1 -maxdepth 1 -type d | head -n 1)
 cmake -B "${RNP_CHK}"/build -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=ON "${RNP_UNP}"
 cmake --build "${RNP_CHK}"/build --parallel "$(nproc)"
 
-# Copy artifacts to the /opt/artifacts
-cp "${RNP_TGZ}" "${RNP_ART}"
+# Copy artifacts to the /opt/artifacts (skip when the renamed tarball
+# already lives there)
+if [ "$(dirname "${RNP_TGZ}")" != "${RNP_ART}" ]; then
+    cp "${RNP_TGZ}" "${RNP_ART}"
+fi
 
 # Calculate sha256 sums
 pushd "${RNP_ART}"
