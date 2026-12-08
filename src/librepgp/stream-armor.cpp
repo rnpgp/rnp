@@ -409,6 +409,10 @@ armor_read_crc(pgp_source_armored_param_t *param)
     char    crc[8] = {0};
     size_t  clen = 0;
 
+    /* A blank or whitespace-only line may precede the CRC line, see issue #2642 */
+    if (!param->readsrc->skip_chars("\r\n \t")) {
+        return false;
+    }
     if (!param->readsrc->peek_line(crc, sizeof(crc), &clen)) {
         return false;
     }
