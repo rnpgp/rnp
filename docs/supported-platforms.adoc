@@ -206,6 +206,10 @@ packagers.
 | `ENABLE_AEAD_EAX` / `ENABLE_AEAD_OCB`
 | `On` \| `Off`
 | `On` (Botan); `Off` for EAX on OpenSSL
+
+| `ENABLE_G10`
+| `On` \| `Off`
+| `On`. `Off` builds without the G10 key store (the GnuPG-style s-expression key format of the `private-keys-v1.d` directory) and without its `sexpp` library dependency, so the `libsexpp` submodule is not needed at all.
 |===
 
 See `docs/installation.adoc` for build instructions and full option

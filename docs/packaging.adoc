@@ -341,6 +341,13 @@ target_link_libraries(example PRIVATE librnp)
 
 sexpp (a required dependency) can be provided in two ways:
 
+[NOTE]
+====
+sexpp is required only for the G10 key store, so a build with
+`-DENABLE_G10=Off` needs neither of the two and the `src/libsexpp` submodule
+can stay uninitialized.
+====
+
 * bundled: clone rnp with `--recurse-submodules` or run
   `git submodule update --init` — the `src/libsexpp` submodule is then built
   together with librnp and nothing else is needed;

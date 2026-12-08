@@ -4,6 +4,12 @@
 
 #### Added
 
+* Add the `ENABLE_G10` CMake option (on by default). Building with `ENABLE_G10=Off`
+  excludes the G10 key store (the GnuPG-style s-expression key format used for the
+  `private-keys-v1.d` directory of a GnuPG home) together with its `sexpp` library
+  dependency, so the `libsexpp` submodule is not needed for such builds. The G10
+  key store FFI entry points keep their symbols, and loading from or saving to
+  a G10 key store returns `RNP_ERROR_NOT_SUPPORTED`.
 * Add `--alg` and `--sub-alg` options to `rnpkeys --generate-key` for non-interactive
   selection of primary and subkey algorithms (including RFC 9980 post-quantum algorithms
   such as `ML-DSA-65+ED25519` and `ML-KEM-768+X25519`).
