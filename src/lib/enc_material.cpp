@@ -47,6 +47,8 @@ EncMaterial::create(pgp_pubkey_alg_t alg)
 #if defined(ENABLE_CRYPTO_REFRESH)
     case PGP_PKA_X25519:
         return std::unique_ptr<EncMaterial>(new X25519EncMaterial());
+    case PGP_PKA_X448:
+        return std::unique_ptr<EncMaterial>(new X448EncMaterial());
 #endif
 #if defined(ENABLE_PQC)
     case PGP_PKA_KYBER768_X25519:
