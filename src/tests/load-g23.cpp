@@ -34,6 +34,9 @@
  */
 TEST_F(rnp_tests, test_load_g23)
 {
+    if (!g10_enabled()) {
+        GTEST_SKIP() << "G10 key store support is disabled in this build";
+    }
     rnp::KeyProvider key_provider(rnp_key_provider_store);
 
     /* another store */

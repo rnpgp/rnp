@@ -97,13 +97,15 @@ TEST_F(rnp_tests, test_key_validate)
     assert_true(pubring->load());
     assert_true(all_keys_valid(pubring));
 
-    secring =
-      new rnp::KeyStore("data/keyrings/3/private-keys-v1.d", global_ctx, rnp::KeyFormat::G10);
-    rnp::KeyProvider key_provider(rnp_key_provider_store, pubring);
-    assert_true(secring->load(&key_provider));
-    assert_true(all_keys_valid(secring));
+    if (g10_enabled()) {
+        secring = new rnp::KeyStore(
+          "data/keyrings/3/private-keys-v1.d", global_ctx, rnp::KeyFormat::G10);
+        rnp::KeyProvider key_provider(rnp_key_provider_store, pubring);
+        assert_true(secring->load(&key_provider));
+        assert_true(all_keys_valid(secring));
+        delete secring;
+    }
     delete pubring;
-    delete secring;
 
     pubring = new rnp::KeyStore("data/keyrings/4/pubring.pgp", global_ctx);
     assert_true(pubring->load());

@@ -143,20 +143,34 @@ target_link_libraries(fuzz_keyring_kbx
     librnp
 )
 
-add_executable(fuzz_keyring_g10 keyring_g10.cpp)
+# The g10 key-store fuzzer needs the G10 key store, which is not there in a
+# build with ENABLE_G10=Off (see issue #2252).
+if(ENABLE_G10)
+  add_executable(fuzz_keyring_g10 keyring_g10.cpp)
 
-set_target_properties(fuzz_keyring_g10 PROPERTIES CXX_STANDARD 20)
+  set_target_properties(fuzz_keyring_g10 PROPERTIES CXX_STANDARD 20)
 
-target_include_directories(fuzz_keyring_g10
-  PRIVATE
-    "${PROJECT_SOURCE_DIR}/src"
-    "${PROJECT_SOURCE_DIR}/src/lib"
-)
+  target_include_directories(fuzz_keyring_g10
+    PRIVATE
+      "${PROJECT_SOURCE_DIR}/src"
+      "${PROJECT_SOURCE_DIR}/src/lib"
+  )
 
-target_link_libraries(fuzz_keyring_g10
-  PRIVATE
-    librnp-static
-)
+  target_link_libraries(fuzz_keyring_g10
+    PRIVATE
+      librnp-static
+  )
+
+  # keyring_g10.cpp includes internal headers that pull in backend-specific
+  # cryptography headers; librnp-static links the backend privately, so its
+  # include directories do not propagate to this target. The Botan target is
+  # created in src/lib, which is added after this directory, so the check must
+  # not use if(TARGET); it is GLOBAL (see FindBotan.cmake) and this is a no-op
+  # for the OpenSSL backend, whose headers reach here through the system paths.
+  if (CRYPTO_BACKEND STREQUAL "botan")
+    target_link_libraries(fuzz_keyring_g10 PRIVATE Botan::Botan)
+  endif ()
+endif()
 
 add_executable(fuzz_encrypt_roundtrip encrypt_roundtrip.c)
 
@@ -170,16 +184,6 @@ target_link_libraries(fuzz_encrypt_roundtrip
   PRIVATE
     librnp
 )
-
-# keyring_g10.cpp includes internal headers that pull in backend-specific
-# cryptography headers; librnp-static links the backend privately, so its
-# include directories do not propagate to this target. The Botan target is
-# created in src/lib, which is added after this directory, so the check must
-# not use if(TARGET); it is GLOBAL (see FindBotan.cmake) and this is a no-op
-# for the OpenSSL backend, whose headers reach here through the system paths.
-if (CRYPTO_BACKEND STREQUAL "botan")
-  target_link_libraries(fuzz_keyring_g10 PRIVATE Botan::Botan)
-endif ()
 
 add_executable(fuzz_keymgmt keymgmt.c)
 
@@ -195,7 +199,11 @@ target_link_libraries(fuzz_keymgmt
 )
 
 if (ENABLE_SANITIZERS)
-  foreach(tgt fuzz_dump fuzz_keyring fuzz_keyimport fuzz_sigimport fuzz_verify fuzz_verify_detached fuzz_ffi_ops fuzz_keyring_kbx fuzz_keyring_g10 fuzz_encrypt_roundtrip fuzz_keymgmt)
+  set(RNP_FUZZ_TARGETS fuzz_dump fuzz_keyring fuzz_keyimport fuzz_sigimport fuzz_verify fuzz_verify_detached fuzz_ffi_ops fuzz_keyring_kbx fuzz_encrypt_roundtrip fuzz_keymgmt)
+  if(ENABLE_G10)
+    list(APPEND RNP_FUZZ_TARGETS fuzz_keyring_g10)
+  endif()
+  foreach(tgt ${RNP_FUZZ_TARGETS})
     set_target_properties(${tgt} PROPERTIES LINKER_LANGUAGE CXX)
   endforeach()
 endif()

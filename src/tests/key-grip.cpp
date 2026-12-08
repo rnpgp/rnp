@@ -33,6 +33,9 @@
 
 TEST_F(rnp_tests, key_grip)
 {
+    if (!g10_enabled()) {
+        GTEST_SKIP() << "G10 key store support is disabled in this build";
+    }
     auto pub_store = new rnp::KeyStore(
       "data/test_stream_key_load/g10/pubring.kbx", global_ctx, rnp::KeyFormat::KBX);
     assert_true(pub_store->load());

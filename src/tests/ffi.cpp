@@ -146,53 +146,60 @@ TEST_F(rnp_tests, test_ffi_homedir)
     // check formats
     assert_string_equal(pub_format, "KBX");
     assert_string_equal(sec_format, "G10");
-    // setup FFI
-    assert_rnp_success(rnp_ffi_create(&ffi, pub_format, sec_format));
-    // load our keyrings
-    assert_true(load_keys_kbx_g10(ffi, pub_path, sec_path));
-    // free formats+paths
+    // the keyrings cannot be used in a build without the G10 key store
+    if (g10_enabled()) {
+        // setup FFI
+        assert_rnp_success(rnp_ffi_create(&ffi, pub_format, sec_format));
+        // load our keyrings
+        assert_true(load_keys_kbx_g10(ffi, pub_path, sec_path));
+        // free formats+paths
+        rnp_buffer_destroy(pub_format);
+        pub_format = NULL;
+        rnp_buffer_destroy(pub_path);
+        pub_path = NULL;
+        rnp_buffer_destroy(sec_format);
+        sec_format = NULL;
+        rnp_buffer_destroy(sec_path);
+        sec_path = NULL;
+        // check key counts
+        assert_rnp_success(rnp_get_public_key_count(ffi, &count));
+        assert_int_equal(2, count);
+        assert_rnp_success(rnp_get_secret_key_count(ffi, &count));
+        assert_int_equal(2, count);
+        // check grip (1)
+        rnp_key_handle_t key = NULL;
+        assert_int_equal(
+          RNP_SUCCESS,
+          rnp_locate_key(ffi, "grip", "63E59092E4B1AE9F8E675B2F98AA2B8BD9F4EA59", &key));
+        assert_non_null(key);
+        char *grip = NULL;
+        assert_rnp_success(rnp_key_get_grip(key, &grip));
+        assert_non_null(grip);
+        assert_string_equal(grip, "63E59092E4B1AE9F8E675B2F98AA2B8BD9F4EA59");
+        rnp_buffer_destroy(grip);
+        grip = NULL;
+        rnp_key_handle_destroy(key);
+        key = NULL;
+        // check grip (2)
+        assert_int_equal(
+          RNP_SUCCESS,
+          rnp_locate_key(ffi, "grip", "7EAB41A2F46257C36F2892696F5A2F0432499AD3", &key));
+        assert_non_null(key);
+        grip = NULL;
+        assert_rnp_success(rnp_key_get_grip(key, &grip));
+        assert_non_null(grip);
+        assert_string_equal(grip, "7EAB41A2F46257C36F2892696F5A2F0432499AD3");
+        rnp_buffer_destroy(grip);
+        grip = NULL;
+        assert_rnp_success(rnp_key_handle_destroy(key));
+        key = NULL;
+        // cleanup
+        rnp_ffi_destroy(ffi);
+    }
     rnp_buffer_destroy(pub_format);
-    pub_format = NULL;
     rnp_buffer_destroy(pub_path);
-    pub_path = NULL;
     rnp_buffer_destroy(sec_format);
-    sec_format = NULL;
     rnp_buffer_destroy(sec_path);
-    sec_path = NULL;
-    // check key counts
-    assert_rnp_success(rnp_get_public_key_count(ffi, &count));
-    assert_int_equal(2, count);
-    assert_rnp_success(rnp_get_secret_key_count(ffi, &count));
-    assert_int_equal(2, count);
-    // check grip (1)
-    rnp_key_handle_t key = NULL;
-    assert_int_equal(
-      RNP_SUCCESS,
-      rnp_locate_key(ffi, "grip", "63E59092E4B1AE9F8E675B2F98AA2B8BD9F4EA59", &key));
-    assert_non_null(key);
-    char *grip = NULL;
-    assert_rnp_success(rnp_key_get_grip(key, &grip));
-    assert_non_null(grip);
-    assert_string_equal(grip, "63E59092E4B1AE9F8E675B2F98AA2B8BD9F4EA59");
-    rnp_buffer_destroy(grip);
-    grip = NULL;
-    rnp_key_handle_destroy(key);
-    key = NULL;
-    // check grip (2)
-    assert_int_equal(
-      RNP_SUCCESS,
-      rnp_locate_key(ffi, "grip", "7EAB41A2F46257C36F2892696F5A2F0432499AD3", &key));
-    assert_non_null(key);
-    grip = NULL;
-    assert_rnp_success(rnp_key_get_grip(key, &grip));
-    assert_non_null(grip);
-    assert_string_equal(grip, "7EAB41A2F46257C36F2892696F5A2F0432499AD3");
-    rnp_buffer_destroy(grip);
-    grip = NULL;
-    assert_rnp_success(rnp_key_handle_destroy(key));
-    key = NULL;
-    // cleanup
-    rnp_ffi_destroy(ffi);
 }
 
 TEST_F(rnp_tests, test_ffi_detect_key_format)
@@ -486,49 +493,52 @@ TEST_F(rnp_tests, test_ffi_save_keys)
     rnp_ffi_destroy(ffi);
     ffi = NULL;
 
-    // setup FFI
-    assert_rnp_success(rnp_ffi_create(&ffi, "KBX", "G10"));
-    // load pubring & secring
-    assert_true(load_keys_kbx_g10(
-      ffi, "data/keyrings/3/pubring.kbx", "data/keyrings/3/private-keys-v1.d"));
-    // save pubring
-    pub_path = rnp::path::append(temp_dir, "pubring.kbx");
-    assert_rnp_success(rnp_output_to_path(&output, pub_path.c_str()));
-    assert_rnp_success(rnp_save_keys(ffi, "KBX", output, RNP_LOAD_SAVE_PUBLIC_KEYS));
-    assert_rnp_success(rnp_output_destroy(output));
-    output = NULL;
-    assert_true(rnp::path::exists(pub_path));
-    // save secring to file - will fail for G10
-    sec_path = rnp::path::append(temp_dir, "secring.file");
-    assert_rnp_success(rnp_output_to_path(&output, sec_path.c_str()));
-    assert_rnp_failure(rnp_save_keys(ffi, "G10", output, RNP_LOAD_SAVE_SECRET_KEYS));
-    assert_rnp_success(rnp_output_destroy(output));
-    output = NULL;
-    // save secring
-    sec_path = rnp::path::append(temp_dir, "private-keys-v1.d");
-    assert_false(rnp::path::exists(sec_path, true));
-    assert_int_equal(0, RNP_MKDIR(sec_path.c_str(), S_IRWXU));
-    assert_rnp_success(rnp_output_to_path(&output, sec_path.c_str()));
-    assert_rnp_success(rnp_save_keys(ffi, "G10", output, RNP_LOAD_SAVE_SECRET_KEYS));
-    assert_rnp_success(rnp_output_destroy(output));
-    output = NULL;
-    assert_true(rnp::path::exists(sec_path, true));
-    // cleanup
-    rnp_ffi_destroy(ffi);
-    ffi = NULL;
-    // start over (read from the saved locations)
-    assert_rnp_success(rnp_ffi_create(&ffi, "KBX", "G10"));
-    // load pubring & secring
-    assert_true(load_keys_kbx_g10(ffi, pub_path, sec_path));
-    // check the counts
-    count = 0;
-    assert_rnp_success(rnp_get_public_key_count(ffi, &count));
-    assert_int_equal(2, count);
-    count = 0;
-    assert_rnp_success(rnp_get_secret_key_count(ffi, &count));
-    assert_int_equal(2, count);
-    // cleanup
-    rnp_ffi_destroy(ffi);
+    // the G10 save/load roundtrip needs the G10 key store
+    if (g10_enabled()) {
+        // setup FFI
+        assert_rnp_success(rnp_ffi_create(&ffi, "KBX", "G10"));
+        // load pubring & secring
+        assert_true(load_keys_kbx_g10(
+          ffi, "data/keyrings/3/pubring.kbx", "data/keyrings/3/private-keys-v1.d"));
+        // save pubring
+        pub_path = rnp::path::append(temp_dir, "pubring.kbx");
+        assert_rnp_success(rnp_output_to_path(&output, pub_path.c_str()));
+        assert_rnp_success(rnp_save_keys(ffi, "KBX", output, RNP_LOAD_SAVE_PUBLIC_KEYS));
+        assert_rnp_success(rnp_output_destroy(output));
+        output = NULL;
+        assert_true(rnp::path::exists(pub_path));
+        // save secring to file - will fail for G10
+        sec_path = rnp::path::append(temp_dir, "secring.file");
+        assert_rnp_success(rnp_output_to_path(&output, sec_path.c_str()));
+        assert_rnp_failure(rnp_save_keys(ffi, "G10", output, RNP_LOAD_SAVE_SECRET_KEYS));
+        assert_rnp_success(rnp_output_destroy(output));
+        output = NULL;
+        // save secring
+        sec_path = rnp::path::append(temp_dir, "private-keys-v1.d");
+        assert_false(rnp::path::exists(sec_path, true));
+        assert_int_equal(0, RNP_MKDIR(sec_path.c_str(), S_IRWXU));
+        assert_rnp_success(rnp_output_to_path(&output, sec_path.c_str()));
+        assert_rnp_success(rnp_save_keys(ffi, "G10", output, RNP_LOAD_SAVE_SECRET_KEYS));
+        assert_rnp_success(rnp_output_destroy(output));
+        output = NULL;
+        assert_true(rnp::path::exists(sec_path, true));
+        // cleanup
+        rnp_ffi_destroy(ffi);
+        ffi = NULL;
+        // start over (read from the saved locations)
+        assert_rnp_success(rnp_ffi_create(&ffi, "KBX", "G10"));
+        // load pubring & secring
+        assert_true(load_keys_kbx_g10(ffi, pub_path, sec_path));
+        // check the counts
+        count = 0;
+        assert_rnp_success(rnp_get_public_key_count(ffi, &count));
+        assert_int_equal(2, count);
+        count = 0;
+        assert_rnp_success(rnp_get_secret_key_count(ffi, &count));
+        assert_int_equal(2, count);
+        // cleanup
+        rnp_ffi_destroy(ffi);
+    }
 
     // final cleanup
     clean_temp_dir(temp_dir);
@@ -540,6 +550,10 @@ TEST_F(rnp_tests, test_ffi_load_save_keys_to_utf8_path)
     const char kbx_pubring_utf8_filename[] = "pubring_\xC2\xA2.kbx";
     const char g10_secring_utf8_dirname[] = "private-keys-\xC2\xA2.d";
     const char utf8_filename[] = "bothring_\xC2\xA2.gpg";
+
+    if (!g10_enabled()) {
+        GTEST_SKIP() << "G10 key store support is disabled in this build";
+    }
 
     // setup FFI
     rnp_ffi_t ffi = NULL;
@@ -1615,6 +1629,10 @@ TEST_F(rnp_tests, test_ffi_signatures_detached_memory_g10)
     const char *     data = "my data";
     uint8_t *        sig = NULL;
     size_t           sig_len = 0;
+
+    if (!g10_enabled()) {
+        GTEST_SKIP() << "G10 key store support is disabled in this build";
+    }
 
     // setup FFI
     assert_rnp_success(rnp_ffi_create(&ffi, "KBX", "G10"));

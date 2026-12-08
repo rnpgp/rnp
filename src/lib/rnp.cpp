@@ -519,6 +519,21 @@ parse_ks_format(rnp::KeyFormat *key_store_format, const char *format)
     return true;
 }
 
+/* The G10 key store can be compiled out of the library with the CMake option
+ * ENABLE_G10 (see issue #2252). Its entry points are kept, so that the ABI does
+ * not depend on the build options, but loading and saving to a G10 key store
+ * reports the missing support. Operations which do not touch the G10 key store,
+ * like loading the public keys of a KBX pubring, keep working. */
+static bool
+ks_format_supported(rnp::KeyFormat format)
+{
+#if defined(ENABLE_G10)
+    return true;
+#else
+    return format != rnp::KeyFormat::G10;
+#endif
+}
+
 static rnp_result_t
 hex_encode_value(const uint8_t *value, size_t len, char **res)
 {
@@ -1774,6 +1789,10 @@ try {
         FFI_LOG(ffi, "invalid key store format: %s", format);
         return RNP_ERROR_BAD_PARAMETERS;
     }
+    if (!ks_format_supported(ks_format)) {
+        FFI_LOG(ffi, "G10 key store support is disabled in this build");
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
 
     // check for any unrecognized flags (not forward-compat, but maybe still a good idea)
     if (flags) {
@@ -2210,6 +2229,10 @@ try {
     if (!parse_ks_format(&ks_format, format)) {
         FFI_LOG(ffi, "unknown key store format: %s", format);
         return RNP_ERROR_BAD_PARAMETERS;
+    }
+    if (!ks_format_supported(ks_format)) {
+        FFI_LOG(ffi, "G10 key store support is disabled in this build");
+        return RNP_ERROR_NOT_SUPPORTED;
     }
     return do_save_keys(ffi, output, ks_format, type);
 }

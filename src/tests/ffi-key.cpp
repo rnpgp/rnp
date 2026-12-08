@@ -5807,6 +5807,9 @@ TEST_F(rnp_tests, test_v5_keys)
 TEST_F(rnp_tests, test_v5_keys_g23)
 {
     rnp_ffi_t ffi = NULL;
+    if (!g10_enabled()) {
+        GTEST_SKIP() << "G10 key store support is disabled in this build";
+    }
     assert_rnp_success(rnp_ffi_create(&ffi, "KBX", "G10"));
     /* New format which is not supported yet */
     assert_false(load_keys_kbx_g10(ffi,

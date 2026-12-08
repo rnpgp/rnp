@@ -452,7 +452,7 @@ configure_file(config.h.in config.h)
 # generate a version.h
 configure_file(version.h.in version.h)
 # append enabled features defines
-set(HAS_FEATURES BRAINPOOL IDEA BLOWFISH CAST5 RIPEMD160 AEAD AEAD_EAX AEAD_GCM AEAD_OCB SM2 TWOFISH)
+set(HAS_FEATURES BRAINPOOL IDEA BLOWFISH CAST5 RIPEMD160 AEAD AEAD_EAX AEAD_GCM AEAD_OCB SM2 TWOFISH G10)
 list(SORT HAS_FEATURES)
 set(HAS_FEATURES_MACROS "")
 foreach(FEATURE ${HAS_FEATURES})
@@ -590,6 +590,15 @@ if(ENABLE_CRYPTO_REFRESH)
     )
 endif()
 
+# The G10 key store needs the sexpp library, so a build without it
+# (ENABLE_G10=Off, see issue #2252) compiles a stub instead: the symbols stay in
+# place, and the G10 operations fail instead of doing nothing silently.
+if(ENABLE_G10)
+  set(LIBREKEY_G10_SOURCES ../librekey/key_store_g10.cpp)
+else()
+  set(LIBREKEY_G10_SOURCES ../librekey/key_store_g10_disabled.cpp)
+endif()
+
 add_library(librnp-obj OBJECT
   # librepgp
   ../librepgp/stream-armor.cpp
@@ -604,7 +613,7 @@ add_library(librnp-obj OBJECT
   ${CRYPTO_REFRESH_SOURCES}
 
   # librekey
-  ../librekey/key_store_g10.cpp
+  ${LIBREKEY_G10_SOURCES}
   ../librekey/key_store_kbx.cpp
   ../librekey/key_store_pgp.cpp
   ../librekey/rnp_key_store.cpp
@@ -661,8 +670,10 @@ target_include_directories(librnp-obj
   PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${PROJECT_SOURCE_DIR}/src"
-    "${SEXPP_INCLUDE_DIRS}"
 )
+if(ENABLE_G10)
+  target_include_directories(librnp-obj PRIVATE "${SEXPP_INCLUDE_DIRS}")
+endif()
 target_link_libraries(librnp-obj PRIVATE)
 if (CRYPTO_BACKEND_BOTAN)
   target_link_libraries(librnp-obj PRIVATE Botan::Botan)
@@ -670,7 +681,10 @@ elseif (CRYPTO_BACKEND_OPENSSL)
   target_link_libraries(librnp-obj PRIVATE OpenSSL::Crypto)
 endif()
 
-target_link_libraries(librnp-obj PRIVATE ${SEXPP_TARGET})
+# sexpp is needed for the G10 key store only
+if(ENABLE_G10)
+  target_link_libraries(librnp-obj PRIVATE ${SEXPP_TARGET})
+endif()
 
 set_target_properties(librnp-obj PROPERTIES CXX_VISIBILITY_PRESET hidden)
 if (TARGET BZip2::BZip2)
@@ -730,7 +744,9 @@ foreach (prop LINK_LIBRARIES INTERFACE_LINK_LIBRARIES INCLUDE_DIRECTORIES INTERF
   if (NOT val MATCHES "-NOTFOUND$")
     if (BUILD_SHARED_LIBS)
       set_property(TARGET librnp-static PROPERTY ${prop} ${val})
-      list(REMOVE_ITEM val "$<LINK_ONLY:${SEXPP_TARGET}>")
+      if(ENABLE_G10)
+        list(REMOVE_ITEM val "$<LINK_ONLY:${SEXPP_TARGET}>")
+      endif()
       set_property(TARGET librnp PROPERTY ${prop} ${val})
     else()
       set_property(TARGET librnp PROPERTY ${prop} ${val})
@@ -801,22 +817,18 @@ if (BUILD_SHARED_LIBS)
   endif(WIN32)
 else(BUILD_SHARED_LIBS)
 # static libraries
-# install libsexpp unless system-installed libsexpp is used
-  if (SYSTEM_LIBSEXPP)
-    install(TARGETS librnp
-      EXPORT rnp-targets
-      ARCHIVE
-        DESTINATION  "${CMAKE_INSTALL_LIBDIR}"
-        COMPONENT development
-    )
-  else (SYSTEM_LIBSEXPP)
-    install(TARGETS librnp sexpp
+# libsexpp is installed as well, unless the G10 key store is disabled or a
+# system-installed libsexpp is used
+  set(LIBRNP_STATIC_INSTALL_TARGETS librnp)
+  if (ENABLE_G10 AND NOT SYSTEM_LIBSEXPP)
+    list(APPEND LIBRNP_STATIC_INSTALL_TARGETS sexpp)
+  endif ()
+  install(TARGETS ${LIBRNP_STATIC_INSTALL_TARGETS}
     EXPORT rnp-targets
     ARCHIVE
       DESTINATION  "${CMAKE_INSTALL_LIBDIR}"
       COMPONENT development
     )
-  endif (SYSTEM_LIBSEXPP)
 endif(BUILD_SHARED_LIBS)
 
 # install headers
@@ -911,7 +923,11 @@ endif ()
 # A shared librnp has sexpp linked in, and a static librnp built with the
 # bundled sexpp is exported together with it (rnp::sexpp), so sexpp is an
 # external dependency only for a static librnp built with SYSTEM_LIBSEXPP.
-if (NOT BUILD_SHARED_LIBS AND SYSTEM_LIBSEXPP)
+# A build without the G10 key store does not use sexpp at all.
+if (NOT ENABLE_G10)
+  set(RNP_CONFIG_SEXPP_DEPENDENCY
+      "# sexpp is not used: the G10 key store is disabled in this build")
+elseif (NOT BUILD_SHARED_LIBS AND SYSTEM_LIBSEXPP)
   set(RNP_CONFIG_SEXPP_DEPENDENCY "find_dependency(sexpp 0.8.7)")
 else ()
   set(RNP_CONFIG_SEXPP_DEPENDENCY
