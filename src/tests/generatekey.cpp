@@ -24,6 +24,8 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#include <algorithm>
+
 #include "rnp.h"
 #include <rekey/rnp_key_store.h>
 #include <rnp/rnpcfg.h>
@@ -355,11 +357,18 @@ TEST_F(rnp_tests, rnpkeys_generatekey_verifySupportedHashAlg)
                              "sha512",
                              "sha224",
                              "sm3"};
-    const char *keystores[] = {RNP_KEYSTORE_GPG, RNP_KEYSTORE_GPG21, RNP_KEYSTORE_KBX};
-    cli_rnp_t   rnp = {};
+    std::vector<const char *> keystores = {
+      RNP_KEYSTORE_GPG, RNP_KEYSTORE_GPG21, RNP_KEYSTORE_KBX};
+    cli_rnp_t rnp = {};
+
+    /* The GPG21 keystore saves the secret keys in the G10 format. */
+    if (!g10_enabled()) {
+        keystores.erase(std::remove(keystores.begin(), keystores.end(), RNP_KEYSTORE_GPG21),
+                        keystores.end());
+    }
 
     for (size_t i = 0; i < ARRAY_SIZE(hashAlg); i++) {
-        const char *keystore = keystores[i % ARRAY_SIZE(keystores)];
+        const char *keystore = keystores[i % keystores.size()];
         /* Setting up rnp again and decrypting memory */
         printf("keystore: %s, hashalg %s\n", keystore, hashAlg[i]);
         /* Generate key with specified hash algorithm */
@@ -409,11 +418,18 @@ TEST_F(rnp_tests, rnpkeys_generatekey_verifyUserIdOption)
                              "rnpkeys_generatekey_verifyUserIdOption_SHA512",
                              "rnpkeys_generatekey_verifyUserIdOption_SHA224"};
 
-    const char *keystores[] = {RNP_KEYSTORE_GPG, RNP_KEYSTORE_GPG21, RNP_KEYSTORE_KBX};
-    cli_rnp_t   rnp = {};
+    std::vector<const char *> keystores = {
+      RNP_KEYSTORE_GPG, RNP_KEYSTORE_GPG21, RNP_KEYSTORE_KBX};
+    cli_rnp_t rnp = {};
+
+    /* The GPG21 keystore saves the secret keys in the G10 format. */
+    if (!g10_enabled()) {
+        keystores.erase(std::remove(keystores.begin(), keystores.end(), RNP_KEYSTORE_GPG21),
+                        keystores.end());
+    }
 
     for (size_t i = 0; i < ARRAY_SIZE(userIds); i++) {
-        const char *keystore = keystores[i % ARRAY_SIZE(keystores)];
+        const char *keystore = keystores[i % keystores.size()];
         /* Generate key with specified hash algorithm */
         assert_true(generate_test_key(keystore, userIds[i], "SHA256", NULL));
 

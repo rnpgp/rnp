@@ -771,103 +771,105 @@ TEST_F(rnp_tests, test_ffi_key_set_expiry)
     assert_rnp_success(rnp_key_handle_destroy(sub));
     assert_rnp_success(rnp_ffi_destroy(ffi));
 
-    /* check whether things work for G10 keyring */
-    assert_rnp_success(rnp_ffi_create(&ffi, "KBX", "G10"));
-    assert_rnp_success(
-      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password"));
-    assert_true(load_keys_kbx_g10(
-      ffi, "data/keyrings/3/pubring.kbx", "data/keyrings/3/private-keys-v1.d"));
-    assert_rnp_success(rnp_locate_key(ffi, "keyid", "4BE147BB22DF1E60", &key));
-    assert_rnp_success(rnp_locate_key(ffi, "keyid", "A49BAE05C16E8BC8", &sub));
-    assert_rnp_success(rnp_key_get_creation(key, &creation));
-    keytill = creation + validity;
-    creation = time(NULL) - creation;
-    keytill += creation;
-    assert_rnp_success(rnp_key_set_expiration(key, creation + validity));
-    expiry = 255;
-    assert_rnp_success(rnp_key_get_expiration(key, &expiry));
-    assert_int_equal(expiry, creation + validity);
-    size_t key_expiry = expiry;
-    assert_rnp_success(rnp_key_get_creation(sub, &creation));
-    creation = time(NULL) - creation;
-    assert_rnp_success(rnp_key_set_expiration(sub, creation + validity));
-    expiry = 255;
-    assert_rnp_success(rnp_key_get_expiration(sub, &expiry));
-    assert_int_equal(expiry, creation + validity);
-    size_t sub_expiry = expiry;
-    assert_rnp_success(rnp_key_is_valid(key, &valid));
-    assert_true(valid);
-    assert_rnp_success(rnp_key_valid_till(key, &till));
-    assert_int_equal(till, keytill);
-    assert_rnp_success(rnp_key_valid_till64(key, &till64));
-    assert_int_equal(till64, keytill);
-    assert_true(key->pub->valid());
-    assert_true(key->sec->valid());
-    assert_rnp_success(rnp_key_is_valid(sub, &valid));
-    assert_true(valid);
-    assert_rnp_success(rnp_key_valid_till(sub, &till));
-    assert_int_equal(till, keytill);
-    assert_rnp_success(rnp_key_valid_till64(sub, &till64));
-    assert_int_equal(till64, keytill);
-    assert_true(sub->pub->valid());
-    assert_true(sub->sec->valid());
-    assert_rnp_success(rnp_key_handle_destroy(key));
-    assert_rnp_success(rnp_key_handle_destroy(sub));
+    if (g10_enabled()) {
+        /* check whether things work for G10 keyring */
+        assert_rnp_success(rnp_ffi_create(&ffi, "KBX", "G10"));
+        assert_rnp_success(
+          rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password"));
+        assert_true(load_keys_kbx_g10(
+          ffi, "data/keyrings/3/pubring.kbx", "data/keyrings/3/private-keys-v1.d"));
+        assert_rnp_success(rnp_locate_key(ffi, "keyid", "4BE147BB22DF1E60", &key));
+        assert_rnp_success(rnp_locate_key(ffi, "keyid", "A49BAE05C16E8BC8", &sub));
+        assert_rnp_success(rnp_key_get_creation(key, &creation));
+        keytill = creation + validity;
+        creation = time(NULL) - creation;
+        keytill += creation;
+        assert_rnp_success(rnp_key_set_expiration(key, creation + validity));
+        expiry = 255;
+        assert_rnp_success(rnp_key_get_expiration(key, &expiry));
+        assert_int_equal(expiry, creation + validity);
+        size_t key_expiry = expiry;
+        assert_rnp_success(rnp_key_get_creation(sub, &creation));
+        creation = time(NULL) - creation;
+        assert_rnp_success(rnp_key_set_expiration(sub, creation + validity));
+        expiry = 255;
+        assert_rnp_success(rnp_key_get_expiration(sub, &expiry));
+        assert_int_equal(expiry, creation + validity);
+        size_t sub_expiry = expiry;
+        assert_rnp_success(rnp_key_is_valid(key, &valid));
+        assert_true(valid);
+        assert_rnp_success(rnp_key_valid_till(key, &till));
+        assert_int_equal(till, keytill);
+        assert_rnp_success(rnp_key_valid_till64(key, &till64));
+        assert_int_equal(till64, keytill);
+        assert_true(key->pub->valid());
+        assert_true(key->sec->valid());
+        assert_rnp_success(rnp_key_is_valid(sub, &valid));
+        assert_true(valid);
+        assert_rnp_success(rnp_key_valid_till(sub, &till));
+        assert_int_equal(till, keytill);
+        assert_rnp_success(rnp_key_valid_till64(sub, &till64));
+        assert_int_equal(till64, keytill);
+        assert_true(sub->pub->valid());
+        assert_true(sub->sec->valid());
+        assert_rnp_success(rnp_key_handle_destroy(key));
+        assert_rnp_success(rnp_key_handle_destroy(sub));
 
-    /* save keyring to KBX and reload it: fails now */
-    rnp_output_t output = NULL;
-    assert_rnp_success(rnp_output_to_path(&output, "pubring.kbx"));
-    assert_rnp_success(rnp_save_keys(ffi, "KBX", output, RNP_LOAD_SAVE_PUBLIC_KEYS));
-    assert_rnp_success(rnp_output_destroy(output));
-    assert_rnp_success(rnp_ffi_destroy(ffi));
-    assert_rnp_success(rnp_ffi_create(&ffi, "KBX", "G10"));
-    assert_rnp_success(rnp_input_from_path(&input, "pubring.kbx"));
-    /* Saving to KBX doesn't work well, or was broken at some point. */
-    assert_rnp_failure(rnp_import_keys(ffi, input, RNP_LOAD_SAVE_PUBLIC_KEYS, NULL));
-    assert_rnp_success(rnp_input_destroy(input));
-    assert_rnp_success(rnp_locate_key(ffi, "keyid", "4BE147BB22DF1E60", &key));
-    assert_null(key);
-    assert_rnp_success(rnp_locate_key(ffi, "keyid", "A49BAE05C16E8BC8", &sub));
-    assert_null(sub);
-    expiry = 255;
-    assert_rnp_failure(rnp_key_get_expiration(key, &expiry));
-    assert_int_not_equal(expiry, key_expiry);
-    expiry = 255;
-    assert_rnp_failure(rnp_key_get_expiration(sub, &expiry));
-    assert_int_not_equal(expiry, sub_expiry);
-    assert_rnp_success(rnp_key_handle_destroy(key));
-    assert_rnp_success(rnp_key_handle_destroy(sub));
-    assert_int_equal(rnp_unlink("pubring.kbx"), 0);
-    assert_rnp_success(rnp_ffi_destroy(ffi));
+        /* save keyring to KBX and reload it: fails now */
+        rnp_output_t output = NULL;
+        assert_rnp_success(rnp_output_to_path(&output, "pubring.kbx"));
+        assert_rnp_success(rnp_save_keys(ffi, "KBX", output, RNP_LOAD_SAVE_PUBLIC_KEYS));
+        assert_rnp_success(rnp_output_destroy(output));
+        assert_rnp_success(rnp_ffi_destroy(ffi));
+        assert_rnp_success(rnp_ffi_create(&ffi, "KBX", "G10"));
+        assert_rnp_success(rnp_input_from_path(&input, "pubring.kbx"));
+        /* Saving to KBX doesn't work well, or was broken at some point. */
+        assert_rnp_failure(rnp_import_keys(ffi, input, RNP_LOAD_SAVE_PUBLIC_KEYS, NULL));
+        assert_rnp_success(rnp_input_destroy(input));
+        assert_rnp_success(rnp_locate_key(ffi, "keyid", "4BE147BB22DF1E60", &key));
+        assert_null(key);
+        assert_rnp_success(rnp_locate_key(ffi, "keyid", "A49BAE05C16E8BC8", &sub));
+        assert_null(sub);
+        expiry = 255;
+        assert_rnp_failure(rnp_key_get_expiration(key, &expiry));
+        assert_int_not_equal(expiry, key_expiry);
+        expiry = 255;
+        assert_rnp_failure(rnp_key_get_expiration(sub, &expiry));
+        assert_int_not_equal(expiry, sub_expiry);
+        assert_rnp_success(rnp_key_handle_destroy(key));
+        assert_rnp_success(rnp_key_handle_destroy(sub));
+        assert_int_equal(rnp_unlink("pubring.kbx"), 0);
+        assert_rnp_success(rnp_ffi_destroy(ffi));
 
-    /* load G10/KBX and unload public keys - must succeed */
-    assert_rnp_success(rnp_ffi_create(&ffi, "KBX", "G10"));
-    assert_rnp_success(
-      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password"));
-    assert_true(load_keys_kbx_g10(
-      ffi, "data/keyrings/3/pubring.kbx", "data/keyrings/3/private-keys-v1.d"));
-    assert_rnp_success(rnp_unload_keys(ffi, RNP_KEY_UNLOAD_PUBLIC));
-    assert_rnp_success(rnp_locate_key(ffi, "keyid", "4BE147BB22DF1E60", &key));
-    assert_rnp_success(rnp_locate_key(ffi, "keyid", "A49BAE05C16E8BC8", &sub));
-    assert_rnp_success(rnp_key_get_creation(key, &creation));
-    creation = time(NULL) - creation;
-    assert_rnp_success(rnp_key_set_expiration(key, creation + validity));
-    assert_rnp_success(rnp_key_get_expiration(key, &expiry));
-    assert_int_equal(expiry, creation + validity);
-    key_expiry = expiry;
-    assert_rnp_success(rnp_key_get_creation(sub, &creation));
-    creation = time(NULL) - creation;
-    assert_rnp_success(rnp_key_set_expiration(sub, creation + validity));
-    assert_rnp_success(rnp_key_get_expiration(sub, &expiry));
-    assert_int_equal(expiry, creation + validity);
-    sub_expiry = expiry;
-    assert_rnp_success(rnp_key_handle_destroy(key));
-    assert_rnp_success(rnp_key_handle_destroy(sub));
+        /* load G10/KBX and unload public keys - must succeed */
+        assert_rnp_success(rnp_ffi_create(&ffi, "KBX", "G10"));
+        assert_rnp_success(
+          rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password"));
+        assert_true(load_keys_kbx_g10(
+          ffi, "data/keyrings/3/pubring.kbx", "data/keyrings/3/private-keys-v1.d"));
+        assert_rnp_success(rnp_unload_keys(ffi, RNP_KEY_UNLOAD_PUBLIC));
+        assert_rnp_success(rnp_locate_key(ffi, "keyid", "4BE147BB22DF1E60", &key));
+        assert_rnp_success(rnp_locate_key(ffi, "keyid", "A49BAE05C16E8BC8", &sub));
+        assert_rnp_success(rnp_key_get_creation(key, &creation));
+        creation = time(NULL) - creation;
+        assert_rnp_success(rnp_key_set_expiration(key, creation + validity));
+        assert_rnp_success(rnp_key_get_expiration(key, &expiry));
+        assert_int_equal(expiry, creation + validity);
+        key_expiry = expiry;
+        assert_rnp_success(rnp_key_get_creation(sub, &creation));
+        creation = time(NULL) - creation;
+        assert_rnp_success(rnp_key_set_expiration(sub, creation + validity));
+        assert_rnp_success(rnp_key_get_expiration(sub, &expiry));
+        assert_int_equal(expiry, creation + validity);
+        sub_expiry = expiry;
+        assert_rnp_success(rnp_key_handle_destroy(key));
+        assert_rnp_success(rnp_key_handle_destroy(sub));
 
-    // TODO: check expiration date in direct-key signature, check without
-    // self-signature/binding signature.
+        // TODO: check expiration date in direct-key signature, check without
+        // self-signature/binding signature.
 
-    assert_rnp_success(rnp_ffi_destroy(ffi));
+        assert_rnp_success(rnp_ffi_destroy(ffi));
+    }
 }
 
 TEST_F(rnp_tests, test_ffi_key_upgrade_hash_on_set_expiry)
@@ -1123,66 +1125,68 @@ TEST_F(rnp_tests, test_ffi_key_get_protection_info)
     }
     rnp_key_handle_destroy(key);
 
-    /* G10 keys */
-    rnp_ffi_destroy(ffi);
-    assert_rnp_success(rnp_ffi_create(&ffi, "KBX", "G10"));
+    if (g10_enabled()) {
+        /* G10 keys */
+        rnp_ffi_destroy(ffi);
+        assert_rnp_success(rnp_ffi_create(&ffi, "KBX", "G10"));
 
-    assert_true(load_keys_kbx_g10(
-      ffi, "data/keyrings/3/pubring.kbx", "data/keyrings/3/private-keys-v1.d"));
+        assert_true(load_keys_kbx_g10(
+          ffi, "data/keyrings/3/pubring.kbx", "data/keyrings/3/private-keys-v1.d"));
 
-    assert_rnp_success(rnp_locate_key(ffi, "keyid", "4BE147BB22DF1E60", &key));
-    assert_rnp_success(rnp_key_get_protection_type(key, &type));
-    assert_string_equal(type, "Encrypted-Hashed");
-    rnp_buffer_destroy(type);
-    assert_rnp_success(rnp_key_get_protection_mode(key, &mode));
-    assert_string_equal(mode, "CBC");
-    rnp_buffer_destroy(mode);
-    assert_rnp_success(rnp_key_get_protection_cipher(key, &cipher));
-    assert_string_equal(cipher, "AES128");
-    rnp_buffer_destroy(cipher);
-    assert_rnp_success(rnp_key_get_protection_hash(key, &hash));
-    assert_string_equal(hash, "SHA1");
-    rnp_buffer_destroy(hash);
-    assert_rnp_success(rnp_key_get_protection_iterations(key, &iterations));
-    assert_int_equal(iterations, 1024);
-    assert_rnp_success(rnp_key_unprotect(key, "password"));
-    assert_rnp_success(rnp_key_get_protection_type(key, &type));
-    assert_string_equal(type, "None");
-    rnp_buffer_destroy(type);
-    assert_rnp_success(rnp_key_get_protection_mode(key, &mode));
-    assert_string_equal(mode, "None");
-    rnp_buffer_destroy(mode);
-    assert_rnp_failure(rnp_key_get_protection_cipher(key, &cipher));
-    assert_rnp_failure(rnp_key_get_protection_hash(key, &hash));
-    assert_rnp_failure(rnp_key_get_protection_iterations(key, &iterations));
-    rnp_key_handle_destroy(key);
+        assert_rnp_success(rnp_locate_key(ffi, "keyid", "4BE147BB22DF1E60", &key));
+        assert_rnp_success(rnp_key_get_protection_type(key, &type));
+        assert_string_equal(type, "Encrypted-Hashed");
+        rnp_buffer_destroy(type);
+        assert_rnp_success(rnp_key_get_protection_mode(key, &mode));
+        assert_string_equal(mode, "CBC");
+        rnp_buffer_destroy(mode);
+        assert_rnp_success(rnp_key_get_protection_cipher(key, &cipher));
+        assert_string_equal(cipher, "AES128");
+        rnp_buffer_destroy(cipher);
+        assert_rnp_success(rnp_key_get_protection_hash(key, &hash));
+        assert_string_equal(hash, "SHA1");
+        rnp_buffer_destroy(hash);
+        assert_rnp_success(rnp_key_get_protection_iterations(key, &iterations));
+        assert_int_equal(iterations, 1024);
+        assert_rnp_success(rnp_key_unprotect(key, "password"));
+        assert_rnp_success(rnp_key_get_protection_type(key, &type));
+        assert_string_equal(type, "None");
+        rnp_buffer_destroy(type);
+        assert_rnp_success(rnp_key_get_protection_mode(key, &mode));
+        assert_string_equal(mode, "None");
+        rnp_buffer_destroy(mode);
+        assert_rnp_failure(rnp_key_get_protection_cipher(key, &cipher));
+        assert_rnp_failure(rnp_key_get_protection_hash(key, &hash));
+        assert_rnp_failure(rnp_key_get_protection_iterations(key, &iterations));
+        rnp_key_handle_destroy(key);
 
-    assert_rnp_success(rnp_locate_key(ffi, "keyid", "A49BAE05C16E8BC8", &sub));
-    assert_rnp_success(rnp_key_get_protection_type(sub, &type));
-    assert_string_equal(type, "Encrypted-Hashed");
-    rnp_buffer_destroy(type);
-    assert_rnp_success(rnp_key_get_protection_mode(sub, &mode));
-    assert_string_equal(mode, "CBC");
-    rnp_buffer_destroy(mode);
-    assert_rnp_success(rnp_key_get_protection_cipher(sub, &cipher));
-    assert_string_equal(cipher, "AES128");
-    rnp_buffer_destroy(cipher);
-    assert_rnp_success(rnp_key_get_protection_hash(sub, &hash));
-    assert_string_equal(hash, "SHA1");
-    rnp_buffer_destroy(hash);
-    assert_rnp_success(rnp_key_get_protection_iterations(sub, &iterations));
-    assert_int_equal(iterations, 1024);
-    assert_rnp_success(rnp_key_unprotect(sub, "password"));
-    assert_rnp_success(rnp_key_get_protection_type(sub, &type));
-    assert_string_equal(type, "None");
-    rnp_buffer_destroy(type);
-    assert_rnp_success(rnp_key_get_protection_mode(sub, &mode));
-    assert_string_equal(mode, "None");
-    rnp_buffer_destroy(mode);
-    assert_rnp_failure(rnp_key_get_protection_cipher(sub, &cipher));
-    assert_rnp_failure(rnp_key_get_protection_hash(sub, &hash));
-    assert_rnp_failure(rnp_key_get_protection_iterations(sub, &iterations));
-    rnp_key_handle_destroy(sub);
+        assert_rnp_success(rnp_locate_key(ffi, "keyid", "A49BAE05C16E8BC8", &sub));
+        assert_rnp_success(rnp_key_get_protection_type(sub, &type));
+        assert_string_equal(type, "Encrypted-Hashed");
+        rnp_buffer_destroy(type);
+        assert_rnp_success(rnp_key_get_protection_mode(sub, &mode));
+        assert_string_equal(mode, "CBC");
+        rnp_buffer_destroy(mode);
+        assert_rnp_success(rnp_key_get_protection_cipher(sub, &cipher));
+        assert_string_equal(cipher, "AES128");
+        rnp_buffer_destroy(cipher);
+        assert_rnp_success(rnp_key_get_protection_hash(sub, &hash));
+        assert_string_equal(hash, "SHA1");
+        rnp_buffer_destroy(hash);
+        assert_rnp_success(rnp_key_get_protection_iterations(sub, &iterations));
+        assert_int_equal(iterations, 1024);
+        assert_rnp_success(rnp_key_unprotect(sub, "password"));
+        assert_rnp_success(rnp_key_get_protection_type(sub, &type));
+        assert_string_equal(type, "None");
+        rnp_buffer_destroy(type);
+        assert_rnp_success(rnp_key_get_protection_mode(sub, &mode));
+        assert_string_equal(mode, "None");
+        rnp_buffer_destroy(mode);
+        assert_rnp_failure(rnp_key_get_protection_cipher(sub, &cipher));
+        assert_rnp_failure(rnp_key_get_protection_hash(sub, &hash));
+        assert_rnp_failure(rnp_key_get_protection_iterations(sub, &iterations));
+        rnp_key_handle_destroy(sub);
+    }
 
     /* Secret subkeys, exported via gpg --export-secret-subkeys (no primary secret key data) */
     rnp_ffi_destroy(ffi);

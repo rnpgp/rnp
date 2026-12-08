@@ -304,6 +304,7 @@ bool blowfish_enabled();
 bool cast5_enabled();
 bool ripemd160_enabled();
 bool bzip2_enabled();
+bool g10_enabled();
 
 inline size_t
 rnp_round_up(size_t n, size_t align_to)

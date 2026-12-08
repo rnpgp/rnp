@@ -95,7 +95,6 @@ set(RNP_TEST_SOURCES
   ../rnpkeys/main.cpp
   ../rnpkeys/tui.cpp
   ../fuzzing/keyring.c
-  ../fuzzing/keyring_g10.cpp
   ../fuzzing/keyring_kbx.c
   ../fuzzing/keyimport.c
   ../fuzzing/sigimport.c
@@ -126,7 +125,6 @@ set(RNP_TEST_SOURCES
   key-validate.cpp
   large-packet.cpp
   large-mpi.cpp
-  load-g10.cpp
   load-g23.cpp
   load-kbx.cpp
   load-pgp.cpp
@@ -153,9 +151,7 @@ set(RNP_TEST_SOURCES
   issues/1770.cpp
   issues/2370.cpp
   issues/2223.cpp
-  issues/oss-fuzz-25489.cpp
   fuzz_keyring.cpp
-  fuzz_keyring_g10.cpp
   fuzz_keyring_kbx.cpp
   fuzz_keyimport.cpp
   fuzz_sigimport.cpp
@@ -172,6 +168,16 @@ endif()
 if(ENABLE_PQC)
   list(APPEND RNP_TEST_SOURCES
     pqc.cpp)
+endif()
+# These test sources use the G10 key store and the sexpp library directly, so
+# they are only built when the G10 key store is (ENABLE_G10, see issue #2252).
+# The rest of the suite skips its G10 test cases at runtime instead.
+if(ENABLE_G10)
+  list(APPEND RNP_TEST_SOURCES
+    ../fuzzing/keyring_g10.cpp
+    load-g10.cpp
+    issues/oss-fuzz-25489.cpp
+    fuzz_keyring_g10.cpp)
 endif()
 
 add_executable(rnp_tests ${RNP_TEST_SOURCES})
@@ -209,13 +215,15 @@ target_include_directories(rnp_tests
     "${PROJECT_SOURCE_DIR}/src"
     "${PROJECT_SOURCE_DIR}/src/lib"
     "${BOTAN_INCLUDE_DIRS}"
-    "${SEXPP_INCLUDE_DIRS}"
 )
+set(RNP_TESTS_LIBS librnp-static ${GTestMain})
+if(ENABLE_G10)
+  target_include_directories(rnp_tests PRIVATE "${SEXPP_INCLUDE_DIRS}")
+  list(APPEND RNP_TESTS_LIBS sexpp)
+endif()
 target_link_libraries(rnp_tests
   PRIVATE
-    librnp-static
-    sexpp
-    ${GTestMain}
+    ${RNP_TESTS_LIBS}
 )
 if (CRYPTO_BACKEND_LOWERCASE STREQUAL "openssl")
   target_link_libraries(rnp_tests PRIVATE OpenSSL::Crypto)
@@ -277,6 +285,10 @@ function(add_cli_test suite)
     "RNP_TESTS_GPG_PATH=${GPG_EXECUTABLE}"
     "RNP_TESTS_GPGCONF_PATH=${GPGCONF_EXECUTABLE}"
   )
+  if (NOT ENABLE_G10)
+    # Let the CLI tests skip the cases which need the G10 key store.
+    list(APPEND _env "RNP_TESTS_NO_G10=1")
+  endif()
   if (CRYPTO_BACKEND_OPENSSL)
     get_filename_component(ossl_root "${OPENSSL_INCLUDE_DIR}" DIRECTORY)
     list(APPEND _env

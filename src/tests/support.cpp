@@ -1327,6 +1327,18 @@ bzip2_enabled()
     return !rnp_supports_feature(RNP_FEATURE_COMP_ALG, "BZIP2", &enabled) && enabled;
 }
 
+/* Unlike the algorithm helpers above, the G10 key store is a compile-time
+ * option (ENABLE_G10, see issue #2252) and there is no FFI feature to probe. */
+bool
+g10_enabled()
+{
+#if defined(ENABLE_G10)
+    return true;
+#else
+    return false;
+#endif
+}
+
 bool
 test_load_gpg_check_key(rnp::KeyStore *pub, rnp::KeyStore *sec, const char *id)
 {

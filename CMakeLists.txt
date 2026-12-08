@@ -93,6 +93,11 @@ option(ENABLE_SANITIZERS "Enable ASan and other sanitizers.")
 option(ENABLE_FUZZERS "Enable fuzz targets.")
 option(DOWNLOAD_GTEST "Download Googletest" On)
 option(SYSTEM_LIBSEXPP "Use system sexpp library" OFF)
+# The G10 key store (the GnuPG-style s-expression format, used for the
+# private-keys-v1.d directory of a GnuPG home) is the only consumer of the sexpp
+# library. Turning this off removes the G10 key store together with the sexpp
+# dependency, so the libsexpp submodule is not needed at all, see issue #2252.
+option(ENABLE_G10 "Enable the G10 (GnuPG-style s-expression) key store support." ON)
 # nlohmann/json is vendored as a single-header under src/lib/nlohmann/ — see
 # JSON_VENDORED below. This option is kept for documentation only; if set to
 # ON it would let a downstream consumer override the vendored copy via
@@ -300,7 +305,17 @@ if (ENABLE_FUZZERS)
 endif()
 add_subdirectory(src/common)
 
-if (SYSTEM_LIBSEXPP)
+if (NOT ENABLE_G10)
+# The G10 key store is the only sexpp consumer, so a build without it needs
+# neither the bundled submodule nor a system-installed library, see issue #2252.
+  if (SYSTEM_LIBSEXPP)
+    message(STATUS "SYSTEM_LIBSEXPP is ignored since ENABLE_G10 is Off")
+  endif ()
+  set(SYSTEM_LIBSEXPP OFF)
+  set(SEXPP_TARGET "")
+  set(SEXPP_INCLUDE_DIRS "")
+  message(STATUS "G10 key store support is disabled (ENABLE_G10=Off)")
+elseif (SYSTEM_LIBSEXPP)
   # sexpp exports the sexpp::sexpp target via its CMake package config since
   # v0.9.1; fall back to pkg-config for older installations.
   find_package(sexpp 0.8.7 QUIET)
@@ -337,7 +352,7 @@ else (SYSTEM_LIBSEXPP)
   add_subdirectory(src/libsexpp EXCLUDE_FROM_ALL)
   set(BUILD_SHARED_LIBS ${SAVED_BUILD_SHARED_LIBS})
   set(SEXPP_TARGET sexpp)
-endif (SYSTEM_LIBSEXPP)
+endif ()
 
 # nlohmann/json is vendored as a single-header under src/lib/nlohmann/.
 # json-utils.h does `#include <nlohmann/json.hpp>`; src/lib/CMakeLists.txt

@@ -92,6 +92,11 @@
 #ifndef ENABLE_PQC_DBG_LOG
 #cmakedefine ENABLE_PQC_DBG_LOG
 #endif
+/* Whether the G10 (GnuPG-style s-expression) key store is built in, see the
+ * ENABLE_G10 CMake option and issue #2252. */
+#ifndef ENABLE_G10
+#cmakedefine ENABLE_G10
+#endif
 #ifndef ENABLE_BLOWFISH
 #cmakedefine ENABLE_BLOWFISH
 #endif

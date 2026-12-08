@@ -63,6 +63,9 @@ RNP_BZIP2 = True
 # Botan may cause AV during OCB decryption in certain cases, see https://github.com/randombit/botan/issues/3812
 RNP_BOTAN_OCB_AV = False
 RNP_BACKEND = ''
+# The G10 key store can be compiled out (the CMake option ENABLE_G10, see issue
+# #2252), in which case CMake passes RNP_TESTS_NO_G10=1 to this test environment.
+RNP_G10 = os.getenv('RNP_TESTS_NO_G10') is None
 
 if sys.version_info >= (3,):
     unichr = chr
@@ -1371,6 +1374,8 @@ class Keystore(unittest.TestCase):
         '''
         Generate KBX with RNP and ensurethat the key can be read with GnuPG
         '''
+        if not RNP_G10:
+            self.skipTest("No G10 key store support")
         clear_keyrings()
         pipe = pswd_pipe(PASSWORD)
         kbx_userid_tracker = 'kbx_userid_tracker@rnp'
@@ -2501,10 +2506,12 @@ class Misc(unittest.TestCase):
         _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_2, '-l', '--with-sigs'])
         compare_file(path + 'keyring_2_list_sigs', out, 'keyring 2 sig listing failed')
 
-        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_3, '--list-keys'])
-        compare_file_any(allow_y2k38_on_32bit(path + 'keyring_3_list_keys'), out, 'keyring 3 key listing failed')
-        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_3, '-l', '--with-sigs'])
-        compare_file_any(allow_y2k38_on_32bit(path + 'keyring_3_list_sigs'), out, 'keyring 3 sig listing failed')
+        # keyring 3 keeps the secret keys in the G10 format
+        if RNP_G10:
+            _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_3, '--list-keys'])
+            compare_file_any(allow_y2k38_on_32bit(path + 'keyring_3_list_keys'), out, 'keyring 3 key listing failed')
+            _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_3, '-l', '--with-sigs'])
+            compare_file_any(allow_y2k38_on_32bit(path + 'keyring_3_list_sigs'), out, 'keyring 3 sig listing failed')
 
         _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_5, '--list-keys'])
         compare_file(path + 'keyring_5_list_keys', out, 'keyring 5 key listing failed')
@@ -2523,6 +2530,8 @@ class Misc(unittest.TestCase):
         #             'g10 sec keyring sig listing failed')
 
     def test_rnpkeys_lists_bp(self):
+        if not RNP_G10:
+            self.skipTest("No G10 key store support")
         path = data_path('test_cli_rnpkeys') + '/'
         _, out, _ = run_proc(RNPK, ['--homedir', data_path(SECRING_G10), '--list-keys'])
         if RNP_BRAINPOOL:
@@ -2578,6 +2587,8 @@ class Misc(unittest.TestCase):
         self.assertRegex(err, r'(?s)Insecure hash algorithm 1, marking signature as invalid')
 
     def test_rnpkeys_g10_list_order(self):
+        if not RNP_G10:
+            self.skipTest("No G10 key store support")
         ret, out, _ = run_proc(RNPK, ['--homedir', data_path(SECRING_G10), '--list-keys'])
         self.assertEqual(ret, 0)
         if RNP_BRAINPOOL:
@@ -2611,6 +2622,8 @@ class Misc(unittest.TestCase):
         r'uid\s+(ecc-p256)\s*' \
         r'Signature\(s\) verified successfully.*$'
 
+        if not RNP_G10:
+            self.skipTest("No G10 key store support")
         src, dst = reg_workfiles('cleartext', '.txt', '.rnp')
         random_text(src, 1000)
         # Sign file with rnp using the default g10 key
@@ -2948,9 +2961,10 @@ class Misc(unittest.TestCase):
         if RNP_CAST5:
             run_proc(RNPK, ['--homedir', data_path(KEYRING_DIR_1), '--list-keys', '--debug', '--all'])
         run_proc(RNPK, ['--homedir', data_path(KEYRING_DIR_2), '--list-keys', '--debug', '--all'])
-        run_proc(RNPK, ['--homedir', data_path(KEYRING_DIR_3), '--list-keys', '--debug', '--all'])
-        run_proc(RNPK, ['--homedir', data_path(SECRING_G10),
-                        '--list-keys', '--debug', '--all'])
+        if RNP_G10:
+            run_proc(RNPK, ['--homedir', data_path(KEYRING_DIR_3), '--list-keys', '--debug', '--all'])
+            run_proc(RNPK, ['--homedir', data_path(SECRING_G10),
+                            '--list-keys', '--debug', '--all'])
 
     def test_pubring_loading(self):
         NO_PUBRING = r'(?s)^.*warning: keyring at path \'.*/pubring.gpg\' doesn\'t exist.*$'
@@ -4179,13 +4193,14 @@ class Misc(unittest.TestCase):
         RNPG10 = RNPDIR + '/g10'
         #os.mkdir(RNPG10, 0o700)
         kring = shutil.copytree(data_path(KEYRING_DIR_3), RNPG10)
-        ret, _, err = run_proc(RNPK, ['--homedir', kring, '--keystore-format', 'G10', '--list-keys'])
-        self.assertEqual(ret, 1)
-        self.assertRegex(err, r'(?s)^.*Warning: no keys were loaded from the keyring \'.*private-keys-v1.d\'')
-        # Use G21 keystore format
-        ret, out, _ = run_proc(RNPK, ['--homedir', kring, '--keystore-format', 'GPG21', '--list-keys'])
-        self.assertEqual(ret, 0)
-        self.assertRegex(out, r'(?s)^.*2 keys found')
+        if RNP_G10:
+            ret, _, err = run_proc(RNPK, ['--homedir', kring, '--keystore-format', 'G10', '--list-keys'])
+            self.assertEqual(ret, 1)
+            self.assertRegex(err, r'(?s)^.*Warning: no keys were loaded from the keyring \'.*private-keys-v1.d\'')
+            # Use G21 keystore format, which reads the secret keys in the G10 format
+            ret, out, _ = run_proc(RNPK, ['--homedir', kring, '--keystore-format', 'GPG21', '--list-keys'])
+            self.assertEqual(ret, 0)
+            self.assertRegex(out, r'(?s)^.*2 keys found')
         shutil.rmtree(RNPG10, ignore_errors=True)
 
     def test_no_twofish(self):
