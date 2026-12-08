@@ -154,7 +154,9 @@ Ed25519SigMaterial::write(pgp_packet_body_t &pkt) const
 bool
 Ed448SigMaterial::parse(pgp_packet_body_t &pkt) noexcept
 {
-    auto ec_desc = pgp::ec::Curve::get(PGP_CURVE_448);
+    /* Ed448 signatures are 2 x 57 bytes: use the Ed448 curve, not the 56-byte
+     * X448 one, see issue #2648. */
+    auto ec_desc = pgp::ec::Curve::get(PGP_CURVE_ED448);
     if (!pkt.get(sig.sig, 2 * ec_desc->bytes())) {
         RNP_LOG("failed to parse ED448 signature data");
         return false;

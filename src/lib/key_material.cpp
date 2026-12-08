@@ -1793,7 +1793,9 @@ pgp_hash_alg_t
 Ed448KeyMaterial::adjust_hash(pgp_hash_alg_t hash) const
 {
     if (!sig_hash_allowed(hash)) {
-        return PGP_HASH_SHA256;
+        /* Ed448 signatures require a hash of at least 64 bytes, so use
+         * SHA-512 instead of the too-small requested hash. */
+        return PGP_HASH_SHA512;
     }
     return hash;
 }
@@ -1911,7 +1913,7 @@ X448KeyMaterial::encrypt(rnp::SecurityContext &   ctx,
     if (!x448) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    return x25519_native_encrypt(&ctx.rng, key_.pub, data.data(), data.size(), &x448->enc);
+    return x448_native_encrypt(&ctx.rng, key_.pub, data.data(), data.size(), &x448->enc);
 }
 
 rnp_result_t

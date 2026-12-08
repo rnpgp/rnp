@@ -1247,6 +1247,43 @@ class Keystore(unittest.TestCase):
         self.assertRegex(out, r'(?s)^.*pub.*RSA.*primary_only@rnp.*')
         self.assertNotRegex(out, r'(?s)^.*ssb.*')
 
+    def test_ed448_x448_key_usage(self):
+        '''
+        Generate an Ed448 primary key with an X448 encryption subkey, reload
+        the keyrings, then sign/verify with the Ed448 key and encrypt/decrypt
+        with the X448 subkey. Regression test for issues #2648 and #2649:
+        the Ed448 self-signatures must parse on reload and the encryption to
+        an X448 recipient must not crash.
+        '''
+        if not RNP_CRYPTO_REFRESH:
+            self.skipTest('No crypto-refresh support')
+        clear_keyrings()
+        params = ['--homedir', RNPDIR, '--password=', '--userid', 'ed448_x448@rnp',
+                  '--alg', 'ED448', '--sub-alg', 'X448', '--generate-key']
+        ret, _, _ = run_proc(RNPK, params)
+        self.assertEqual(ret, 0, KEY_GEN_FAILED)
+        # Reloading the keyrings must parse the Ed448 self-signatures
+        ret, out, err = run_proc(RNPK, ['--homedir', RNPDIR, '--list-keys'])
+        self.assertEqual(ret, 0, KEY_LIST_FAILED)
+        self.assertRegex(out, r'(?s)^.*ED448.*ed448_x448@rnp.*')
+        self.assertRegex(out, r'(?s)^.*X448.*')
+        # Sign and verify with the Ed448 primary key
+        src, sig, enc, dec = reg_workfiles('ed448x448', '.txt', '.sig', '.pgp', '.dec')
+        random_text(src, 100)
+        # RFC 9580 12.7: Ed448 signatures use SHA-512
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--sign', '--detach',
+                                     '--userid', 'ed448_x448@rnp', '--output', sig, src])
+        self.assertEqual(ret, 0, 'failed to sign with Ed448: ' + err)
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--verify', '--source', src, sig])
+        self.assertEqual(ret, 0, 'failed to verify Ed448 signature: ' + err)
+        # Encrypt to the X448 subkey and decrypt
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--encrypt', '--recipient',
+                                     'ed448_x448@rnp', '--output', enc, src])
+        self.assertEqual(ret, 0, 'failed to encrypt to X448: ' + err)
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--decrypt', '--output', dec, enc])
+        self.assertEqual(ret, 0, 'failed to decrypt X448 message: ' + err)
+        compare_files(src, dec, 'decrypted data mismatch')
+
     def test_rnpkeys_keygen_invalid_parameters(self):
         # Pass invalid numbits
         ret, _, err = run_proc(RNPK, ['--numbits', 'wrong', '--homedir', RNPDIR, '--password', 'password',
