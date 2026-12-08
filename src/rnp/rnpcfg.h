@@ -109,6 +109,8 @@
 #define CFG_KR_PUB_PATH "kr-pub-path"
 #define CFG_KR_SEC_PATH "kr-sec-path"
 #define CFG_KR_DEF_KEY "kr-def-key"
+#define CFG_KR_NO_EMPTY_NOTICE \
+    "kr-no-empty-notice" /* do not report an empty keyring directory */
 
 /* key generation variables */
 #define CFG_KG_PRIMARY_ALG "kg-primary-alg"
