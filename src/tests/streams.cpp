@@ -1786,6 +1786,13 @@ TEST_F(rnp_tests, test_stream_dearmor_edge_cases)
     assert_true(try_dearmor(msg, len));
     len = snprintf(msg, sizeof(msg), "%s\n\n%s\n%s\n\t\t %s\n", HDR, b64, CRC, FTR);
     assert_true(try_dearmor(msg, len));
+
+    /* blank or whitespace-only line between the data and the CRC line, as
+     * Microsoft Outlook adds to inline PGP blocks - allow it, see issue #2642 */
+    len = snprintf(msg, sizeof(msg), "%s\n\n%s\n\n%s\n%s\n", HDR, b64, CRC, FTR);
+    assert_true(try_dearmor(msg, len));
+    len = snprintf(msg, sizeof(msg), "%s\n\n%s\n  \t \n%s\n%s\n", HDR, b64, CRC, FTR);
+    assert_true(try_dearmor(msg, len));
     /* no empty line between crc and footer - FAIL */
     len = snprintf(msg, sizeof(msg), "%s\n\n%s\n%s%s\n", HDR, b64, CRC, FTR);
     assert_false(try_dearmor(msg, len));
