@@ -71,6 +71,14 @@ cpack -B "${RNP_BLD}" -G TGZ --config "${RNP_BLD}/CPackSourceConfig.cmake"
 # Check whether tarball builds
 # cpack would use semantic versioning for file names, i.e. rnp-v0.17.1
 RNP_TGZ=$(find "${RNP_BLD}" -maxdepth 1 -type f -name '*.tar.gz' | head -n 1)
+
+# Carry the full tag name, prerelease suffix included (rc.N): CMake
+# truncates the version to plain X.Y.Z when CPack names the file.
+RNP_TGZ_FINAL="${RNP_ART}/rnp-${RNP_REF}.tar.gz"
+if [ "$(basename "${RNP_TGZ}")" != "$(basename "${RNP_TGZ_FINAL}")" ]; then
+    mv "${RNP_TGZ}" "${RNP_TGZ_FINAL}"
+    RNP_TGZ="${RNP_TGZ_FINAL}"
+fi
 RNP_CHK="/opt/rnp-check"
 rm -rf "${RNP_CHK}"
 mkdir -p "${RNP_CHK}"
