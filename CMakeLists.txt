@@ -138,6 +138,14 @@ option(ENABLE_FIPS_MODE "Build rnp with FIPS-compliant defaults (requires OpenSS
 set(ENABLE_DOC Auto CACHE STRING "Enable building documentation.")
 set_property(CACHE ENABLE_DOC PROPERTY STRINGS ${TRISTATE_VALUES})
 
+# Issue #2347: stack size, in bytes, baked into the rnp_tests executable on
+# Windows, where the limit cannot be applied from the shell as on POSIX
+# (ulimit -s). It lets a Windows leg emulate a platform with a small default
+# stack. Empty keeps the platform default.
+set(RNP_TEST_STACK_SIZE "" CACHE STRING
+  "Stack size in bytes for the rnp_tests executable on Windows (MSVC and MinGW only)."
+)
+
 # so we can use our bundled finders
 list(PREPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake/Modules")
 

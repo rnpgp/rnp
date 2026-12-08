@@ -215,14 +215,21 @@ jobs:
 
   # Issue #2347: some code paths can overrun the default stack size.
   # This leg runs the unit tests under a 256 KiB stack so overruns fail
-  # loudly in CI rather than only on constrained deployments.
+  # loudly in CI rather than only on constrained deployments. Both crypto
+  # backends are covered, since each backend has its own stack profile, and
+  # the Googletest sources shipped by apt are used instead of a download so
+  # the leg stays self-contained and quick.
   tests-limited-stack:
-    name: ubuntu-24.04 limited-stack [CC gcc; botan]
+    name: ubuntu-24.04 limited-stack [CC gcc; ${{ matrix.backend.name }}]
     runs-on: ubuntu-24.04
     if: "!contains(github.event.head_commit.message, 'skip ci')"
     timeout-minutes: 40
-    env:
-      CORES: 2
+    strategy:
+      fail-fast: false
+      matrix:
+        backend:
+          - { name: 'botan',   package: 'libbotan-2-dev' }
+          - { name: 'openssl', package: 'libssl-dev'     }
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -233,14 +240,16 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get -y update
-          sudo apt-get -y install cmake libbz2-dev libbotan-2-dev googletest
+          sudo apt-get -y install cmake libbz2-dev ${{ matrix.backend.package }} googletest
 
       - name: Configure
         run: |
-          cmake -B build -DBUILD_SHARED_LIBS=ON \
-                -DCRYPTO_BACKEND=botan         \
-                -DENABLE_CRYPTO_REFRESH=OFF \
-                -DDOWNLOAD_GTEST=ON \
+          echo CORES="$(nproc --all)" >> $GITHUB_ENV
+          cmake -B build -DBUILD_SHARED_LIBS=ON              \
+                -DCRYPTO_BACKEND=${{ matrix.backend.name }} \
+                -DENABLE_CRYPTO_REFRESH=${{ matrix.backend.name == 'botan' && 'OFF' || 'ON' }} \
+                -DDOWNLOAD_GTEST=OFF                        \
+                -DGTEST_SOURCES=/usr/src/googletest         \
                 -DCMAKE_BUILD_TYPE=Release -DENABLE_DOC=Off .
 
       - name: Build
