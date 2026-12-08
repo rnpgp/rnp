@@ -480,6 +480,53 @@ jobs:
           export PATH="$PWD/build/src/lib:$PATH"
           ctest --parallel 1 --test-dir build -R rnp_tests --output-on-failure -E '_slow$'
 
+  cmake-no-g10:
+    # Builds with ENABLE_G10=Off (issue #2252): no G10 key store and no sexpp
+    # dependency. The libsexpp submodule is not checked out at all, so configure
+    # must succeed without it.
+    # pinned: ubuntu-latest migrated to 26.04, whose apt dropped botan2
+    runs-on: ubuntu-24.04
+    if: "!contains(github.event.head_commit.message, 'skip ci')"
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          submodules: false
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get -y update
+          sudo apt-get -y install cmake libbz2-dev libbotan-2-dev asciidoctor googletest
+
+      - name: Configure
+        run: |
+          echo CORES="$(nproc --all)" >> $GITHUB_ENV
+          cmake -B build   -DBUILD_SHARED_LIBS=ON              \
+                           -DCRYPTO_BACKEND=botan              \
+                           -DENABLE_G10=OFF                    \
+                           -DENABLE_CRYPTO_REFRESH=OFF         \
+                           -DDOWNLOAD_GTEST=OFF                \
+                           -DGTEST_SOURCES=/usr/src/googletest \
+                           -DCMAKE_BUILD_TYPE=Release          .
+
+      - name: Build
+        run: cmake --build build --parallel ${{ env.CORES }}
+
+      - name: Test
+        run: |
+          mkdir -p "build/Testing/Temporary"
+          cp "cmake/CTestCostData.txt" "build/Testing/Temporary"
+          export PATH="$PWD/build/src/lib:$PATH"
+          ctest --parallel 1 --test-dir build --output-on-failure -E '_slow$'
+
+      - name: Check that sexpp was not used
+        run: |
+          grep -q "ENABLE_G10:BOOL=OFF" build/CMakeCache.txt
+          [ ! -d "build/src/libsexpp" ]
+          [ -z "$(ls -A src/libsexpp 2>/dev/null)" ]
+
   package-source:
     # pinned: ubuntu-latest migrated to 26.04, whose apt dropped botan2
     runs-on: ubuntu-24.04
