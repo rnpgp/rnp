@@ -1205,6 +1205,27 @@ class Keystore(unittest.TestCase):
     def test_generate_default_rsa_key(self):
         self._rnpkey_generate_rsa()
 
+    def test_generate_empty_keyring_no_notice(self):
+        '''
+        Key generation into an empty home directory must not print the
+        notice about the empty keyring.
+        '''
+        emptydir = os.path.join(RNPDIR, 'empty')
+        shutil.rmtree(emptydir, ignore_errors=True)
+        os.mkdir(emptydir, 0o700)
+        params = ['--homedir', emptydir, '--password', 'password', '--userid',
+                  'empty_keyring@rnp', '--generate-key']
+        ret, out, err = run_proc(RNPK, params)
+        self.assertEqual(ret, 0, KEY_GEN_FAILED)
+        self.assertNotRegex(err, r'(?s)^.*Keyring directory.*is empty.*')
+        self.assertNotRegex(out, r'(?s)^.*Keyring directory.*is empty.*')
+        # The notice is still displayed for the commands which need the keys.
+        emptydir2 = os.path.join(RNPDIR, 'empty2')
+        shutil.rmtree(emptydir2, ignore_errors=True)
+        os.mkdir(emptydir2, 0o700)
+        ret, _, err = run_proc(RNPK, ['--homedir', emptydir2, '--list-keys'])
+        self.assertRegex(err, r'(?s)^.*Keyring directory.*is empty.*')
+
     def test_rnpkeys_keygen_invalid_parameters(self):
         # Pass invalid numbits
         ret, _, err = run_proc(RNPK, ['--numbits', 'wrong', '--homedir', RNPDIR, '--password', 'password',
@@ -4550,7 +4571,7 @@ class Misc(unittest.TestCase):
         ret, out, err = run_proc(RNPK, ['--homedir', RNPDIR2, '--generate', '--password', PASSWORD])
         self.assertEqual(ret, 0)
         self.assertRegex(out, r'(?s)^.*sec.*3072/RSA.*\[SC\].*ssb.*3072/RSA.*\[E\].*')
-        self.assertRegex(err, r'(?s)^.*Keyring directory.*is empty.*')
+        self.assertNotRegex(err, r'(?s)^.*Keyring directory.*is empty.*')
 
 class Encryption(unittest.TestCase):
     '''

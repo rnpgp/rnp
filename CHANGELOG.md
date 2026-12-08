@@ -24,6 +24,9 @@
 
 #### General
 
+* Do not print the notice about the empty keyring directory when `rnpkeys` runs
+  the key generation command, since the keyrings are about to be filled by the
+  generation itself. The notice is still displayed for the other commands. (#2214)
 * Fix shifted curve names for RFC 9980 post-quantum composite algorithms in `rnp --list-packets` output.
 * Enforce OpenSSL 3.5+ at both CMake configure time and compile time when building with `ENABLE_PQC=ON`.
 * Enable PQC in the OpenSSL prebuilt libraries (including Windows MSVC) and verify PQC support in `ci/test_prebuilt.sh`.

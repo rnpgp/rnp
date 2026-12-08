@@ -2138,7 +2138,7 @@ rnp_cfg_set_ks_info(rnp_cfg &cfg)
     }
 
     /* Check whether homedir is empty */
-    if (rnp::path::empty(homedir)) {
+    if (!cfg.get_bool(CFG_KR_NO_EMPTY_NOTICE) && rnp::path::empty(homedir)) {
         ERR_MSG("Keyring directory '%s' is empty.\nUse \"rnpkeys\" command to generate a new "
                 "key or import existing keys from the file or GnuPG keyrings.",
                 homedir.c_str());

@@ -149,6 +149,12 @@ rnpkeys_main(int argc, char **argv)
         return cli_rnp_t::ret_code(rnp_cmd(&rnp, cmd, NULL));
     }
 
+    /* Do not tell the user that the keyring is empty when it is about to be
+     * filled by the key generation itself. */
+    if (cmd == CMD_GENERATE_KEY) {
+        cfg.set_bool(CFG_KR_NO_EMPTY_NOTICE, true);
+    }
+
     if (!rnpkeys_init(rnp, cfg)) {
         return EXIT_FAILURE;
     }
