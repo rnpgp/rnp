@@ -362,6 +362,7 @@ endif ()
 add_subdirectory(src/lib)
 add_subdirectory(src/rnp)
 add_subdirectory(src/rnpkeys)
+add_subdirectory(src/rnpsopv)
 
 # build tests, if desired
 if (BUILD_TESTING)
