@@ -6,9 +6,15 @@ name: fips-mode
 # See docs/security.adoc and roadmap item #06.
 
 on:
+  # Tiered CI (integration gate): the full matrix runs on the merge queue
+  # (integrated state), on release branches, and nightly (where scheduled).
+  # Direct pushes to main are validated by the smoke tier (ubuntu/macos/
+  # windows-native fast legs). INERT until the owner enables the merge
+  # queue in branch protection - see merge-queue.yml setup checklist.
+  merge_group:
+    types: [checks_requested]
   push:
     branches:
-      - main
       - 'release/**'
     paths-ignore:
       - '/*.sh'
@@ -23,18 +29,11 @@ on:
       - 'flake.lock'
       - '.github/workflows/*.yml'
       - '!.github/workflows/fips-mode.yml'
-  pull_request:
-    paths-ignore:
-      - '/*.sh'
-      - '/.*'
-      - '/_*'
-      - 'Brewfile'
-      - 'docs/**'
-      - 'include/**'
-      - '**.adoc'
-      - '**.md'
-      - '**.nix'
-      - 'flake.lock'
+  # Tiered CI (Tier 3 nightly): the FIPS-mode build runs on the merge
+  # queue, on release branches, nightly on a schedule, and on demand.
+  schedule:
+    # Nightly, staggered from the other Tier 3 workflows
+    - cron: '53 2 * * *'
   workflow_dispatch:
 
 concurrency:

@@ -1,9 +1,15 @@
 name: opensuse
 
 on:
+  # Tiered CI (integration gate): the full matrix runs on the merge queue
+  # (integrated state), on release branches, and nightly (where scheduled).
+  # Direct pushes to main are validated by the smoke tier (ubuntu/macos/
+  # windows-native fast legs). INERT until the owner enables the merge
+  # queue in branch protection - see merge-queue.yml setup checklist.
+  merge_group:
+    types: [checks_requested]
   push:
     branches:
-      - main
       - 'release/**'
     paths-ignore:
       - '/*.sh'
@@ -19,19 +25,38 @@ on:
       - 'version.txt'
       - '.github/workflows/*.yml'
       - '!.github/workflows/opensuse.yml'
+  # Tiered CI (Tier 3 nightly + optional tier): full openSUSE coverage runs
+  # on the merge queue (integrated state), on release branches nightly on a schedule. A
+  # positive-path pull_request trigger keeps an automatic PR feedback loop
+  # for CI-script/workflow changes while keeping the workflow OFF the
+  # required-check surface (never a merge gate). Full matrix on any ref:
+  #   gh workflow run opensuse.yml --ref <pr-branch> [-f backend=botan]
+  schedule:
+    # Nightly, staggered from the other Tier 3 workflows
+    - cron: '13 2 * * *'
+  workflow_dispatch:
+    inputs:
+      container:
+        description: 'Limit to one container image (empty = full matrix)'
+        required: false
+        type: choice
+        default: 'all'
+        options:
+          - 'all'
+          - 'opensuse-leap'
+          - 'opensuse-tumbleweed-amd64'
+      backend:
+        description: 'Limit to one crypto backend (empty = full matrix)'
+        required: false
+        type: choice
+        default: 'all'
+        options:
+          - 'all'
+          - 'botan'
+          - 'openssl'
   pull_request:
-    paths-ignore:
-      - '/*.sh'
-      - '/.*'
-      - '/_*'
-      - 'Brewfile'
-      - 'docs/**'
-      - 'include/**'
-      - '**.adoc'
-      - '**.md'
-      - '**.nix'
-      - 'flake.lock'
-      - 'version.txt'
+    paths:
+      - 'ci/**'
 
 concurrency:
   group: '${{ github.workflow }}-${{ github.job }}-${{ github.head_ref || github.ref_name }}'
@@ -48,29 +73,79 @@ permissions:
   contents: read
 
 jobs:
+  # Computes the tests matrix for this event:
+  # - workflow_dispatch: the full matrix, optionally narrowed by inputs
+  #   (e.g. gh workflow run opensuse.yml --ref <branch> -f backend=botan).
+  # - push (release branches), schedule, pull_request, merge_group: the
+  #   full matrix, identical to the historical static definition.
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      legs: ${{ steps.legs.outputs.legs }}
+    steps:
+      - id: legs
+        env:
+          EVENT: ${{ github.event_name }}
+          IN_CONTAINER: ${{ inputs.container }}
+          IN_BACKEND: ${{ inputs.backend }}
+        run: |
+          set -eu
+          export EVENT IN_CONTAINER IN_BACKEND
+          legs_json=$(python3 - <<'PY'
+          import json, os, sys
+
+          event = os.environ["EVENT"]
+
+          def filt(name):
+              v = os.environ.get(name, "")
+              return "" if v in ("", "all") else v
+
+          f_container, f_backend = filt("IN_CONTAINER"), filt("IN_BACKEND")
+
+          # Keep in sync with the historical static matrix (Tier 2).
+          # openSUSE Leap - botan 2.x system; Tumbleweed - botan 3.11.x
+          # system (container renamed in rnpgp/rnp-ci-containers#21).
+          images = [
+              {"container": "opensuse-leap",             "backend": "botan",   "refresh": "OFF", "cxx_std": ""},
+              {"container": "opensuse-tumbleweed-amd64", "backend": "openssl", "refresh": "ON",  "cxx_std": "17"},
+              {"container": "opensuse-tumbleweed-amd64", "backend": "botan",   "refresh": "ON",  "cxx_std": "17"},
+          ]
+
+          legs = []
+          for image in images:
+              for cc, cxx in (("gcc", "g++"), ("clang", "clang++")):
+                  leg = dict(image)
+                  leg.update({"cc": cc, "cxx": cxx})
+                  legs.append(leg)
+
+          if event == "workflow_dispatch":
+              legs = [l for l in legs if not f_container or l["container"] == f_container]
+              legs = [l for l in legs if not f_backend or l["backend"] == f_backend]
+
+          print("%d legs for %s" % (len(legs), event), file=sys.stderr)
+          print(json.dumps(legs))
+
+          PY
+          )
+          echo "legs=${legs_json}" >> "$GITHUB_OUTPUT"
+
   tests:
-    name: ${{ matrix.image.container }} [CC ${{ matrix.env.CC }}; backend ${{ matrix.image.backend }}; GnuPG system-shipped]
+    name: ${{ matrix.container }} [CC ${{ matrix.cc }}; backend ${{ matrix.backend }}; GnuPG system-shipped]
     runs-on: ubuntu-latest
     if: "!contains(github.event.head_commit.message, 'skip ci')"
     timeout-minutes: 120
+    needs: matrix
     strategy:
       fail-fast: false
       matrix:
-        image:
-          # openSUSE Leap -- botan 2.x system
-          - { container: 'opensuse-leap',                backend: 'botan', refresh: 'OFF' }
-          # openSUSE Tumbleweed -- botan 3.11.x system per @andreasstieger #2420.
-          # Container renamed from 'opensuse-tumbleweed' to 'opensuse-tumbleweed-amd64'
-          # in rnpgp/rnp-ci-containers#21 for naming consistency.
-          - { container: 'opensuse-tumbleweed-amd64',    backend: 'openssl', cxx_std: '17', refresh: 'ON' }
-          - { container: 'opensuse-tumbleweed-amd64',    backend: 'botan',  cxx_std: '17', refresh: 'ON' }
-        env:
-          - { CC: 'gcc',   CXX: 'g++'     }
-          - { CC: 'clang', CXX: 'clang++' }
+        include: ${{ fromJSON(needs.matrix.outputs.legs) }}
 
-    container: ghcr.io/rnpgp/ci-rnp-${{ matrix.image.container }}
+    container: ghcr.io/rnpgp/ci-rnp-${{ matrix.container }}
 
-    env: ${{ matrix.env }}
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7

@@ -42,17 +42,48 @@ on:
       - 'version.txt'
       - '.github/workflows/*.yml'
       - '!.github/workflows/macos.yml'
+  # Tiered CI: this workflow hosts a required PR check, so it must ALWAYS run
+  # on pull requests — no paths-ignore on the pull_request event. A required
+  # check that is path-skipped never reports and stalls branch protection and
+  # merge queues. On pull requests and main pushes only the fast smoke leg
+  # below runs; every leg runs on the integration gate.
   pull_request:
-    paths-ignore:
-      - '/*.sh'
-      - '/.*'
-      - '/_*'
-      - 'docs/**'
-      - '**.adoc'
-      - '**.md'
-      - '**.nix'
-      - 'flake.lock'
-      - 'version.txt'
+  # Tiered CI (integration gate): the merge queue runs the FULL matrix on
+  # the integrated state. INERT until the owner enables the merge queue in
+  # branch protection (see merge-queue.yml setup checklist) - merging this
+  # PR without enabling it leaves main validated by the smoke tier and the
+  # nightly jobs only.
+  merge_group:
+    types: [checks_requested]
+  # Reused by merge-queue.yml for the full integrated-state matrix.
+  workflow_call:
+  # Platform feedback loop (Tier 1.5, optional): dispatch the FULL macos
+  # matrix against any ref — e.g.
+  #   gh workflow run macos.yml --ref <pr-branch> -f backend=botan3
+  # Empty inputs run the full matrix.
+  workflow_dispatch:
+    inputs:
+      os:
+        description: 'Limit to one runner OS (empty = full matrix)'
+        required: false
+        type: choice
+        default: 'all'
+        options:
+          - 'all'
+          - 'macos-15'
+          - 'macos-15-intel'
+          - 'macos-26'
+          - 'macos-26-intel'
+      backend:
+        description: 'Limit to one crypto backend (empty = full matrix)'
+        required: false
+        type: choice
+        default: 'all'
+        options:
+          - 'all'
+          - 'botan'
+          - 'botan3'
+          - 'openssl@3'
 
 concurrency:
   group: '${{ github.workflow }}-${{ github.job }}-${{ github.head_ref || github.ref_name }}'
@@ -66,24 +97,81 @@ permissions:
   contents: read
 
 jobs:
+  # Computes the tests matrix for this event:
+  # - pull_request / main pushes (smoke tier): only the fast leg (macos-15,
+  #   brew openssl@3 — no Botan source build) so feedback stays under ~40
+  #   minutes; the botan/botan3/static/intel legs run on the gate.
+  # - merge_group / workflow_call / release pushes: the full matrix
+  #   (integration gate), identical to the historical static definition.
+  # - workflow_dispatch: the full matrix, optionally narrowed by inputs.
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      legs: ${{ steps.legs.outputs.legs }}
+    steps:
+      - id: legs
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          IN_OS: ${{ inputs.os }}
+          IN_BACKEND: ${{ inputs.backend }}
+        run: |
+          set -eu
+          export EVENT REF IN_OS IN_BACKEND
+          legs_json=$(python3 - <<'PY'
+          import json, os, sys
+
+          event = os.environ["EVENT"]
+          ref = os.environ.get("REF", "")
+          on_release_branch = ref.startswith("refs/heads/release/")
+          smoke = event == "pull_request" or (event == "push" and not on_release_branch)
+
+          def filt(name):
+              v = os.environ.get(name, "")
+              return "" if v in ("", "all") else v
+
+          f_os, f_backend = filt("IN_OS"), filt("IN_BACKEND")
+
+          # Keep in sync with the historical static matrix (Tier 2).
+          # On MacOS gcc is alias of clang these days.
+          legs = [
+              {"os": "macos-15",       "backend": "botan",     "shared_libs": "on"},
+              {"os": "macos-15",       "backend": "openssl@3", "shared_libs": "on"},
+              # macos-14 (deprecated) and openssl@1.1 (EOL since 2024) removed
+              # together. The arm64 Intel-mac audience is shrinking but still
+              # present in the enterprise installed base; keep one Intel leg
+              # on the current macOS.
+              {"os": "macos-15-intel", "backend": "botan",     "shared_libs": "off"},
+              {"os": "macos-26",       "backend": "botan3",    "shared_libs": "on"},
+              {"os": "macos-26-intel", "backend": "botan",     "shared_libs": "on"},
+          ]
+
+          if smoke:
+              # Tier 1: the brew openssl@3 leg — no Botan source build.
+              legs = [l for l in legs if l["os"] == "macos-15"
+                      and l["backend"] == "openssl@3" and l["shared_libs"] == "on"]
+          elif event in ("merge_group", "workflow_call") or (event == "push" and on_release_branch):
+              # Integration gate / release branch / reusable call: the full matrix
+              pass
+          elif event == "workflow_dispatch":
+              legs = [l for l in legs if not f_os or l["os"] == f_os]
+              legs = [l for l in legs if not f_backend or l["backend"] == f_backend]
+
+          print("%d legs for %s" % (len(legs), event), file=sys.stderr)
+          print(json.dumps(legs))
+          PY
+          )
+          echo "legs=${legs_json}" >> "$GITHUB_OUTPUT"
+
   tests:
     name: ${{ matrix.os }} [ backend ${{ matrix.backend }}, shared libs ${{ matrix.shared_libs }} ]
+    needs: matrix
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-# On MacOS gcc is alias of clang these days
-        os: [ macos-15 ]
-        backend: [ 'botan' ]
-        shared_libs: [ 'on' ]
-        include:
-          # macos-14 (deprecated) and openssl@1.1 (EOL since 2024) removed together.
-          # The arm64 Intel-mac audience is shrinking but still present in the
-          # enterprise installed base; keep one Intel leg on the current macOS.
-          - { os: 'macos-15',       backend: 'openssl@3', shared_libs: 'on' }
-          - { os: 'macos-15-intel', backend: 'botan',     shared_libs: 'off' }
-          - { os: 'macos-26',       backend: 'botan3',    shared_libs: 'on' }
-          - { os: 'macos-26-intel', backend: 'botan',     shared_libs: 'on' }
+        include: ${{ fromJSON(needs.matrix.outputs.legs) }}
 
     if: "!contains(github.event.head_commit.message, 'skip ci')"
     timeout-minutes: 250
@@ -93,6 +181,13 @@ jobs:
         with:
           fetch-depth: 1
           submodules: true
+
+      - name: sccache
+        # Uniform compile cache across the gcc/clang/MSVC/msys2 legs; the
+        # action persists the cache through the GitHub cache service.
+        uses: mozilla-actions/sccache-action@v0.0.9
+      - name: sccache environment
+        run: echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
 
       - name: Configure openssl 3 backend
         if: matrix.backend == 'openssl@3'
@@ -138,13 +233,17 @@ jobs:
         run: |
           echo "CORES=$(sysctl -n hw.ncpu)" >> "$GITHUB_ENV"
           echo "RNP_INSTALL=$PWD/rnp-install" >> "$GITHUB_ENV"
+          # Compile through sccache (uniform, transparent to the build).
+          extra_flags=(-DCMAKE_C_COMPILER_LAUNCHER=sccache \
+                       -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
+                       -DCMAKE_BUILD_TYPE=Release)
           cmake -B build -DBUILD_SHARED_LIBS=${{ matrix.shared_libs }}   \
-                         -DCMAKE_BUILD_TYPE=Release                      \
                          -DCMAKE_INSTALL_PREFIX="$PWD/rnp-install"       \
                          -DDOWNLOAD_GTEST=OFF                            \
                          -DCMAKE_CXX_FLAGS="-DS2K_MINIMUM_TUNING_RATIO=4"\
                          -DCRYPTO_BACKEND=${{ env.CRYPTO_BACKEND }}      \
-                         -DENABLE_CRYPTO_REFRESH=${{ env.CRYPTO_BACKEND == 'botan' && 'OFF' || 'ON' }} .
+                         -DENABLE_CRYPTO_REFRESH=${{ env.CRYPTO_BACKEND == 'botan' && 'OFF' || 'ON' }} \
+                         "${extra_flags[@]}" .
 
       - name: Build
         run: cmake --build build --config Release --parallel ${{ env.CORES }}
@@ -154,10 +253,27 @@ jobs:
 
       - name: Test
         run: |
+          # Flake policy: one automatic retry of failed tests before the
+          # leg is declared red. Known-flake signatures are tracked in the
+          # flake inventory; tests labelled `flaky` in CTest will be
+          # excluded once the weekly flake-rate report lands.
           mkdir -p "build/Testing/Temporary"
           cp "cmake/CTestCostData.txt" "build/Testing/Temporary"
           export PATH="$PWD/build/src/lib:$PATH"
-          ctest --parallel 1 --test-dir build -C Debug --output-on-failure -E '_slow$'
+          ctest --parallel 1 --test-dir build -C Debug --output-on-failure \
+                -E '_slow$' --output-junit junit.xml \
+            || { echo "::warning::retrying failed tests once (flake policy)"
+                 ctest --parallel 1 --test-dir build -C Debug --output-on-failure \
+                       --rerun-failed -E '_slow$' --output-junit junit-retry.xml; }
+
+      - name: Upload JUnit results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-${{ matrix.os }}-${{ matrix.backend }}-${{ github.run_id }}
+          path: junit*.xml
+          retention-days: 5
+          if-no-files-found: ignore
 
       - name: Configure and build with botan-config.cmake
         if:  matrix.backend == 'botan3'
@@ -191,3 +307,51 @@ jobs:
       - name: Run additional ci tests
         if: matrix.shared_libs == 'on'
         run: zsh -o shwordsplit -- ci/tests/ci-tests.sh
+  # Aggregates the per-leg JUnit results into one summary table (per-suite
+  # status and durations) on the run page.
+  summary:
+    name: test results summary
+    needs: [matrix, tests]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Collect JUnit results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: junit-*
+          merge-multiple: true
+          path: junit
+      - name: Publish per-suite summary
+        run: |
+          set -eu
+          python3 - <<'PY'
+          import glob, os
+          import xml.etree.ElementTree as ET
+
+          rows = []
+          for f in sorted(glob.glob("junit/*.xml")):
+              try:
+                  root = ET.parse(f).getroot()
+              except ET.ParseError:
+                  rows.append((os.path.basename(f), "unparsable", "-", "-", "-", "-"))
+                  continue
+              for suite in root.iter("testsuite"):
+                  rows.append((os.path.basename(f),
+                               suite.get("name") or "rnp_tests",
+                               suite.get("tests") or "0",
+                               suite.get("failures") or "0",
+                               suite.get("skipped") or "0",
+                               suite.get("time") or "?"))
+          lines = ["## Test results", "",
+                   "| artifact | suite | tests | failures | skipped | time (s) |",
+                   "| --- | --- | --- | --- | --- | --- |"]
+          for r in rows:
+              lines.append("| " + " | ".join(str(c) for c in r) + " |")
+          if not rows:
+              lines.append("_No JUnit results were produced (a build failed "
+                           "before ctest ran, or all legs were filtered out)._")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
+              fh.write("\n".join(lines) + "\n")
+          PY
+

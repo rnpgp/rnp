@@ -1,20 +1,20 @@
 name: lint
 
+# Tier 1: every job in this workflow is a required PR check, so it must
+# ALWAYS run on pull requests — no paths-ignore on the pull_request event.
+# A required check that is path-skipped never reports and stalls branch
+# protection and merge queues.
 on:
   push:
     branches:
       - main
   pull_request:
-    paths-ignore:
-      - '/.*'
-      - '/_*'
-      - '!.clang-format'
-      - 'Brewfile'
-      - 'docs/**'
-      - '**.adoc'
-      - '**.md'
-      - '**.nix'
-      - 'flake.lock'
+
+# Cancel superseded runs on PR heads only; main/release runs never cancel
+# each other (run_id makes each push its own group).
+concurrency:
+  group: '${{ github.workflow }}-${{ github.head_ref || github.run_id }}'
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -95,3 +95,40 @@ jobs:
         with:
           fetch-depth: 1
       - uses: fernandrone/linelint@0.0.6
+
+  # Workflow-definition lint: syntax + expression correctness gate. The
+  # repo carries pre-existing shellcheck advisories (tracked outside this
+  # gate), so those findings are filtered out here.
+  actionlint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+      - name: actionlint
+        run: |
+          set -eu
+          # Pin the minor version; bump deliberately (see stable-names and
+          # pinning notes in the tiered-CI PR).
+          filtered=$(docker run --rm -v "$PWD:/repo" -w /repo \
+            rhysd/actionlint:1.7.7 -color 2>&1 | grep -v 'shellcheck reported' || true)
+          if [ -n "$filtered" ]; then
+            printf '%s\n' "$filtered"
+            exit 1
+          fi
+
+  # GitHub Actions security lint (zizmor). Advisory until the findings
+  # inventory is triaged; flip to a hard gate once existing findings are
+  # fixed or inline-suppressed.
+  zizmor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: zizmorcore/zizmor-action@v0.1.4
+        with:
+          persona: regular

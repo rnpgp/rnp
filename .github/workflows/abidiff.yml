@@ -1,0 +1,131 @@
+# Tiered CI — ABI compatibility gate (libabigail / abidiff).
+#
+# Compares the exported-symbol ABI of librnp built at HEAD against the
+# build at the last release tag. A symbol that vanished, changed signature,
+# or changed size flags a downstream-breaking change (rnp-rs, py-rnp,
+# ruby-rnp, php-rnp and swift-librnp all link librnp).
+#
+# Tier policy:
+# - merge_group + release pushes: HARD GATE (the integration run fails on
+#   incompatible changes). This is the "required on main by construction"
+#   surface of the tiered design.
+# - pull_request: INFORMATIONAL (continue-on-error); the diff is posted to
+#   the run summary so authors see ABI impact before entering the queue.
+# - Never runs on the PR fast surface directly; on demand via
+#   gh workflow run abidiff.yml --ref <pr-branch>.
+
+name: abidiff
+
+on:
+  pull_request:
+  merge_group:
+    types: [checks_requested]
+  # Called by merge-queue.yml as part of the integration gate.
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: '${{ github.workflow }}-${{ github.head_ref || github.ref_name }}'
+  cancel-in-progress: true
+
+jobs:
+  abidiff:
+    name: librnp ABI vs last release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    # Informational on pull requests; a hard gate on the integration run.
+    continue-on-error: ${{ github.event_name == 'pull_request' }}
+    env:
+      CC: gcc
+      CXX: g++
+    steps:
+      - name: Install dependencies
+        run: |
+          sudo apt-get -y update
+          # libabigail provides abidiff; libbotan-2-dev builds librnp.
+          sudo apt-get -y install cmake libbz2-dev libbotan-2-dev abigail-tools
+
+      - name: Checkout HEAD
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: true
+          path: head
+
+      - name: Determine last release tag
+        id: tag
+        working-directory: head
+        run: |
+          set -eu
+          tag=$(git tag --list 'v[0-9]*' --sort=-v:refname | head -n 1)
+          if [ -z "$tag" ]; then
+            echo "No release tag found" >&2
+            exit 1
+          fi
+          echo "Comparing against ${tag}"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout last release tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.tag.outputs.tag }}
+          fetch-depth: 1
+          submodules: true
+          path: base
+
+      - name: Build and install (base)
+        working-directory: base
+        run: |
+          set -eu
+          cmake -B build -DBUILD_SHARED_LIBS=ON \
+                -DCRYPTO_BACKEND=botan \
+                -DENABLE_DOC=OFF -DBUILD_TESTING=OFF \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_INSTALL_PREFIX="$PWD/install" .
+          cmake --build build --parallel "$(nproc --all)" --config Release
+          cmake --install build
+
+      - name: Build and install (HEAD)
+        working-directory: head
+        run: |
+          set -eu
+          cmake -B build -DBUILD_SHARED_LIBS=ON \
+                -DCRYPTO_BACKEND=botan \
+                -DENABLE_DOC=OFF -DBUILD_TESTING=OFF \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_INSTALL_PREFIX="$PWD/install" .
+          cmake --build build --parallel "$(nproc --all)" --config Release
+          cmake --install build
+
+      - name: abidiff
+        id: diff
+        run: |
+          set -eu
+          base_so=$(find base/install/lib -name 'librnp.so*' -type f | sort | head -n 1)
+          head_so=$(find head/install/lib -name 'librnp.so*' -type f | sort | head -n 1)
+          echo "Base: ${base_so}"
+          echo "HEAD: ${head_so}"
+          echo '## librnp ABI diff (last release -> HEAD)' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          # 0 = compatible; non-zero = incompatible changes found (see
+          # abidiff(1): bit 0 removed/changed symbols; added symbols are
+          # compatibility-safe but still reported).
+          set +e
+          abidiff --redundant \
+            "${base_so}" "${head_so}" 2>&1 | tee abi.log
+          code=${PIPESTATUS[0]}
+          cat abi.log >> "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
+
+      - name: Upload ABI log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: abidiff-log
+          path: abi.log
+          retention-days: 14
+          if-no-files-found: ignore

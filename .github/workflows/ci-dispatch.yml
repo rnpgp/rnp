@@ -1,0 +1,116 @@
+# Tiered CI — label bridge (Tier 1.5, OPTIONAL; never a merge gate).
+#
+# Maintainers can pull the full platform-specific validation suites onto a
+# pull request by adding one label. Platforms can never be main-only: any
+# PR can be validated on its exact target platform before merge, without
+# that platform's suite sitting on every PR (the Tier 1 surface).
+#
+#   ci:windows     -> windows-native + windows-msys2 (full matrices)
+#   ci:macos       -> macos (full matrix)
+#   ci:containers  -> centos-and-fedora + debian + alpine + opensuse
+#   ci:cross       -> cross-arch + android + ohos
+#   ci:sanitizers  -> msan
+#   ci:full        -> everything above plus ubuntu (full matrix)
+#   ci:perf        -> bench (on-demand benchmark comparison for
+#                     crypto-touching PRs; guard job until the bench-mvp
+#                     harness is wired)
+#
+# Equivalent manual dispatch (works for any branch, no label needed):
+#   gh workflow run windows-msys2.yml --ref <pr-branch> -f msystem=mingw64
+#
+# Design notes:
+# - pull_request_target+labeled is intentional: the workflow file always
+#   comes from the default branch (a PR cannot alter what runs here) and
+#   the only privileged action is `gh workflow run` on the PR head ref.
+# - Labels are add-only triggers; re-adding a label re-runs the dispatch.
+#   The concurrency group collapses repeat runs for the same PR+label.
+# - This workflow is NON-REQUIRED: it never gates a merge, and its checks
+#   are advisory (the dispatched runs report against their own refs).
+# - Dispatched runs use the workflow definitions from refs/pull/N/head, so
+#   they validate the PR's own workflow edits too.
+
+name: ci-dispatch
+
+on:
+  pull_request_target:
+    types: [labeled]
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: ci-dispatch-${{ github.event.pull_request.number }}-${{ github.event.label.name }}
+  cancel-in-progress: true
+
+jobs:
+  dispatch:
+    name: dispatch ${{ github.event.label.name }} suites for PR #${{ github.event.pull_request.number }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: >-
+      github.event.label.name == 'ci:windows' ||
+      github.event.label.name == 'ci:macos' ||
+      github.event.label.name == 'ci:containers' ||
+      github.event.label.name == 'ci:cross' ||
+      github.event.label.name == 'ci:sanitizers' ||
+      github.event.label.name == 'ci:perf' ||
+      github.event.label.name == 'ci:full'
+    steps:
+      - name: Dispatch platform suites against the PR head ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          LABEL: ${{ github.event.label.name }}
+        run: |
+          set -eu
+          ref="refs/pull/${PR}/head"
+
+          run_wf() {
+            echo "Dispatching $1 (ref $ref)"
+            gh workflow run "$1" --repo "$GITHUB_REPOSITORY" --ref "$ref"
+          }
+
+          case "$LABEL" in
+            ci:windows)
+              run_wf windows-native.yml
+              run_wf windows-msys2.yml
+              ;;
+            ci:macos)
+              run_wf macos.yml
+              ;;
+            ci:containers)
+              run_wf centos-and-fedora.yml
+              run_wf debian.yml
+              run_wf alpine.yml
+              run_wf opensuse.yml
+              ;;
+            ci:cross)
+              run_wf cross-arch.yml
+              run_wf android.yml
+              run_wf ohos.yml
+              ;;
+            ci:sanitizers)
+              run_wf msan.yml
+              ;;
+            ci:perf)
+              run_wf bench.yml
+              ;;
+            ci:full)
+              run_wf ubuntu.yml
+              run_wf macos.yml
+              run_wf windows-native.yml
+              run_wf windows-msys2.yml
+              run_wf centos-and-fedora.yml
+              run_wf debian.yml
+              run_wf alpine.yml
+              run_wf opensuse.yml
+              run_wf cross-arch.yml
+              run_wf android.yml
+              run_wf ohos.yml
+              run_wf msan.yml
+              run_wf fips-mode.yml
+              run_wf clang-tidy.yml
+              ;;
+          esac
+          echo "Done. See the Actions tab for the dispatched runs."
