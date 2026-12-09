@@ -26,9 +26,12 @@
 
 #include <string.h>
 #include <assert.h>
+#include <algorithm>
+#include <vector>
 #include "defaults.h"
 #include "utils.h"
 #include "stream-ctx.h"
+#include "crypto/symmetric.h"
 
 rnp_result_t
 rnp_ctx_t::add_encryption_password(const std::string &password,
@@ -115,6 +118,138 @@ rnp_ctx_t::pkeskv6_capable(rnp::KeyProvider *key_provider)
         }
         /* no applicable sig found */
         return false;
+    }
+    return true;
+}
+
+static void
+key_preferred_symm_algs(
+  rnp::Key *key, rnp::KeyProvider *key_provider, std::vector<pgp_symm_alg_t> &algs)
+{
+    /* preferences are stored in the primary key's self-signatures, so resolve
+     * the primary key for the recipient's (sub)key */
+    rnp::Key *primary = NULL;
+    if (key->is_primary()) {
+        primary = key;
+    } else if (key->has_primary_fp()) {
+        rnp::KeyFingerprintSearch fpsrch(key->primary_fp());
+        primary = key_provider->request_key(fpsrch);
+    }
+    if (!primary) {
+        return;
+    }
+
+    /* use the same self-signature lookup order as pkeskv6_capable() */
+    rnp::Signature *sig = primary->latest_selfsig(rnp::UserID::None);
+    if (!sig) {
+        sig = primary->latest_selfsig(rnp::UserID::Primary);
+    }
+    if (!sig) {
+        sig = primary->latest_selfsig(rnp::UserID::Any);
+    }
+    if (!sig) {
+        return;
+    }
+
+    /* v6 Preferred AEAD Ciphersuites subpacket (RFC 9580, 5.2.3.26): pairs of
+     * (symmetric, AEAD) algorithm octets */
+    auto aead_prefs = sig->sig.preferred_aead_algs();
+    for (size_t i = 0; (i + 1) < aead_prefs.size(); i += 2) {
+        pgp_symm_alg_t alg = static_cast<pgp_symm_alg_t>(aead_prefs[i]);
+        if (std::find(algs.begin(), algs.end(), alg) == algs.end()) {
+            algs.push_back(alg);
+        }
+    }
+    if (!aead_prefs.empty()) {
+        return;
+    }
+    /* fall back to the pre-v6 Preferred Symmetric Algorithms subpacket */
+    for (auto val : sig->sig.preferred_symm_algs()) {
+        pgp_symm_alg_t alg = static_cast<pgp_symm_alg_t>(val);
+        if (std::find(algs.begin(), algs.end(), alg) == algs.end()) {
+            algs.push_back(alg);
+        }
+    }
+}
+
+void
+rnp_ctx_t::derive_ealg()
+{
+    if (recipients.empty()) {
+        /* password-based encryption: keep the default */
+        return;
+    }
+
+    /* intersect the preferences of all recipients which provide them */
+    std::vector<pgp_symm_alg_t> common;
+    for (auto *key : recipients) {
+        std::vector<pgp_symm_alg_t> prefs;
+        key_preferred_symm_algs(key, &key_provider, prefs);
+        if (prefs.empty()) {
+            /* recipient without advertised preferences doesn't constrain the choice */
+            continue;
+        }
+        if (common.empty()) {
+            common = std::move(prefs);
+            continue;
+        }
+        common.erase(std::remove_if(common.begin(),
+                                    common.end(),
+                                    [&prefs](pgp_symm_alg_t alg) {
+                                        return std::find(prefs.begin(), prefs.end(), alg) ==
+                                               prefs.end();
+                                    }),
+                     common.end());
+        if (common.empty()) {
+            break;
+        }
+    }
+    if (common.empty()) {
+        return;
+    }
+
+    /* pick the strongest candidate which is supported and not below the current
+     * security floor */
+    pgp_symm_alg_t best = PGP_SA_UNKNOWN;
+    size_t         best_size = 0;
+    for (auto alg : common) {
+        if (!pgp_is_sa_supported(alg, true)) {
+            continue;
+        }
+        if (sec_ctx.profile.has_rule(rnp::FeatureType::Cipher, alg, sec_ctx.time())) {
+            if (sec_ctx.profile.get_rule(rnp::FeatureType::Cipher, alg, sec_ctx.time()).level !=
+                rnp::SecurityLevel::Default) {
+                continue;
+            }
+        }
+        size_t size = pgp_key_size(alg);
+        if (!size) {
+            continue;
+        }
+        if ((size > best_size) || ((size == best_size) && (alg < best))) {
+            best = alg;
+            best_size = size;
+        }
+    }
+    if (best != PGP_SA_UNKNOWN) {
+        ealg = best;
+    }
+}
+#endif
+
+#if defined(ENABLE_PQC)
+bool
+rnp_ctx_t::recipients_signal_pqc() const
+{
+    if (recipients.empty()) {
+        return false;
+    }
+    for (auto *key : recipients) {
+        /* a subkey always matches the version of its primary key (RFC 9580,
+         * 10.1.1), so checking the subkey version is enough */
+        if (!key->is_pqc() && (key->version() < PGP_V6)) {
+            return false;
+        }
     }
     return true;
 }

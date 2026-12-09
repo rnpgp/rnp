@@ -2875,7 +2875,9 @@ cli_rnp_encrypt_and_sign(const rnp_cfg &cfg,
     if (rnp_op_encrypt_set_compression(op, cfg.get_cstr(CFG_ZALG), cfg.get_int(CFG_ZLEVEL))) {
         goto done;
     }
-    if (rnp_op_encrypt_set_cipher(op, cfg.get_cstr(CFG_CIPHER))) {
+    /* symmetric algorithm: set only if the user explicitly requested one via --cipher,
+     * otherwise it is derived from the recipients' preferred algorithms */
+    if (cfg.has(CFG_CIPHER) && rnp_op_encrypt_set_cipher(op, cfg.get_cstr(CFG_CIPHER))) {
         goto done;
     }
     if (rnp_op_encrypt_set_hash(op, cfg.get_hashalg().c_str())) {
@@ -2911,7 +2913,7 @@ cli_rnp_encrypt_and_sign(const rnp_cfg &cfg,
     /* adding passwords if password-based encryption is used */
     if (cfg.get_bool(CFG_ENCRYPT_SK)) {
         std::string halg = cfg.get_hashalg();
-        std::string ealg = cfg.get_str(CFG_CIPHER);
+        std::string ealg = cfg.get_cipher();
         size_t      iterations = cfg.get_int(CFG_S2K_ITER);
         size_t      msec = cfg.get_int(CFG_S2K_MSEC);
 
@@ -2957,6 +2959,13 @@ cli_rnp_encrypt_and_sign(const rnp_cfg &cfg,
     /* enable or disable v6 SKESK creation */
     if (cfg.get_bool(CFG_ENABLE_V6_SKESK)) {
         rnp_op_encrypt_enable_skesk_v6(op);
+    }
+#endif
+
+#if defined(ENABLE_PQC)
+    /* opt out of the recipient-driven selection of the signer's PQC signing subkey */
+    if (cfg.get_bool(CFG_NO_PQC_SIGN_SUBKEY)) {
+        rnp_op_encrypt_disable_pqc_sign_subkey(op);
     }
 #endif
 

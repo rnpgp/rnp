@@ -69,6 +69,10 @@ static const char *usage =
 #endif
   "    --cipher name         Specify symmetric cipher, used for encryption.\n"
   "    --aead[=EAX, OCB, GCM] Use AEAD for encryption.\n"
+#if defined(ENABLE_PQC)
+  "    --no-pqc-sign-subkey  Do not prefer the signer's PQC signing subkey for "
+  "encrypt-and-sign.\n"
+#endif
   "    -z 0..9               Set the compression level.\n"
   "    --[zip,zlib,bzip]     Use the corresponding compression algorithm.\n"
   "    --armor               Apply ASCII armor to the encryption/signing output.\n"
@@ -146,6 +150,9 @@ enum optdefs {
     OPT_V3_PKESK_ONLY,
     OPT_ENABLE_V6_SKESK,
 #endif
+#if defined(ENABLE_PQC)
+    OPT_NO_PQC_SIGN_SUBKEY,
+#endif
     OPT_ARMOR,
     OPT_HOMEDIR,
     OPT_DETACHED,
@@ -218,6 +225,9 @@ static struct option options[] = {
 #if defined(ENABLE_CRYPTO_REFRESH)
   {"v3-pkesk-only", optional_argument, NULL, OPT_V3_PKESK_ONLY},
   {"enable-v6-skesk", optional_argument, NULL, OPT_ENABLE_V6_SKESK},
+#endif
+#if defined(ENABLE_PQC)
+  {"no-pqc-sign-subkey", no_argument, NULL, OPT_NO_PQC_SIGN_SUBKEY},
 #endif
   {"home", required_argument, NULL, OPT_HOMEDIR},
   {"homedir", required_argument, NULL, OPT_HOMEDIR},
@@ -441,6 +451,11 @@ setoption(rnp_cfg &cfg, int val, const char *arg)
         return true;
     case OPT_ENABLE_V6_SKESK:
         cfg.set_bool(CFG_ENABLE_V6_SKESK, true);
+        return true;
+#endif
+#if defined(ENABLE_PQC)
+    case OPT_NO_PQC_SIGN_SUBKEY:
+        cfg.set_bool(CFG_NO_PQC_SIGN_SUBKEY, true);
         return true;
 #endif
     case OPT_ARMOR:

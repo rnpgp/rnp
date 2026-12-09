@@ -136,7 +136,9 @@ rnp_cfg::load_defaults()
     set_str(CFG_OUTFILE, "");
     set_str(CFG_ZALG, DEFAULT_Z_ALG);
     set_int(CFG_ZLEVEL, DEFAULT_Z_LEVEL);
-    set_str(CFG_CIPHER, DEFAULT_SYMM_ALG);
+    /* CFG_CIPHER is intentionally not set here: when the user does not pass --cipher,
+     * the symmetric algorithm is derived from the recipients' preferred algorithms
+     * (falling back to DEFAULT_SYMM_ALG). See rnp_cfg::get_cipher(). */
     set_int(CFG_NUMTRIES, MAX_PASSWORD_ATTEMPTS);
     set_int(CFG_S2K_MSEC, DEFAULT_S2K_MSEC);
 }

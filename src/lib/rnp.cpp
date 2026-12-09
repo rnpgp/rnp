@@ -2729,8 +2729,17 @@ rnp_op_add_signature(rnp_ffi_t                 ffi,
         return RNP_ERROR_NULL_POINTER;
     }
 
-    auto *signkey =
-      find_suitable_key(PGP_OP_SIGN, get_key_require_secret(key), &key->ffi->key_provider);
+    bool pref_pqc_sign = false;
+#if defined(ENABLE_PQC)
+    /* prefer the signer's PQC signing subkey only if all recipients of the encrypted
+     * message signal support of post-quantum algorithms, and the caller didn't opt out */
+    pref_pqc_sign = ctx.pref_pqc_sign_subkey && ctx.recipients_signal_pqc();
+#endif
+    auto *signkey = find_suitable_key(PGP_OP_SIGN,
+                                      get_key_require_secret(key),
+                                      &key->ffi->key_provider,
+                                      false,
+                                      pref_pqc_sign);
     if (!signkey) {
         return RNP_ERROR_NO_SUITABLE_KEY;
     }
@@ -2913,6 +2922,19 @@ try {
     return RNP_SUCCESS;
 }
 FFI_GUARD
+
+rnp_result_t
+rnp_op_encrypt_disable_pqc_sign_subkey(rnp_op_encrypt_t op)
+try {
+    if (!op) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+
+    /* opt out of the recipient-driven selection of the signer's PQC signing subkey */
+    op->rnpctx.pref_pqc_sign_subkey = false;
+    return RNP_SUCCESS;
+}
+FFI_GUARD
 #endif
 
 rnp_result_t
@@ -3055,6 +3077,7 @@ try {
         FFI_LOG(op->ffi, "Invalid cipher: %s", cipher);
         return RNP_ERROR_BAD_PARAMETERS;
     }
+    op->rnpctx.ealg_explicit = true;
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -3180,6 +3203,13 @@ try {
     if (!op->rnpctx.halg) {
         op->rnpctx.halg = DEFAULT_PGP_HASH_ALG;
     }
+#if defined(ENABLE_CRYPTO_REFRESH)
+    /* derive the symmetric algorithm from the recipients' preferred algorithms,
+     * unless it was explicitly set by the caller */
+    if (!op->rnpctx.ealg_explicit) {
+        op->rnpctx.derive_ealg();
+    }
+#endif
 
     rnp_result_t ret = RNP_ERROR_GENERIC;
     if (!op->signatures.empty() && (ret = rnp_op_add_signatures(op->signatures, op->rnpctx))) {

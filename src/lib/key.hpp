@@ -608,6 +608,8 @@ bool pgp_subkey_set_expiration(Key *                          sub,
  *  @param key_provider the key provider. This will be used
  *         if/when subkeys are checked.
  *  @param no_primary set true if only subkeys must be returned
+ *  @param pref_pqc_sub set true to prefer a PQC (composite) subkey over the
+ *         classical one for encryption and signing operations
  *
  *  @returns key or last created subkey with desired usage flag
  *           set or NULL if not found
