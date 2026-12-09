@@ -60,7 +60,7 @@
 
 namespace rnp {
 bool
-KeyStore::load(const KeyProvider *key_provider)
+KeyStore::load(const KeyProvider *key_provider, bool skiperrors)
 {
     pgp_source_t src = {};
 
@@ -95,19 +95,19 @@ KeyStore::load(const KeyProvider *key_provider)
         return false;
     }
 
-    bool rc = load(src, key_provider);
+    bool rc = load(src, key_provider, skiperrors);
     src.close();
     return rc;
 }
 
 bool
-KeyStore::load(pgp_source_t &src, const KeyProvider *key_provider)
+KeyStore::load(pgp_source_t &src, const KeyProvider *key_provider, bool skiperrors)
 {
     switch (format) {
     case KeyFormat::GPG:
-        return !load_pgp(src);
+        return !load_pgp(src, skiperrors);
     case KeyFormat::KBX:
-        return load_kbx(src, key_provider);
+        return load_kbx(src, key_provider, skiperrors);
     case KeyFormat::G10:
         return load_g10(src, key_provider);
     default:

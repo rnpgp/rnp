@@ -110,6 +110,8 @@ static const char *usage =
   "  --notty                 Do not output anything to the TTY.\n"
   "  --current-time          Override system's time.\n"
   "  --set-filename          Override file name, stored inside of OpenPGP message.\n"
+  "  --permissive            Skip keys/signatures which fail to parse during keyring "
+  "loading.\n"
   "\n"
   "See man page for a detailed listing and explanation.\n"
   "\n";
@@ -147,6 +149,7 @@ enum optdefs {
     OPT_HASH_ALG,
     OPT_ALLOW_WEAK_HASH,
     OPT_ALLOW_SHA1,
+    OPT_PERMISSIVE,
     OPT_OUTPUT,
     OPT_RESULTS,
     OPT_COREDUMPS,
@@ -254,6 +257,7 @@ static struct option options[] = {
   {"s2k-msec", required_argument, NULL, OPT_S2K_MSEC},
   {"allow-weak-hash", no_argument, NULL, OPT_ALLOW_WEAK_HASH},
   {"allow-sha1-key-sigs", no_argument, NULL, OPT_ALLOW_SHA1},
+  {"permissive", no_argument, NULL, OPT_PERMISSIVE},
 
   {NULL, 0, NULL, 0},
 };
@@ -451,6 +455,9 @@ setoption(rnp_cfg &cfg, int val, const char *arg)
         return true;
     case OPT_ALLOW_SHA1:
         cfg.set_bool(CFG_ALLOW_SHA1, true);
+        return true;
+    case OPT_PERMISSIVE:
+        cfg.set_bool(CFG_PERMISSIVE, true);
         return true;
     case OPT_PASSWDFD:
         cfg.set_str(CFG_PASSFD, arg);

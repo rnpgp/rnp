@@ -28,6 +28,8 @@
 #include "support.h"
 #include "time-utils.h"
 
+#include <fstream>
+
 #ifdef HAVE_SYS_WAIT_H
 #include <sys/wait.h>
 #else
@@ -900,4 +902,49 @@ TEST_F(rnp_tests, test_cli_logname)
     } else {
         unsetenv("LOGNAME");
     }
+}
+
+/* Issue #2204: the --permissive option must make the CLI keyring load skip
+ * malformed packets instead of failing the whole operation. The default (strict)
+ * behavior is unchanged. */
+TEST_F(rnp_tests, test_cli_rnp_permissive_key_load)
+{
+    /* plant a homedir with the malformed public keyring */
+    char *               homedir = make_temp_dir();
+    std::vector<uint8_t> malf = file_to_vec("data/test_key_edge_cases/pubring-malf-cert.pgp");
+    assert_false(malf.empty());
+    std::string pubpath = rnp::path::append(homedir, "pubring.gpg");
+    {
+        std::ofstream stream(pubpath, std::ios::out | std::ios::binary);
+        stream.write(reinterpret_cast<const char *>(malf.data()), malf.size());
+        assert_true(stream.good());
+    }
+
+    /* strict mode: the keyring load fails, both tools report the error */
+    assert_int_not_equal(0, call_rnp("rnpkeys", "--homedir", homedir, "--list-keys", NULL));
+    assert_int_not_equal(
+      0,
+      call_rnp(
+        "rnp", "--homedir", homedir, "--encrypt", FILES "/hello.txt", "--overwrite", NULL));
+
+    /* permissive mode: malformed packets are skipped, the rest is loaded */
+    assert_int_equal(
+      0, call_rnp("rnpkeys", "--homedir", homedir, "--permissive", "--list-keys", NULL));
+    assert_int_equal(0,
+                     call_rnp("rnp",
+                              "--homedir",
+                              homedir,
+                              "--permissive",
+                              "--encrypt",
+                              FILES "/hello.txt",
+                              "--overwrite",
+                              NULL));
+    assert_true(rnp_file_exists(FILES "/hello.txt.pgp"));
+    assert_int_equal(rnp_unlink(FILES "/hello.txt.pgp"), 0);
+
+    /* the flag must be harmless on a clean keyring as well */
+    assert_int_equal(
+      0, call_rnp("rnpkeys", "--homedir", KEYS "/1", "--permissive", "--list-keys", NULL));
+
+    delete_recursively(homedir);
 }

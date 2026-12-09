@@ -387,7 +387,7 @@ kbx_parse_blob(const uint8_t *image, size_t image_len)
 } // namespace
 
 bool
-KeyStore::load_kbx(pgp_source_t &src, const KeyProvider *key_provider)
+KeyStore::load_kbx(pgp_source_t &src, const KeyProvider *key_provider, bool skiperrors)
 {
     try {
         MemorySource mem(src);
@@ -435,7 +435,7 @@ KeyStore::load_kbx(pgp_source_t &src, const KeyProvider *key_provider)
                 MemorySource blsrc(pgp_blob.image().data() + pgp_blob.keyblock_offset(),
                                    pgp_blob.keyblock_length(),
                                    false);
-                if (load_pgp(blsrc.src())) {
+                if (load_pgp(blsrc.src(), skiperrors)) {
                     return false;
                 }
             }

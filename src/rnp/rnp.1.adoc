@@ -352,6 +352,11 @@ Allow decryption of messages without integrity protection. +
 Obsolete Symmetrically Encrypted Data packets (tag 9) carry no integrity protection, so their contents may be modified by an attacker.
 By default *rnp* refuses to decrypt them. With this option such messages are decrypted, and a warning is printed.
 
+*--permissive* ::
+Skip keys and signatures which fail to parse while loading keyrings or the key file, instead of failing the whole operation. +
++
+By default *rnp* fails the operation when a keyring contains malformed material. Note that keys with an unknown or unsupported-in-this-build public key algorithm are always skipped (primary keys with all of their user ids and subkeys, or the unsupported subkey alone), regardless of this option. See *rnpkeys(1)* for the equivalent option used during key import.
+
 == EXIT STATUS
 
 _0_::
