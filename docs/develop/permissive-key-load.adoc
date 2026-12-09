@@ -1,0 +1,182 @@
+= Permissive key loading: design note for issue #2204
+
+Issue: https://github.com/rnpgp/rnp/issues/2204 — "Handle unknown pubkey algorithms safely (set `RNP_LOAD_SAVE_PERMISSIVE` by default?)", milestone v0.20.0.
+
+== State of the code on main
+
+Safe handling of unknown public key algorithms is already unconditional and does not
+depend on `RNP_LOAD_SAVE_PERMISSIVE` (commit fb6bb759, fixing #2370, test
+`src/tests/issues/2370.cpp`):
+
+* A primary key with an unknown/unsupported algorithm is skipped together with all of
+  its user ids and subkeys; the load continues with the following keys.
+* A subkey with an unknown/unsupported algorithm is dropped; the rest of the
+  certificate (primary key, user ids, signatures, other subkeys) is kept.
+
+So the interoperability part of #2204 is resolved: a default load never rejects a whole
+keyring *because of unknown algorithms*. What the `RNP_LOAD_SAVE_PERMISSIVE` flag adds
+on top of that today is purely *malformed-packet tolerance*: broken certifications,
+malformed user ids, damaged signature or subkey packets are skipped instead of failing
+the whole operation (`RNP_ERROR_BAD_FORMAT`).
+
+== What this branch adds (plumbing, default unchanged)
+
+Before this branch the flag was honored only by `rnp_import_keys()` and the
+`rnpkeys --permissive` import path. The keystore load entry points were hard-wired
+strict: `rnp_load_keys()` rejected the flag as an unexpected parameter, and the `rnp`
+tool had no way to load a partially damaged keyring.
+
+Now both behaviors are runtime-selectable at every load entry point, with the strict
+default everywhere:
+
+[cols="1,1,1"]
+|===
+|Caller class |Strict (current default) |Permissive (opt-in)
+
+|FFI `rnp_load_keys()` (keyring load, all keystore formats)
+|malformed packet fails the whole load
+|`RNP_LOAD_SAVE_PERMISSIVE` now accepted: malformed packets are skipped, good keys load
+
+|FFI `rnp_import_keys()`
+|malformed packet fails the whole import
+|unchanged: `RNP_LOAD_SAVE_PERMISSIVE` skips malformed packets
+
+|`rnp` CLI (keyring load at startup, `-f/--keyfile` load)
+|malformed keyring fails the operation
+|new `--permissive` option (`CFG_PERMISSIVE`)
+
+|`rnpkeys` CLI (keyring load, import)
+|malformed keyring fails the operation
+|existing `--permissive` now also covers the keyring load, not only import
+
+|Keystore format GPG
+|full plumbing via `KeyStore::load(..., skiperrors)`
+|same path
+
+|Keystore format KBX
+|blob structure remains strict; embedded OpenPGP key blocks honor the flag
+|same path
+
+|Keystore format G10
+|unchanged: per-file tolerance already exists, s-expression parsing is strict
+|unchanged
+|===
+
+Unknown-algorithm material is stripped/skipped *identically in both modes* — verified
+by `src/tests/issues/2204.cpp` over a ring with an unknown-algorithm primary key, a
+ring with an unknown-algorithm subkey, and a mixed ring, plus the malformed-ring
+differential (`pubring-malf-cert.pgp`: strict fails with 0 keys loaded, permissive
+loads all 7 good keys).
+
+== What flipping the default would change (the owner decision)
+
+The decision is one line: *in v0.20.0, should `RNP_LOAD_SAVE_PERMISSIVE` become the
+default for key loading/import?*
+
+*Effect of flipping* (exactly the differential asserted by the new tests):
+
+* A keyring containing malformed packets (truncated/damaged certifications,
+  signatures, user ids or subkeys) currently fails the load with
+  `RNP_ERROR_BAD_FORMAT` and loads nothing. With permissive-by-default it would
+  silently load the parseable keys and drop the malformed ones.
+* Nothing else changes: unknown-algorithm primaries/subkeys are stripped in both
+  modes; clean keyrings behave identically (the flag is a no-op on good data).
+
+*What unsafe/broken material becomes usable*: none. Malformed packets are dropped,
+not repaired or trusted; unknown-algorithm material remains unusable in both modes.
+The only new "usable" outcome is *the keys that parse fine*, which strict mode
+refuses to load at all when they share a file with a damaged packet.
+
+*Security tradeoff*: strict mode surfaces corruption loudly (the operation fails);
+permissive mode degrades silently (partial import with logged warnings). A truncated
+or tampered keyring would be partially imported instead of reported. dkg's import
+discipline sketch (only ingest cryptographically verified self-signed components,
+keep unknown-but-verified material for later) remains a separate, larger design and
+is explicitly out of scope here, per the issue discussion.
+
+*Migration/compat impact*: applications that treat `RNP_ERROR_BAD_FORMAT` as the
+signal for "keyring is corrupt" would need to switch to the JSON/results reporting
+(`rnp_import_keys`) or key-count checks to detect partial loads. FFI consumers can
+always restore strict behavior by *not* passing the flag — but with a flipped default
+they would need a new "strict" opt-out knob, which does not exist in the API yet
+(the flag is additive-only). This is the main API reason the flip is not free.
+
+*Recommendation*: keep the strict default in v0.20.0. Rationale:
+
+. The reported interoperability blocker (whole certificate rejected because of an
+  unknown algorithm) is fixed on main without the flag.
+. Backward compatibility was the deliberate, recorded position in the issue
+  (ni4), and the safe-handling resolution removed the practical pressure.
+. Making permissive-by-default ergonomically equivalent would require a strict
+  opt-out flag anyway (a second API change in the same release).
+. The plumbing in this branch gives every caller (FFI, `rnp`, `rnpkeys`) the
+  permissive behavior on demand — rnp-sop and similar wrappers can set
+  `RNP_LOAD_SAVE_PERMISSIVE` / `--permissive` today.
+
+If the owner decides to flip, the change is small: default the `skipbad` extraction
+to true in `rnp_load_keys()`/`rnp_import_keys()` (or introduce
+`RNP_LOAD_SAVE_STRICT` and invert), update the docs/man pages, and flip the
+differential assertions in `src/tests/issues/2204.cpp` + `test_cli_rnp_permissive_key_load`
+from "strict fails" to "strict loads like permissive". All the machinery to test
+both modes is already in place with this branch.
+
+== Test evidence summary
+
+`ctest -R "unknown_alg|permissive" -v` (each `TEST_F` is discovered as a separate ctest entry):
+
+* `test_ffi_key_load_unknown_alg_primary_modes` — mixed ring (unknown-alg primary +
+  KEYS/1): both modes succeed with identical key counts; unknown key skipped alone
+  in both modes; import path cross-checked.
+* `test_ffi_key_load_unknown_alg_subkey_modes` — `key-eg-4096-pub.pgp` (primary +
+  one subkey) with a trailing unknown-alg subkey: both modes keep the primary and
+  its valid subkey (same counts), drop the unknown subkey; a standalone
+  unknown-alg subkey is skipped in both modes.
+* `test_ffi_load_keys_permissive_malformed` — malformed ring
+  (`data/test_key_edge_cases/pubring-malf-cert.pgp`): strict `rnp_load_keys` =
+  `RNP_ERROR_BAD_FORMAT` (nothing loaded); permissive = 7 keys, key0 with 3 uids +
+  3 subkeys, key1 reachable; the secret ring `secring-malf-key1.pgp` likewise (strict
+  fails, permissive loads the 4 good keys, with the count equal to a permissive
+  import); for contrast, `secring-malf-key0.pgp` (structurally valid but with an
+  invalid self-signature) loads identically in both modes — cryptographic validity is
+  never what this flag is about.
+* `test_ffi_load_keys_permissive_kbx` — flag accepted and no-op for KBX.
+* `test_cli_rnp_permissive_key_load` — `rnpkeys --list-keys` and `rnp --encrypt`
+  fail on the malformed ring without the flag and succeed with `--permissive`;
+  flag harmless on a clean ring.
+
+== Proposed PR description (draft)
+
+----
+Makes permissive key loading runtime-selectable on every load entry point, with
+the strict default unchanged. See #2204.
+
+Unknown-algorithm material is already handled safely and unconditionally on main
+(fb6bb759, #2370): unknown-alg primaries are skipped with their user ids and
+subkeys, unknown-alg subkeys are dropped, and the rest of the ring loads. What
+`RNP_LOAD_SAVE_PERMISSIVE` adds on top of that is malformed-packet tolerance.
+This PR exposes that choice everywhere instead of only on `rnp_import_keys`:
+
+* `rnp_load_keys()` now accepts and honors `RNP_LOAD_SAVE_PERMISSIVE` (GPG and
+  KBX keystore formats; `skiperrors` threaded through `KeyStore::load()` and
+  `load_kbx()`).
+* `rnp --permissive` applies to the keyring load and the `--keyfile` load;
+  `rnpkeys --permissive` now also covers the keyring load.
+* Man pages and usage text updated.
+
+Tests (`src/tests/issues/2204.cpp`, `src/tests/cli.cpp`) cover both modes over
+an unknown-alg primary in a mixed ring, an unknown-alg subkey, a malformed
+public ring and a malformed secret ring, and the CLI. Strict vs permissive on
+the malformed ring is the only differential: strict = RNP_ERROR_BAD_FORMAT with
+nothing loaded, permissive = all parseable keys loaded (7 public / 4 secret);
+unknown-alg behavior and clean rings are identical in both modes.
+
+== Owner decision (one line)
+
+*Should `RNP_LOAD_SAVE_PERMISSIVE` become the default in v0.20.0 (flipping the
+malformed-ring outcomes asserted in `test_ffi_load_keys_permissive_malformed`
+and `test_cli_rnp_permissive_key_load` from "strict fails" to "loads like
+permissive"), or does the strict default stay with permissive as opt-in?*
+
+Recommendation: keep the strict default; the interoperability blocker is fixed
+without it, and a flipped default would require a new strict opt-out flag.
+----

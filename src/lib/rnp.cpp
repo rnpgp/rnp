@@ -1647,7 +1647,7 @@ try {
 FFI_GUARD
 
 static rnp_result_t
-load_keys_from_input(rnp_ffi_t ffi, rnp_input_t input, rnp::KeyStore *store)
+load_keys_from_input(rnp_ffi_t ffi, rnp_input_t input, rnp::KeyStore *store, bool skipbad)
 {
     rnp::KeyProvider        chained(rnp_key_provider_store, store);
     const rnp::KeyProvider *key_providers[] = {&chained, &ffi->key_provider, NULL};
@@ -1656,14 +1656,14 @@ load_keys_from_input(rnp_ffi_t ffi, rnp_input_t input, rnp::KeyStore *store)
     if (!input->src_directory.empty()) {
         // load the keys
         store->path = input->src_directory;
-        if (!store->load(&key_provider)) {
+        if (!store->load(&key_provider, skipbad)) {
             return RNP_ERROR_BAD_FORMAT;
         }
         return RNP_SUCCESS;
     }
 
     // load the keys
-    if (!store->load(input->src, &key_provider)) {
+    if (!store->load(input->src, &key_provider, skipbad)) {
         return RNP_ERROR_BAD_FORMAT;
     }
     return RNP_SUCCESS;
@@ -1691,7 +1691,8 @@ key_needs_conversion(const rnp::Key *key, const rnp::KeyStore *store)
 }
 
 static rnp_result_t
-do_load_keys(rnp_ffi_t ffi, rnp_input_t input, rnp::KeyFormat format, key_type_t key_type)
+do_load_keys(
+  rnp_ffi_t ffi, rnp_input_t input, rnp::KeyFormat format, key_type_t key_type, bool skipbad)
 {
     // create a temporary key store to hold the keys
     std::unique_ptr<rnp::KeyStore> tmp_store;
@@ -1704,7 +1705,7 @@ do_load_keys(rnp_ffi_t ffi, rnp_input_t input, rnp::KeyFormat format, key_type_t
     }
 
     // load keys into our temporary store
-    rnp_result_t tmpret = load_keys_from_input(ffi, input, tmp_store.get());
+    rnp_result_t tmpret = load_keys_from_input(ffi, input, tmp_store.get(), skipbad);
     if (tmpret) {
         return tmpret;
     }
@@ -1797,13 +1798,14 @@ try {
         FFI_LOG(ffi, "G10 key store support is disabled in this build");
         return RNP_ERROR_NOT_SUPPORTED;
     }
+    bool skipbad = extract_flag(flags, RNP_LOAD_SAVE_PERMISSIVE);
 
     // check for any unrecognized flags (not forward-compat, but maybe still a good idea)
     if (flags) {
         FFI_LOG(ffi, "unexpected flags remaining: 0x%X", flags);
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    return do_load_keys(ffi, input, ks_format, type);
+    return do_load_keys(ffi, input, ks_format, type, skipbad);
 }
 FFI_GUARD
 

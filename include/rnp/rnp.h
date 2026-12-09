@@ -723,7 +723,9 @@ RNP_API rnp_result_t rnp_set_timestamp(rnp_ffi_t ffi, uint64_t time);
  * @param ffi
  * @param format the key format of the data (GPG, KBX, G10). Must not be NULL.
  * @param input source to read from.
- * @param flags the flags. See RNP_LOAD_SAVE_*.
+ * @param flags the flags. See RNP_LOAD_SAVE_*. If RNP_LOAD_SAVE_PERMISSIVE is specified,
+ *              then keys/signatures which fail to parse are skipped instead of failing the
+ *              whole load.
  * @return RNP_SUCCESS on success, or any other value on error
  */
 RNP_API rnp_result_t rnp_load_keys(rnp_ffi_t   ffi,

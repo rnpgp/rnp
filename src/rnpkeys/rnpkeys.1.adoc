@@ -185,7 +185,7 @@ erroneous key or signature. +
 Additional options:
 
 *--permissive*:::
-Skip errored or unsupported packets during the import process.
+Skip errored or unsupported packets during the import process, and while loading the keyrings.
 
 === KEY/SIGNATURE EXPORT
 
@@ -370,7 +370,7 @@ Force actions to happen without prompting the user. +
 This applies to cases such as secret key removal, revoking an already revoked key and so on.
 
 *--permissive*::
-Skip malformed or unknown keys/signatures during key import. +
+Skip malformed or unknown keys/signatures during key import and keyring loading. +
 +
 By default, *rnpkeys* will stop on the first erroring packet
 and exit with an error.

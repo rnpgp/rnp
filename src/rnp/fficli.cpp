@@ -784,8 +784,11 @@ cli_rnp_t::load_keyring(bool secret)
         return true;
     }
 
-    const char * format = secret ? secformat().c_str() : pubformat().c_str();
-    uint32_t     flags = secret ? RNP_LOAD_SAVE_SECRET_KEYS : RNP_LOAD_SAVE_PUBLIC_KEYS;
+    const char *format = secret ? secformat().c_str() : pubformat().c_str();
+    uint32_t    flags = secret ? RNP_LOAD_SAVE_SECRET_KEYS : RNP_LOAD_SAVE_PUBLIC_KEYS;
+    if (cfg_.get_bool(CFG_PERMISSIVE)) {
+        flags |= RNP_LOAD_SAVE_PERMISSIVE;
+    }
     rnp_result_t ret = rnp_load_keys(ffi, format, keyin, flags);
     if (ret) {
         ERR_MSG("Error: failed to load keyring from '%s'", path.c_str());
@@ -2537,8 +2540,11 @@ cli_rnp_add_key(cli_rnp_t *rnp)
         return false;
     }
 
-    bool res = !rnp_import_keys(
-      rnp->ffi, input, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SECRET_KEYS, NULL);
+    uint32_t flags = RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SECRET_KEYS;
+    if (rnp->cfg().get_bool(CFG_PERMISSIVE)) {
+        flags |= RNP_LOAD_SAVE_PERMISSIVE;
+    }
+    bool res = !rnp_import_keys(rnp->ffi, input, flags, NULL);
     rnp_input_destroy(input);
 
     // set default key if we didn't have one
