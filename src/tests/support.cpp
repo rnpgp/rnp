@@ -27,6 +27,8 @@
 #include "support.h"
 #include "rnp_tests.h"
 #include "str-utils.h"
+#include "file-utils.h"
+#include "env-utils.h"
 #include <librepgp/stream-ctx.h>
 #include "key.hpp"
 #include "librepgp/stream-armor.h"
@@ -195,11 +197,16 @@ remove_cb(const char *fpath, const struct stat *sb, int typeflag, struct FTW *ft
 }
 #endif
 
-static const char *
+static std::string
 get_tmp()
 {
-    const char *tmp = getenv("TEMP");
-    return tmp ? tmp : "/tmp";
+    /* A copy is returned: getenv() may be invalidated by a concurrent
+     * environment modification (issue #2152). */
+    std::string tmp;
+    if (!rnp::getenv_utf8("TEMP", tmp) || tmp.empty()) {
+        tmp = "/tmp";
+    }
+    return tmp;
 }
 
 static bool
@@ -209,10 +216,10 @@ is_tmp_path(const char *path)
     if (!rlpath) {
         rlpath = strdup(path);
     }
-    const char *tmp = get_tmp();
-    char *      rltmp = realpath(tmp, NULL);
+    std::string tmp = get_tmp();
+    char *      rltmp = realpath(tmp.c_str(), NULL);
     if (!rltmp) {
-        rltmp = strdup(tmp);
+        rltmp = strdup(tmp.c_str());
     }
     bool res = rlpath && rltmp && !strncmp(rlpath, rltmp, strlen(rltmp));
     free(rlpath);
@@ -305,8 +312,9 @@ copy_recursively(const char *src, const char *dst)
 char *
 make_temp_dir()
 {
-    char rltmp[PATH_MAX] = {0};
-    if (!realpath(get_tmp(), rltmp)) {
+    char        rltmp[PATH_MAX] = {0};
+    std::string tmp = get_tmp();
+    if (!realpath(tmp.c_str(), rltmp)) {
         printf("Fatal: realpath on tmp folder failed. Error %d.\n", errno);
         return NULL;
     }
@@ -353,7 +361,8 @@ make_temp_dir()
 void
 clean_temp_dir(const char *path)
 {
-    if (!getenv("RNP_KEEP_TEMP")) {
+    std::string keep;
+    if (!rnp::getenv_utf8("RNP_KEEP_TEMP", keep)) {
         delete_recursively(path);
     }
 }
@@ -463,8 +472,11 @@ setup_rnp_cfg(rnp_cfg &cfg, const char *ks_format, const char *homedir, int *pip
     /* setup keyring paths */
     if (homedir == NULL) {
         /* if we use default homedir then we append '.rnp' and create directory as well */
-        homedir = getenv("HOME");
-        paths_concat(homepath, sizeof(homepath), homedir, ".rnp", NULL);
+        std::string defhome = rnp::path::HOME();
+        if (defhome.empty()) {
+            return false;
+        }
+        paths_concat(homepath, sizeof(homepath), defhome.c_str(), ".rnp", NULL);
         if (!rnp_dir_exists(homepath)) {
             path_mkdir(0700, homepath, NULL);
         }

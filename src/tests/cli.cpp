@@ -27,6 +27,7 @@
 #include "rnp_tests.h"
 #include "support.h"
 #include "time-utils.h"
+#include "env-utils.h"
 
 #ifdef HAVE_SYS_WAIT_H
 #include <sys/wait.h>
@@ -877,25 +878,25 @@ TEST_F(rnp_tests, test_cli_dump)
 
 TEST_F(rnp_tests, test_cli_logname)
 {
-    // getenv function is not required to be thread-safe.
-    // Another call to getenv, as well as a call to the POSIX functions setenv(), unsetenv(),
-    // and putenv() may invalidate the pointer returned by a previous call or modify the string
-    // obtained from a previous call.
-    char *      logname = getenv("LOGNAME");
-    std::string saved_logname(logname ? logname : "");
-
-    char *      user = getenv("USER");
-    std::string testname(user ? user : "user");
+    // getenv() is not required to be thread-safe: a call to setenv(),
+    // unsetenv() or putenv() may invalidate the pointer returned by a
+    // previous getenv() call. Every value is therefore copied into a
+    // std::string before the environment is modified (issue #2152).
+    std::string saved_logname;
+    bool        had_logname = rnp::getenv_utf8("LOGNAME", saved_logname);
+    std::string user;
+    rnp::getenv_utf8("USER", user);
+    std::string testname = user.empty() ? "user" : user;
     testname.append("-test-user");
 
     setenv("LOGNAME", testname.c_str(), 1);
-    assert_string_equal(getenv_logname(), testname.c_str());
-    if (user) {
+    assert_string_equal(getenv_logname().c_str(), testname.c_str());
+    if (!user.empty()) {
         unsetenv("LOGNAME");
-        assert_string_equal(getenv_logname(), user);
+        assert_string_equal(getenv_logname().c_str(), user.c_str());
     }
 
-    if (logname) {
+    if (had_logname) {
         setenv("LOGNAME", saved_logname.c_str(), 1);
     } else {
         unsetenv("LOGNAME");

@@ -28,6 +28,7 @@
 #include <crypto/rng.h>
 #include "rnp_tests.h"
 #include "support.h"
+#include "env-utils.h"
 #ifdef _WIN32
 #include <cstdlib>
 #include <crtdbg.h>
@@ -57,14 +58,21 @@ rnp_tests::rnp_tests() : m_dir(make_temp_dir())
     /* We use LOGNAME in a few places within the tests
      * and it isn't always set in every environment.
      */
-    if (!getenv("LOGNAME")) {
+    std::string logname;
+    if (!rnp::getenv_utf8("LOGNAME", logname) || logname.empty()) {
         setenv("LOGNAME", "test-user", 1);
     }
     EXPECT_EQ(0, setenv("HOME", m_dir, 1));
     EXPECT_EQ(0, chdir(m_dir));
     /* fully specified path works correctly here with cp and xcopy */
     std::string data_str = std::string(m_dir) + "/data";
-    copy_recursively(getenv("RNP_TEST_DATA"), data_str.c_str());
+    /* RNP_TEST_DATA is not always set (e.g. when running a single test
+     * binary by hand); skip the copy instead of passing NULL (issue #2152).
+     * Tests that need the data will fail with a meaningful error. */
+    std::string test_data;
+    if (rnp::getenv_utf8("RNP_TEST_DATA", test_data)) {
+        copy_recursively(test_data.c_str(), data_str.c_str());
+    }
 }
 
 rnp_tests::~rnp_tests()
