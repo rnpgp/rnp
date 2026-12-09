@@ -343,7 +343,7 @@ TEST_F(rnp_tests, rnpkeys_generatekey_verifySupportedHashAlg)
     /* Generate key for each of the hash algorithms. Check whether key was generated
      * successfully */
 
-    const char *hashAlg[] = {"MD5",
+    const char *              hashAlg[] = {"MD5",
                              "SHA1",
                              "SHA256",
                              "SHA384",
