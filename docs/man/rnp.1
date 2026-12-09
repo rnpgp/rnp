@@ -2,12 +2,12 @@
 .\"     Title: rnp
 .\"    Author: RNP
 .\" Generator: Asciidoctor 2.0.26
-.\"      Date: 2026-09-02
+.\"      Date: 2026-12-09
 .\"    Manual: RNP Manual
 .\"    Source: RNP 0.18.1
 .\"  Language: English
 .\"
-.TH "RNP" "1" "2026-09-02" "RNP 0.18.1" "RNP Manual"
+.TH "RNP" "1" "2026-12-09" "RNP 0.18.1" "RNP Manual"
 .ie \n(.g .ds Aq \(aq
 .el       .ds Aq '
 .ss \n[.ss] 0
@@ -121,6 +121,11 @@ Displays a short help message. No options are expected.
 \fB\-V\fP, \fB\-\-version\fP
 .RS 4
 Displays version information. No options are expected.
+.RE
+.sp
+\fB\-\-capabilities\fP
+.RS 4
+Prints the algorithm capability report for this build as a JSON document to the stdout: one entry per known algorithm with its type, OpenPGP algorithm identifier(s) and the specification assigning them, backend availability, build gates, policy status and NIST quantum security level. No options are expected.
 .RE
 .SS "ENCRYPTION AND SIGNING"
 .sp
@@ -444,9 +449,10 @@ Set the symmetric algorithm used during encryption.
 The default value is \fIAES256\fP.
 .RE
 .sp
-\fB\-\-aead\fP [\fIEAX\fP, \fIOCB\fP]
+\fB\-\-aead\fP [\fIEAX\fP, \fIOCB\fP, \fIGCM\fP]
 .RS 4
-Enable AEAD encryption and select algorithm to be used.
+Enable AEAD encryption and select algorithm to be used. When no algorithm is
+given, the first supported mode is used, in the order OCB, GCM, EAX.
 Warning: EAX mode is deprecated and should not be used.
 .RE
 .sp
@@ -613,6 +619,15 @@ Allow hidden recipient support.
 .sp
 Sender of an encrypted message may wish to hide recipient\(cqs key by setting a Key ID field to all zeroes.
 In this case receiver has to try every available secret key, checking for a valid decrypted session key. This option is disabled by default.
+.RE
+.sp
+\fB\-\-allow\-unprotected\fP
+.RS 4
+Allow decryption of messages without integrity protection.
+.br
+.sp
+Obsolete Symmetrically Encrypted Data packets (tag 9) carry no integrity protection, so their contents may be modified by an attacker.
+By default \fBrnp\fP refuses to decrypt them. With this option such messages are decrypted, and a warning is printed.
 .RE
 .SH "EXIT STATUS"
 .sp

@@ -52,6 +52,7 @@
 #include "fficli.h"
 #include "str-utils.h"
 #include "logging.h"
+#include "crypto/alg_registry.h"
 
 static const char *usage =
   "Sign, verify, encrypt, decrypt, inspect OpenPGP data.\n"
@@ -59,6 +60,7 @@ static const char *usage =
   "Commands:\n"
   "  -h, --help              This help message.\n"
   "  -V, --version           Print RNP version information.\n"
+  "  --capabilities          Print the algorithm capability report as JSON.\n"
   "  -e, --encrypt           Encrypt data using the public key(s).\n"
   "    -r, --recipient       Specify recipient's key via uid/keyid/fingerprint.\n"
 #if defined(ENABLE_CRYPTO_REFRESH)
@@ -127,6 +129,7 @@ enum optdefs {
     CMD_ENARMOR,
     CMD_LIST_PACKETS,
     CMD_VERSION,
+    CMD_CAPABILITIES,
     CMD_HELP,
 
     /* OpenPGP data processing commands. Sign/Encrypt/Decrypt mapped to these */
@@ -202,6 +205,7 @@ static struct option options[] = {
   /* debugging commands */
   {"help", no_argument, NULL, CMD_HELP},
   {"version", no_argument, NULL, CMD_VERSION},
+  {"capabilities", no_argument, NULL, CMD_CAPABILITIES},
   {"debug", required_argument, NULL, OPT_DEBUG},
   /* options */
   {"coredumps", no_argument, NULL, OPT_COREDUMPS},
@@ -374,6 +378,9 @@ setcmd(rnp_cfg &cfg, int cmd, const char *arg)
     case CMD_HELP:
     case CMD_VERSION:
         break;
+    case CMD_CAPABILITIES:
+        cfg.set_bool(CFG_KEYSTORE_DISABLED, true);
+        break;
     default:
         newcmd = CMD_HELP;
         break;
@@ -406,6 +413,7 @@ setoption(rnp_cfg &cfg, int val, const char *arg)
     case CMD_ENARMOR:
     case CMD_HELP:
     case CMD_VERSION:
+    case CMD_CAPABILITIES:
         return setcmd(cfg, val, arg);
     /* options */
     case OPT_COREDUMPS:
@@ -725,6 +733,9 @@ rnp_main(int argc, char **argv)
         return EXIT_SUCCESS;
     case CMD_VERSION:
         cli_rnp_print_praise();
+        return EXIT_SUCCESS;
+    case CMD_CAPABILITIES:
+        printf("%s\n", rnp::registry::dump_json().c_str());
         return EXIT_SUCCESS;
     default:;
     }

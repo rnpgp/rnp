@@ -578,6 +578,8 @@ else()
   message(FATAL_ERROR "Unknown crypto backend: ${CRYPTO_BACKEND}.")
 endif()
 list(APPEND CRYPTO_SOURCES crypto/backend_version.cpp)
+# Backend-independent: the single-source algorithm registry.
+list(APPEND CRYPTO_SOURCES crypto/alg_registry.cpp)
 
 # sha11collisiondetection sources
 list(APPEND CRYPTO_SOURCES crypto/hash_sha1cd.cpp crypto/sha1cd/sha1.c crypto/sha1cd/ubc_check.c)
