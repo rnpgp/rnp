@@ -3876,6 +3876,20 @@ RNP_API rnp_result_t rnp_op_encrypt_enable_skesk_v6(rnp_op_encrypt_t op);
  * @return RNP_SUCCESS or errorcode if failed.
  */
 RNP_API rnp_result_t rnp_op_encrypt_prefer_pqc_enc_subkey(rnp_op_encrypt_t op);
+
+/**
+ * @brief Disable the recipient-driven selection of the signer's PQC signing subkey for
+ *        encrypt-and-sign operations. By default, when every recipient of the encrypted
+ *        message signals support of post-quantum algorithms (PQC encryption subkey or a
+ *        version 6 key as per RFC 9580), the signer's PQC signing subkey is preferred
+ *        over the classical one, if available.
+ *        NOTE: This is an experimental feature and this function can be replaced (or removed)
+ *        at any time.
+ *
+ * @param op opaque encrypting context. Must be allocated and initialized.
+ * @return RNP_SUCCESS or errorcode if failed.
+ */
+RNP_API rnp_result_t rnp_op_encrypt_disable_pqc_sign_subkey(rnp_op_encrypt_t op);
 #endif
 
 /**

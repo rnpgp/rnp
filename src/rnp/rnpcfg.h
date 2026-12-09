@@ -126,6 +126,8 @@
 #define CFG_KG_SUBKEY_2_BITS "kg-subkey-2-bits"
 #define CFG_KG_SUBKEY_2_CURVE "kg-subkey-2-curve"
 #define CFG_KG_SUBKEY_2_EXPIRATION "kg-subkey-2-expiration"
+#define CFG_NO_PQC_SIGN_SUBKEY \
+    "no-pqc-sign-subkey" /* do not prefer the signer's PQC signing subkey */
 #endif
 #define CFG_KG_HASH "kg-hash"
 #define CFG_KG_PROT_HASH "kg-prot-hash"

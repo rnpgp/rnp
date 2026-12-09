@@ -78,10 +78,15 @@ typedef struct rnp_symmetric_pass_info_t {
  *  - enable_skesk_v6 : if true and AEAD cipher is chosen, creates SKESKv6/SEIPDv2
  *  - pref_pqc_enc_subkey (Only if defined: ENABLE_PQC): if true, prefers PQC subkey over
  * non-PQC subkey for encryption.
+ *  - pref_pqc_sign_subkey (Only if defined: ENABLE_PQC): if true (default), prefers the
+ * signer's PQC signing subkey over the classical one for encrypt-and-sign, provided that
+ * all recipients signal support of post-quantum algorithms. See recipients_signal_pqc().
  *  - passwords : list of passwords used for password-based encryption
  *  - filename, filemtime, zalg, zlevel : see previous
  *  - pkeskv6_capable() : returns true if all keys support PKESKv6+SEIPDv2, false otherwise
  * (will use PKESKv3 + SEIPDv1)
+ *  - derive_ealg() : derives the symmetric algorithm from the recipients' preferred
+ * algorithms, unless it was explicitly set (ealg_explicit).
  *
  *  For signing of any kind (attached, detached, cleartext):
  *  - clearsign, detached : controls kind of the signed data. Both are mutually-exclusive.
@@ -113,6 +118,8 @@ typedef struct rnp_ctx_t {
     bool           armor{};     /* whether to use ASCII armor on output */
     bool           no_wrap{};   /* do not wrap source in literal data packet */
     bool           allow_unprotected{}; /* allow SED packets without integrity protection */
+    bool           ealg_explicit{}; /* symmetric algorithm was explicitly set by the caller,
+                                     * so it must not be derived from the recipients */
     uint64_t       max_decompressed{MAXIMUM_DECOMPRESSED_SIZE}; /* decompressed data limit per
                                                                      message, 0 = unlimited */
 #if defined(ENABLE_CRYPTO_REFRESH)
@@ -121,6 +128,9 @@ typedef struct rnp_ctx_t {
 #endif
 #if defined(ENABLE_PQC)
     bool pref_pqc_enc_subkey{}; /* prefer to encrypt to PQC subkey */
+    /* When all recipients signal support of post-quantum algorithms, prefer the signer's
+     * PQC (composite) signing subkey over the classical one. Set to false to opt out. */
+    bool pref_pqc_sign_subkey{true};
 #endif
     std::list<rnp::Key *>                recipients; /* recipients of the encrypted message */
     std::list<rnp_symmetric_pass_info_t> passwords;  /* passwords to encrypt message */
@@ -149,6 +159,17 @@ typedef struct rnp_ctx_t {
 
 #if defined(ENABLE_CRYPTO_REFRESH)
     bool pkeskv6_capable(rnp::KeyProvider *key_provider);
+    /* Derive the symmetric algorithm from the recipients' preferred algorithms
+     * (RFC 9580 Preferred AEAD Ciphersuites / Preferred Symmetric Algorithms
+     * subpackets), keeping the strongest common preference which is not below
+     * the current security floor. Does nothing if the resulting list is empty. */
+    void derive_ealg();
+#endif
+#if defined(ENABLE_PQC)
+    /* Check whether every recipient signals support of post-quantum algorithms:
+     * either its encryption subkey is a PQC one, or the key (subkey) is of
+     * version 6 as per RFC 9580. */
+    bool recipients_signal_pqc() const;
 #endif
 } rnp_ctx_t;
 

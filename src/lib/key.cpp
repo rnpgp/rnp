@@ -376,6 +376,27 @@ find_suitable_key(
     }
     /* Return if specified primary key fits our needs */
     if (!no_primary && key->usable_for(op)) {
+#if defined(ENABLE_PQC)
+        if (pref_pqc_sub && (op == PGP_OP_SIGN) && !key->is_pqc()) {
+            /* prefer the signer's PQC (composite) signing subkey over the classical
+             * primary key. Assume the classical key is only there for backwards
+             * compatibility. */
+            Key *pqcsub = NULL;
+            for (auto &fp : key->subkey_fps()) {
+                KeyFingerprintSearch search(fp);
+                Key *                cur = key_provider->request_key(search, op, secret);
+                if (!cur || !cur->usable_for(op) || !cur->is_pqc()) {
+                    continue;
+                }
+                if (!pqcsub || (cur->creation() > pqcsub->creation())) {
+                    pqcsub = cur;
+                }
+            }
+            if (pqcsub) {
+                return pqcsub;
+            }
+        }
+#endif
         return key;
     }
     /* Check for the case when we need to look up for a secret key */
@@ -395,9 +416,9 @@ find_suitable_key(
             continue;
         }
 #if defined(ENABLE_PQC)
-        if (pref_pqc_sub && op == PGP_OP_ENCRYPT) {
-            /* prefer PQC encryption over non-PQC encryption. Assume non-PQC key is only there
-             * for backwards compatibility. */
+        if (pref_pqc_sub && ((op == PGP_OP_ENCRYPT) || (op == PGP_OP_SIGN))) {
+            /* prefer PQC over non-PQC key. Assume non-PQC key is only there for backwards
+             * compatibility. */
             if (subkey && subkey->is_pqc() && !cur->is_pqc()) {
                 /* do not override already found PQC key with non-PQC key */
                 continue;
