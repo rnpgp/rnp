@@ -937,6 +937,10 @@ rnp_result_to_string(rnp_result_t result)
         return "Invalid primary key binding signature";
     case RNP_ERROR_SIG_UNUSABLE_KEY:
         return "Signer key is not usable for verification";
+    case RNP_ERROR_SIG_UNHANDLED_CRITICAL:
+        return "Unhandled critical signature subpacket";
+    case RNP_ERROR_SIG_WRONG_SIGNER:
+        return "Signature is issued by another key";
     }
 
     return "Unsupported error code";
