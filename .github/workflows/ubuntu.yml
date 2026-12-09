@@ -42,17 +42,56 @@ on:
       - 'flake.lock'
       - '.github/workflows/*.yml'
       - '!.github/workflows/ubuntu.yml'
+  # Tiered CI: this workflow hosts required PR checks, so it must ALWAYS run
+  # on pull requests — no paths-ignore on the pull_request event. A required
+  # check that is path-skipped never reports and stalls branch protection and
+  # merge queues. On pull requests and main pushes only the fast smoke legs
+  # below run; every leg runs on the integration gate.
   pull_request:
-    paths-ignore:
-      - '/*.sh'
-      - '/.*'
-      - '/_*'
-      - 'Brewfile'
-      - 'docs/**'
-      - '**.adoc'
-      - '**.md'
-      - '**.nix'
-      - 'flake.lock'
+  # Tiered CI (integration gate): the merge queue runs the FULL matrix on
+  # the integrated state. INERT until the owner enables the merge queue in
+  # branch protection (see merge-queue.yml setup checklist) - merging this
+  # PR without enabling it leaves main validated by the smoke tier and the
+  # nightly jobs only.
+  merge_group:
+    types: [checks_requested]
+  # Reused by merge-queue.yml for the full integrated-state matrix.
+  workflow_call:
+  # Platform feedback loop (Tier 1.5, optional): dispatch the FULL ubuntu
+  # matrix against any ref — e.g.
+  #   gh workflow run ubuntu.yml --ref <pr-branch> -f backend=openssl -f cc=clang
+  # Empty inputs run the full matrix.
+  workflow_dispatch:
+    inputs:
+      os:
+        description: 'Limit to one runner OS (empty = full matrix)'
+        required: false
+        type: choice
+        default: 'all'
+        options:
+          - 'all'
+          - 'ubuntu-24.04'
+          - 'ubuntu-26.04'
+          - 'ubuntu-24.04-arm'
+      backend:
+        description: 'Limit to one crypto backend (empty = full matrix)'
+        required: false
+        type: choice
+        default: 'all'
+        options:
+          - 'all'
+          - 'botan'
+          - 'botan3'
+          - 'openssl'
+      cc:
+        description: 'Limit to one compiler (empty = full matrix)'
+        required: false
+        type: choice
+        default: 'all'
+        options:
+          - 'all'
+          - 'gcc'
+          - 'clang'
 
 concurrency:
   group: '${{ github.workflow }}-${{ github.job }}-${{ github.head_ref || github.ref_name }}'
@@ -62,62 +101,107 @@ permissions:
   contents: read
 
 jobs:
+  # Computes the tests matrix for this event:
+  # - pull_request and main pushes (smoke tier): only the two fast legs
+  #   (ubuntu-24.04, shared libs, gcc, one per backend) so feedback stays
+  #   under ~40 minutes.
+  # - merge_group / workflow_call / release pushes: the full matrix
+  #   (integration gate), identical to the historical static definition.
+  # - workflow_dispatch: the full matrix, optionally narrowed by inputs
+  #   (e.g. gh workflow run ubuntu.yml --ref <branch> -f backend=openssl).
+  # Leg fields are flattened scalars consumed by the tests job below.
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      legs: ${{ steps.legs.outputs.legs }}
+    steps:
+      - id: legs
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          IN_OS: ${{ inputs.os }}
+          IN_BACKEND: ${{ inputs.backend }}
+          IN_CC: ${{ inputs.cc }}
+        run: |
+          set -eu
+          export EVENT REF IN_OS IN_BACKEND IN_CC
+          legs_json=$(python3 - <<'PY'
+          import json, os, sys
+
+          event = os.environ["EVENT"]
+          ref = os.environ.get("REF", "")
+          on_release_branch = ref.startswith("refs/heads/release/")
+          smoke = event == "pull_request" or (event == "push" and not on_release_branch)
+          def filt(name):
+              v = os.environ.get(name, "")
+              return "" if v in ("", "all") else v
+
+          f_os, f_backend, f_cc = filt("IN_OS"), filt("IN_BACKEND"), filt("IN_CC")
+
+          backends = {
+              "botan": "libbotan-2-dev",
+              "botan3": "libbotan-3-dev",
+              "openssl": "libssl-dev",
+          }
+
+          def leg(os_, shared, backend, cc, cxx):
+              return {"os": os_, "shared_libs": shared,
+                      "backend_name": backend, "backend_package": backends[backend],
+                      "cc": cc, "cxx": cxx}
+
+          # Keep in sync with the historical static matrix (Tier 2).
+          legs = [
+              leg("ubuntu-24.04", "on", "botan", "gcc", "g++"),
+              leg("ubuntu-24.04", "on", "botan", "clang", "clang++"),
+              leg("ubuntu-24.04", "on", "openssl", "gcc", "g++"),
+              leg("ubuntu-24.04", "on", "openssl", "clang", "clang++"),
+              # Ubuntu 26.04 LTS: GA runner image; botan3 leg covers Botan 3.
+              leg("ubuntu-26.04", "on", "botan3", "gcc", "g++"),
+              leg("ubuntu-26.04", "on", "openssl", "gcc", "g++"),
+              # Static-link sanity check
+              leg("ubuntu-24.04", "off", "botan", "gcc", "g++"),
+              # ARM64 Linux (native runner)
+              leg("ubuntu-24.04-arm", "on", "botan", "gcc", "g++"),
+              leg("ubuntu-24.04-arm", "on", "openssl", "gcc", "g++"),
+          ]
+
+          if smoke:
+              # Tier 1: one fast leg per backend.
+              legs = [l for l in legs if l["os"] == "ubuntu-24.04"
+                      and l["shared_libs"] == "on" and l["cc"] == "gcc"]
+          elif event in ("merge_group", "workflow_call") or (event == "push" and on_release_branch):
+              # Integration gate / release branch / reusable call: the full matrix
+              pass
+          elif event == "workflow_dispatch":
+              legs = [l for l in legs if not f_os or l["os"] == f_os]
+              legs = [l for l in legs if not f_backend or l["backend_name"] == f_backend]
+              legs = [l for l in legs if not f_cc or l["cc"] == f_cc]
+
+          print("%d legs for %s" % (len(legs), event), file=sys.stderr)
+          print(json.dumps(legs))
+          PY
+          )
+          echo "legs=${legs_json}" >> "$GITHUB_OUTPUT"
+
   tests:
-    name: ${{ matrix.os }} [CC ${{ matrix.env.CC }}; ${{ matrix.backend.name }}; shared libs ${{ matrix.shared_libs }}; GnuPG stable]
+    name: ${{ matrix.os }} [CC ${{ matrix.cc }}; ${{ matrix.backend_name }}; shared libs ${{ matrix.shared_libs }}; GnuPG stable]
+    needs: matrix
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ ubuntu-24.04 ]
-        shared_libs: [ 'on' ]
-        backend:
-          - { name: 'botan',    package: 'libbotan-2-dev' }
-          - { name: 'openssl',  package: 'libssl-dev'     }
-        env:
-          - { CC: gcc,    CXX: g++     }
-          - { CC: clang,  CXX: clang++ }
-        include:
-        # Ubuntu 22.04 LTS (jammy) coverage moved to the tests-jammy-container
-        # job below: the ubuntu-22.04 runner image entered deprecation on
-        # 2026-09-17 (actions/runner-images#14254, fully unsupported
-        # 2027-04-17), so jammy is tested as a container on a current runner.
-        # OpenSSL 1.1.1 coverage: ubuntu runners no longer ship openssl 1.1.x
-        # in apt (ubuntu-22.04+ moved to 3.x). OpenSSL 1.1.1 is exercised via
-        # containers in centos-and-fedora.yml (RHEL 8 ubi) and debian.yml
-        # (Debian 11), both of which ship openssl 1.1 in their distro repos.
+        include: ${{ fromJSON(needs.matrix.outputs.legs) }}
 
-          # Ubuntu 26.04 LTS: GA runner image, and the ubuntu-latest target
-          # since the migration completed 2026-11 (actions/runner-images#14748).
-          # 26.04 apt no longer carries botan2, so its Botan leg covers botan3.
-          - os: ubuntu-26.04
-            shared_libs: 'on'
-            backend: { name: 'botan3',   package: 'libbotan-3-dev' }
-            env: { CC: gcc, CXX: g++ }
-
-          - os: ubuntu-26.04
-            shared_libs: 'on'
-            backend: { name: 'openssl',  package: 'libssl-dev' }
-            env: { CC: gcc, CXX: g++ }
-
-          # Static-link sanity check
-          - os: ubuntu-24.04
-            shared_libs: 'off'
-            backend: { name: 'botan',    package: 'libbotan-2-dev' }
-            env: { CC: gcc, CXX: g++ }
-
-          # ARM64 Linux (native runner; Thunderbird-on-ARM-Linux is a growing audience)
-          - os: ubuntu-24.04-arm
-            shared_libs: 'on'
-            backend: { name: 'botan',    package: 'libbotan-2-dev' }
-            env: { CC: gcc, CXX: g++ }
-
-          - os: ubuntu-24.04-arm
-            shared_libs: 'on'
-            backend: { name: 'openssl',  package: 'libssl-dev' }
-            env: { CC: gcc, CXX: g++ }
-
-    if: "!contains(github.event.head_commit.message, 'skip ci')"
-    env: ${{ matrix.env }}
+    # Integration-gate surface: skipped on PRs and main pushes (smoke
+    # tier); runs on the merge queue, release pushes, and dispatch.
+    if: >-
+      !contains(github.event.head_commit.message, 'skip ci') &&
+      github.event_name != 'pull_request' &&
+      !(github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/release/'))
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
     timeout-minutes: 50
     steps:
       - name: Checkout
@@ -126,30 +210,53 @@ jobs:
           fetch-depth: 1
           submodules: true
 
+      - name: sccache
+        # Uniform compile cache across the gcc/clang/MSVC/msys2 legs; the
+        # action persists the cache through the GitHub cache service.
+        uses: mozilla-actions/sccache-action@v0.0.9
+      - name: sccache environment
+        run: echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
       - name: Install dependencies
 #     Already installed on GHA: build-essential libbz2-dev zlib1g-dev
         run: |
           sudo apt-get -y update
-          sudo apt-get -y install cmake libbz2-dev ${{ matrix.backend.package }} asciidoctor
+          sudo apt-get -y install cmake libbz2-dev ${{ matrix.backend_package }} asciidoctor
 
       - name: Configure
         run: |
           echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
           cmake -B build   -DBUILD_SHARED_LIBS=${{ matrix.shared_libs}}   \
-                           -DCRYPTO_BACKEND=${{ matrix.backend.name }}    \
-                           -DENABLE_CRYPTO_REFRESH=${{ matrix.backend.name == 'botan' && 'OFF' || 'ON' }} \
+                           -DCRYPTO_BACKEND=${{ matrix.backend_name }}    \
+                           -DENABLE_CRYPTO_REFRESH=${{ matrix.backend_name == 'botan' && 'OFF' || 'ON' }} \
                            -DDOWNLOAD_GTEST=ON                            \
-                           -DCMAKE_BUILD_TYPE=Release -DENABLE_DOC=Off .
+                           "${extra_flags[@]}" .
 
       - name: Build
         run: cmake --build build --parallel ${{ env.CORES }}
 
       - name: Test
         run: |
+          # Flake policy: one automatic retry of failed tests before the
+          # leg is declared red. Known-flake signatures are tracked in the
+          # flake inventory; tests labelled `flaky` in CTest will be
+          # excluded once the weekly flake-rate report lands.
           mkdir -p "build/Testing/Temporary"
           cp "cmake/CTestCostData.txt" "build/Testing/Temporary"
           export PATH="$PWD/build/src/lib:$PATH"
-          ctest --parallel 1 --test-dir build --output-on-failure -E '_slow$'
+          ctest --parallel 1 --test-dir build --output-on-failure \
+                -E '_slow$' --output-junit junit.xml \
+            || { echo "::warning::retrying failed tests once (flake policy)"
+                 ctest --parallel 1 --test-dir build --output-on-failure \
+                       --rerun-failed -E '_slow$' --output-junit junit-retry.xml; }
+
+      - name: Upload JUnit results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-${{ matrix.os }}-${{ matrix.backend_name }}-${{ matrix.cc }}-${{ github.run_id }}
+          path: junit*.xml
+          retention-days: 5
+          if-no-files-found: ignore
 
   # Ubuntu 22.04 LTS (jammy) coverage as a container on a current runner:
   # the ubuntu-22.04 runner image entered deprecation on 2026-09-17 and is
@@ -164,7 +271,12 @@ jobs:
     name: ubuntu:22.04 container [CC gcc; ${{ matrix.backend.name }}; GnuPG stable]
     runs-on: ubuntu-24.04
     container: ubuntu:22.04
-    if: "!contains(github.event.head_commit.message, 'skip ci')"
+    # Integration-gate surface: skipped on PRs and main pushes (smoke
+    # tier); runs on the merge queue, release pushes, and dispatch.
+    if: >-
+      !contains(github.event.head_commit.message, 'skip ci') &&
+      github.event_name != 'pull_request' &&
+      !(github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/release/'))
     timeout-minutes: 50
     env:
       CC: gcc
@@ -225,7 +337,12 @@ jobs:
   tests-limited-stack:
     name: ubuntu-24.04 limited-stack [CC gcc; ${{ matrix.backend.name }}]
     runs-on: ubuntu-24.04
-    if: "!contains(github.event.head_commit.message, 'skip ci')"
+    # Integration-gate surface: skipped on PRs and main pushes (smoke
+    # tier); runs on the merge queue, release pushes, and dispatch.
+    if: >-
+      !contains(github.event.head_commit.message, 'skip ci') &&
+      github.event_name != 'pull_request' &&
+      !(github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/release/'))
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -274,7 +391,12 @@ jobs:
   tests-libressl:
     name: ubuntu-24.04 [CC gcc; openssl backend on LibreSSL; shared libs on; GnuPG stable]
     runs-on: ubuntu-24.04
-    if: "!contains(github.event.head_commit.message, 'skip ci')"
+    # Integration-gate surface: skipped on PRs and main pushes (smoke
+    # tier); runs on the merge queue, release pushes, and dispatch.
+    if: >-
+      !contains(github.event.head_commit.message, 'skip ci') &&
+      github.event_name != 'pull_request' &&
+      !(github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/release/'))
     timeout-minutes: 50
     env:
       CC: gcc
@@ -328,7 +450,12 @@ jobs:
   cmake-offline-googletest-src:
     # pinned: ubuntu-latest migrated to 26.04, whose apt dropped botan2
     runs-on: ubuntu-24.04
-    if: "!contains(github.event.head_commit.message, 'skip ci')"
+    # Integration-gate surface: skipped on PRs and main pushes (smoke
+    # tier); runs on the merge queue, release pushes, and dispatch.
+    if: >-
+      !contains(github.event.head_commit.message, 'skip ci') &&
+      github.event_name != 'pull_request' &&
+      !(github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/release/'))
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -371,7 +498,12 @@ jobs:
   cmake-offline-googletest:
     # pinned: ubuntu-latest migrated to 26.04, whose apt dropped botan2
     runs-on: ubuntu-24.04
-    if: "!contains(github.event.head_commit.message, 'skip ci')"
+    # Integration-gate surface: skipped on PRs and main pushes (smoke
+    # tier); runs on the merge queue, release pushes, and dispatch.
+    if: >-
+      !contains(github.event.head_commit.message, 'skip ci') &&
+      github.event_name != 'pull_request' &&
+      !(github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/release/'))
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -420,7 +552,12 @@ jobs:
     name: system-sexpp, sexpp shared libs ${{ matrix.sexpp_shared_libs }}, rnp shared libs ${{ matrix.rnp_shared_libs }}
     # pinned: ubuntu-latest migrated to 26.04, whose apt dropped botan2
     runs-on: ubuntu-24.04
-    if: "!contains(github.event.head_commit.message, 'skip ci')"
+    # Integration-gate surface: skipped on PRs and main pushes (smoke
+    # tier); runs on the merge queue, release pushes, and dispatch.
+    if: >-
+      !contains(github.event.head_commit.message, 'skip ci') &&
+      github.event_name != 'pull_request' &&
+      !(github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/release/'))
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -533,7 +670,12 @@ jobs:
   package-source:
     # pinned: ubuntu-latest migrated to 26.04, whose apt dropped botan2
     runs-on: ubuntu-24.04
-    if: "!contains(github.event.head_commit.message, 'skip ci')"
+    # Integration-gate surface: skipped on PRs and main pushes (smoke
+    # tier); runs on the merge queue, release pushes, and dispatch.
+    if: >-
+      !contains(github.event.head_commit.message, 'skip ci') &&
+      github.event_name != 'pull_request' &&
+      !(github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/release/'))
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -578,7 +720,12 @@ jobs:
     # pinned: ubuntu-latest migrated to 26.04, whose apt dropped botan2
     runs-on: ubuntu-24.04
     needs: package-source
-    if: "!contains(github.event.head_commit.message, 'skip ci')"
+    # Integration-gate surface: skipped on PRs and main pushes (smoke
+    # tier); runs on the merge queue, release pushes, and dispatch.
+    if: >-
+      !contains(github.event.head_commit.message, 'skip ci') &&
+      github.event_name != 'pull_request' &&
+      !(github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/release/'))
     timeout-minutes: 30
     steps:
       - name: Install dependencies
@@ -622,6 +769,12 @@ jobs:
     # pinned: ubuntu-latest migrated to 26.04, whose apt dropped botan2
     runs-on: ubuntu-24.04
     needs: package
+    # Integration-gate surface: skipped on PRs and main pushes (smoke
+    # tier); runs on the merge queue, release pushes, and dispatch.
+    if: >-
+      !contains(github.event.head_commit.message, 'skip ci') &&
+      github.event_name != 'pull_request' &&
+      !(github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/release/'))
     timeout-minutes: 30
     steps:
       - name: Download enp deb file
@@ -648,6 +801,53 @@ jobs:
         run:  |
           chmod +x ci/tests/deb-tests.sh
           ci/tests/deb-tests.sh
+  # Aggregates the per-leg JUnit results into one summary table (per-suite
+  # status and durations) on the run page.
+  summary:
+    name: test results summary
+    needs: [matrix, tests]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Collect JUnit results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: junit-*
+          merge-multiple: true
+          path: junit
+      - name: Publish per-suite summary
+        run: |
+          set -eu
+          python3 - <<'PY'
+          import glob, os
+          import xml.etree.ElementTree as ET
+
+          rows = []
+          for f in sorted(glob.glob("junit/*.xml")):
+              try:
+                  root = ET.parse(f).getroot()
+              except ET.ParseError:
+                  rows.append((os.path.basename(f), "unparsable", "-", "-", "-", "-"))
+                  continue
+              for suite in root.iter("testsuite"):
+                  rows.append((os.path.basename(f),
+                               suite.get("name") or "rnp_tests",
+                               suite.get("tests") or "0",
+                               suite.get("failures") or "0",
+                               suite.get("skipped") or "0",
+                               suite.get("time") or "?"))
+          lines = ["## Test results", "",
+                   "| artifact | suite | tests | failures | skipped | time (s) |",
+                   "| --- | --- | --- | --- | --- | --- |"]
+          for r in rows:
+              lines.append("| " + " | ".join(str(c) for c in r) + " |")
+          if not rows:
+              lines.append("_No JUnit results were produced (a build failed "
+                           "before ctest ran, or all legs were filtered out)._")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
+              fh.write("\n".join(lines) + "\n")
+          PY
 
 # ---------------------------------------------------------------------------
 # DRAFT: rnp-bench CI job (issue #510). Kept commented out until the

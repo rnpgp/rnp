@@ -1,9 +1,15 @@
 name: debian
 
 on:
+  # Tiered CI (integration gate): the full matrix runs on the merge queue
+  # (integrated state), on release branches, and nightly (where scheduled).
+  # Direct pushes to main are validated by the smoke tier (ubuntu/macos/
+  # windows-native fast legs). INERT until the owner enables the merge
+  # queue in branch protection - see merge-queue.yml setup checklist.
+  merge_group:
+    types: [checks_requested]
   push:
     branches:
-      - main
       - 'release/**'
     paths-ignore:
       - '/*.sh'
@@ -19,19 +25,43 @@ on:
       - 'version.txt'
       - '.github/workflows/*.yml'
       - '!.github/workflows/debian.yml'
+  # Tiered CI (Tier 3 nightly + optional tier): full Debian distro/coverage coverage
+  # runs on the merge queue (integrated state), on release branches nightly on a schedule. A
+  # positive-path pull_request trigger keeps an automatic PR feedback loop
+  # for CI-script/workflow changes while keeping the workflow OFF the
+  # required-check surface (never a merge gate). Full matrix on any ref:
+  #   gh workflow run debian.yml --ref <pr-branch> [-f container=debian-11-i386]
+  schedule:
+    # Nightly, staggered from the other Tier 3 workflows
+    - cron: '19 2 * * *'
+  workflow_dispatch:
+    inputs:
+      container:
+        description: 'Limit to one container image (empty = full matrix)'
+        required: false
+        type: choice
+        default: 'all'
+        options:
+          - 'all'
+          - 'debian-11-i386'
+          - 'debian-11-amd64'
+          - 'debian-12-amd64'
+          - 'debian-13-amd64'
+          - 'debian-13-i386'
+          - 'debian-sid-amd64'
+      backend:
+        description: 'Limit to one crypto backend (empty = full matrix)'
+        required: false
+        type: choice
+        default: 'all'
+        options:
+          - 'all'
+          - 'botan'
+          - 'botan3'
+          - 'openssl'
   pull_request:
-    paths-ignore:
-      - '/*.sh'
-      - '/.*'
-      - '/_*'
-      - 'Brewfile'
-      - 'docs/**'
-      - 'include/**'
-      - '**.adoc'
-      - '**.md'
-      - '**.nix'
-      - 'flake.lock'
-      - 'version.txt'
+    paths:
+      - 'ci/**'
 
 concurrency:
   group: '${{ github.workflow }}-${{ github.job }}-${{ github.head_ref || github.ref_name }}'
@@ -48,8 +78,81 @@ permissions:
   contents: read
 
 jobs:
+  # Computes the tests matrix for this event:
+  # - workflow_dispatch: the full matrix, optionally narrowed by inputs
+  #   (e.g. gh workflow run debian.yml --ref <branch> -f container=debian-11-i386).
+  # - push (release branches), schedule, pull_request, merge_group: the
+  #   full matrix, identical to the historical static definition (26 legs: 13 images x 2 compilers, with
+  #   the clang compiler excluded on the two coverage legs because
+  #   ENABLE_COVERAGE only supports the GNU compiler).
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      legs: ${{ steps.legs.outputs.legs }}
+    steps:
+      - id: legs
+        env:
+          EVENT: ${{ github.event_name }}
+          IN_CONTAINER: ${{ inputs.container }}
+          IN_BACKEND: ${{ inputs.backend }}
+        run: |
+          set -eu
+          export EVENT IN_CONTAINER IN_BACKEND
+          legs_json=$(python3 - <<'PY'
+          import json, os, sys
+
+          event = os.environ["EVENT"]
+
+          def filt(name):
+              v = os.environ.get(name, "")
+              return "" if v in ("", "all") else v
+
+          f_container, f_backend = filt("IN_CONTAINER"), filt("IN_BACKEND")
+
+          # Keep in sync with the historical static matrix (Tier 2).
+          # (container, cpu, backend, coverage, pqc)
+          images = [
+              ("debian-11-i386",  "i386",   "botan",   "",    ""),
+              ("debian-11-i386",  "i386",   "openssl", "",    ""),
+              ("debian-11-i386",  "i386",   "botan",   "On",  ""),
+              ("debian-11-i386",  "i386",   "openssl", "On",  ""),
+              ("debian-11-amd64", "x86_64", "botan",   "",    ""),
+              ("debian-11-amd64", "x86_64", "openssl", "",    ""),
+              ("debian-12-amd64", "x86_64", "botan",   "",    ""),
+              ("debian-12-amd64", "x86_64", "openssl", "",    ""),
+              ("debian-13-amd64", "x86_64", "botan3",  "",    ""),
+              ("debian-13-amd64", "x86_64", "openssl", "",    ""),
+              ("debian-13-amd64", "x86_64", "botan3",  "",    "On"),
+              ("debian-13-i386",  "i386",   "botan3",  "",    "On"),
+              # Debian sid - botan 3.12.0 system per @remicollet #2420.
+              ("debian-sid-amd64", "x86_64", "botan3", "",    ""),
+          ]
+          compilers = (("gcc", "g++"), ("clang", "clang++"))
+
+          legs = []
+          for container, cpu, backend, coverage, pqc in images:
+              for cc, cxx in compilers:
+                  # ENABLE_COVERAGE only supports the GNU compiler.
+                  if coverage == "On" and cc == "clang":
+                      continue
+                  legs.append({"container": container, "cpu": cpu,
+                               "backend": backend, "coverage": coverage,
+                               "pqc": pqc, "cc": cc, "cxx": cxx})
+
+          if event == "workflow_dispatch":
+              legs = [l for l in legs if not f_container or l["container"] == f_container]
+              legs = [l for l in legs if not f_backend or l["backend"] == f_backend]
+
+          print("%d legs for %s" % (len(legs), event), file=sys.stderr)
+          print(json.dumps(legs))
+
+          PY
+          )
+          echo "legs=${legs_json}" >> "$GITHUB_OUTPUT"
+
   tests:
-    name: ${{ matrix.image.container }} [CC ${{ matrix.env.CC }}; backend ${{ matrix.image.backend }}; GnuPG system-shipped]
+    name: ${{ matrix.container }} [CC ${{ matrix.cc }}; backend ${{ matrix.backend }}; GnuPG system-shipped]
     # pinned: on 26.04 hosts the i386 containers cannot resolve DNS
     # (getaddrinfo/resolve failures during submodule fetch), which breaks
     # all six debian-*-i386 legs non-deterministically since the
@@ -57,39 +160,18 @@ jobs:
     runs-on: ubuntu-24.04
     if: "!contains(github.event.head_commit.message, 'skip ci')"
     timeout-minutes: 120
+    needs: matrix
     strategy:
       fail-fast: false
       matrix:
-        image:
-          # Debian 10 EOL — dropped per #2420.
-          # - { container: 'debian-10-i386',  cpu: 'i386',   backend: 'botan'   }
-          - { container: 'debian-11-i386',  cpu: 'i386',   backend: 'botan'   }
-          - { container: 'debian-11-i386',  cpu: 'i386',   backend: 'openssl' }
-          # Issue #2276: 32-bit coverage legs.
-          - { container: 'debian-11-i386',  cpu: 'i386',   backend: 'botan',   coverage: 'On' }
-          - { container: 'debian-11-i386',  cpu: 'i386',   backend: 'openssl', coverage: 'On' }
-          - { container: 'debian-11-amd64', cpu: 'x86_64', backend: 'botan'   }
-          - { container: 'debian-11-amd64', cpu: 'x86_64', backend: 'openssl' }
-          - { container: 'debian-12-amd64', cpu: 'x86_64', backend: 'botan'   }
-          - { container: 'debian-12-amd64', cpu: 'x86_64', backend: 'openssl' }
-          - { container: 'debian-13-amd64', cpu: 'x86_64', backend: 'botan3'  }
-          - { container: 'debian-13-amd64', cpu: 'x86_64', backend: 'openssl' }
-          - { container: 'debian-13-amd64', cpu: 'x86_64', backend: 'botan3', pqc: 'On' }
-          - { container: 'debian-13-i386',  cpu: 'i386',   backend: 'botan3', pqc: 'On' }
-          # Debian sid — botan 3.12.0 system per @remicollet #2420.
-          - { container: 'debian-sid-amd64', cpu: 'x86_64', backend: 'botan3' }
-        env:
-          - { CC: 'gcc',   CXX: 'g++'     }
-          - { CC: 'clang', CXX: 'clang++' }
-        # ENABLE_COVERAGE only supports the GNU compiler (CMakeLists.txt), so
-        # clang combinations are excluded for coverage legs.
-        exclude:
-          - image: { coverage: 'On' }
-            env:   { CC: 'clang', CXX: 'clang++' }
+        include: ${{ fromJSON(needs.matrix.outputs.legs) }}
 
-    container: ghcr.io/rnpgp/ci-rnp-${{ matrix.image.container }}
 
-    env: ${{ matrix.env }}
+    container: ghcr.io/rnpgp/ci-rnp-${{ matrix.container }}
+
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -100,9 +182,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: ccache-${{ matrix.image.container }}-${{ matrix.env.CC }}-${{ github.run_id }}
+          key: ccache-${{ matrix.container }}-${{ matrix.cc }}-${{ github.run_id }}
           restore-keys: |
-            ccache-${{ matrix.image.container }}-${{ matrix.env.CC }}-
+            ccache-${{ matrix.container }}-${{ matrix.cc }}-
       - name: Setup environment
         shell: bash
         # rnpuser is only needed for rnpkeys_generatekey_verifykeyHomeDirNoPermission test
@@ -151,14 +233,14 @@ jobs:
           exec su rnpuser -c "ctest --parallel 1 --test-dir build --output-on-failure -E '_slow$'"
 
       - name: Coverage
-        if: matrix.image.coverage == 'On'
+        if: matrix.coverage == 'On'
         run: |
           find "build" -type f -name '*.gcno' -exec gcov -p {} +
       - name: Upload coverage artifacts
-        if: matrix.image.coverage == 'On'
+        if: matrix.coverage == 'On'
         uses: actions/upload-artifact@v7
         with:
-          name: coverage-debian-${{ matrix.image.container }}-${{ matrix.env.CC }}-${{ matrix.image.backend }}
+          name: coverage-debian-${{ matrix.container }}-${{ matrix.cc }}-${{ matrix.backend }}
           path: '*.gcov'
           retention-days: 5
 

@@ -10,9 +10,15 @@
 name: cross-arch
 
 on:
+  # Tiered CI (integration gate): the full matrix runs on the merge queue
+  # (integrated state), on release branches, and nightly (where scheduled).
+  # Direct pushes to main are validated by the smoke tier (ubuntu/macos/
+  # windows-native fast legs). INERT until the owner enables the merge
+  # queue in branch protection - see merge-queue.yml setup checklist.
+  merge_group:
+    types: [checks_requested]
   push:
     branches:
-      - main
       - 'release/**'
     paths-ignore:
       - '/*.sh'
@@ -26,13 +32,35 @@ on:
       - 'flake.lock'
       - '.github/workflows/*.yml'
       - '!.github/workflows/cross-arch.yml'
+  # Tiered CI (Tier 3 + optional tier): full cross-compile coverage runs
+  # post-merge on every push to main and nightly on a schedule. The original
+  # positive-path pull_request trigger is kept: build-system changes are the
+  # platform-specific risk surface for cross-compiles, and this workflow is
+  # OPTIONAL (never a merge gate), so path routing is safe here. Full matrix
+  # on any ref:
+  #   gh workflow run cross-arch.yml --ref <pr-branch> [-f arch=riscv64]
+  schedule:
+    # Nightly, staggered from the other Tier 3 workflows
+    - cron: '37 2 * * *'
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: 'Limit to one target architecture (empty = full matrix)'
+        required: false
+        type: choice
+        default: 'all'
+        options:
+          - 'all'
+          - 'armv7'
+          - 'ppc64le'
+          - 'riscv64'
+          - 's390x'
   pull_request:
     paths:
       - 'CMakeLists.txt'
       - 'cmake/**'
       - 'src/**'
       - 'ci/**'
-      - '.github/workflows/cross-arch.yml'
 
 concurrency:
   group: '${{ github.workflow }}-${{ github.job }}-${{ github.head_ref || github.ref_name }}'
@@ -42,35 +70,63 @@ permissions:
   contents: read
 
 jobs:
+  # Computes the cross-arch matrix for this event:
+  # - workflow_dispatch: the full matrix, optionally narrowed by inputs
+  #   (e.g. gh workflow run cross-arch.yml --ref <branch> -f arch=riscv64).
+  # - push (release branches), schedule, pull_request, merge_group: the
+  #   full matrix, identical to the historical static definition.
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      legs: ${{ steps.legs.outputs.legs }}
+    steps:
+      - id: legs
+        env:
+          EVENT: ${{ github.event_name }}
+          IN_ARCH: ${{ inputs.arch }}
+        run: |
+          set -eu
+          export EVENT IN_ARCH
+          legs_json=$(python3 - <<'PY'
+          import json, os, sys
+
+          event = os.environ["EVENT"]
+
+          def filt(name):
+              v = os.environ.get(name, "")
+              return "" if v in ("", "all") else v
+
+          f_arch = filt("IN_ARCH")
+
+          # Keep in sync with the historical static matrix (Tier 2).
+          legs = [
+              {"arch": "riscv64", "triplet": "riscv64-linux-gnu",     "botan_cpu": "riscv64", "qemu": "qemu-riscv64-static",   "binfmt_name": "riscv64"},
+              {"arch": "ppc64le", "triplet": "powerpc64le-linux-gnu", "botan_cpu": "ppc64le", "qemu": "qemu-ppc64le-static",   "binfmt_name": "ppc64le"},
+              {"arch": "s390x",   "triplet": "s390x-linux-gnu",       "botan_cpu": "s390x",   "qemu": "qemu-s390x-static",     "binfmt_name": "s390x"},
+              {"arch": "armv7",   "triplet": "arm-linux-gnueabihf",   "botan_cpu": "armv7",   "qemu": "qemu-arm-static",       "binfmt_name": "arm"},
+          ]
+
+          if event == "workflow_dispatch":
+              legs = [l for l in legs if not f_arch or l["arch"] == f_arch]
+
+          print("%d legs for %s" % (len(legs), event), file=sys.stderr)
+          print(json.dumps(legs))
+
+          PY
+          )
+          echo "legs=${legs_json}" >> "$GITHUB_OUTPUT"
+
   cross-arch-build-test:
     name: ${{ matrix.arch }} linux cross-compile (botan backend)
     runs-on: ubuntu-latest
     if: "!contains(github.event.head_commit.message, 'skip ci')"
     timeout-minutes: 300
+    needs: matrix
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: riscv64
-            triplet: riscv64-linux-gnu
-            botan_cpu: riscv64
-            qemu: qemu-riscv64-static
-            binfmt_name: riscv64
-          - arch: ppc64le
-            triplet: powerpc64le-linux-gnu
-            botan_cpu: ppc64le
-            qemu: qemu-ppc64le-static
-            binfmt_name: ppc64le
-          - arch: s390x
-            triplet: s390x-linux-gnu
-            botan_cpu: s390x
-            qemu: qemu-s390x-static
-            binfmt_name: s390x
-          - arch: armv7
-            triplet: arm-linux-gnueabihf
-            botan_cpu: armv7
-            qemu: qemu-arm-static
-            binfmt_name: arm
+        include: ${{ fromJSON(needs.matrix.outputs.legs) }}
 
     env:
       TRIPLET: ${{ matrix.triplet }}

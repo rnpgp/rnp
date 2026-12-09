@@ -39,20 +39,9 @@ name: prebuilt
 #                   cleanly splittable via artifacts).
 
 on:
-  pull_request:
-    paths:
-      - 'ci/build_prebuilt.sh'
-      - 'ci/build_prebuilt.ps1'
-      - 'ci/lib/*.sh'
-      - 'ci/lib/*.ps1'
-      - 'ci/test_signing.sh'
-      - 'ci/botan3-modules'
-      - 'ci/botan3-pqc-modules'
-      - 'ci/prebuilt-versions.env'
-      - 'ci/write_sbom_manifests.sh'
-      - 'ci/backends/*.env'
-      - 'ci/targets/*.env'
-      - '.github/workflows/prebuilt.yml'
+  # Tiered CI: the pull_request trigger was removed. The prebuilt jobs stay
+  # reachable via workflow_call (release.yml) and workflow_dispatch, which
+  # remain the supported ways to exercise them before a release.
   workflow_call:
     inputs:
       tag:

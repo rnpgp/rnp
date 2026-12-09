@@ -27,9 +27,15 @@
 name: alpine
 
 on:
+  # Tiered CI (integration gate): the full matrix runs on the merge queue
+  # (integrated state), on release branches, and nightly (where scheduled).
+  # Direct pushes to main are validated by the smoke tier (ubuntu/macos/
+  # windows-native fast legs). INERT until the owner enables the merge
+  # queue in branch protection - see merge-queue.yml setup checklist.
+  merge_group:
+    types: [checks_requested]
   push:
     branches:
-      - main
       - 'release/**'
     paths-ignore:
       - '/*.sh'
@@ -45,18 +51,38 @@ on:
       - 'version.txt'
       - '.github/workflows/*.yml'
       - '!.github/workflows/alpine.yml'
+  # Tiered CI (Tier 3 nightly + optional tier): full Alpine coverage runs post-merge
+  # on every push to main and nightly on a schedule. A positive-path
+  # pull_request trigger keeps an automatic PR feedback loop for
+  # CI-script/workflow changes while keeping the workflow OFF the
+  # required-check surface (never a merge gate). Full matrix on any ref:
+  #   gh workflow run alpine.yml --ref <pr-branch> [-f backend=openssl]
+  schedule:
+    # Nightly, staggered from the other Tier 3 workflows
+    - cron: '7 2 * * *'
+  workflow_dispatch:
+    inputs:
+      alpine:
+        description: 'Limit to one Alpine version (empty = full matrix)'
+        required: false
+        type: choice
+        default: 'all'
+        options:
+          - 'all'
+          - '3.23'
+          - 'edge'
+      backend:
+        description: 'Limit to one crypto backend (empty = full matrix)'
+        required: false
+        type: choice
+        default: 'all'
+        options:
+          - 'all'
+          - 'botan'
+          - 'openssl'
   pull_request:
-    paths-ignore:
-      - '/*.sh'
-      - '/.*'
-      - '/_*'
-      - 'Brewfile'
-      - 'docs/**'
-      - 'include/**'
-      - '**.adoc'
-      - '**.md'
-      - '**.nix'
-      - 'flake.lock'
+    paths:
+      - 'ci/**'
 
 concurrency:
   group: '${{ github.workflow }}-${{ github.job }}-${{ github.head_ref || github.ref_name }}'
@@ -77,30 +103,77 @@ permissions:
   contents: read
 
 jobs:
+  # Computes the tests matrix for this event:
+  # - workflow_dispatch: the full matrix, optionally narrowed by inputs
+  #   (e.g. gh workflow run alpine.yml --ref <branch> -f backend=openssl).
+  # - push (release branches), schedule, pull_request, merge_group: the
+  #   full matrix, identical to the historical static definition (clang excluded on Alpine edge: it
+  #   occasionally trails gcc there; one clang leg on stable surfaces
+  #   musl+clang-specific issues).
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      legs: ${{ steps.legs.outputs.legs }}
+    steps:
+      - id: legs
+        env:
+          EVENT: ${{ github.event_name }}
+          IN_ALPINE: ${{ inputs.alpine }}
+          IN_BACKEND: ${{ inputs.backend }}
+        run: |
+          set -eu
+          export EVENT IN_ALPINE IN_BACKEND
+          legs_json=$(python3 - <<'PY'
+          import json, os, sys
+
+          event = os.environ["EVENT"]
+
+          def filt(name):
+              v = os.environ.get(name, "")
+              return "" if v in ("", "all") else v
+
+          f_alpine, f_backend = filt("IN_ALPINE"), filt("IN_BACKEND")
+
+          # Keep in sync with the historical static matrix (Tier 2).
+          packages = {"botan": "botan3-dev", "openssl": "openssl-dev"}
+          legs = []
+          for alpine_ver in ("3.23", "edge"):
+              for backend in ("botan", "openssl"):
+                  for cc, cxx in (("gcc", "g++"), ("clang", "clang++")):
+                      # Clang on Alpine edge occasionally trails behind gcc.
+                      if alpine_ver == "edge" and cc == "clang":
+                          continue
+                      legs.append({"alpine": alpine_ver, "backend_name": backend,
+                                   "backend_package": packages[backend],
+                                   "cc": cc, "cxx": cxx})
+
+          if event == "workflow_dispatch":
+              legs = [l for l in legs if not f_alpine or l["alpine"] == f_alpine]
+              legs = [l for l in legs if not f_backend or l["backend_name"] == f_backend]
+
+          print("%d legs for %s" % (len(legs), event), file=sys.stderr)
+          print(json.dumps(legs))
+
+          PY
+          )
+          echo "legs=${legs_json}" >> "$GITHUB_OUTPUT"
+
   tests:
-    name: alpine:${{ matrix.alpine }} [CC ${{ matrix.env.CC }}; ${{ matrix.backend.name }}]
+    name: alpine:${{ matrix.alpine }} [CC ${{ matrix.cc }}; ${{ matrix.backend_name }}]
     runs-on: ubuntu-latest
     container:
       image: alpine:${{ matrix.alpine }}
+    needs: matrix
     strategy:
       fail-fast: false
       matrix:
-        alpine: [ '3.23', 'edge' ]
-        backend:
-          - { name: 'botan',   package: 'botan3-dev' }
-          - { name: 'openssl', package: 'openssl-dev' }
-        env:
-          - { CC: gcc,   CXX: g++ }
-          - { CC: clang, CXX: clang++ }
-        exclude:
-          # Clang on Alpine edge occasionally trails behind gcc; keep one
-          # clang leg on stable only to surface musl+clang-specific issues
-          # without burning runner time on the moving target.
-          - alpine: 'edge'
-            env: { CC: clang, CXX: clang++ }
+        include: ${{ fromJSON(needs.matrix.outputs.legs) }}
 
     if: "!contains(github.event.head_commit.message, 'skip ci')"
-    env: ${{ matrix.env }}
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
     timeout-minutes: 50
     steps:
       - name: Install Alpine dependencies
@@ -109,7 +182,7 @@ jobs:
               build-base cmake clang ninja \
               git bash perl python3 \
               zlib-dev bzip2-dev \
-              ${{ matrix.backend.package }} \
+              ${{ matrix.backend_package }} \
               gpg gpgme-dev
 
       - name: Checkout
@@ -122,7 +195,7 @@ jobs:
         run: |
           echo "CORES=$(nproc --all)" >> "$GITHUB_ENV"
           cmake -B build   -DBUILD_SHARED_LIBS=ON                \
-                           -DCRYPTO_BACKEND=${{ matrix.backend.name }} \
+                           -DCRYPTO_BACKEND=${{ matrix.backend_name }} \
                            -DDOWNLOAD_GTEST=ON                            \
                            -DCMAKE_BUILD_TYPE=Release  .
 

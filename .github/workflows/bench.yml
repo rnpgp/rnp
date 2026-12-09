@@ -1,0 +1,81 @@
+# Tiered CI — performance benchmarking (DRAFT — guard job active).
+#
+# Nightly rnp-bench run against a rolling baseline, plus an on-demand
+# `ci:perf` comparison dispatched by the ci-dispatch label bridge for
+# crypto-touching pull requests.
+#
+# The benchmark harness itself lives on the `bench-mvp` branch — this
+# workflow REFERENCES it (checked out at that ref); it does not duplicate
+# the harness. When the harness lands on main, point `bench-ref` at main.
+#
+# Owner enablement checklist
+# --------------------------
+# 1. Land (or pin) the bench-mvp harness and record the baseline artifact
+#    name/location it emits.
+# 2. Replace the `not-configured` guard job below with the two jobs
+#    sketched at the bottom (nightly baseline refresh + label-driven
+#    comparison).
+# 3. Add a `benchmark` environment or repository variable if the harness
+#    needs a pinned runner class (noisy-neighbour variance makes shared
+#    pooled runners a poor baseline target; prefer a dedicated runner or
+#    a repeated-runs median policy).
+
+name: bench
+
+on:
+  schedule:
+    # Nightly, after the Tier 3 stagger block.
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Ref to benchmark (defaults to the dispatch ref)'
+        required: false
+        default: ''
+      baseline:
+        description: 'Baseline artifact/run to compare against (empty = rolling nightly baseline)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  not-configured:
+    # Fails with setup instructions if the bench workflow is dispatched
+    # (e.g. via the ci:perf label) before the harness is wired in. Delete
+    # this job when completing the setup checklist above.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Bench harness is not configured yet
+        run: |
+          echo "::error::The bench workflow is a draft. Complete the setup"
+          echo "::error::checklist in .github/workflows/bench.yml, then remove"
+          echo "::error::this guard job and enable the benchmark jobs."
+
+# Sketch of the enabled shape (uncomment after wiring the harness):
+#
+# jobs:
+#   bench:
+#     name: rnp-bench (${{ inputs.baseline && 'vs baseline' || 'refresh rolling baseline' }})
+#     runs-on: ubuntu-latest
+#     timeout-minutes: 90
+#     steps:
+#       - uses: actions/checkout@v7
+#         with:
+#           ref: ${{ inputs.ref }}
+#           fetch-depth: 1
+#           submodules: true
+#       - uses: actions/checkout@v7
+#         with:
+#           ref: bench-mvp        # harness branch until it lands on main
+#           path: bench-harness
+#       - name: Run harness
+#         run: ./bench-harness/run.sh --output results/
+#       - name: Compare / publish
+#         run: ./bench-harness/compare.sh --baseline "${{ inputs.baseline }}" results/

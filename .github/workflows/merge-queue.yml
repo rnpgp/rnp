@@ -1,0 +1,64 @@
+# Tiered CI — PRIMARY integration gate (GitHub merge queue).
+#
+# Under the amended tiered design the merge queue is the mainline
+# integration gate: PRs enter the queue, the FULL matrix runs here on the
+# INTEGRATED state (PR head + everything already queued), and main stays
+# green by construction. Direct pushes to main carry only the smoke tier.
+#
+# ┌─ OWNER SETUP REQUIRED (the queue cannot self-enable) ───────────────┐
+# │ This workflow's `merge_group` trigger is INERT until the queue is    │
+# │ switched on. Until then, merging this PR leaves main validated only  │
+# │ by the smoke tier and the nightly jobs. Enable it in the same        │
+# │ change window as this merge:                                         │
+# │                                                                      │
+# │ 1. Branch protection on main: enable "Require merge queue"           │
+# │    (Settings > Branches > main > merge queue).                       │
+# │ 2. Set the queue's required checks to the merge-queue names below:   │
+# │      merge-queue / ubuntu (full matrix)                              │
+# │      merge-queue / macos (full matrix)                               │
+# │      merge-queue / windows (full matrix)                             │
+# │      merge-queue / abidiff                                           │
+# │    plus the fast Tier 1 names (lint, smoke legs) as the PR pre-gate. │
+# │ 3. Suggested queue settings: merge_method: rebase (repo convention), │
+# │    min_group_size: 1, max_group_size: 5 (one full-matrix run         │
+# │    validates up to 5 PRs), check_timeout >= 90 min.                  │
+# │ 4. The heavy suites (containers, cross-compiles, fuzzing, FIPS,      │
+# │    clang-tidy, msan) also fire on merge_group and report to the      │
+# │    queue; keep them NON-required there — the nightly schedule is     │
+# │    their red surface, so a red container leg informs without         │
+# │    blocking the queue.                                               │
+# └──────────────────────────────────────────────────────────────────────┘
+#
+# Rollout order (never leave a protection gap):
+#   a. Merge this PR.                -> new check names appear and REPORT.
+#   b. Add the new names as required -> gap-free overlap with old checks.
+#   c. Verify green on real PRs.
+#   d. Enable the merge queue; point queue-required checks at these names.
+#   e. Only then remove the retired required-check names.
+
+name: merge-queue
+
+on:
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: merge-queue-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ubuntu:
+    name: ubuntu (full matrix, integrated state)
+    uses: ./.github/workflows/ubuntu.yml
+  macos:
+    name: macos (full matrix, integrated state)
+    uses: ./.github/workflows/macos.yml
+  windows:
+    name: windows-native (full matrix, integrated state)
+    uses: ./.github/workflows/windows-native.yml
+  abidiff:
+    name: abidiff (librnp ABI vs last release)
+    uses: ./.github/workflows/abidiff.yml

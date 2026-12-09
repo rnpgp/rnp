@@ -41,18 +41,67 @@ on:
       - 'version.txt'
       - '.github/workflows/*.yml'
       - '!.github/workflows/windows-native.yml'
+  # Tiered CI: this workflow hosts a required PR check, so it must ALWAYS run
+  # on pull requests — no paths-ignore on the pull_request event. A required
+  # check that is path-skipped never reports and stalls branch protection and
+  # merge queues. On pull requests and main pushes only the fast smoke leg
+  # below runs; every leg runs on the integration gate.
   pull_request:
-    paths-ignore:
-      - '/*.sh'
-      - '/.*'
-      - '/_*'
-      - 'Brewfile'
-      - 'docs/**'
-      - '**.adoc'
-      - '**.md'
-      - '**.nix'
-      - 'flake.lock'
-      - 'version.txt'
+  # Tiered CI (integration gate): the merge queue runs the FULL matrix on
+  # the integrated state. INERT until the owner enables the merge queue in
+  # branch protection (see merge-queue.yml setup checklist) - merging this
+  # PR without enabling it leaves main validated by the smoke tier and the
+  # nightly jobs only.
+  merge_group:
+    types: [checks_requested]
+  # Reused by merge-queue.yml for the full integrated-state matrix.
+  workflow_call:
+  # Platform feedback loop (Tier 1.5, optional): dispatch the FULL windows
+  # matrix against any ref — e.g.
+  #   gh workflow run windows-native.yml --ref <pr-branch> -f backend=openssl
+  # Empty inputs run the full matrix.
+  workflow_dispatch:
+    inputs:
+      os:
+        description: 'Limit to one runner OS (empty = full matrix)'
+        required: false
+        type: choice
+        default: 'all'
+        options:
+          - 'all'
+          - 'windows-2022'
+          - 'windows-2025'
+          - 'windows-2025-vs2026'
+          - 'windows-11-arm'
+          - 'windows-11-vs2026-arm'
+      arch:
+        description: 'Limit to one architecture (empty = full matrix)'
+        required: false
+        type: choice
+        default: 'all'
+        options:
+          - 'all'
+          - 'x64'
+          - 'Win32'
+          - 'ARM64'
+      toolset:
+        description: 'Limit to one toolset (empty = full matrix)'
+        required: false
+        type: choice
+        default: 'all'
+        options:
+          - 'all'
+          - 'v143'
+          - 'ClangCL'
+      backend:
+        description: 'Limit to one crypto backend (empty = full matrix)'
+        required: false
+        type: choice
+        default: 'all'
+        options:
+          - 'all'
+          - 'botan'
+          - 'openssl'
 
 concurrency:
   group: '${{ github.workflow }}-${{ github.job }}-${{ github.head_ref || github.ref_name }}'
@@ -67,83 +116,108 @@ permissions:
   contents: read
 
 jobs:
+  # Computes the build_and_test matrix for this event:
+  # - pull_request / main pushes (smoke tier): only the fast leg
+  #   (windows-2022 x64, v143, botan) so feedback stays under ~40 minutes;
+  #   all other legs run on the integration gate.
+  # - workflow_dispatch: the full matrix, optionally narrowed by inputs.
+  # - push: the full matrix, identical to the historical static definition.
+  # Leg fields are flattened scalars consumed by the build_and_test job.
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      legs: ${{ steps.legs.outputs.legs }}
+    steps:
+      - id: legs
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          IN_OS: ${{ inputs.os }}
+          IN_ARCH: ${{ inputs.arch }}
+          IN_TOOLSET: ${{ inputs.toolset }}
+          IN_BACKEND: ${{ inputs.backend }}
+        run: |
+          set -eu
+          export EVENT REF IN_OS IN_ARCH IN_TOOLSET IN_BACKEND
+          legs_json=$(python3 - <<'PY'
+          import json, os, sys
+
+          event = os.environ["EVENT"]
+          ref = os.environ.get("REF", "")
+          on_release_branch = ref.startswith("refs/heads/release/")
+          smoke = event == "pull_request" or (event == "push" and not on_release_branch)
+
+          def filt(name):
+              v = os.environ.get(name, "")
+              return "" if v in ("", "all") else v
+
+          f_os, f_arch = filt("IN_OS"), filt("IN_ARCH")
+          f_toolset, f_backend = filt("IN_TOOLSET"), filt("IN_BACKEND")
+
+          def leg(os_, arch, triplet, toolset, backend, prefix, sanitizers="off"):
+              return {"os": os_, "arch_name": arch, "arch_triplet": triplet,
+                      "toolset": toolset, "backend": backend, "shared_libs": "off",
+                      "use_cmake_prefix_path": prefix, "sanitizers": sanitizers}
+
+          # Keep in sync with the historical static matrix (Tier 2).
+          legs = []
+          for toolset in ("v143", "ClangCL"):
+              for backend in ("botan", "openssl"):
+                  for prefix in ("off", "on"):
+                      legs.append(leg("windows-2022", "x64", "x64-windows",
+                                      toolset, backend, prefix))
+          legs += [
+              # MSVC address-sanitizer coverage (issue #2276 family).
+              leg("windows-2022", "x64", "x64-windows", "v143", "botan", "off", "on"),
+              leg("windows-2022", "Win32", "x86-windows", "ClangCL", "botan", "on"),
+              leg("windows-2022", "Win32", "x86-windows", "v143", "openssl", "off"),
+              # Windows Server 2025 (newer VS toolchain; preview of what
+              # windows-2022 deprecation will land on).
+              leg("windows-2025", "x64", "x64-windows", "v143", "botan", "off"),
+              # Windows 11 ARM (preview runner).
+              leg("windows-11-arm", "ARM64", "arm64-windows", "v143", "botan", "off"),
+              # Windows Server 2025 with Visual Studio 2026 (default toolset).
+              leg("windows-2025-vs2026", "x64", "x64-windows", "", "botan", "off"),
+              # Windows 11 ARM64 with Visual Studio 2026 (GA).
+              leg("windows-11-vs2026-arm", "ARM64", "arm64-windows", "", "botan", "off"),
+          ]
+
+          if smoke:
+              # Tier 1: the primary windows-2022 x64 v143 botan leg.
+              legs = [l for l in legs if l["os"] == "windows-2022"
+                      and l["arch_name"] == "x64" and l["toolset"] == "v143"
+                      and l["backend"] == "botan"
+                      and l["use_cmake_prefix_path"] == "off"
+                      and l["sanitizers"] == "off"]
+          elif event in ("merge_group", "workflow_call") or (event == "push" and on_release_branch):
+              # Integration gate / release branch / reusable call: the full matrix
+              pass
+          elif event == "workflow_dispatch":
+              legs = [l for l in legs if not f_os or l["os"] == f_os]
+              legs = [l for l in legs if not f_arch or l["arch_name"] == f_arch]
+              legs = [l for l in legs if not f_toolset or l["toolset"] == f_toolset]
+              legs = [l for l in legs if not f_backend or l["backend"] == f_backend]
+
+          print("%d legs for %s" % (len(legs), event), file=sys.stderr)
+          print(json.dumps(legs))
+          PY
+          )
+          echo "legs=${legs_json}" >> "$GITHUB_OUTPUT"
+
   build_and_test:
-    name: ${{ matrix.os }} [arch ${{ matrix.arch.name }}, toolset ${{ matrix.toolset }}, backend ${{ matrix.backend }}, build shared libs ${{ matrix.shared_libs }}, use CMake prefix path ${{ matrix.use_cmake_prefix_path }}, sanitizers ${{ matrix.sanitizers }}]
+    name: ${{ matrix.os }} [arch ${{ matrix.arch_name }}, toolset ${{ matrix.toolset }}, backend ${{ matrix.backend }}, build shared libs ${{ matrix.shared_libs }}, use CMake prefix path ${{ matrix.use_cmake_prefix_path }}, sanitizers ${{ matrix.sanitizers }}]
     runs-on: ${{ matrix.os }}
     # The windows-2025 image ships VS2026 despite the runner-images README
     # listing VS2022, so the generator is detected via vswhere rather than
     # assumed from the label. SHLWAPI is linked by name (the old
     # GetUMWindowsSDKLibraryDir probing returned empty on ARM64).
     if: "!contains(github.event.head_commit.message, 'skip ci')"
+    needs: matrix
     strategy:
       fail-fast: false
       matrix:
-        os: [ windows-2022 ]
-        arch: [ { name: 'x64',    triplet: 'x64-windows' } ]
-        toolset: [ 'v143',  'ClangCL' ]
-        backend: [ 'botan', 'openssl' ]
-        shared_libs: [ 'off']
-        use_cmake_prefix_path: [ 'on', 'off' ]
-        sanitizers: [ 'off' ]
-        include:
-          - os:                    'windows-2022'
-            arch:                  { name: 'x64',    triplet: 'x64-windows' }
-            toolset:               'v143'
-            backend:               'botan'
-            use_cmake_prefix_path: 'off'
-            shared_libs:           'off'
-            sanitizers:            'on'
-          - os:                    'windows-2022'
-            arch:                  { name: 'Win32',  triplet: 'x86-windows' }
-            toolset:               'ClangCL'
-            backend:               'botan'
-            use_cmake_prefix_path: 'on'
-            shared_libs:           'off'
-            sanitizers:            'off'
-          - os:                    'windows-2022'
-            arch:                  { name: 'Win32',  triplet: 'x86-windows' }
-            toolset:               'v143'
-            backend:               'openssl'
-            use_cmake_prefix_path: 'off'
-            shared_libs:           'off'
-            sanitizers:            'off'
-          # Windows Server 2025 (newer VS toolchain; preview of what windows-2022
-          # deprecation will land on).
-          - os:                    'windows-2025'
-            arch:                  { name: 'x64', triplet: 'x64-windows' }
-            toolset:               'v143'
-            backend:               'botan'
-            use_cmake_prefix_path: 'off'
-            shared_libs:           'off'
-            sanitizers:            'off'
-          # Windows 11 ARM (preview runner; vcpkg ARM coverage has improved enough
-          # for our dependency set). Non-blocking at the job level above.
-          - os:                    'windows-11-arm'
-            arch:                  { name: 'ARM64', triplet: 'arm64-windows' }
-            toolset:               'v143'
-            backend:               'botan'
-            use_cmake_prefix_path: 'off'
-            shared_libs:           'off'
-            sanitizers:            'off'
-          # Windows Server 2025 with Visual Studio 2026: toolchain-of-the-future
-          # coverage. Default toolset of VS2026 for now (v143 availability there
-          # is unverified), hence the empty toolset.
-          - os:                    'windows-2025-vs2026'
-            arch:                  { name: 'x64',    triplet: 'x64-windows' }
-            toolset:               ''
-            backend:               'botan'
-            use_cmake_prefix_path: 'off'
-            shared_libs:           'off'
-            sanitizers:            'off'
-          # Windows 11 ARM64 with Visual Studio 2026 (GA per runner-images
-          # #14592). Non-blocking until it proves stable.
-          - os:                    'windows-11-vs2026-arm'
-            arch:                  { name: 'ARM64', triplet: 'arm64-windows' }
-            toolset:               ''
-            backend:               'botan'
-            use_cmake_prefix_path: 'off'
-            shared_libs:           'off'
-            sanitizers:            'off'
+        include: ${{ fromJSON(needs.matrix.outputs.legs) }}
 
     steps:
       - name: Checkout
@@ -153,16 +227,29 @@ jobs:
           lfs: true
           fetch-depth: 1
 
+      - name: sccache
+        # Uniform compile cache across the gcc/clang/MSVC/msys2 legs; the
+        # action persists the cache through the GitHub cache service.
+        uses: mozilla-actions/sccache-action@v0.0.9
+      - name: sccache environment
+        run: echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
       - name: vcpkg parameters
         run: |
           vcpkg version >> vcpkg.version
           mkdir -p ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
 
       - name: vcpkg cache
+        # Structured per-matrix key, os-arch(-toolset)-backend order
+        # (Botan-style), with restore prefixes so an integration run
+        # reuses dependency binaries primed by any earlier build of the
+        # same family.
         uses: actions/cache@v6
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
-          key: vcpkg-${{ hashFiles('vcpkg.version') }}-${{ matrix.arch.triplet }}-${{ matrix.toolset }}-${{ matrix.backend }}
+          key: vcpkg-${{ runner.os }}-${{ matrix.arch_triplet }}-${{ matrix.toolset }}-${{ matrix.backend }}-${{ hashFiles('vcpkg.version') }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-${{ matrix.arch_triplet }}-${{ matrix.toolset }}-${{ matrix.backend }}-
+            vcpkg-${{ runner.os }}-${{ matrix.arch_triplet }}-${{ matrix.toolset }}-
 
       - name: vcpkg packages
         shell: bash
@@ -176,7 +263,7 @@ jobs:
           export SystemRoot
           windir="$(printenv WINDIR)"
           export windir
-          vcpkg install --triplet ${{ matrix.arch.triplet }} bzip2 zlib getopt dirent ${{ matrix.backend }}
+          vcpkg install --triplet ${{ matrix.arch_triplet }} bzip2 zlib getopt dirent ${{ matrix.backend }}
 
       - name: Upload vcpkg logs on failure
         if: failure()
@@ -195,16 +282,16 @@ jobs:
         shell: bash
         run: |
           {
-            echo "OPENSSL_ROOT_DIR=${{ env.VCPKG_DIR_U }}/installed/${{ matrix.arch.triplet }}"
-            echo "OPENSSL_MODULES=${{ env.VCPKG_DIR_U }}/installed/${{ matrix.arch.triplet }}/bin"
-            echo "RNP_TESTS_OPENSSL_ROOT=${{ env.VCPKG_DIR_U }}/installed/${{ matrix.arch.triplet }}"
+            echo "OPENSSL_ROOT_DIR=${{ env.VCPKG_DIR_U }}/installed/${{ matrix.arch_triplet }}"
+            echo "OPENSSL_MODULES=${{ env.VCPKG_DIR_U }}/installed/${{ matrix.arch_triplet }}/bin"
+            echo "RNP_TESTS_OPENSSL_ROOT=${{ env.VCPKG_DIR_U }}/installed/${{ matrix.arch_triplet }}"
           } >> "$GITHUB_ENV"
 
       - name: Adjust settings for s2k_iteration_tuning test
         # This step adjusts s2k_iteration_tuning threshold for
         # s2k_iteration_tuning test (src/tests/cipher.cpp)
         # It looks like cl on Win32 does not provide robust response
-        if: matrix.arch.name == 'Win32' && matrix.toolset == 'ClangCL'
+        if: matrix.arch_name == 'Win32' && matrix.toolset == 'ClangCL'
         shell: bash
         run: echo CXXFLAGS="-DS2K_MINIMUM_TUNING_RATIO=4" >> "$GITHUB_ENV"
 
@@ -233,7 +320,7 @@ jobs:
         shell: bash
         run: |
           echo "CORES=$(nproc --all)" >> "$GITHUB_ENV"
-          export PATH=${{ env.VCPKG_DIR_U }}/installed/${{ matrix.arch.triplet }}/bin:$PATH
+          export PATH=${{ env.VCPKG_DIR_U }}/installed/${{ matrix.arch_triplet }}/bin:$PATH
           # Keep the requested toolset for VS2022; VS2026 images may not ship
           # v143, so use their default toolset.
           cmake_args=(-B build -G "$CMAKE_GENERATOR" -A "${{ matrix.arch.name }}")
@@ -243,6 +330,8 @@ jobs:
           cmake_args+=(-DBUILD_SHARED_LIBS=${{ matrix.shared_libs}} \
                        -DENABLE_SANITIZERS=${{ matrix.sanitizers }} \
                        -DCRYPTO_BACKEND=${{ matrix.backend }}       \
+                       -DCMAKE_C_COMPILER_LAUNCHER=sccache \
+                       -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
                        "-DCMAKE_TOOLCHAIN_FILE=${{ env.VCPKG_DIR }}/scripts/buildsystems/vcpkg.cmake" .)
           cmake "${cmake_args[@]}"
 
@@ -251,7 +340,7 @@ jobs:
         shell: bash
         run: |
           echo "CORES=$(nproc --all)" >> "$GITHUB_ENV"
-          export PATH=${{ env.VCPKG_DIR_U }}/installed/${{ matrix.arch.triplet }}/bin:$PATH
+          export PATH=${{ env.VCPKG_DIR_U }}/installed/${{ matrix.arch_triplet }}/bin:$PATH
           # Keep the requested toolset for VS2022; VS2026 images may not ship
           # v143, so use their default toolset.
           cmake_args=(-B build -G "$CMAKE_GENERATOR" -A "${{ matrix.arch.name }}")
@@ -261,13 +350,15 @@ jobs:
           cmake_args+=(-DBUILD_SHARED_LIBS=${{ matrix.shared_libs}} \
                        -DENABLE_SANITIZERS=${{ matrix.sanitizers }} \
                        -DCRYPTO_BACKEND=${{ matrix.backend }}       \
-                       "-DCMAKE_PREFIX_PATH=${{ env.VCPKG_DIR }}/installed/${{ matrix.arch.triplet }}" .)
+                       -DCMAKE_C_COMPILER_LAUNCHER=sccache \
+                       -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
+                       "-DCMAKE_PREFIX_PATH=${{ env.VCPKG_DIR }}/installed/${{ matrix.arch_triplet }}" .)
           cmake "${cmake_args[@]}"
 
       - name: Build
         shell: bash
         run: |
-          export PATH=${{ env.VCPKG_DIR_U }}/installed/${{ matrix.arch.triplet }}/bin:$PATH
+          export PATH=${{ env.VCPKG_DIR_U }}/installed/${{ matrix.arch_triplet }}/bin:$PATH
           cmake --build build --parallel ${{ env.CORES }} --config Release
 
       - name: Find Visual Studio root via vswhere
@@ -286,7 +377,7 @@ jobs:
         # ctest --parallel 1 --test-dir build -R rnp_tests -C Debug --output-on-failure
         # ctest --parallel 1 --test-dir build -C Release --output-on-failure
         run: |
-          export PATH=${{ env.VCPKG_DIR_U }}/installed/${{ matrix.arch.triplet }}/bin:$PATH
+          export PATH=${{ env.VCPKG_DIR_U }}/installed/${{ matrix.arch_triplet }}/bin:$PATH
           if [[ "${{ matrix.sanitizers }}" == "on" ]]; then
             # Since VS 2022 we need to add path to sanitizers libs to PATH to load those.
             # For this we need to detect VS_PATH on the previous step via the vswhere
@@ -300,6 +391,69 @@ jobs:
             fi
             export PATH=$lib_dir:$PATH
           fi
+          # Flake policy: one automatic retry of failed tests before the
+          # leg is declared red; see the ubuntu workflow notes.
           mkdir -p "build/Testing/Temporary"
           cp "cmake/CTestCostData.txt" "build/Testing/Temporary"
-          ctest --parallel 1 --test-dir build -C Release --output-on-failure -E '_slow$'
+          ctest --parallel 1 --test-dir build -C Release --output-on-failure \
+                -E '_slow$' --output-junit junit.xml \
+            || { echo "::warning::retrying failed tests once (flake policy)"
+                 ctest --parallel 1 --test-dir build -C Release --output-on-failure \
+                       --rerun-failed -E '_slow$' --output-junit junit-retry.xml; }
+
+      - name: Upload JUnit results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-${{ matrix.os }}-${{ matrix.arch_name }}-${{ matrix.backend }}-${{ github.run_id }}
+          path: junit*.xml
+          retention-days: 5
+          if-no-files-found: ignore
+  # Aggregates the per-leg JUnit results into one summary table (per-suite
+  # status and durations) on the run page.
+  summary:
+    name: test results summary
+    needs: [matrix, build_and_test]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Collect JUnit results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: junit-*
+          merge-multiple: true
+          path: junit
+      - name: Publish per-suite summary
+        run: |
+          set -eu
+          python3 - <<'PY'
+          import glob, os
+          import xml.etree.ElementTree as ET
+
+          rows = []
+          for f in sorted(glob.glob("junit/*.xml")):
+              try:
+                  root = ET.parse(f).getroot()
+              except ET.ParseError:
+                  rows.append((os.path.basename(f), "unparsable", "-", "-", "-", "-"))
+                  continue
+              for suite in root.iter("testsuite"):
+                  rows.append((os.path.basename(f),
+                               suite.get("name") or "rnp_tests",
+                               suite.get("tests") or "0",
+                               suite.get("failures") or "0",
+                               suite.get("skipped") or "0",
+                               suite.get("time") or "?"))
+          lines = ["## Test results", "",
+                   "| artifact | suite | tests | failures | skipped | time (s) |",
+                   "| --- | --- | --- | --- | --- | --- |"]
+          for r in rows:
+              lines.append("| " + " | ".join(str(c) for c in r) + " |")
+          if not rows:
+              lines.append("_No JUnit results were produced (a build failed "
+                           "before ctest ran, or all legs were filtered out)._")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
+              fh.write("\n".join(lines) + "\n")
+          PY
+

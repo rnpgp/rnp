@@ -31,9 +31,15 @@
 name: android
 
 on:
+  # Tiered CI (integration gate): the full matrix runs on the merge queue
+  # (integrated state), on release branches, and nightly (where scheduled).
+  # Direct pushes to main are validated by the smoke tier (ubuntu/macos/
+  # windows-native fast legs). INERT until the owner enables the merge
+  # queue in branch protection - see merge-queue.yml setup checklist.
+  merge_group:
+    types: [checks_requested]
   push:
     branches:
-      - main
       - 'release/**'
     paths-ignore:
       - '/*.sh'
@@ -47,12 +53,21 @@ on:
       - 'flake.lock'
       - '.github/workflows/*.yml'
       - '!.github/workflows/android.yml'
+  # Tiered CI (Tier 3 nightly + optional tier): runs on the merge queue, on
+  # release branches, and nightly on a schedule. The original positive-path pull_request
+  # trigger is kept: build-system changes are the risk surface for the
+  # Android cross-compile, and this workflow is OPTIONAL (never a merge
+  # gate). On demand:
+  #   gh workflow run android.yml --ref <pr-branch>
+  schedule:
+    # Nightly, staggered from the other Tier 3 workflows
+    - cron: '43 2 * * *'
+  workflow_dispatch:
   pull_request:
     paths:
       - 'CMakeLists.txt'
       - 'cmake/**'
       - 'src/lib/CMakeLists.txt'
-      - '.github/workflows/android.yml'
 
 concurrency:
   group: '${{ github.workflow }}-${{ github.job }}-${{ github.head_ref || github.ref_name }}'

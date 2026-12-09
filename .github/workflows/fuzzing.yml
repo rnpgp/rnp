@@ -9,11 +9,28 @@ name: fuzzing
 # fuzz target ran. Building in-repo keeps the check meaningful and independent
 # of that external configuration. The OpenSSL backend is covered by
 # fuzzing-openssl.yml.
+#
+# Per-PR fuzzing policy (audit #2655): cifuzz-style (oss-fuzz/cifuzz) is
+# the preferred shape (used by systemd, Botan; rnp is on OSS-Fuzz), but the
+# stale Botan pin above means it cannot build rnp from CI today. Until the
+# oss-fuzz project config is refreshable from CI, the bounded local
+# libFuzzer job below (fuzz-smoke) is the operative per-PR surface; revisit
+# cifuzz when the oss-fuzz pin is fixed.
+# Cache keys follow the structured per-matrix scheme
+# (os-compiler-arch-target) used by the Botan project wherever
+# actions/cache is used directly; the sccache GHA backend derives its
+# structured keys internally.
 
 on:
+  # Tiered CI (integration gate): the full matrix runs on the merge queue
+  # (integrated state), on release branches, and nightly (where scheduled).
+  # Direct pushes to main are validated by the smoke tier (ubuntu/macos/
+  # windows-native fast legs). INERT until the owner enables the merge
+  # queue in branch protection - see merge-queue.yml setup checklist.
+  merge_group:
+    types: [checks_requested]
   push:
     branches:
-      - main
       - 'release/**'
     paths-ignore:
       - '/*.sh'
@@ -28,18 +45,13 @@ on:
       - 'flake.lock'
       - '.github/workflows/*.yml'
       - '!.github/workflows/fuzzing.yml'
+  # Tiered CI (optional tier, never a merge gate): a bounded libFuzzer run
+  # on pull requests that touch the fuzz targets or the librepgp parsers.
   pull_request:
-    paths-ignore:
-      - '/*.sh'
-      - '/.*'
-      - '/_*'
-      - 'Brewfile'
-      - 'docs/**'
-      - 'include/**'
-      - '**.adoc'
-      - '**.md'
-      - '**.nix'
-      - 'flake.lock'
+    paths:
+      - 'src/fuzzing/**'
+      - 'src/librepgp/**'
+      - '.github/workflows/fuzzing.yml'
 
 concurrency:
   group: '${{ github.workflow }}-${{ github.job }}-${{ github.head_ref || github.ref_name }}'
@@ -118,3 +130,75 @@ jobs:
               exit "$code"
             fi
           done
+
+  # Tiered CI (optional tier, never required): a bounded libFuzzer smoke on
+  # PRs touching the fuzz targets or the librepgp parsers. 10-minute
+  # execution budget; advisory only (continue-on-error).
+  fuzz-smoke:
+    name: bounded libFuzzer smoke (10 min budget)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    env:
+      CC: clang
+      CXX: clang++
+      BOTAN_VERSION: 3.13.0
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          submodules: true
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get -y update
+          sudo apt-get -y install cmake libbz2-dev clang python3
+          echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
+
+      - name: Build Botan
+        run: |
+          curl -fsSLO "https://botan.randombit.net/releases/Botan-${BOTAN_VERSION}.tar.xz"
+          tar xf "Botan-${BOTAN_VERSION}.tar.xz"
+          cd "Botan-${BOTAN_VERSION}"
+          python3 configure.py --prefix=/usr/local --without-documentation
+          make -j"${CORES}"
+          sudo make install
+
+      - name: Configure
+        run: |
+          cmake -B build \
+                -DCRYPTO_BACKEND=botan \
+                -DENABLE_FUZZERS=ON \
+                -DENABLE_SANITIZERS=OFF \
+                -DBUILD_SHARED_LIBS=ON \
+                -DBUILD_TESTING=OFF \
+                -DCMAKE_BUILD_TYPE=Release .
+
+      - name: Build fuzzers
+        run: cmake --build build --parallel "${CORES}" --target fuzz_dump fuzz_keyring fuzz_keyimport fuzz_sigimport fuzz_verify fuzz_verify_detached fuzz_ffi_ops fuzz_keyring_kbx fuzz_keyring_g10 fuzz_encrypt_roundtrip
+
+      - name: Prepare corpus
+        run: |
+          mkdir -p corpus
+          find src/tests/data -type f -print0 | while IFS= read -r -d '' f; do
+            cp "$f" "corpus/$(sha256sum "$f" | cut -c1-16)"
+          done
+
+      - name: Fuzz (bounded)
+        run: |
+          set -e
+          export LD_LIBRARY_PATH="$PWD/build/src/lib:$LD_LIBRARY_PATH"
+          # 45s of fuzzing per target x 10 targets = ~7.5 min of the
+          # 10-minute budget; timeout 75 is belt-and-braces.
+          for fuzzer in fuzz_dump fuzz_keyring fuzz_keyimport fuzz_sigimport fuzz_verify fuzz_verify_detached fuzz_ffi_ops fuzz_keyring_kbx fuzz_keyring_g10 fuzz_encrypt_roundtrip; do
+            bin="build/src/fuzzing/$fuzzer"
+            echo "== $fuzzer =="
+            code=0
+            timeout 75 "$bin" corpus -max_total_time=45 -max_len=4096 || code=$?
+            if [ "$code" != "0" ] && [ "$code" != "124" ]; then
+              echo "$fuzzer: exited with $code"
+              exit "$code"
+            fi
+          done
+          echo "Bounded fuzz run clean."
