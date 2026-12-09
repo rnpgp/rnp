@@ -26,6 +26,7 @@
 
 #include "rnp_tests.h"
 #include "file-utils.h"
+#include "env-utils.h"
 
 #ifndef _WIN32
 #include <signal.h>
@@ -75,6 +76,75 @@ TEST_F(rnp_tests, test_rnp_access)
     assert_int_equal(-1, rnp_access("/", W_OK));
     assert_int_equal(0, rnp_access("/tmp", R_OK | W_OK));
 #endif
+}
+
+/* Home directory detection must fall through the environment variables and
+ * the system fallback, and must never return an empty path when HOME is
+ * unset or empty. The reported Windows symptoms were
+ * "Home directory '' does not exist or is not writable!" (issue #2134). */
+TEST_F(rnp_tests, test_path_home_env)
+{
+    std::string saved_home, saved_userprofile, saved_homedrive, saved_homepath;
+    bool        had_home = rnp::getenv_utf8("HOME", saved_home);
+    bool        had_userprofile = rnp::getenv_utf8("USERPROFILE", saved_userprofile);
+    bool        had_homedrive = rnp::getenv_utf8("HOMEDRIVE", saved_homedrive);
+    bool        had_homepath = rnp::getenv_utf8("HOMEPATH", saved_homepath);
+
+    /* An empty HOME counts as unset: a fallback must be used instead of
+     * returning "". On Windows the setenv() test wrapper deletes the
+     * variable for an empty value, which matches the Win32 environment
+     * where an empty value removes the variable as well. */
+    assert_int_equal(0, setenv("HOME", "", 1));
+    unsetenv("USERPROFILE");
+    assert_false(rnp::path::HOME().empty());
+
+#ifdef _WIN32
+    /* USERPROFILE is used when HOME is unset. */
+    unsetenv("HOME");
+    assert_int_equal(0, setenv("USERPROFILE", "C:\\rnp-test-home", 1));
+    assert_string_equal(rnp::path::HOME().c_str(), "C:\\rnp-test-home");
+    /* A subdirectory is appended to the detected home. */
+    assert_string_equal(rnp::path::HOME(".rnp").c_str(), "C:\\rnp-test-home\\.rnp");
+    /* HOME takes precedence over USERPROFILE when both are set. */
+    assert_int_equal(0, setenv("HOME", "C:\\rnp-home", 1));
+    assert_string_equal(rnp::path::HOME().c_str(), "C:\\rnp-home");
+    /* HOMEDRIVE + HOMEPATH are used when the other variables are unset. */
+    unsetenv("HOME");
+    unsetenv("USERPROFILE");
+    assert_int_equal(0, setenv("HOMEDRIVE", "C:", 1));
+    assert_int_equal(0, setenv("HOMEPATH", "\\Users\\rnp", 1));
+    assert_string_equal(rnp::path::HOME().c_str(), "C:\\Users\\rnp");
+#else
+    /* When HOME is unset or empty the passwd database provides the path. */
+    unsetenv("HOME");
+    assert_false(rnp::path::HOME().empty());
+    /* HOME takes precedence when set. */
+    assert_int_equal(0, setenv("HOME", "/rnp-test-home", 1));
+    assert_string_equal(rnp::path::HOME().c_str(), "/rnp-test-home");
+    assert_string_equal(rnp::path::HOME(".rnp").c_str(), "/rnp-test-home/.rnp");
+#endif
+
+    /* Restore the environment. */
+    if (had_home) {
+        setenv("HOME", saved_home.c_str(), 1);
+    } else {
+        unsetenv("HOME");
+    }
+    if (had_userprofile) {
+        setenv("USERPROFILE", saved_userprofile.c_str(), 1);
+    } else {
+        unsetenv("USERPROFILE");
+    }
+    if (had_homedrive) {
+        setenv("HOMEDRIVE", saved_homedrive.c_str(), 1);
+    } else {
+        unsetenv("HOMEDRIVE");
+    }
+    if (had_homepath) {
+        setenv("HOMEPATH", saved_homepath.c_str(), 1);
+    } else {
+        unsetenv("HOMEPATH");
+    }
 }
 
 #ifndef _WIN32
