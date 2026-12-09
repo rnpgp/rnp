@@ -1,0 +1,85 @@
+rnp-bench: benchmark harness
+============================
+
+`rnp-bench` measures librnp performance over the public FFI
+(`include/rnp/rnp.h`), using https://github.com/google/benchmark[google/benchmark].
+It is built **off by default**: a normal build (and CI) is unaffected until
+`BUILD_BENCHMARKS` is enabled. This documents the MVP harness (issue #510);
+result baselining across releases is planned, not implemented yet.
+
+Building
+--------
+
+Any crypto backend works; the numbers below were measured with Botan.
+
+[source,sh]
+----
+cmake -B build -DBUILD_BENCHMARKS=ON -DCRYPTO_BACKEND=botan -DBUILD_SHARED_LIBS=on -DCMAKE_BUILD_TYPE=Release .
+cmake --build build --target rnp-bench -j2
+----
+
+Running
+-------
+
+[source,sh]
+----
+# everything (wall-clock budget: about a minute of benchmarks, plus a
+# one-time ~1 minute generation of the 1000-key test ring, cached in
+# build/src/benchmarks/bench-data/ and reused on later runs)
+./build/src/benchmarks/rnp-bench
+
+# just the keygen benchmarks
+./build/src/benchmarks/rnp-bench --benchmark_filter=KeygenBench
+
+# just detached Ed25519 signing
+./build/src/benchmarks/rnp-bench --benchmark_filter='SigBench/Sign.*0'
+
+# JSON output for later comparison
+./build/src/benchmarks/rnp-bench --benchmark_out=results.json --benchmark_out_format=json
+----
+
+What is measured
+----------------
+
+[cols="2,3"]
+|===
+|Benchmark |Meaning
+
+|`KeygenBench/Generate/*`
+|Fresh unprotected key generation: RSA-2048, RSA-4096, Ed25519,
+ECDSA P-256, ML-DSA-65+Ed25519, and ML-KEM-768+X25519 (ML-DSA-65+Ed25519
+primary plus ML-KEM subkey, as needed for a PQC encryption key).
+
+|`SigBench/Sign/*`
+|Detached signature over a fixed 1 MiB payload: RSA-2048 and Ed25519.
+
+|`SigBench/Verify/*`
+|Detached signature verification of the same payload/signatures.
+
+|`EncBench/Encrypt/*`
+|Encrypt 1 MiB to one recipient: SEIPD v1 (CFB) or v2 (PKESK v6 + AEAD-OCB,
+RFC 9580), recipient RSA-2048 or ECDH (ECDSA P-256 primary + ECDH subkey).
+
+|`EncBench/Decrypt/*`
+|Decrypt the same four ciphertext shapes.
+
+|`ArmorEncode` / `ArmorDecode`
+|Armor encode and decode of 1 MiB.
+
+|`KeyringLoadBench/LoadPubring`
+|Load a 1000-key public keyring (KBX), generated once into the build
+directory at first run — never committed.
+|===
+
+All data-processing benchmarks use a fixed deterministic 1 MiB payload; keys
+are generated unprotected so S2K cost never contaminates the timings.
+
+Baselining (planned)
+--------------------
+
+Results are meant to be tracked across releases and backends once the harness
+has settled: run `rnp-bench --benchmark_out=results.json`, archive the JSON
+alongside the librnp version and backend, and compare successive files
+statistically (google/benchmark's console output gives mean/median/stddev
+per benchmark). The CI job in `.github/workflows/ubuntu.yml` is drafted
+(commented out) and stays disabled until baselining is decided.

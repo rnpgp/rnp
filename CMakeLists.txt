@@ -379,6 +379,13 @@ if (BUILD_TESTING)
   add_subdirectory(src/tests)
 endif()
 
+# benchmarks, if desired. Off by default: a normal (and CI) build is
+# unaffected. See docs/benchmarks.adoc.
+option(BUILD_BENCHMARKS "Build rnp-bench (google/benchmark harness over the FFI)" OFF)
+if (BUILD_BENCHMARKS)
+  add_subdirectory(src/benchmarks)
+endif()
+
 
 # cpack packaging (RPM etc)
 include(cmake/packaging.cmake)
