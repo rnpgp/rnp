@@ -29,6 +29,7 @@
 
 #include "file-utils.h"
 #include "config.h"
+#include "env-utils.h"
 #include <stdlib.h>
 #include <errno.h>
 #ifdef _MSC_VER
@@ -337,30 +338,43 @@ empty(const std::string &path)
 std::string
 HOME(const std::string &sdir)
 {
-#ifdef _WIN32
     std::string home;
+    std::string envval;
+#ifdef _WIN32
     wchar_t     wcsidlprf[MAX_PATH];
+    std::string homedrive;
+    std::string homepath;
     /* On Windows, respect the HOME env var if set (git, ssh, bash and many
      * other CLI tools do the same). Fall back to USERPROFILE (set by Windows
-     * on user logon), then to SHGetFolderPathW(CSIDL_PROFILE). */
-    wchar_t *w_home_env = _wgetenv(L"HOME");
-    if (w_home_env != NULL) {
-        home = wstr_to_utf8(w_home_env);
-    } else {
-        wchar_t *wuserprf = _wgetenv(L"USERPROFILE");
-        if (wuserprf != NULL) {
-            home = wstr_to_utf8(wuserprf);
-        } else if (SHGetFolderPathW(
-                     NULL, CSIDL_PROFILE, NULL, SHGFP_TYPE_CURRENT, wcsidlprf) == S_OK) {
-            home = wstr_to_utf8(wcsidlprf);
-        }
+     * on user logon), then to HOMEDRIVE + HOMEPATH (the classic cmd.exe
+     * home), and finally to the shell profile API.
+     * SHGetFolderPathW(CSIDL_PROFILE) is a thin wrapper over
+     * SHGetKnownFolderPath(FOLDERID_Profile); calling it avoids the
+     * CoTaskMemFree()/ole32 dependency of the modern API. Environment
+     * variables deliberately take precedence over it, matching the other
+     * CLI tools and rnp's own test harness which overrides HOME.
+     * Empty variable values are treated as unset so that the next fallback
+     * is taken instead of returning an empty home dir (issue #2134). */
+    if (getenv_utf8("HOME", envval) && !envval.empty()) {
+        home = envval;
+    } else if (getenv_utf8("USERPROFILE", envval) && !envval.empty()) {
+        home = envval;
+    } else if (getenv_utf8("HOMEDRIVE", homedrive) && !homedrive.empty() &&
+               getenv_utf8("HOMEPATH", homepath) && !homepath.empty()) {
+        home = homedrive + homepath;
+    } else if (SHGetFolderPathW(NULL, CSIDL_PROFILE, NULL, SHGFP_TYPE_CURRENT, wcsidlprf) ==
+               S_OK) {
+        home = wstr_to_utf8(wcsidlprf);
     }
 #else
-    const char *home = getenv("HOME");
-    if (!home) {
+    /* Fall back to the passwd database when HOME is unset or empty. */
+    if (!(getenv_utf8("HOME", envval) && !envval.empty())) {
+        /* getpwuid is not reentrant; rnp never mutates the environment in
+         * this code path and only reads it here, single-threaded. */
         struct passwd *pwd = getpwuid(getuid());
-        home = pwd ? pwd->pw_dir : "";
+        envval = pwd ? pwd->pw_dir : "";
     }
+    home = envval;
 #endif
     return sdir.empty() ? home : append(home, sdir);
 }

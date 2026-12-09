@@ -3070,6 +3070,31 @@ class Misc(unittest.TestCase):
             self.assertEqual(ret, 0, 'rnp --version must succeed with HOME/USERPROFILE unset')
             self.assertRegex(out, r'(?s)^.*rnp.*version.*', 'expected version banner in output')
 
+    @unittest.skipUnless(is_windows(), 'Windows USERPROFILE fallback')
+    def test_windows_home_detection(self):
+        """Issue #2134: with HOME absent, Windows must still detect the home
+        directory via USERPROFILE, and rnpkeys must not report
+        "Home directory '' does not exist or is not writable!"."""
+        from unittest.mock import patch
+        # Build a keyring in <workdir>/profhome/.rnp so the default home
+        # detection (detected home + '.rnp') finds real keys when rnp falls
+        # back to USERPROFILE.
+        profhome = os.path.join(WORKDIR, 'profhome')
+        prof_rnpdir = os.path.join(profhome, '.rnp')
+        os.makedirs(prof_rnpdir, 0o700)
+        ret, _, err = run_proc(RNPK, ['--homedir', prof_rnpdir, '--generate', '--password=none'])
+        self.assertEqual(ret, 0, 'key generation into the profile home failed: ' + err)
+        env_no_home = {k: v for k, v in os.environ.items()
+                       if k not in ('HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
+                                    'LANG', 'LC_ALL')}
+        env_no_home['USERPROFILE'] = profhome
+        with patch.dict(os.environ, env_no_home, clear=True):
+            ret, out, err = run_proc(RNPK, ['--list-keys'])
+            self.assertEqual(ret, 0, 'rnpkeys must detect the home via USERPROFILE: ' + err)
+            self.assertRegex(out, r'(?s)^.*key.*found.*', 'expected the generated key to be listed')
+            self.assertNotRegex(err, r"Home directory '' does not exist",
+                                'the empty-home-dir failure of #2134 must not appear')
+
     def test_exit_codes(self):
         ret, _, _ = run_proc(RNP, ['--homedir', RNPDIR, '--help'])
         self.assertEqual(ret, 0, 'invalid exit code of \'rnp --help\'')
