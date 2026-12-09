@@ -474,7 +474,7 @@ CertParams::check_defaults(const KeygenParams &params)
     if (userid.empty()) {
         std::string alg = id_str_pair::lookup(pubkey_alg_map, params.alg());
         std::string bits = std::to_string(params.key_params().bits());
-        std::string name = getenv_logname() ? getenv_logname() : "";
+        std::string name = getenv_logname();
         /* Awkward but better then sprintf */
         userid = alg + " " + bits + "-bit key <" + name + "@localhost>";
     }

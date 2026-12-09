@@ -327,7 +327,7 @@ keygen_primary_merge_defaults(rnp_keygen_primary_desc_t &desc)
                  "%s %d-bit key <%s@localhost>",
                  id_str_pair::lookup(pubkey_alg_map, desc.crypto.key_alg),
                  get_numbits(&desc.crypto),
-                 getenv_logname());
+                 getenv_logname().c_str());
         desc.cert.userid = uid;
     }
 

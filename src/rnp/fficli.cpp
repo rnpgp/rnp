@@ -60,6 +60,7 @@
 #include "fficli.h"
 #include "str-utils.h"
 #include "file-utils.h"
+#include "env-utils.h"
 #include "time-utils.h"
 #include "defaults.h"
 
@@ -2191,12 +2192,13 @@ cli_rnp_input_from_specifier(cli_rnp_t &rnp, const std::string &spec, bool *is_p
         res = rnp_input_from_stdin(&input);
     } else if ((spec.size() > 4) && (spec.compare(0, 4, "env:") == 0)) {
         /* input from an environment variable */
-        const char *envval = getenv(spec.c_str() + 4);
-        if (!envval) {
+        std::string envval;
+        if (!rnp::getenv_utf8(spec.c_str() + 4, envval)) {
             ERR_MSG("Failed to get value of the environment variable '%s'.", spec.c_str() + 4);
             return NULL;
         }
-        res = rnp_input_from_memory(&input, (const uint8_t *) envval, strlen(envval), true);
+        res =
+          rnp_input_from_memory(&input, (const uint8_t *) envval.data(), envval.size(), true);
     } else {
         /* input from path. The path originates from the tool's own command
          * line, so it is not untrusted data; the warning is suppressed. */

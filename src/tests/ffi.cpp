@@ -42,6 +42,7 @@
 #include <nlohmann/json.hpp>
 #include "file-utils.h"
 #include "str-utils.h"
+#include "env-utils.h"
 #include <librepgp/stream-ctx.h>
 #include "key.hpp"
 #include "ffi-priv-types.h"
@@ -6842,17 +6843,16 @@ TEST_F(rnp_tests, test_ffi_set_log_fd)
     const char *msg = "hello";
     assert_rnp_success(
       rnp_input_from_memory(&input, (const uint8_t *) msg, strlen(msg), true));
-    char *saved_env = NULL;
-    if (getenv(RNP_LOG_CONSOLE)) {
-        saved_env = strdup(getenv(RNP_LOG_CONSOLE));
-    }
+    /* The value is copied, since getenv() may be invalidated by the
+     * setenv()/unsetenv() calls below (issue #2152). */
+    std::string saved_env;
+    bool        had_env = rnp::getenv_utf8(RNP_LOG_CONSOLE, saved_env);
     setenv(RNP_LOG_CONSOLE, "1", 1);
     assert_rnp_failure(rnp_load_keys(ffi, "GPG", input, 119));
     assert_rnp_success(rnp_input_destroy(input));
     rnp_ffi_destroy(ffi);
-    if (saved_env) {
-        assert_int_equal(0, setenv(RNP_LOG_CONSOLE, saved_env, 1));
-        free(saved_env);
+    if (had_env) {
+        assert_int_equal(0, setenv(RNP_LOG_CONSOLE, saved_env.c_str(), 1));
     } else {
         unsetenv(RNP_LOG_CONSOLE);
     }

@@ -28,7 +28,9 @@
 
 #include <stdio.h>
 #include <limits.h>
+#include <string>
 #include "logging.h"
+#include "env-utils.h"
 
 /* number of elements in an array */
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof(*(a)))
@@ -101,12 +103,33 @@ write_uint64(uint8_t *buf, uint64_t val)
     buf[7] = (uint8_t)(val >> 0) & 0xff;
 }
 
-inline char *
+/**
+ * @brief Return the user's login name, or an empty string when it cannot be
+ *        determined.
+ *
+ * The name is looked up in LOGNAME, then USER (USERNAME is tried last on
+ * Windows, where LOGNAME/USER are usually absent). The value is copied into
+ * the returned string, so it stays valid even if the environment is
+ * modified afterwards - a bare getenv() pointer may be invalidated by a
+ * concurrent setenv(), unsetenv() or putenv() call (issue #2152). On
+ * Windows the ANSI getenv() recodes the value into the active code page,
+ * so the wide-character environment is used and converted to UTF-8.
+ */
+inline std::string
 getenv_logname(void)
 {
-    char *name = getenv("LOGNAME");
-    if (!name) {
-        name = getenv("USER");
+#ifdef _WIN32
+    /* LOGNAME/USER are usually absent on Windows; USERNAME is set by the
+     * system on logon. */
+    const char *const vars[] = {"LOGNAME", "USER", "USERNAME"};
+#else
+    const char *const vars[] = {"LOGNAME", "USER"};
+#endif
+    std::string name;
+    for (const char *var : vars) {
+        if (rnp::getenv_utf8(var, name) && !name.empty()) {
+            break;
+        }
     }
     return name;
 }

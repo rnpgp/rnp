@@ -26,6 +26,9 @@
 
 #include "string.h"
 #include "logging.h"
+#include "env-utils.h"
+
+#include <string>
 
 /* -1 -- not initialized
     0 -- logging is off
@@ -52,8 +55,8 @@ bool
 rnp_log_switch()
 {
     if (_rnp_log_switch < 0) {
-        const char *var = getenv(RNP_LOG_CONSOLE);
-        _rnp_log_switch = (var && strcmp(var, "0")) ? 1 : 0;
+        std::string var;
+        _rnp_log_switch = (rnp::getenv_utf8(RNP_LOG_CONSOLE, var) && (var != "0")) ? 1 : 0;
     }
     return !_rnp_log_disable && !!_rnp_log_switch;
 }

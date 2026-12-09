@@ -26,6 +26,7 @@
 
 #include "rnp_tests.h"
 #include "support.h"
+#include "env-utils.h"
 
 static const char LOGTEST_FILENAME[] = "logtest.log";
 
@@ -53,7 +54,10 @@ TEST_F(rnp_tests, test_log_switch)
     stream = fopen(LOGTEST_FILENAME, "w");
     assert_non_null(stream);
 
-    const char *saved_env = getenv(RNP_LOG_CONSOLE);
+    /* The value is copied: the pointer returned by getenv() is invalidated
+     * by the unsetenv()/setenv() calls below (issue #2152). */
+    std::string saved_env;
+    bool        had_env = rnp::getenv_utf8(RNP_LOG_CONSOLE, saved_env);
 
     // let _rnp_log_switch initialize to 0 from unset environment variable
     assert_int_equal(0, unsetenv(RNP_LOG_CONSOLE));
@@ -77,8 +81,8 @@ TEST_F(rnp_tests, test_log_switch)
     assert_int_not_equal(0, ftell(stream)); // something was written
 
     // restore environment variable
-    if (saved_env) {
-        assert_int_equal(0, setenv(RNP_LOG_CONSOLE, saved_env, 1));
+    if (had_env) {
+        assert_int_equal(0, setenv(RNP_LOG_CONSOLE, saved_env.c_str(), 1));
     } else {
         unsetenv(RNP_LOG_CONSOLE);
     }
