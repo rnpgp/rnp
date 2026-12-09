@@ -1,0 +1,1424 @@
+/*-
+ * Copyright (c) 2026 Ribose Inc.
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+ * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+ * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS
+ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ */
+
+/*
+ * rnpsopv : verification-only subset of the Stateless OpenPGP Command Line
+ * interface, known as `sopv`.
+ *
+ * Implements the `sopv` subset of draft-dkg-openpgp-stateless-cli:
+ *
+ *   rnpsopv version [--extended|--backend|--sop-spec|--sopv]
+ *   rnpsopv list-profiles SUBCOMMAND
+ *   rnpsopv verify [--not-before=DATE] [--not-after=DATE] [--]
+ *                  SIGNATURES CERTS [CERTS...]
+ *   rnpsopv inline-verify [--not-before=DATE] [--not-after=DATE]
+ *                         [--verifications-out=VERIFICATIONS] [--]
+ *                         CERTS [CERTS...]
+ *
+ * plus the `extract-certificates` helper subcommand which splits
+ * Transferable Secret Keys into the corresponding OpenPGP certificates.
+ *
+ * The tool is fully stateless: it reads all OpenPGP material from the
+ * files (or @ENV:/@FD: designators) named on the command line and never
+ * touches any keyring on disk.
+ */
+
+#include <rnp/rnp.h>
+#include <rnp/rnp_err.h>
+
+#include <ctype.h>
+#include <errno.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
+#include <nlohmann/json.hpp>
+
+namespace rnpsopv {
+
+/* SOP failure modes, see section 8 of the Stateless OpenPGP CLI draft. */
+enum sop_err : int {
+    SOP_OK = 0,
+    SOP_UNSPECIFIED_FAILURE = 1,
+    SOP_NO_SIGNATURE = 3,
+    SOP_MISSING_ARG = 19,
+    SOP_UNSUPPORTED_OPTION = 37,
+    SOP_BAD_DATA = 41,
+    SOP_OUTPUT_EXISTS = 59,
+    SOP_MISSING_INPUT = 61,
+    SOP_UNSUPPORTED_SUBCOMMAND = 69,
+    SOP_UNSUPPORTED_SPECIAL_PREFIX = 71,
+    SOP_AMBIGUOUS_INPUT = 73,
+    SOP_INCOMPATIBLE_OPTIONS = 83,
+    SOP_UNSUPPORTED_PROFILE = 89,
+};
+
+static const char *PROGRAM_NAME = "rnpsopv";
+/* highest version of the sopv interface which is covered completely */
+static const char *SOPV_VERSION = "1.1";
+static const char *SOP_SPEC = "~draft-dkg-openpgp-stateless-cli-16";
+
+static bool g_debug = false;
+
+static void
+warn_msg(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    fprintf(stderr, "%s: ", PROGRAM_NAME);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+}
+
+static void
+debug_msg(const char *fmt, ...)
+{
+    if (!g_debug) {
+        return;
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    fprintf(stderr, "%s: debug: ", PROGRAM_NAME);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+}
+
+static void
+print_usage(FILE *fp)
+{
+    fprintf(
+      fp,
+      "Usage: %s <subcommand> [options]\n"
+      "\n"
+      "Verification-only subset of the Stateless OpenPGP Command Line interface.\n"
+      "\n"
+      "Subcommands:\n"
+      "  version [--extended|--backend|--sop-spec|--sopv]\n"
+      "      Report version information.\n"
+      "  list-profiles SUBCOMMAND\n"
+      "      List the profiles supported by SUBCOMMAND.\n"
+      "  verify [--not-before=DATE] [--not-after=DATE] [--] SIGNATURES CERTS [CERTS...]\n"
+      "      Verify detached signatures over the DATA read from standard input.\n"
+      "  inline-verify [--not-before=DATE] [--not-after=DATE]\n"
+      "                [--verifications-out=VERIFICATIONS] [--] CERTS [CERTS...]\n"
+      "      Verify an inline-signed message read from standard input and emit\n"
+      "      the message body on standard output.\n"
+      "  extract-certificates [--no-armor] [--] [KEYS...]\n"
+      "      Split Transferable Secret Keys into OpenPGP certificates.\n"
+      "\n"
+      "DATE is an ISO-8601 timestamp, `now`, or `-` for no limit.\n"
+      "Indirect inputs may use the @ENV:NAME and @FD:NUMBER designators.\n",
+      PROGRAM_NAME);
+}
+
+/* ---------- basic I/O helpers ---------- */
+
+static bool
+file_exists(const std::string &path)
+{
+    FILE *fp = fopen(path.c_str(), "rb");
+    if (!fp) {
+        return false;
+    }
+    fclose(fp);
+    return true;
+}
+
+static bool
+read_all(FILE *fp, std::vector<uint8_t> &out)
+{
+    uint8_t buf[8192];
+    size_t  nread = 0;
+    while ((nread = fread(buf, 1, sizeof(buf), fp)) > 0) {
+        try {
+            out.insert(out.end(), buf, buf + nread);
+        } catch (const std::exception &e) {
+            warn_msg("failed to buffer input: %s", e.what());
+            return false;
+        }
+    }
+    return !ferror(fp);
+}
+
+#ifdef _WIN32
+static bool
+read_fd_bytes(int fd, std::vector<uint8_t> &out)
+{
+    uint8_t buf[8192];
+    int     nread = 0;
+    while ((nread = _read(fd, buf, sizeof(buf))) > 0) {
+        try {
+            out.insert(out.end(), buf, buf + nread);
+        } catch (const std::exception &e) {
+            warn_msg("failed to buffer input: %s", e.what());
+            return false;
+        }
+    }
+    return nread == 0;
+}
+
+static bool
+write_fd_bytes(int fd, const uint8_t *data, size_t len)
+{
+    while (len > 0) {
+        int written = _write(fd, data, (unsigned) (len > 0x7fffffff ? 0x7fffffff : len));
+        if (written <= 0) {
+            return false;
+        }
+        data += written;
+        len -= written;
+    }
+    return true;
+}
+#else
+static bool
+read_fd_bytes(int fd, std::vector<uint8_t> &out)
+{
+    uint8_t buf[8192];
+    ssize_t nread = 0;
+    while ((nread = read(fd, buf, sizeof(buf))) > 0) {
+        try {
+            out.insert(out.end(), buf, buf + nread);
+        } catch (const std::exception &e) {
+            warn_msg("failed to buffer input: %s", e.what());
+            return false;
+        }
+    }
+    return nread == 0;
+}
+
+static bool
+write_fd_bytes(int fd, const uint8_t *data, size_t len)
+{
+    while (len > 0) {
+        ssize_t written = write(fd, data, len);
+        if (written <= 0) {
+            if ((written < 0) && (errno == EINTR)) {
+                continue;
+            }
+            return false;
+        }
+        data += written;
+        len -= written;
+    }
+    return true;
+}
+#endif
+
+/*
+ * Read an indirect input argument, handling the @ENV: and @FD: special
+ * designators (section 7.1 of the draft). Returns one of sop_err.
+ */
+static int
+read_input(const std::string &arg, std::vector<uint8_t> &out)
+{
+    out.clear();
+    if (!arg.empty() && (arg[0] == '@')) {
+        /* Warn about the ambiguity with an actual file of the same name,
+         * as permitted by section 11.9 of the draft. */
+        if (file_exists(arg)) {
+            warn_msg("input '%s' matches an existing file", arg.c_str());
+            return SOP_AMBIGUOUS_INPUT;
+        }
+        if (arg.compare(0, 5, "@ENV:") == 0) {
+            std::string name = arg.substr(5);
+            if (name.empty()) {
+                return SOP_UNSUPPORTED_SPECIAL_PREFIX;
+            }
+            const char *val = getenv(name.c_str());
+            if (!val) {
+                warn_msg("environment variable '%s' is not set", name.c_str());
+                return SOP_MISSING_INPUT;
+            }
+            try {
+                out.assign(val, val + strlen(val));
+            } catch (const std::exception &e) {
+                warn_msg("failed to buffer input: %s", e.what());
+                return SOP_UNSPECIFIED_FAILURE;
+            }
+            return SOP_OK;
+        }
+        if (arg.compare(0, 4, "@FD:") == 0) {
+            char *end = NULL;
+            errno = 0;
+            long fd = strtol(arg.c_str() + 4, &end, 10);
+            if ((end == arg.c_str() + 4) || *end || (fd < 0) || (fd > INT32_MAX) ||
+                (errno == ERANGE)) {
+                return SOP_UNSUPPORTED_SPECIAL_PREFIX;
+            }
+            return read_fd_bytes((int) fd, out) ? SOP_OK : SOP_UNSPECIFIED_FAILURE;
+        }
+        return SOP_UNSUPPORTED_SPECIAL_PREFIX;
+    }
+    FILE *fp = fopen(arg.c_str(), "rb");
+    if (!fp) {
+        warn_msg("cannot open input '%s'", arg.c_str());
+        return SOP_MISSING_INPUT;
+    }
+    bool res = read_all(fp, out);
+    fclose(fp);
+    return res ? SOP_OK : SOP_UNSPECIFIED_FAILURE;
+}
+
+/*
+ * Write data to an indirect output argument. Only the @FD: designator is
+ * supported for outputs (@ENV: is input-only), see section 7.1 of the draft.
+ * Returns one of sop_err.
+ */
+static int
+write_output(const std::string &arg, const std::string &data)
+{
+    if (!arg.empty() && (arg[0] == '@')) {
+        if (arg.compare(0, 4, "@FD:") == 0) {
+            char *end = NULL;
+            errno = 0;
+            long fd = strtol(arg.c_str() + 4, &end, 10);
+            if ((end == arg.c_str() + 4) || *end || (fd < 0) || (fd > INT32_MAX) ||
+                (errno == ERANGE)) {
+                return SOP_UNSUPPORTED_SPECIAL_PREFIX;
+            }
+            return write_fd_bytes((int) fd, (const uint8_t *) data.data(), data.size()) ?
+                     SOP_OK :
+                     SOP_UNSPECIFIED_FAILURE;
+        }
+        return SOP_UNSUPPORTED_SPECIAL_PREFIX;
+    }
+    if (file_exists(arg)) {
+        warn_msg("output file '%s' already exists", arg.c_str());
+        return SOP_OUTPUT_EXISTS;
+    }
+    FILE *fp = fopen(arg.c_str(), "wb");
+    if (!fp) {
+        warn_msg("cannot open output file '%s'", arg.c_str());
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    bool res = (fwrite(data.data(), 1, data.size(), fp) == data.size());
+    if (fclose(fp) != 0) {
+        res = false;
+    }
+    return res ? SOP_OK : SOP_UNSPECIFIED_FAILURE;
+}
+
+/* ---------- date handling (section 6.1 of the draft) ---------- */
+
+/* days from civil, Howard Hinnant's algorithm */
+static int64_t
+days_from_civil(int64_t y, unsigned m, unsigned d)
+{
+    y -= m <= 2;
+    const int64_t  era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = (unsigned) (y - era * 400);
+    const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + (int64_t) doe - 719468;
+}
+
+static bool
+parse_num(const char *&p, int digits, long &out)
+{
+    long val = 0;
+    for (int idx = 0; idx < digits; idx++) {
+        if (!isdigit((unsigned char) *p)) {
+            return false;
+        }
+        val = val * 10 + (*p - '0');
+        p++;
+    }
+    out = val;
+    return true;
+}
+
+/*
+ * Parse a DATE argument: `-` (no limit), `now`, or an ISO-8601 timestamp
+ * with (optional) timezone. Timezone-less values are treated as UTC.
+ */
+static bool
+parse_sop_date(const std::string &str, bool &is_none, uint64_t &out)
+{
+    is_none = false;
+    if (str == "-") {
+        is_none = true;
+        return true;
+    }
+    if (str == "now") {
+        out = (uint64_t)::time(NULL);
+        return true;
+    }
+    const char *p = str.c_str();
+    long        year = 0, mon = 0, mday = 0, hour = 0, min = 0, sec = 0;
+    bool        basic = false;
+    if (!parse_num(p, 4, year)) {
+        return false;
+    }
+    if (*p != '-') {
+        basic = true;
+    } else {
+        p++;
+    }
+    if (!parse_num(p, 2, mon)) {
+        return false;
+    }
+    if (!basic && (*p == '-')) {
+        p++;
+    }
+    if (!parse_num(p, 2, mday)) {
+        return false;
+    }
+    if ((*p == 'T') || (*p == 't') || (*p == ' ')) {
+        p++;
+        if (!parse_num(p, 2, hour)) {
+            return false;
+        }
+        if (!basic && (*p == ':')) {
+            p++;
+        }
+        if (!parse_num(p, 2, min)) {
+            return false;
+        }
+        if (!basic && (*p == ':')) {
+            p++;
+        }
+        if (!parse_num(p, 2, sec)) {
+            return false;
+        }
+        if (*p == '.') {
+            p++;
+            while (isdigit((unsigned char) *p)) {
+                p++;
+            }
+        }
+    }
+    /* timezone */
+    int64_t offset = 0;
+    if ((*p == 'Z') || (*p == 'z')) {
+        p++;
+    } else if ((*p == '+') || (*p == '-')) {
+        int64_t sign = (*p == '+') ? 1 : -1;
+        p++;
+        long zhour = 0, zmin = 0;
+        if (!parse_num(p, 2, zhour)) {
+            return false;
+        }
+        if (*p == ':') {
+            p++;
+        }
+        if (isdigit((unsigned char) *p)) {
+            if (!parse_num(p, 2, zmin)) {
+                return false;
+            }
+        }
+        if ((zhour > 23) || (zmin > 59)) {
+            return false;
+        }
+        offset = sign * (zhour * 3600 + zmin * 60);
+    }
+    if (*p) {
+        return false;
+    }
+    if ((mon < 1) || (mon > 12) || (mday < 1) || (mday > 31) || (hour > 23) || (min > 59) ||
+        (sec > 60)) {
+        return false;
+    }
+    int64_t val =
+      days_from_civil(year, mon, mday) * 86400 + hour * 3600 + min * 60 + sec - offset;
+    if (val < 0) {
+        /* clamp to the epoch, OpenPGP timestamps are unsigned */
+        val = 0;
+    }
+    out = (uint64_t) val;
+    return true;
+}
+
+static std::string
+format_iso8601(uint32_t stamp)
+{
+    time_t    ttime = (time_t) stamp;
+    struct tm tms;
+#ifdef _WIN32
+    gmtime_s(&tms, &ttime);
+#else
+    gmtime_r(&ttime, &tms);
+#endif
+    char buf[32] = {0};
+    strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &tms);
+    return buf;
+}
+
+static std::string
+json_escape(const std::string &s)
+{
+    std::string res = "\"";
+    for (char c : s) {
+        switch (c) {
+        case '"':
+            res += "\\\"";
+            break;
+        case '\\':
+            res += "\\\\";
+            break;
+        case '\b':
+            res += "\\b";
+            break;
+        case '\f':
+            res += "\\f";
+            break;
+        case '\n':
+            res += "\\n";
+            break;
+        case '\r':
+            res += "\\r";
+            break;
+        case '\t':
+            res += "\\t";
+            break;
+        default:
+            if ((unsigned char) c < 0x20) {
+                char buf[8];
+                snprintf(buf, sizeof(buf), "\\u%04x", (unsigned char) c);
+                res += buf;
+            } else {
+                res += c;
+            }
+            break;
+        }
+    }
+    res += "\"";
+    return res;
+}
+
+/* ---------- FFI helpers ---------- */
+
+class RnpFfi {
+  public:
+    RnpFfi()
+    {
+        if (rnp_ffi_create(&ffi_, "GPG", "GPG")) {
+            ffi_ = NULL;
+        }
+    }
+    ~RnpFfi()
+    {
+        if (ffi_) {
+            rnp_ffi_destroy(ffi_);
+        }
+    }
+    RnpFfi(const RnpFfi &) = delete;
+    RnpFfi &operator=(const RnpFfi &) = delete;
+    bool
+    ok() const
+    {
+        return ffi_ != NULL;
+    }
+    rnp_ffi_t
+    get() const
+    {
+        return ffi_;
+    }
+
+  private:
+    rnp_ffi_t ffi_;
+};
+
+class RnpInput {
+  public:
+    rnp_input_t in = NULL;
+    ~RnpInput()
+    {
+        rnp_input_destroy(in);
+    }
+};
+
+class RnpOutput {
+  public:
+    rnp_output_t out = NULL;
+    ~RnpOutput()
+    {
+        rnp_output_destroy(out);
+    }
+};
+
+class RnpKey {
+  public:
+    rnp_key_handle_t key = NULL;
+    ~RnpKey()
+    {
+        rnp_key_handle_destroy(key);
+    }
+};
+
+class RnpSigHandle {
+  public:
+    rnp_signature_handle_t sig = NULL;
+    ~RnpSigHandle()
+    {
+        rnp_signature_handle_destroy(sig);
+    }
+};
+
+/*
+ * Import OpenPGP material into the FFI key store. Fails with SOP_BAD_DATA
+ * if the material cannot be parsed or if it contains secret key material
+ * (a KEYS object where CERTS are expected, section 7.2 of the draft).
+ */
+static int
+import_certs(rnp_ffi_t ffi, const std::vector<uint8_t> &blob)
+{
+    RnpInput in;
+    if (rnp_input_from_memory(&in.in, blob.data(), blob.size(), true)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    size_t sec_before = 0, sec_after = 0;
+    if (rnp_get_secret_key_count(ffi, &sec_before)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    if (rnp_import_keys(
+          ffi, in.in, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SECRET_KEYS, NULL)) {
+        debug_msg("failed to import OpenPGP certificates");
+        return SOP_BAD_DATA;
+    }
+    if (rnp_get_secret_key_count(ffi, &sec_after)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    if (sec_after > sec_before) {
+        warn_msg("certificate input contains secret key material");
+        return SOP_BAD_DATA;
+    }
+    return SOP_OK;
+}
+
+/*
+ * Import Transferable Secret Keys (or certificates) for
+ * extract-certificates. Returns the list of primary key fingerprints
+ * found in the imported material.
+ */
+static int
+import_keys(rnp_ffi_t                   ffi,
+            const std::vector<uint8_t> &blob,
+            std::vector<std::string> &  primary_fprs)
+{
+    RnpInput in;
+    if (rnp_input_from_memory(&in.in, blob.data(), blob.size(), true)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    char *results = NULL;
+    if (rnp_import_keys(
+          ffi, in.in, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SECRET_KEYS, &results)) {
+        warn_msg("failed to parse OpenPGP key material");
+        return SOP_BAD_DATA;
+    }
+    if (results) {
+        bool have_keys = false, have_secret = false;
+        try {
+            auto parsed = nlohmann::json::parse(results);
+            if (parsed.is_object() && parsed.contains("keys") && parsed["keys"].is_array()) {
+                for (const auto &item : parsed["keys"]) {
+                    if (!item.is_object() || !item.contains("fingerprint") ||
+                        !item["fingerprint"].is_string()) {
+                        continue;
+                    }
+                    have_keys = true;
+                    if (item.contains("secret") && item["secret"].is_string() &&
+                        item["secret"].get<std::string>() != "none") {
+                        have_secret = true;
+                    }
+                    std::string fpr = item["fingerprint"].get<std::string>();
+                    RnpKey      key;
+                    if (rnp_locate_key(ffi, "fingerprint", fpr.c_str(), &key.key)) {
+                        continue;
+                    }
+                    bool is_sub = false;
+                    if (!key.key || rnp_key_is_sub(key.key, &is_sub) || is_sub) {
+                        /* skip subkeys : their public packets are exported
+                         * together with the primary key */
+                        continue;
+                    }
+                    primary_fprs.push_back(fpr);
+                }
+            }
+        } catch (const std::exception &e) {
+            warn_msg("failed to parse import results: %s", e.what());
+            rnp_buffer_destroy(results);
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+        rnp_buffer_destroy(results);
+        if (!have_keys || !have_secret) {
+            /* KEYS input must contain Transferable Secret Keys, see
+             * section 7.3 of the draft */
+            warn_msg("no secret key material found in KEYS input");
+            return SOP_BAD_DATA;
+        }
+    }
+    return SOP_OK;
+}
+
+/* ---------- verified signature collection ---------- */
+
+struct Verification {
+    uint32_t    create = 0;
+    bool        is_text = false;
+    std::string key_fpr;
+    std::string primary_fpr;
+};
+
+/*
+ * Walk the signatures of a finished verification operation, keeping the
+ * ones which satisfy the requirements of section 13.1 of the draft:
+ * valid, made by a known signing-capable key, of type 0x00 or 0x01, and
+ * created within the requested time window.
+ */
+static void
+collect_verifications(rnp_op_verify_t            op,
+                      uint64_t                   not_before,
+                      bool                       has_not_before,
+                      uint64_t                   not_after,
+                      bool                       has_not_after,
+                      std::vector<Verification> &out)
+{
+    size_t count = 0;
+    if (rnp_op_verify_get_signature_count(op, &count)) {
+        return;
+    }
+    for (size_t i = 0; i < count; i++) {
+        rnp_op_verify_signature_t sig = NULL;
+        if (rnp_op_verify_get_signature_at(op, i, &sig)) {
+            continue;
+        }
+        if (rnp_op_verify_signature_get_status(sig) != RNP_SUCCESS) {
+            continue;
+        }
+        uint32_t create = 0, expires = 0;
+        rnp_op_verify_signature_get_times(sig, &create, &expires);
+        if (has_not_before && (create < not_before)) {
+            debug_msg("signature created before the requested time window");
+            continue;
+        }
+        if (has_not_after && (create > not_after)) {
+            debug_msg("signature created after the requested time window");
+            continue;
+        }
+        /* only binary (0x00) and canonical text (0x01) data signatures */
+        RnpSigHandle handle;
+        if (rnp_op_verify_signature_get_handle(sig, &handle.sig)) {
+            continue;
+        }
+        char *type = NULL;
+        if (rnp_signature_get_type(handle.sig, &type)) {
+            continue;
+        }
+        bool is_text = false;
+        if (strcmp(type, "binary") == 0) {
+            is_text = false;
+        } else if (strcmp(type, "text") == 0) {
+            is_text = true;
+        } else {
+            debug_msg("ignoring signature of type '%s'", type);
+            rnp_buffer_destroy(type);
+            continue;
+        }
+        rnp_buffer_destroy(type);
+        RnpKey key;
+        if (rnp_op_verify_signature_get_key(sig, &key.key)) {
+            continue;
+        }
+        char *fpr = NULL;
+        if (!key.key || rnp_key_get_fprint(key.key, &fpr) || !fpr) {
+            continue;
+        }
+        std::string key_fpr(fpr);
+        rnp_buffer_destroy(fpr);
+        bool        is_sub = false;
+        std::string primary_fpr = key_fpr;
+        if (!rnp_key_is_sub(key.key, &is_sub) && is_sub) {
+            char *pfpr = NULL;
+            if (!rnp_key_get_primary_fprint(key.key, &pfpr) && pfpr) {
+                primary_fpr = pfpr;
+                rnp_buffer_destroy(pfpr);
+            }
+        }
+        Verification ver;
+        ver.create = create;
+        ver.is_text = is_text;
+        ver.key_fpr = key_fpr;
+        ver.primary_fpr = primary_fpr;
+        out.push_back(ver);
+    }
+}
+
+/*
+ * Report which of the CERTS arguments could have issued the signature,
+ * as required by section 7.10.1 of the draft ("signers" member).
+ * cert_ffis holds one key store per CERTS argument, parallel to cert_names.
+ */
+static std::string
+verification_line(const Verification &                  ver,
+                  const std::vector<std::string> &      cert_names,
+                  std::vector<std::unique_ptr<RnpFfi>> &cert_ffis)
+{
+    std::string line = format_iso8601(ver.create);
+    line += " " + ver.key_fpr;
+    line += " " + ver.primary_fpr;
+    line += ver.is_text ? " mode:text " : " mode:binary ";
+    line += "{\"signers\": [";
+    bool first = true;
+    for (size_t i = 0; i < cert_names.size(); i++) {
+        bool could_sign = false;
+        if (cert_ffis[i] && cert_ffis[i]->ok()) {
+            RnpKey key;
+            if (!rnp_locate_key(
+                  cert_ffis[i]->get(), "fingerprint", ver.primary_fpr.c_str(), &key.key) &&
+                key.key) {
+                could_sign = true;
+            }
+            if (!could_sign) {
+                RnpKey ckey;
+                if (!rnp_locate_key(
+                      cert_ffis[i]->get(), "fingerprint", ver.key_fpr.c_str(), &ckey.key) &&
+                    ckey.key) {
+                    could_sign = true;
+                }
+            }
+        }
+        if (could_sign) {
+            if (!first) {
+                line += ", ";
+            }
+            line += json_escape(cert_names[i]);
+            first = false;
+        }
+    }
+    line += "]}";
+    return line;
+}
+
+/* ---------- option parsing ---------- */
+
+/* Match the long option optname in arg, with either --opt=value or --opt value.
+ * Returns 1 if matched (value is set), 0 if the option does not match, and
+ * -1 if the option matched but its value is missing. */
+static int
+option_value(
+  int argc, char **argv, int &idx, const char *arg, const char *optname, std::string &value)
+{
+    size_t optlen = strlen(optname);
+    if (strncmp(arg, optname, optlen) != 0) {
+        return 0;
+    }
+    if (arg[optlen] == '=') {
+        value = arg + optlen + 1;
+        return 1;
+    }
+    if (arg[optlen] != '\0') {
+        return 0;
+    }
+    idx++;
+    if (idx >= argc) {
+        warn_msg("option %s requires a value", optname);
+        return -1;
+    }
+    value = argv[idx];
+    return 1;
+}
+
+/*
+ * Check an output target early, before producing anything: only @FD: is a
+ * valid designator for outputs and a file may not be overwritten.
+ */
+static int
+check_output_target(const std::string &arg)
+{
+    if (!arg.empty() && (arg[0] == '@')) {
+        if (arg.compare(0, 4, "@FD:") == 0) {
+            char *end = NULL;
+            errno = 0;
+            long fd = strtol(arg.c_str() + 4, &end, 10);
+            if ((end == arg.c_str() + 4) || *end || (fd < 0) || (fd > INT32_MAX) ||
+                (errno == ERANGE)) {
+                return SOP_UNSUPPORTED_SPECIAL_PREFIX;
+            }
+            return SOP_OK;
+        }
+        return SOP_UNSUPPORTED_SPECIAL_PREFIX;
+    }
+    if (file_exists(arg)) {
+        warn_msg("output file '%s' already exists", arg.c_str());
+        return SOP_OUTPUT_EXISTS;
+    }
+    return SOP_OK;
+}
+
+/* ---------- subcommands ---------- */
+
+static int
+cmd_version(int argc, char **argv)
+{
+    bool extended = false, backend = false, sopspec = false, sopv = false;
+    for (int i = 2; i < argc; i++) {
+        std::string arg = argv[i];
+        if (arg == "--extended") {
+            extended = true;
+        } else if (arg == "--backend") {
+            backend = true;
+        } else if (arg == "--sop-spec") {
+            sopspec = true;
+        } else if (arg == "--sopv") {
+            sopv = true;
+        } else if (arg == "--debug") {
+            g_debug = true;
+        } else {
+            warn_msg("unsupported option '%s'", argv[i]);
+            return SOP_UNSUPPORTED_OPTION;
+        }
+    }
+    int flags = (int) extended + (int) backend + (int) sopspec + (int) sopv;
+    if (flags > 1) {
+        warn_msg("--extended, --backend, --sop-spec and --sopv are mutually exclusive");
+        return SOP_INCOMPATIBLE_OPTIONS;
+    }
+    if (sopv) {
+        printf("%s\n", SOPV_VERSION);
+    } else if (sopspec) {
+        printf("%s\n", SOP_SPEC);
+    } else if (backend) {
+        printf("%s %s\n", rnp_backend_string(), rnp_backend_version());
+    } else if (extended) {
+        printf("RNP %s\n", rnp_version_string());
+        printf("librnp %s\n", rnp_version_string_full());
+        printf("Backend: %s\n", rnp_backend_string());
+        printf("Backend version: %s\n", rnp_backend_version());
+        uint64_t commit = rnp_version_commit_timestamp();
+        if (commit) {
+            printf("librnp commit timestamp: %llu\n", (unsigned long long) commit);
+        }
+        printf("sopv interface version: %s\n", SOPV_VERSION);
+        printf("Targets: %s\n", SOP_SPEC);
+    } else {
+        printf("RNP %s\n", rnp_version_string());
+    }
+    return SOP_OK;
+}
+
+static bool
+is_known_subcommand(const std::string &sub)
+{
+    return (sub == "version") || (sub == "list-profiles") || (sub == "verify") ||
+           (sub == "inline-verify") || (sub == "extract-certificates");
+}
+
+static int
+cmd_list_profiles(int argc, char **argv)
+{
+    /* skip the universal --debug option */
+    int first = 2;
+    while ((first < argc) && (strcmp(argv[first], "--debug") == 0)) {
+        first++;
+    }
+    if (first >= argc) {
+        warn_msg("list-profiles requires a subcommand argument");
+        return SOP_MISSING_ARG;
+    }
+    if ((first + 1) < argc) {
+        warn_msg("unsupported option '%s'", argv[first + 1]);
+        return SOP_UNSUPPORTED_OPTION;
+    }
+    std::string sub = argv[first];
+    if (!is_known_subcommand(sub)) {
+        warn_msg("unsupported subcommand '%s'", argv[first]);
+        return SOP_UNSUPPORTED_SUBCOMMAND;
+    }
+    /* none of the rnpsopv subcommands accepts a --profile option */
+    warn_msg("subcommand '%s' does not accept a --profile option", argv[first]);
+    return SOP_UNSUPPORTED_PROFILE;
+}
+
+static int
+parse_time_window(int       argc,
+                  char **   argv,
+                  int &     idx,
+                  uint64_t &not_before,
+                  bool &    has_not_before,
+                  bool &    given_not_before,
+                  uint64_t &not_after,
+                  bool &    has_not_after,
+                  bool &    given_not_after)
+{
+    std::string value;
+    bool        is_none = false;
+    int         res = option_value(argc, argv, idx, argv[idx], "--not-before", value);
+    if (res == 0) {
+        res = option_value(argc, argv, idx, argv[idx], "--not-after", value);
+        if (res == 0) {
+            return 0; /* not our option */
+        }
+        if (res == -1) {
+            return SOP_MISSING_ARG;
+        }
+        if (!parse_sop_date(value, is_none, not_after)) {
+            warn_msg("invalid --not-after value '%s'", value.c_str());
+            return SOP_BAD_DATA;
+        }
+        given_not_after = true;
+        has_not_after = !is_none;
+        return -1; /* consumed */
+    }
+    if (res == -1) {
+        return SOP_MISSING_ARG;
+    }
+    if (!parse_sop_date(value, is_none, not_before)) {
+        warn_msg("invalid --not-before value '%s'", value.c_str());
+        return SOP_BAD_DATA;
+    }
+    given_not_before = true;
+    has_not_before = !is_none;
+    return -1; /* consumed */
+}
+
+static int
+setup_cert_ffi(const std::vector<std::string> &      cert_args,
+               RnpFfi &                              ffi,
+               std::vector<std::vector<uint8_t>> &   blobs,
+               std::vector<std::unique_ptr<RnpFfi>> &cert_ffis)
+{
+    blobs.resize(cert_args.size());
+    for (size_t i = 0; i < cert_args.size(); i++) {
+        int err = read_input(cert_args[i], blobs[i]);
+        if (err != SOP_OK) {
+            return err;
+        }
+        err = import_certs(ffi.get(), blobs[i]);
+        if (err != SOP_OK) {
+            return err;
+        }
+        /* key store per CERTS argument, used for the "signers" output */
+        cert_ffis[i] = std::unique_ptr<RnpFfi>(new RnpFfi());
+        if (!cert_ffis[i]->ok()) {
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+        err = import_certs(cert_ffis[i]->get(), blobs[i]);
+        if (err != SOP_OK) {
+            return err;
+        }
+    }
+    return SOP_OK;
+}
+
+static void
+emit_verifications(const std::vector<Verification> &     verifications,
+                   const std::vector<std::string> &      cert_names,
+                   std::vector<std::unique_ptr<RnpFfi>> &cert_ffis)
+{
+    for (const auto &ver : verifications) {
+        std::string line = verification_line(ver, cert_names, cert_ffis);
+        line += "\n";
+        fwrite(line.data(), 1, line.size(), stdout);
+    }
+    fflush(stdout);
+}
+
+static void
+report_no_signature()
+{
+    warn_msg("No valid signatures found");
+}
+
+static int
+cmd_verify(int argc, char **argv)
+{
+    uint64_t                 not_before = 0, not_after = 0;
+    bool                     has_not_before = false, has_not_after = false;
+    bool                     given_not_before = false, given_not_after = false;
+    bool                     dashdash = false;
+    std::vector<std::string> positional;
+    for (int i = 2; i < argc; i++) {
+        std::string arg = argv[i];
+        if (!dashdash) {
+            if (arg == "--") {
+                dashdash = true;
+                continue;
+            }
+            if (arg == "--debug") {
+                g_debug = true;
+                continue;
+            }
+            int res = parse_time_window(argc,
+                                        argv,
+                                        i,
+                                        not_before,
+                                        has_not_before,
+                                        given_not_before,
+                                        not_after,
+                                        has_not_after,
+                                        given_not_after);
+            if (res == -1) {
+                continue;
+            }
+            if (res != 0) {
+                return res;
+            }
+            if (arg.compare(0, 2, "--") == 0) {
+                warn_msg("unsupported option '%s'", argv[i]);
+                return SOP_UNSUPPORTED_OPTION;
+            }
+        }
+        positional.push_back(arg);
+    }
+    /* SIGNATURES CERTS [CERTS...] */
+    if (positional.empty()) {
+        warn_msg("verify requires a SIGNATURES argument");
+        return SOP_MISSING_ARG;
+    }
+    if (positional.size() < 2) {
+        warn_msg("verify requires at least one CERTS argument");
+        return SOP_MISSING_ARG;
+    }
+    /* --not-after defaults to the current time */
+    if (!given_not_after) {
+        bool none = false;
+        if (!parse_sop_date("now", none, not_after)) {
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+        has_not_after = true;
+    }
+    std::vector<std::string> cert_args(positional.begin() + 1, positional.end());
+    std::vector<uint8_t>     sig_blob;
+    int                      err = read_input(positional[0], sig_blob);
+    if (err != SOP_OK) {
+        return err;
+    }
+    RnpFfi ffi;
+    if (!ffi.ok()) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    std::vector<std::vector<uint8_t>>    blobs;
+    std::vector<std::unique_ptr<RnpFfi>> cert_ffis(cert_args.size());
+    err = setup_cert_ffi(cert_args, ffi, blobs, cert_ffis);
+    if (err != SOP_OK) {
+        return err;
+    }
+    RnpInput data_in;
+    RnpInput sig_in;
+    if (sig_blob.empty()) {
+        warn_msg("invalid SIGNATURES input");
+        return SOP_BAD_DATA;
+    }
+    /* the DATA is read from standard input, and may be empty */
+    if (rnp_input_from_stdin(&data_in.in) ||
+        rnp_input_from_memory(&sig_in.in, sig_blob.data(), sig_blob.size(), true)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    rnp_op_verify_t op = NULL;
+    if (rnp_op_verify_detached_create(&op, ffi.get(), data_in.in, sig_in.in)) {
+        warn_msg("failed to initialize the verification operation");
+        return SOP_BAD_DATA;
+    }
+    int                       ret = rnp_op_verify_execute(op);
+    std::vector<Verification> verifications;
+    collect_verifications(
+      op, not_before, has_not_before, not_after, has_not_after, verifications);
+    rnp_op_verify_destroy(op);
+    if (verifications.empty()) {
+        report_no_signature();
+        debug_msg("verification result: %s", rnp_result_to_string(ret));
+        if ((ret != RNP_SUCCESS) && (ret != RNP_ERROR_SIGNATURE_INVALID)) {
+            /* the input was not a verifiable signed message at all */
+            return SOP_BAD_DATA;
+        }
+        return SOP_NO_SIGNATURE;
+    }
+    emit_verifications(verifications, cert_args, cert_ffis);
+    return SOP_OK;
+}
+
+static int
+cmd_inline_verify(int argc, char **argv)
+{
+    uint64_t                 not_before = 0, not_after = 0;
+    bool                     has_not_before = false, has_not_after = false;
+    bool                     given_not_before = false, given_not_after = false;
+    bool                     dashdash = false;
+    std::string              verifications_out;
+    bool                     has_verifications_out = false;
+    std::vector<std::string> positional;
+    for (int i = 2; i < argc; i++) {
+        std::string arg = argv[i];
+        if (!dashdash) {
+            if (arg == "--") {
+                dashdash = true;
+                continue;
+            }
+            if (arg == "--debug") {
+                g_debug = true;
+                continue;
+            }
+            int res = parse_time_window(argc,
+                                        argv,
+                                        i,
+                                        not_before,
+                                        has_not_before,
+                                        given_not_before,
+                                        not_after,
+                                        has_not_after,
+                                        given_not_after);
+            if (res == -1) {
+                continue;
+            }
+            if (res != 0) {
+                return res;
+            }
+            std::string value;
+            res = option_value(argc, argv, i, argv[i], "--verifications-out", value);
+            if (res == 1) {
+                verifications_out = value;
+                has_verifications_out = true;
+                continue;
+            }
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (arg.compare(0, 2, "--") == 0) {
+                warn_msg("unsupported option '%s'", argv[i]);
+                return SOP_UNSUPPORTED_OPTION;
+            }
+        }
+        positional.push_back(arg);
+    }
+    if (positional.empty()) {
+        warn_msg("inline-verify requires at least one CERTS argument");
+        return SOP_MISSING_ARG;
+    }
+    if (has_verifications_out) {
+        int err = check_output_target(verifications_out);
+        if (err != SOP_OK) {
+            return err;
+        }
+    }
+    /* --not-after defaults to the current time */
+    if (!given_not_after) {
+        bool none = false;
+        if (!parse_sop_date("now", none, not_after)) {
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+        has_not_after = true;
+    }
+    RnpFfi ffi;
+    if (!ffi.ok()) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    std::vector<std::vector<uint8_t>>    blobs;
+    std::vector<std::unique_ptr<RnpFfi>> cert_ffis(positional.size());
+    int err = setup_cert_ffi(positional, ffi, blobs, cert_ffis);
+    if (err != SOP_OK) {
+        return err;
+    }
+    /* the INLINESIGNED message is streamed from standard input */
+    RnpInput msg_in;
+    if (rnp_input_from_stdin(&msg_in.in)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    RnpOutput out;
+    if (rnp_output_to_memory(&out.out, 0)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    rnp_op_verify_t op = NULL;
+    if (rnp_op_verify_create(&op, ffi.get(), msg_in.in, out.out)) {
+        warn_msg("failed to initialize the verification operation");
+        return SOP_BAD_DATA;
+    }
+    int                       ret = rnp_op_verify_execute(op);
+    std::vector<Verification> verifications;
+    collect_verifications(
+      op, not_before, has_not_before, not_after, has_not_after, verifications);
+    rnp_op_verify_destroy(op);
+    if (verifications.empty()) {
+        report_no_signature();
+        debug_msg("verification result: %s", rnp_result_to_string(ret));
+        if ((ret != RNP_SUCCESS) && (ret != RNP_ERROR_SIGNATURE_INVALID)) {
+            /* the input was not a verifiable inline-signed message at all */
+            return SOP_BAD_DATA;
+        }
+        return SOP_NO_SIGNATURE;
+    }
+    if (has_verifications_out) {
+        std::string text;
+        for (const auto &ver : verifications) {
+            text += verification_line(ver, positional, cert_ffis);
+            text += "\n";
+        }
+        err = write_output(verifications_out, text);
+        if (err != SOP_OK) {
+            return err;
+        }
+    }
+    /* emit the message body on standard output */
+    uint8_t *body = NULL;
+    size_t   body_len = 0;
+    if (rnp_output_memory_get_buf(out.out, &body, &body_len, false)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    if (body_len && (fwrite(body, 1, body_len, stdout) != body_len)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    fflush(stdout);
+    return SOP_OK;
+}
+
+static int
+cmd_extract_certificates(int argc, char **argv)
+{
+    bool                     armor = true;
+    bool                     dashdash = false;
+    std::vector<std::string> positional;
+    for (int i = 2; i < argc; i++) {
+        std::string arg = argv[i];
+        if (!dashdash) {
+            if (arg == "--") {
+                dashdash = true;
+                continue;
+            }
+            if (arg == "--debug") {
+                g_debug = true;
+                continue;
+            }
+            if (arg == "--no-armor") {
+                armor = false;
+                continue;
+            }
+            if (arg.compare(0, 2, "--") == 0) {
+                warn_msg("unsupported option '%s'", argv[i]);
+                return SOP_UNSUPPORTED_OPTION;
+            }
+        }
+        positional.push_back(arg);
+    }
+    std::vector<std::vector<uint8_t>> blobs(positional.size());
+    if (positional.empty()) {
+        /* KEYS may be supplied on standard input */
+        blobs.resize(1);
+        if (!read_all(stdin, blobs[0])) {
+            warn_msg("failed to read KEYS from standard input");
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+    } else {
+        for (size_t i = 0; i < positional.size(); i++) {
+            int err = read_input(positional[i], blobs[i]);
+            if (err != SOP_OK) {
+                return err;
+            }
+        }
+    }
+    RnpFfi ffi;
+    if (!ffi.ok()) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    RnpOutput out;
+    if (rnp_output_to_stdout(&out.out)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    for (size_t i = 0; i < blobs.size(); i++) {
+        if (blobs[i].empty()) {
+            warn_msg("invalid KEYS input");
+            return SOP_BAD_DATA;
+        }
+        std::vector<std::string> primary_fprs;
+        int                      err = import_keys(ffi.get(), blobs[i], primary_fprs);
+        if (err != SOP_OK) {
+            return err;
+        }
+        for (const auto &fpr : primary_fprs) {
+            RnpKey key;
+            if (rnp_locate_key(ffi.get(), "fingerprint", fpr.c_str(), &key.key) || !key.key) {
+                return SOP_UNSPECIFIED_FAILURE;
+            }
+            uint32_t flags = RNP_KEY_EXPORT_PUBLIC | RNP_KEY_EXPORT_SUBKEYS;
+            if (armor) {
+                flags |= RNP_KEY_EXPORT_ARMORED;
+            }
+            if (rnp_key_export(key.key, out.out, flags)) {
+                warn_msg("failed to export certificate for key %s", fpr.c_str());
+                return SOP_UNSPECIFIED_FAILURE;
+            }
+        }
+    }
+    return SOP_OK;
+}
+
+/* ---------- main ---------- */
+
+} // namespace rnpsopv
+
+int
+main(int argc, char **argv)
+{
+#ifdef _WIN32
+    _setmode(_fileno(stdout), _O_BINARY);
+    _setmode(_fileno(stdin), _O_BINARY);
+#endif
+    using namespace rnpsopv;
+    if (argc < 2) {
+        print_usage(stderr);
+        return SOP_MISSING_ARG;
+    }
+    std::string sub = argv[1];
+    if ((sub == "help") || (sub == "--help") || (sub == "-h")) {
+        print_usage(stdout);
+        return SOP_OK;
+    }
+    int res = SOP_UNSUPPORTED_SUBCOMMAND;
+    if (sub == "version") {
+        res = cmd_version(argc, argv);
+    } else if (sub == "list-profiles") {
+        res = cmd_list_profiles(argc, argv);
+    } else if (sub == "verify") {
+        res = cmd_verify(argc, argv);
+    } else if (sub == "inline-verify") {
+        res = cmd_inline_verify(argc, argv);
+    } else if (sub == "extract-certificates") {
+        res = cmd_extract_certificates(argc, argv);
+    } else {
+        warn_msg("unsupported subcommand '%s'", argv[1]);
+        print_usage(stderr);
+    }
+    if (res != SOP_OK) {
+        fflush(stdout);
+    }
+    return res;
+}
