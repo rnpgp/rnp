@@ -60,6 +60,10 @@ class KeySearch {
     static std::unique_ptr<KeySearch> create(const std::string &uid);
     static std::unique_ptr<KeySearch> create(const std::string &name,
                                              const std::string &value);
+    /** @brief Wildcard search which matches any key. Used to try every key during the
+     *  hidden recipient decryption. Must not be used for signature lookup or key
+     *  attribution, as it does not identify any key. */
+    static std::unique_ptr<KeySearch> create_hidden();
 
   protected:
     Type type_;
@@ -67,6 +71,7 @@ class KeySearch {
 
 class KeyIDSearch : public KeySearch {
     pgp::KeyID keyid_;
+    bool       match_any_;
 
   public:
     bool              matches(const Key &key) const;
@@ -74,7 +79,8 @@ class KeyIDSearch : public KeySearch {
     std::string       value() const;
     bool              hidden() const;
 
-    KeyIDSearch(const pgp::KeyID &keyid);
+    /** @param match_any if true then search matches any key (hidden recipient case) */
+    KeyIDSearch(const pgp::KeyID &keyid, bool match_any = false);
 };
 
 class KeyFingerprintSearch : public KeySearch {

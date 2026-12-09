@@ -2575,14 +2575,16 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
 #if defined(ENABLE_CRYPTO_REFRESH)
             if (pubenc.version == PGP_PKSK_V3) {
 #endif
-                search = rnp::KeySearch::create(pubenc.key_id);
+                search = (pubenc.key_id == pgp::KeyID({})) ?
+                           rnp::KeySearch::create_hidden() :
+                           rnp::KeySearch::create(pubenc.key_id);
 #if defined(ENABLE_CRYPTO_REFRESH)
             } else if (!pubenc.fp.size()) {
                 /* Anonymous v6 PKESK (RFC 9580 §5.1.8): no fingerprint was
-                 * stored. Reuse the wildcard Key ID search so every secret
+                 * stored. Reuse the hidden-recipient wildcard search so every secret
                  * key is tried, under the same hidden-recipient gate as a v3
                  * all-zero Key ID. */
-                search = rnp::KeySearch::create(pgp::KeyID({}));
+                search = rnp::KeySearch::create_hidden();
             } else { // PGP_PKSK_V6
                 search = rnp::KeySearch::create(pubenc.fp);
             }

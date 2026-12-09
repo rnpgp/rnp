@@ -1740,6 +1740,13 @@ Key::validate_sig(const Key &key, Signature &sig, const SecurityContext &ctx) co
         case PGP_CERT_CASUAL:
         case PGP_CERT_POSITIVE:
         case PGP_SIG_REV_CERT: {
+            /* A certification is only to be validated against its issuer's key: check
+             * that the invoking key is the signer via the issuer id/fingerprint. */
+            if (!is_signer(sig)) {
+                RNP_LOG("Invalid certification's signer.");
+                sinfo.validity.add_error(RNP_ERROR_SIG_WRONG_SIGNER);
+                break;
+            }
             if (sig.uid >= key.uid_count()) {
                 RNP_LOG("Userid not found");
                 sinfo.validity.add_error(RNP_ERROR_SIG_UID_MISSING);
@@ -1935,6 +1942,14 @@ Key::validate_binding(SignatureInfo &        sinfo,
     if (sub->signature()->version < PGP_V4) {
         RNP_LOG("invalid primary key binding signature version");
         sinfo.validity.add_error(RNP_ERROR_SIG_WRONG_BIND_TYPE);
+        return;
+    }
+    /* Primary Key Binding signature is a statement by the subkey itself (RFC 9580,
+     * Section 5.2.1.9). Do not validate a signature issued by another key against the
+     * subkey's material. */
+    if (!is_issuer(*sub->signature(), subkey.fp())) {
+        RNP_LOG("invalid primary key binding signature's signer");
+        sinfo.validity.add_error(RNP_ERROR_SIG_INVALID_BINDING);
         return;
     }
 

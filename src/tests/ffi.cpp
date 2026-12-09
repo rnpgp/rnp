@@ -7405,7 +7405,7 @@ TEST_F(rnp_tests, test_result_to_string)
       {RNP_ERROR_ACCESS, RNP_ERROR_WRITE},
       {RNP_ERROR_BAD_STATE, RNP_ERROR_SIGNATURE_UNKNOWN},
       {RNP_ERROR_NOT_ENOUGH_DATA, RNP_ERROR_EOF},
-      {RNP_ERROR_SIG_ERROR, RNP_ERROR_SIG_UNUSABLE_KEY}};
+      {RNP_ERROR_SIG_ERROR, RNP_ERROR_SIG_WRONG_SIGNER}};
 
     for (auto &range : error_codes) {
         for (code = range.first; code <= range.second; code++) {
@@ -7484,7 +7484,9 @@ TEST_F(rnp_tests, test_result_to_string)
       {RNP_ERROR_SIG_BINDING_PARSE, "Embedded binding signature parse error"},
       {RNP_ERROR_SIG_WRONG_BIND_TYPE, "Wrong primary key binding signature type"},
       {RNP_ERROR_SIG_INVALID_BINDING, "Invalid primary key binding signature"},
-      {RNP_ERROR_SIG_UNUSABLE_KEY, "Signer key is not usable for verification"}};
+      {RNP_ERROR_SIG_UNUSABLE_KEY, "Signer key is not usable for verification"},
+      {RNP_ERROR_SIG_UNHANDLED_CRITICAL, "Unhandled critical signature subpacket"},
+      {RNP_ERROR_SIG_WRONG_SIGNER, "Signature is issued by another key"}};
 
     for (auto &pair : code_strings) {
         assert_string_equal(rnp_result_to_string(pair.first), pair.second);
