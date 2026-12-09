@@ -62,6 +62,9 @@ permissions:
 
 jobs:
   fuzzing:
+    # Full fuzzing is the integration-gate surface; on pull requests only
+    # the bounded fuzz-smoke job below runs.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
