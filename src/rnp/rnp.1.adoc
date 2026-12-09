@@ -58,6 +58,9 @@ Displays a short help message. No options are expected.
 *-V*, *--version*::
 Displays version information. No options are expected.
 
+*--capabilities*::
+Prints the algorithm capability report for this build as a JSON document to the stdout: one entry per known algorithm with its type, OpenPGP algorithm identifier(s) and the specification assigning them, backend availability, build gates, policy status and NIST quantum security level. No options are expected.
+
 
 === ENCRYPTION AND SIGNING
 

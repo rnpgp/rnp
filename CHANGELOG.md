@@ -10,6 +10,12 @@
   dependency, so the `libsexpp` submodule is not needed for such builds. The G10
   key store FFI entry points keep their symbols, and loading from or saving to
   a G10 key store returns `RNP_ERROR_NOT_SUPPORTED`.
+* Add `rnp --capabilities`, printing a machine-readable JSON report of the algorithms known
+  to rnp and their status in the running build: OpenPGP algorithm identifiers with the
+  specification assigning them, backend availability, build gates, policy status and NIST
+  quantum security level. The report is generated from the new single-source algorithm
+  registry (`src/lib/crypto/alg_registry.cpp`), which a consistency test keeps in sync
+  with the compiled-in capabilities of both crypto backends.
 * Add `--alg` and `--sub-alg` options to `rnpkeys --generate-key` for non-interactive
   selection of primary and subkey algorithms (including RFC 9980 post-quantum algorithms
   such as `ML-DSA-65+ED25519` and `ML-KEM-768+X25519`).

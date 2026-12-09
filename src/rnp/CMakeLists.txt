@@ -56,7 +56,10 @@ add_executable(rnp
 )
 
 if(BUILD_SHARED_LIBS)
-  target_sources(rnp PRIVATE ../lib/logging.cpp $<TARGET_OBJECTS:rnp-common>)
+  # Compiled into the CLI as well: internal librnp symbols are hidden from the
+  # shared library, so the CLI cannot rely on importing them.
+  target_sources(rnp PRIVATE ../lib/logging.cpp ../lib/crypto/alg_registry.cpp
+                             $<TARGET_OBJECTS:rnp-common>)
 
   if(APPLE)
     # Since cmd line tools version 2397 dyld doesn't look in ../lib

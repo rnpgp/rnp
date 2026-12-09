@@ -102,6 +102,7 @@ set(RNP_TEST_SOURCES
   ../fuzzing/verify_detached.c
   ../fuzzing/verify.c
   ../fuzzing/ffi_ops.c
+  algorithm-registry.cpp
   cipher.cpp
   cipher_cxx.cpp
   cli.cpp

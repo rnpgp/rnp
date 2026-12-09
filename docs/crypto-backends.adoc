@@ -23,6 +23,25 @@ platforms ship each by default, and which OpenPGP features each lacks.
 | `botan` (2.x or 3.x) | Botan project | rnp default | n/a | `Auto`: on with Botan 3.10.0 or newer, off otherwise (see <<optional-features>>)
 |===
 
+== Machine-readable capability report
+
+`rnp --capabilities` prints a JSON document describing the algorithms known to
+rnp and their status in the build that produced the binary: for each algorithm
+the rnp name, the type (cipher, hash, public-key, KEM, AEAD), the OpenPGP
+algorithm identifier(s) with the specification assigning them (RFC 9980 code
+points 30-36, the draft-ietf-openpgp-nist-bp-comp Internet-Draft code points
+37-44, and the classical RFC 9580 code points are kept distinct), backend
+availability (botan, openssl, libressl), the build gates (PQC, SM2, IDEA, ...)
+that must be satisfied, the policy status (default, deprecated, insecure),
+whether the FIPS-mode profile prohibits it, and the NIST quantum security
+level where meaningful. `available` reflects the backend and gates of the
+running build. The registry behind this report is the single source of truth
+for algorithm metadata (`src/lib/crypto/alg_registry.cpp`); a consistency
+test fails the build when a compiled-in algorithm is missing from the registry
+or a registry entry claims an algorithm the build does not support. The
+published per-backend capability matrix built on top of it is tracked
+separately (#2645).
+
 == Platforms
 
 === LibreSSL
