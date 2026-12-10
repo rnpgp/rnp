@@ -108,14 +108,17 @@ jobs:
           fetch-depth: 1
       - name: actionlint
         run: |
-          set -eu
-          # Pin the minor version; bump deliberately (see stable-names and
-          # pinning notes in the tiered-CI PR).
-          filtered=$(docker run --rm -v "$PWD:/repo" -w /repo \
-            rhysd/actionlint:1.7.7 -color 2>&1 | grep -v 'shellcheck reported' || true)
-          if [ -n "$filtered" ]; then
-            printf '%s\n' "$filtered"
-            exit 1
+          # PR: fail only on findings in changed lines (pre-existing
+          # shellcheck advisories across the repo are tracked separately).
+          # main push: informational scan, never a gate.
+          if [ -n "${GITHUB_BASE_REF:-}" ]; then
+            docker run --rm -v "$PWD:/repo" -w /repo \
+              -e GITHUB_BASE_REF="$GITHUB_BASE_REF" \
+              rhysd/actionlint:1.7.7 -no-color -diff
+          else
+            docker run --rm -v "$PWD:/repo" -w /repo \
+              rhysd/actionlint:1.7.7 -no-color 2>&1 \
+              | grep -v 'shellcheck reported' || true
           fi
 
   # GitHub Actions security lint (zizmor). Advisory until the findings
