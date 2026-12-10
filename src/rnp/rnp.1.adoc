@@ -313,8 +313,13 @@ A specific expiration time can be specified as:
 *** hours/days/months/years since creation time with the syntax of _20h_/_30d_/_1m_/_1y_;
 *** number of seconds.
 
-*--keystore-format* _GPG_|_KBX_|_G10_|_G21_::
+*--keystore-format* _GPG_|_KBX_|_G10_|_GPG21_::
 Set keystore format. +
++
+The _GPG21_ format stores public keys in a KBX keyring and secret keys in a
+G10 keyring, i.e. the key storage layout used by GnuPG 2.1+. It is accepted
+by the command-line tools only, see `rnp_ffi_create()` for the list of the
+keystore formats supported by the library. +
 +
 RNP automatically detects the keystore format. +
 +

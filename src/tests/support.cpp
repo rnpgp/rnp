@@ -487,7 +487,7 @@ setup_rnp_cfg(rnp_cfg &cfg, const char *ks_format, const char *homedir, int *pip
     } else if (strcmp(ks_format, RNP_KEYSTORE_G10) == 0) {
         paths_concat(pubpath, MAXPATHLEN, homedir, PUBRING_G10, NULL);
         paths_concat(secpath, MAXPATHLEN, homedir, SECRING_G10, NULL);
-    } else if (strcmp(ks_format, RNP_KEYSTORE_GPG21) == 0) {
+    } else if (strcmp(ks_format, "GPG21") == 0) {
         paths_concat(pubpath, MAXPATHLEN, homedir, PUBRING_KBX, NULL);
         paths_concat(secpath, MAXPATHLEN, homedir, SECRING_G10, NULL);
         cfg.set_str(CFG_KR_PUB_FORMAT, RNP_KEYSTORE_KBX);

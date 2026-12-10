@@ -357,13 +357,12 @@ TEST_F(rnp_tests, rnpkeys_generatekey_verifySupportedHashAlg)
                              "sha512",
                              "sha224",
                              "sm3"};
-    std::vector<const char *> keystores = {
-      RNP_KEYSTORE_GPG, RNP_KEYSTORE_GPG21, RNP_KEYSTORE_KBX};
-    cli_rnp_t rnp = {};
+    std::vector<const char *> keystores = {RNP_KEYSTORE_GPG, "GPG21", RNP_KEYSTORE_KBX};
+    cli_rnp_t                 rnp = {};
 
     /* The GPG21 keystore saves the secret keys in the G10 format. */
     if (!g10_enabled()) {
-        keystores.erase(std::remove(keystores.begin(), keystores.end(), RNP_KEYSTORE_GPG21),
+        keystores.erase(std::remove(keystores.begin(), keystores.end(), "GPG21"),
                         keystores.end());
     }
 
@@ -418,13 +417,12 @@ TEST_F(rnp_tests, rnpkeys_generatekey_verifyUserIdOption)
                              "rnpkeys_generatekey_verifyUserIdOption_SHA512",
                              "rnpkeys_generatekey_verifyUserIdOption_SHA224"};
 
-    std::vector<const char *> keystores = {
-      RNP_KEYSTORE_GPG, RNP_KEYSTORE_GPG21, RNP_KEYSTORE_KBX};
-    cli_rnp_t rnp = {};
+    std::vector<const char *> keystores = {RNP_KEYSTORE_GPG, "GPG21", RNP_KEYSTORE_KBX};
+    cli_rnp_t                 rnp = {};
 
     /* The GPG21 keystore saves the secret keys in the G10 format. */
     if (!g10_enabled()) {
-        keystores.erase(std::remove(keystores.begin(), keystores.end(), RNP_KEYSTORE_GPG21),
+        keystores.erase(std::remove(keystores.begin(), keystores.end(), "GPG21"),
                         keystores.end());
     }
 

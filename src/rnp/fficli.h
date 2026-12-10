@@ -316,4 +316,9 @@ void rnp_win_clear_args(int argc, char **argv);
 #define PUBRING_G10 "public-keys-v1.d"
 #define SECRING_G10 "private-keys-v1.d"
 
+/* CLI-only keystore format: KBX public keyring + G10 secret keyring, i.e. the key
+ * storage layout used by GnuPG 2.1+. It is intentionally not part of the public rnp.h
+ * API, since rnp_ffi_create() accepts only GPG, KBX and G10 formats, see issue #1894. */
+#define KEYSTORE_GPG21 "GPG21"
+
 #endif

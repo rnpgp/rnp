@@ -2118,7 +2118,7 @@ rnp_cfg_set_ks_info(rnp_cfg &cfg)
     if (ks_format == RNP_KEYSTORE_GPG) {
         pubpath = rnp::path::append(homedir, PUBRING_GPG);
         secpath = rnp::path::append(homedir, SECRING_GPG);
-    } else if (ks_format == RNP_KEYSTORE_GPG21) {
+    } else if (ks_format == KEYSTORE_GPG21) {
         pubpath = rnp::path::append(homedir, PUBRING_KBX);
         secpath = rnp::path::append(homedir, SECRING_G10);
         pub_format = RNP_KEYSTORE_KBX;

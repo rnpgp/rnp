@@ -4372,11 +4372,10 @@ RNP_API const char *rnp_backend_version();
 /* Default symmetric algorithm */
 #define DEFAULT_SYMM_ALG RNP_ALGNAME_AES_256
 
-/* Keystore format: GPG, KBX (pub), G10 (sec), GPG21 ( KBX for pub, G10 for sec) */
+/* Keystore format: GPG, KBX (pub), G10 (sec) */
 #define RNP_KEYSTORE_GPG ("GPG")
 #define RNP_KEYSTORE_KBX ("KBX")
 #define RNP_KEYSTORE_G10 ("G10")
-#define RNP_KEYSTORE_GPG21 ("GPG21")
 
 #if defined(__cplusplus)
 extern "C" {

@@ -73,11 +73,10 @@ test_issue_1030(const char *keystore)
 
 TEST_F(rnp_tests, issue_1030_rnpkeys_secret_keys_unprotected)
 {
-    std::vector<const char *> keystores = {
-      RNP_KEYSTORE_GPG, RNP_KEYSTORE_GPG21, RNP_KEYSTORE_KBX};
+    std::vector<const char *> keystores = {RNP_KEYSTORE_GPG, "GPG21", RNP_KEYSTORE_KBX};
     /* The GPG21 keystore saves the secret keys in the G10 format. */
     if (!g10_enabled()) {
-        keystores.erase(std::remove(keystores.begin(), keystores.end(), RNP_KEYSTORE_GPG21),
+        keystores.erase(std::remove(keystores.begin(), keystores.end(), "GPG21"),
                         keystores.end());
     }
     for (auto keystore : keystores) {
