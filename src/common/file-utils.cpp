@@ -43,6 +43,7 @@
 #endif // !_MSC_VER
 #include "str-utils.h"
 #include <algorithm>
+#include <vector>
 #ifdef _WIN32
 #include <shlobj.h>
 #include <random> // for rnp_mkstemp
@@ -141,6 +142,33 @@ rnp_access(const char *path, int mode)
     CATCH_AND_RETURN(-1)
 #else
     return access(path, mode);
+#endif
+}
+
+bool
+rnp_dir_writable(const char *path)
+{
+    if (!path || !*path) {
+        return false;
+    }
+#ifndef _WIN32
+    return !rnp_access(path, R_OK | W_OK);
+#else
+    /* _waccess() reports success for W_OK on directories no matter what the
+     * ACLs or the read-only attribute say (issue #1515), so the only reliable
+     * check is to create a file in the directory and remove it again. */
+    if (rnp_access(path, R_OK)) {
+        return false;
+    }
+    std::string       tmpl = rnp::path::append(path, ".rnp-write-test-XXXXXX");
+    std::vector<char> buf(tmpl.c_str(), tmpl.c_str() + tmpl.size() + 1);
+    int               fd = rnp_mkstemp(buf.data());
+    if (fd < 0) {
+        return false;
+    }
+    _close(fd);
+    rnp_unlink(buf.data());
+    return true;
 #endif
 }
 

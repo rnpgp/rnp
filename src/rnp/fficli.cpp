@@ -2062,7 +2062,7 @@ rnp_cfg_set_ks_info(rnp_cfg &cfg)
          * non-existent path). Warn but continue — the operation will
          * report a meaningful error if it needs the keystore. */
         ERR_MSG("Home directory '%s' does not exist or is not writable!", homedir.c_str());
-    } else if (rnp_access(homedir.c_str(), R_OK | W_OK)) {
+    } else if (!rnp_dir_writable(homedir.c_str())) {
         /* Directory exists but is not writable */
         ERR_MSG("Home directory '%s' does not exist or is not writable!", homedir.c_str());
         return false;

@@ -156,6 +156,39 @@ TEST_F(rnp_tests, test_path_home_env)
     } else {
         unsetenv("HOMEPATH");
     }
+
+TEST_F(rnp_tests, test_rnp_dir_writable)
+{
+    /* A path which does not exist is not writable, and neither is a missing
+     * path at all. */
+    assert_false(rnp_dir_writable("no-such-dir-writable-test"));
+    assert_false(rnp_dir_writable(NULL));
+
+    /* A directory we create ourselves is writable, and the check must not
+     * leave anything behind in it. */
+    const std::string dir = "dir-writable-test";
+    rmdir(dir.c_str());
+    assert_int_equal(0, RNP_MKDIR(dir.c_str(), 0700));
+    assert_true(rnp_dir_writable(dir.c_str()));
+    assert_true(rnp::path::empty(dir));
+
+#ifndef _WIN32
+    /* Without the write permission the directory is not writable. Root
+     * bypasses the permission bits, so only check as a non-root user. */
+    if (geteuid() != 0) {
+        assert_int_equal(0, chmod(dir.c_str(), 0500));
+        assert_false(rnp_dir_writable(dir.c_str()));
+        assert_int_equal(0, chmod(dir.c_str(), 0700));
+    }
+#else
+    /* A regular file is not a directory to create a file in. */
+    FILE *f = rnp_fopen("dir-writable-test-file", "wb");
+    assert_non_null(f);
+    fclose(f);
+    assert_false(rnp_dir_writable("dir-writable-test-file"));
+    rnp_unlink("dir-writable-test-file");
+#endif
+    rmdir(dir.c_str());
 }
 
 #ifndef _WIN32
