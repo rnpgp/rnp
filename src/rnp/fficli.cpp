@@ -2687,6 +2687,10 @@ cli_rnp_dump_file(cli_rnp_t *rnp)
         flags |= RNP_DUMP_RAW;
         jflags |= RNP_JSON_DUMP_RAW;
     }
+    if (rnp->cfg().get_bool(CFG_DUMP_DECRYPT)) {
+        flags |= RNP_DUMP_DECRYPT;
+        jflags |= RNP_JSON_DUMP_DECRYPT;
+    }
 
     rnp_result_t ret = 0;
     if (!rnp->init_io(Operation::Dump, &input, &output)) {
@@ -2697,7 +2701,7 @@ cli_rnp_dump_file(cli_rnp_t *rnp)
 
     if (rnp->cfg().get_bool(CFG_JSON)) {
         char *json = NULL;
-        ret = rnp_dump_packets_to_json(input, jflags, &json);
+        ret = rnp_dump_packets_to_json_ex(rnp->ffi, input, jflags, &json);
         if (!ret) {
             size_t len = strlen(json);
             size_t written = 0;
@@ -2715,7 +2719,7 @@ cli_rnp_dump_file(cli_rnp_t *rnp)
             rnp_buffer_destroy(json);
         }
     } else {
-        ret = rnp_dump_packets_to_output(input, output, flags);
+        ret = rnp_dump_packets_to_output_ex(rnp->ffi, input, output, flags);
     }
     rnp_input_destroy(input);
     rnp_output_destroy(output);

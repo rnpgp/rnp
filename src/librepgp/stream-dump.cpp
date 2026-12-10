@@ -632,6 +632,79 @@ init_dump_limited_src(pgp_source_t *src, pgp_source_t *readsrc, dump_budget_t *b
     return RNP_SUCCESS;
 }
 
+/* Source which reads the buffered data (session key packets followed by the
+ * encrypted packet header) first, then passes the reads through to the underlying
+ * source, limited to the rest of the encrypted packet. Used by the dump layer to
+ * decrypt the encrypted packet which follows the already dumped PKESK/SKESK
+ * packets, without consuming anything from the underlying source until the
+ * decryption is successfully initialized. */
+typedef struct dump_decrypt_src_param_t {
+    pgp_source_t * readsrc; /* underlying source with the encrypted packet */
+    const uint8_t *mem;     /* session key packets + encrypted packet header */
+    size_t         memlen;  /* total length of the buffered data */
+    size_t         mempos;  /* read position in the buffered data */
+    size_t         skiplen; /* length of the readsrc data covered by mem */
+    bool           skipped; /* whether readsrc was already skipped over skiplen */
+    size_t         limit;   /* maximum number of bytes passed through to readsrc */
+    size_t         passed;  /* number of bytes passed through to readsrc */
+} dump_decrypt_src_param_t;
+
+static bool
+dump_decrypt_src_read(pgp_source_t *src, void *buf, size_t len, size_t *readres)
+{
+    auto   param = static_cast<dump_decrypt_src_param_t *>(src->param);
+    size_t read = 0;
+    if (param->mempos < param->memlen) {
+        read = std::min(len, param->memlen - param->mempos);
+        memcpy(buf, param->mem + param->mempos, read);
+        param->mempos += read;
+    }
+    if ((read < len) && (param->passed < param->limit)) {
+        if (param->skiplen && !param->skipped) {
+            /* skip the part of the readsrc which is already buffered in mem */
+            param->readsrc->skip(param->skiplen);
+            param->skipped = true;
+        }
+        size_t rd = std::min(len - read, param->limit - param->passed);
+        if (!param->readsrc->read((uint8_t *) buf + read, rd, &rd)) {
+            return false;
+        }
+        param->passed += rd;
+        read += rd;
+    }
+    *readres = read;
+    return true;
+}
+
+static void
+dump_decrypt_src_close(pgp_source_t *src)
+{
+    free(src->param);
+}
+
+static rnp_result_t
+init_dump_decrypt_src(pgp_source_t * src,
+                      pgp_source_t * readsrc,
+                      const uint8_t *mem,
+                      size_t         memlen,
+                      size_t         skiplen,
+                      size_t         limit)
+{
+    if (!init_src_common(src, sizeof(dump_decrypt_src_param_t))) {
+        return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+    }
+    auto param = static_cast<dump_decrypt_src_param_t *>(src->param);
+    param->readsrc = readsrc;
+    param->mem = mem;
+    param->memlen = memlen;
+    param->skiplen = skiplen;
+    param->limit = limit;
+    src->raw_read = dump_decrypt_src_read;
+    src->raw_close = dump_decrypt_src_close;
+    src->type = PGP_STREAM_PARLEN_PACKET;
+    return RNP_SUCCESS;
+}
+
 void
 DumpContext::copy_params(const DumpContext &ctx)
 {
@@ -644,6 +717,106 @@ DumpContext::copy_params(const DumpContext &ctx)
     failures = ctx.failures;
     dumped_pkts = ctx.dumped_pkts;
     zbudget = ctx.zbudget;
+    /* decrypt params are inherited by the nested layers, while collected session
+     * key packets are not: each layer collects its own ones */
+    pass_provider = ctx.pass_provider;
+    key_provider = ctx.key_provider;
+    rnpctx = ctx.rnpctx;
+}
+
+bool
+DumpContext::decrypt_enabled() const
+{
+    return rnpctx && pass_provider && key_provider;
+}
+
+void
+DumpContext::stash_session_key_pkt(pgp_packet_hdr_t &hdr)
+{
+    if (!decrypt_enabled() || hdr.partial || hdr.indeterminate) {
+        return;
+    }
+    size_t len = hdr.hdr_len + hdr.pkt_len;
+    if ((len >= PGP_INPUT_CACHE_SIZE) || (skey_pkts.size() + len > MAXIMUM_DUMP_SKEY_DATA)) {
+        if (!skey_overflow) {
+            RNP_LOG("too much session key packet data to buffer, decryption may fail.");
+            skey_overflow = true;
+        }
+        return;
+    }
+    skey_pkts.resize(skey_pkts.size() + len);
+    size_t read = 0;
+    if (!src.peek(skey_pkts.data() + skey_pkts.size() - len, len, &read) || (read < len)) {
+        skey_pkts.resize(skey_pkts.size() - len);
+    }
+}
+
+rnp_result_t
+DumpContext::init_decrypt_src(pgp_parse_handler_t &   handler,
+                              rnp::Source &           dsrc,
+                              rnp::Source &           esrc,
+                              const pgp_packet_hdr_t &hdr,
+                              std::vector<uint8_t> &  buf)
+{
+    /* Buffer the session key packets together with the encrypted packet header, so
+     * nothing is consumed from the underlying source unless the decryption is
+     * successfully initialized and the failed attempt may be recovered with the
+     * plain packet skip. */
+    buf.assign(skey_pkts.begin(), skey_pkts.end());
+    uint8_t prefix[128];
+    size_t  total = hdr.hdr_len + hdr.pkt_len;
+    /* never buffer more than the encrypted packet itself, so the packets which
+     * follow it do not leak into the decrypted stream */
+    size_t want =
+      (hdr.partial || hdr.indeterminate) ? sizeof(prefix) : std::min(sizeof(prefix), total);
+    size_t plen = 0;
+    if (!src.peek(prefix, want, &plen)) {
+        return RNP_ERROR_READ;
+    }
+    buf.insert(buf.end(), prefix, prefix + plen);
+
+    /* limit the passthrough to the rest of the encrypted packet, so the packets
+     * which follow it are not consumed. Partial and indeterminate packets are
+     * naturally bounded by the end of the decrypted stream. */
+    size_t limit =
+      (hdr.partial || hdr.indeterminate) ? (size_t) -1 : (total > plen ? total - plen : 0);
+
+    rnp_result_t ret = init_dump_decrypt_src(
+      &dsrc.src(), &src, buf.data(), buf.size(), total > plen ? plen : total, limit);
+    if (ret) {
+        return ret;
+    }
+
+    handler.password_provider = pass_provider;
+    handler.key_provider = key_provider;
+    handler.ctx = rnpctx;
+    return init_encrypted_src(&handler, &esrc.src(), &dsrc.src());
+}
+
+void
+DumpContext::finish_decrypt_src(rnp::Source &dsrc, const pgp_packet_hdr_t &hdr)
+{
+    if (hdr.partial || hdr.indeterminate) {
+        /* the source was consumed up to the end of the packet */
+        return;
+    }
+    auto   dparam = static_cast<dump_decrypt_src_param_t *>(dsrc.src().param);
+    size_t consumed = dparam ? ((dparam->skipped ? dparam->skiplen : 0) + dparam->passed) : 0;
+    size_t total = hdr.hdr_len + hdr.pkt_len;
+    src.skip(total > consumed ? total - consumed : 0);
+}
+
+bool
+DumpContext::peek_aead_hdr(pgp_aead_hdr_t &hdr, const pgp_packet_hdr_t &pkthdr)
+{
+    uint8_t encpkt[64] = {0};
+    size_t  len = 0;
+    if (!src.peek(encpkt, sizeof(encpkt), &len) || (len <= pkthdr.hdr_len)) {
+        return false;
+    }
+
+    rnp::MemorySource memsrc(encpkt + pkthdr.hdr_len, len - pkthdr.hdr_len, false);
+    return get_aead_src_hdr(&memsrc.src(), &hdr);
 }
 
 bool
@@ -1423,33 +1596,106 @@ DumpContextDst::dump_sk_session_key()
     return RNP_SUCCESS;
 }
 
+static void
+dst_print_aead_hdr(pgp_dest_t &dst, const pgp_aead_hdr_t &aead)
+{
+    dst_printf(dst, "version: %d\n", (int) aead.version);
+    dst_print_salg(dst, NULL, aead.ealg);
+    dst_print_aalg(dst, NULL, aead.aalg);
+    dst_printf(dst, "chunk size: %d\n", (int) aead.csize);
+    dst_print_hex(dst, "initialization vector", aead.iv, aead.ivlen, true);
+}
+
 rnp_result_t
-DumpContextDst::dump_aead_encrypted()
+DumpContextDst::dump_aead_encrypted(pgp_packet_hdr_t &hdr)
 {
     dst_printf(dst, "AEAD-encrypted data packet\n");
 
     pgp_aead_hdr_t aead{};
+    if (decrypt_enabled() && !skey_pkts.empty()) {
+        /* Do not consume the packet as it is decrypted below */
+        if (!peek_aead_hdr(aead, hdr)) {
+            dst_printf(dst, "ERROR: failed to read AEAD header\n");
+            skey_pkts.clear();
+            return RNP_ERROR_READ;
+        }
+        indent_dest_increase(dst);
+        dst_print_aead_hdr(dst, aead);
+        indent_dest_decrease(dst);
+        return dump_decrypted(hdr);
+    }
+
     if (!get_aead_hdr(aead)) {
         dst_printf(dst, "ERROR: failed to read AEAD header\n");
         return RNP_ERROR_READ;
     }
 
     indent_dest_increase(dst);
-
-    dst_printf(dst, "version: %d\n", (int) aead.version);
-    dst_print_salg(dst, NULL, aead.ealg);
-    dst_print_aalg(dst, NULL, aead.aalg);
-    dst_printf(dst, "chunk size: %d\n", (int) aead.csize);
-    dst_print_hex(dst, "initialization vector", aead.iv, aead.ivlen, true);
-
+    dst_print_aead_hdr(dst, aead);
     indent_dest_decrease(dst);
+    skey_pkts.clear();
     return RNP_SUCCESS;
 }
 
+/* Attempt to decrypt the encrypted packet hdr (with the header already dumped by
+ * the caller) and dump the decrypted packet sequence. Otherwise skip the contents
+ * of the packet. */
 rnp_result_t
-DumpContextDst::dump_encrypted(int tag)
+DumpContextDst::dump_decrypted(pgp_packet_hdr_t &hdr)
 {
-    switch (tag) {
+    if (!decrypt_enabled() || skey_pkts.empty()) {
+        skey_pkts.clear();
+        return stream_skip_packet(&src);
+    }
+
+    pgp_parse_handler_t  handler = {};
+    rnp::Source          dsrc;
+    rnp::Source          esrc;
+    std::vector<uint8_t> buf;
+    rnp_result_t         ret = init_decrypt_src(handler, dsrc, esrc, hdr, buf);
+    skey_pkts.clear();
+    if (ret) {
+        /* nothing was consumed from the underlying source during the attempt */
+        indent_dest_increase(dst);
+        dst_printf(dst, ":failed to decrypt packet, dumping it without contents\n");
+        indent_dest_decrease(dst);
+        return stream_skip_packet(&src);
+    }
+
+    ret = dump_decrypted_contents(esrc);
+    /* position the underlying source after the consumed encrypted packet */
+    finish_decrypt_src(dsrc, hdr);
+    return ret;
+}
+
+rnp_result_t
+DumpContextDst::dump_decrypted_contents(rnp::Source &esrc)
+{
+    indent_dest_increase(dst);
+    dst_printf(dst, "Decrypted contents:\n");
+
+    rnp_result_t ret = RNP_SUCCESS;
+    {
+        std::unique_ptr<DumpContextDst> ctx(new DumpContextDst(esrc.src(), dst));
+        ctx->copy_params(*this);
+        ret = ctx->dump(true);
+        copy_params(*ctx);
+    }
+
+    /* validate integrity of the decrypted data */
+    rnp_result_t fret = esrc.src().finish();
+    if (fret) {
+        dst_printf(dst, ":integrity check failed\n");
+    }
+
+    indent_dest_decrease(dst);
+    return ret;
+}
+
+rnp_result_t
+DumpContextDst::dump_encrypted(pgp_packet_hdr_t &hdr)
+{
+    switch (hdr.tag) {
     case PGP_PKT_SE_DATA:
         dst_printf(dst, "Symmetrically-encrypted data packet\n\n");
         break;
@@ -1457,13 +1703,13 @@ DumpContextDst::dump_encrypted(int tag)
         dst_printf(dst, "Symmetrically-encrypted integrity protected data packet\n\n");
         break;
     case PGP_PKT_AEAD_ENCRYPTED:
-        return dump_aead_encrypted();
+        return dump_aead_encrypted(hdr);
     default:
         dst_printf(dst, "Unknown encrypted data packet\n\n");
         break;
     }
 
-    return stream_skip_packet(&src);
+    return dump_decrypted(hdr);
 }
 
 rnp_result_t
@@ -1651,6 +1897,12 @@ DumpContextDst::dump_raw_packets()
             dst_printf(dst, "\n");
         }
 
+        /* collect the session key packets for the decryption of the encrypted
+         * packet which follows them */
+        if ((hdr.tag == PGP_PKT_PK_SESSION_KEY) || (hdr.tag == PGP_PKT_SK_SESSION_KEY)) {
+            stash_session_key_pkt(hdr);
+        }
+
         switch (hdr.tag) {
         case PGP_PKT_SIGNATURE:
             ret = dump_signature();
@@ -1675,7 +1927,7 @@ DumpContextDst::dump_raw_packets()
         case PGP_PKT_SE_IP_DATA:
         case PGP_PKT_AEAD_ENCRYPTED:
             stream_pkts++;
-            ret = dump_encrypted(hdr.tag);
+            ret = dump_encrypted(hdr);
             break;
         case PGP_PKT_ONE_PASS_SIG:
             ret = dump_one_pass();
@@ -2590,27 +2842,94 @@ DumpContextJson::dump_sk_session_key(nlohmann::ordered_json &pkt)
     return RNP_SUCCESS;
 }
 
-rnp_result_t
-DumpContextJson::dump_encrypted(nlohmann::ordered_json &pkt, pgp_pkt_type_t tag)
+static bool
+obj_add_aead_hdr_json(nlohmann::ordered_json &jso, const pgp_aead_hdr_t &aead)
 {
-    if (tag != PGP_PKT_AEAD_ENCRYPTED) {
+    return rnp::json::add(jso, "version", (int) aead.version) &&
+           obj_add_intstr_json(jso, "algorithm", aead.ealg, symm_alg_map) &&
+           obj_add_intstr_json(jso, "aead algorithm", aead.aalg, aead_alg_map) &&
+           rnp::json::add(jso, "chunk size", (int) aead.csize) &&
+           rnp::json::add_hex(jso, "aead iv", aead.iv, aead.ivlen);
+}
+
+rnp_result_t
+DumpContextJson::dump_encrypted(nlohmann::ordered_json &pkt, pgp_packet_hdr_t &hdr)
+{
+    if (hdr.tag != PGP_PKT_AEAD_ENCRYPTED) {
         /* packet header with tag is already in pkt */
-        return stream_skip_packet(&src);
+        return dump_decrypted(pkt, hdr);
     }
 
     /* dumping AEAD data */
     pgp_aead_hdr_t aead{};
+    if (decrypt_enabled() && !skey_pkts.empty()) {
+        /* Do not consume the packet as it is decrypted below */
+        if (!peek_aead_hdr(aead, hdr)) {
+            skey_pkts.clear();
+            return RNP_ERROR_READ;
+        }
+        if (!obj_add_aead_hdr_json(pkt, aead)) {
+            return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+        }
+        return dump_decrypted(pkt, hdr);
+    }
+
     if (!get_aead_hdr(aead)) {
         return RNP_ERROR_READ;
     }
-
-    if (!rnp::json::add(pkt, "version", (int) aead.version) ||
-        !obj_add_intstr_json(pkt, "algorithm", aead.ealg, symm_alg_map) ||
-        !obj_add_intstr_json(pkt, "aead algorithm", aead.aalg, aead_alg_map) ||
-        !rnp::json::add(pkt, "chunk size", (int) aead.csize) ||
-        !rnp::json::add_hex(pkt, "aead iv", aead.iv, aead.ivlen)) {
+    if (!obj_add_aead_hdr_json(pkt, aead)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
+    skey_pkts.clear();
+    return RNP_SUCCESS;
+}
+
+/* Attempt to decrypt the encrypted packet hdr (with the header already dumped by
+ * the caller) and dump the decrypted packet sequence. Otherwise skip the contents
+ * of the packet. */
+rnp_result_t
+DumpContextJson::dump_decrypted(nlohmann::ordered_json &pkt, pgp_packet_hdr_t &hdr)
+{
+    if (!decrypt_enabled() || skey_pkts.empty()) {
+        skey_pkts.clear();
+        return stream_skip_packet(&src);
+    }
+
+    pgp_parse_handler_t  handler = {};
+    rnp::Source          dsrc;
+    rnp::Source          esrc;
+    std::vector<uint8_t> buf;
+    rnp_result_t         ret = init_decrypt_src(handler, dsrc, esrc, hdr, buf);
+    skey_pkts.clear();
+    if (ret) {
+        /* nothing was consumed from the underlying source during the attempt */
+        RNP_LOG("failed to decrypt packet, dumping it without contents");
+        return stream_skip_packet(&src);
+    }
+
+    ret = dump_decrypted_contents(pkt, esrc);
+    /* position the underlying source after the consumed encrypted packet */
+    finish_decrypt_src(dsrc, hdr);
+    return ret;
+}
+
+rnp_result_t
+DumpContextJson::dump_decrypted_contents(nlohmann::ordered_json &pkt, rnp::Source &esrc)
+{
+    nlohmann::ordered_json contents;
+    DumpContextJson        ctx(esrc.src(), &contents);
+    ctx.copy_params(*this);
+    rnp_result_t ret = ctx.dump(true);
+    copy_params(ctx);
+    if (ret) {
+        return ret;
+    }
+    /* validate integrity of the decrypted data */
+    rnp_result_t fret = esrc.src().finish();
+    if (fret) {
+        RNP_LOG("integrity check of the decrypted data failed");
+    }
+    pkt["contents"] = std::move(contents);
     return RNP_SUCCESS;
 }
 
@@ -2806,6 +3125,12 @@ DumpContextJson::dump_raw_packets()
             }
         }
 
+        /* collect the session key packets for the decryption of the encrypted
+         * packet which follows them */
+        if ((hdr.tag == PGP_PKT_PK_SESSION_KEY) || (hdr.tag == PGP_PKT_SK_SESSION_KEY)) {
+            stash_session_key_pkt(hdr);
+        }
+
         switch (hdr.tag) {
         case PGP_PKT_SIGNATURE:
             ret = dump_signature(pkt);
@@ -2830,7 +3155,7 @@ DumpContextJson::dump_raw_packets()
         case PGP_PKT_SE_IP_DATA:
         case PGP_PKT_AEAD_ENCRYPTED:
             stream_pkts++;
-            ret = dump_encrypted(pkt, hdr.tag);
+            ret = dump_encrypted(pkt, hdr);
             break;
         case PGP_PKT_ONE_PASS_SIG:
             ret = dump_one_pass(pkt);

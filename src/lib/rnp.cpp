@@ -89,7 +89,10 @@ static bool rnp_password_cb_bounce(const pgp_password_ctx_t *ctx,
                                    size_t                    password_size,
                                    void *                    userdata_void);
 
-static rnp_result_t rnp_dump_src_to_json(pgp_source_t &src, uint32_t flags, char **result);
+static rnp_result_t rnp_dump_src_to_json(pgp_source_t &src,
+                                         uint32_t      flags,
+                                         char **       result,
+                                         rnp_ffi_t     ffi);
 
 static bool
 call_key_callback(rnp_ffi_t ffi, const rnp::KeySearch &search, bool secret)
@@ -7424,7 +7427,7 @@ try {
     sig->sig->sig.write(memdst.dst());
     auto              vec = memdst.to_vector();
     rnp::MemorySource memsrc(vec);
-    return rnp_dump_src_to_json(memsrc.src(), flags, json);
+    return rnp_dump_src_to_json(memsrc.src(), flags, json, NULL);
 }
 FFI_GUARD
 
@@ -9238,7 +9241,7 @@ try {
 FFI_GUARD
 
 static rnp_result_t
-rnp_dump_src_to_json(pgp_source_t &src, uint32_t flags, char **result)
+rnp_dump_src_to_json(pgp_source_t &src, uint32_t flags, char **result, rnp_ffi_t ffi)
 {
     nlohmann::ordered_json jso;
     rnp::DumpContextJson   dumpctx(src, &jso);
@@ -9246,11 +9249,23 @@ rnp_dump_src_to_json(pgp_source_t &src, uint32_t flags, char **result)
     dumpctx.set_dump_mpi(extract_flag(flags, RNP_JSON_DUMP_MPI));
     dumpctx.set_dump_packets(extract_flag(flags, RNP_JSON_DUMP_RAW));
     dumpctx.set_dump_grips(extract_flag(flags, RNP_JSON_DUMP_GRIP));
+    bool decrypt = extract_flag(flags, RNP_JSON_DUMP_DECRYPT);
+    if (decrypt && !ffi) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
     if (flags) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
 
-    rnp_result_t ret = dumpctx.dump();
+    rnp_result_t ret;
+    if (decrypt) {
+        /* the context must be alive during the dump */
+        rnp_ctx_t rnpctx(ffi->context, ffi->key_provider, ffi->pass_provider);
+        dumpctx.set_decrypt_params(&ffi->pass_provider, &ffi->key_provider, &rnpctx);
+        ret = dumpctx.dump();
+    } else {
+        ret = dumpctx.dump();
+    }
     if (ret) {
         return ret;
     }
@@ -9272,7 +9287,7 @@ try {
 
     auto              vec = key->write_vec();
     rnp::MemorySource mem(vec);
-    return rnp_dump_src_to_json(mem.src(), flags, result);
+    return rnp_dump_src_to_json(mem.src(), flags, result, NULL);
 }
 FFI_GUARD
 
@@ -9282,9 +9297,47 @@ try {
     if (!input || !result) {
         return RNP_ERROR_NULL_POINTER;
     }
-    return rnp_dump_src_to_json(input->src, flags, result);
+    return rnp_dump_src_to_json(input->src, flags, result, NULL);
 }
 FFI_GUARD
+
+rnp_result_t
+rnp_dump_packets_to_json_ex(rnp_ffi_t ffi, rnp_input_t input, uint32_t flags, char **result)
+try {
+    if (!input || !result) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    return rnp_dump_src_to_json(input->src, flags, result, ffi);
+}
+FFI_GUARD
+
+static rnp_result_t
+rnp_dump_src_to_output(rnp_input_t input, rnp_output_t output, uint32_t flags, rnp_ffi_t ffi)
+{
+    rnp::DumpContextDst dumpctx(input->src, output->dst);
+    dumpctx.set_dump_mpi(extract_flag(flags, RNP_JSON_DUMP_MPI));
+    dumpctx.set_dump_packets(extract_flag(flags, RNP_JSON_DUMP_RAW));
+    dumpctx.set_dump_grips(extract_flag(flags, RNP_JSON_DUMP_GRIP));
+    bool decrypt = extract_flag(flags, RNP_JSON_DUMP_DECRYPT);
+    if (decrypt && !ffi) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    if (flags) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+
+    rnp_result_t ret;
+    if (decrypt) {
+        /* the context must be alive during the dump */
+        rnp_ctx_t rnpctx(ffi->context, ffi->key_provider, ffi->pass_provider);
+        dumpctx.set_decrypt_params(&ffi->pass_provider, &ffi->key_provider, &rnpctx);
+        ret = dumpctx.dump();
+    } else {
+        ret = dumpctx.dump();
+    }
+    output->keep = true;
+    return ret;
+}
 
 rnp_result_t
 rnp_dump_packets_to_output(rnp_input_t input, rnp_output_t output, uint32_t flags)
@@ -9293,17 +9346,21 @@ try {
         return RNP_ERROR_NULL_POINTER;
     }
 
-    rnp::DumpContextDst dumpctx(input->src, output->dst);
-    dumpctx.set_dump_mpi(extract_flag(flags, RNP_JSON_DUMP_MPI));
-    dumpctx.set_dump_packets(extract_flag(flags, RNP_JSON_DUMP_RAW));
-    dumpctx.set_dump_grips(extract_flag(flags, RNP_JSON_DUMP_GRIP));
-    if (flags) {
-        return RNP_ERROR_BAD_PARAMETERS;
+    return rnp_dump_src_to_output(input, output, flags, NULL);
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_dump_packets_to_output_ex(rnp_ffi_t    ffi,
+                              rnp_input_t  input,
+                              rnp_output_t output,
+                              uint32_t     flags)
+try {
+    if (!input || !output) {
+        return RNP_ERROR_NULL_POINTER;
     }
 
-    rnp_result_t ret = dumpctx.dump();
-    output->keep = true;
-    return ret;
+    return rnp_dump_src_to_output(input, output, flags, ffi);
 }
 FFI_GUARD
 

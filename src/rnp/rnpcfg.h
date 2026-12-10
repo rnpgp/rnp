@@ -87,6 +87,8 @@
 #define CFG_GRIPS "grips"           /* dump grips when dumping key packets */
 #define CFG_MPIS "mpis"             /* dump MPI values when dumping packets */
 #define CFG_RAW "raw"               /* dump raw packet contents */
+#define CFG_DUMP_DECRYPT \
+    "dump-decrypt" /* decrypt encrypted packets when dumping them */
 #define CFG_REV_TYPE "rev-type"     /* revocation reason code */
 #define CFG_REV_REASON "rev-reason" /* revocation reason human-readable string */
 #define CFG_PERMISSIVE "permissive" /* ignore bad packets during key import */

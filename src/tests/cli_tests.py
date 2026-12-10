@@ -3886,6 +3886,113 @@ class Misc(unittest.TestCase):
         self.assertEqual(ret, 0)
         os.remove('decrypted')
 
+    def test_dump_decrypt_password(self):
+        # Dump the contents of the password-encrypted packets
+        src, enc = reg_workfiles('dumpdec', '.txt', '.gpg')
+        random_text(src, 1000)
+        rnp_encrypt_file_ex(src, enc, passwords=[PASSWORD])
+        # Encrypted packet contents are not dumped without --decrypt
+        ret, out, _ = run_proc(RNP, ['--homedir', RNPDIR, '--list-packets', enc])
+        self.assertEqual(ret, 0, PKT_LIST_FAILED)
+        self.assertNotIn('Decrypted contents:', out)
+        self.assertNotIn('Literal data packet', out)
+        params = ['--homedir', RNPDIR, '--password', PASSWORD, '--list-packets', '--decrypt', enc]
+        ret, out, _ = run_proc(RNP, params)
+        self.assertEqual(ret, 0, PKT_LIST_FAILED)
+        self.assertIn('Decrypted contents:', out)
+        self.assertIn('Literal data packet', out)
+        self.assertIn('data bytes: 1000', out)
+        # Option order should not matter: --decrypt given before --list-packets
+        ret, out, _ = run_proc(
+            RNP, ['--homedir', RNPDIR, '--decrypt', '--password', PASSWORD, '--list-packets', enc])
+        self.assertEqual(ret, 0, PKT_LIST_FAILED)
+        self.assertIn('Decrypted contents:', out)
+        self.assertIn('data bytes: 1000', out)
+        remove_files(src, enc)
+
+    def test_dump_decrypt_key(self):
+        # Dump the contents of the public-key-encrypted packets
+        src, enc = reg_workfiles('dumpdec', '.txt', '.pgp')
+        random_text(src, 1000)
+        rnp_encrypt_file_ex(src, enc, [KEY_ENCRYPT])
+        params = ['--homedir', RNPDIR, '--password', PASSWORD, '--list-packets', '--decrypt', enc]
+        ret, out, _ = run_proc(RNP, params)
+        self.assertEqual(ret, 0, PKT_LIST_FAILED)
+        self.assertIn('Public-key encrypted session key packet', out)
+        self.assertIn('Decrypted contents:', out)
+        self.assertIn('Literal data packet', out)
+        self.assertIn('data bytes: 1000', out)
+        # JSON output contains the decrypted packet sequence
+        ret, out, _ = run_proc(RNP, params[:4] + ['--json'] + params[4:])
+        self.assertEqual(ret, 0, PKT_LIST_FAILED)
+        self.assertRegex(
+            out, r'(?s)^.*"tag.str":"Symmetric Encrypted and Integrity Protected Data".*'
+                 r'"contents".*"tag.str":"Literal Data".*$')
+        remove_files(src, enc)
+
+    def test_dump_decrypt_nested(self):
+        # Dump the contents of the nested-encrypted packets
+        src, enc1, enc2 = reg_workfiles('dumpdec', '.txt', '.gpg', '.nested.pgp')
+        random_text(src, 1000)
+        rnp_encrypt_file_ex(src, enc1, passwords=[PASSWORD])
+        # Encrypt the encrypted message once more, without the literal data packet,
+        # so the decrypted contents contain the encrypted message itself
+        ret, _, err = run_proc(
+            RNP, ['--homedir', RNPDIR, '--password', PASSWORD, '--encrypt', '-r',
+                  escape_regex(KEY_ENCRYPT), '--no-wrap', enc1, '--output', enc2])
+        self.assertEqual(ret, 0, 'rnp encryption failed')
+        params = ['--homedir', RNPDIR, '--password', PASSWORD, '--list-packets', '--decrypt', enc2]
+        ret, out, _ = run_proc(RNP, params)
+        self.assertEqual(ret, 0, PKT_LIST_FAILED)
+        self.assertEqual(out.count('Decrypted contents:'), 2, 'both layers must be dumped')
+        self.assertIn('Literal data packet', out)
+        self.assertIn('data bytes: 1000', out)
+        # The same with the JSON output
+        ret, out, _ = run_proc(RNP, params[:4] + ['--json'] + params[4:])
+        self.assertEqual(ret, 0, PKT_LIST_FAILED)
+        self.assertGreaterEqual(out.count('"contents"'), 2, 'both layers must be dumped')
+        self.assertIn('"tag.str":"Literal Data"', out)
+        remove_files(src, enc1, enc2)
+
+    def test_dump_decrypt_aead(self):
+        # Dump the contents of the AEAD-encrypted packets
+        if not RNP_AEAD_OCB:
+            self.skipTest("OCB is not supported")
+        src, enc = reg_workfiles('dumpdec', '.txt', '.pgp')
+        random_text(src, 1000)
+        rnp_encrypt_file_ex(src, enc, passwords=[PASSWORD], aead=('OCB',))
+        params = ['--homedir', RNPDIR, '--password', PASSWORD, '--list-packets', '--decrypt', enc]
+        ret, out, _ = run_proc(RNP, params)
+        self.assertEqual(ret, 0, PKT_LIST_FAILED)
+        self.assertIn('AEAD-encrypted data packet', out)
+        self.assertIn('Decrypted contents:', out)
+        self.assertIn('data bytes: 1000', out)
+        remove_files(src, enc)
+
+    def test_dump_decrypt_wrong_password(self):
+        # Wrong password degrades to the header-only dump
+        srcenc = data_path('test_messages/message.enc-password')
+        params = ['--homedir', RNPDIR, '--password', 'wrongpassword', '--list-packets', '--decrypt',
+                  srcenc]
+        ret, out, _ = run_proc(RNP, params)
+        self.assertEqual(ret, 0, PKT_LIST_FAILED)
+        self.assertNotIn('Decrypted contents:', out)
+        self.assertIn(':failed to decrypt packet, dumping it without contents', out)
+        # Encrypted to the unknown key: no secret key available, dumped as usual
+        params = ['--homedir', RNPDIR2, '--password', 'wrongpassword', '--list-packets', '--decrypt',
+                  data_path('test_messages/message.txt.enc-3key-2p')]
+        ret, out, _ = run_proc(RNP, params)
+        self.assertEqual(ret, 0, PKT_LIST_FAILED)
+        self.assertNotIn('Decrypted contents:', out)
+        self.assertIn(':failed to decrypt packet, dumping it without contents', out)
+        # Unprotected SED packet is refused by default and dumped without contents
+        params = ['--homedir', RNPDIR, '--password', PASSWORD, '--list-packets', '--decrypt',
+                  data_path('test_messages/message.txt.enc-no-mdc')]
+        ret, out, _ = run_proc(RNP, params)
+        self.assertEqual(ret, 0, PKT_LIST_FAILED)
+        self.assertNotIn('Decrypted contents:', out)
+        self.assertIn(':failed to decrypt packet, dumping it without contents', out)
+
     def test_clearsign_long_lines(self):
         # Cover case with cleartext signed file with long lines and filesize > 32k (buffer size)
         [sig] = reg_workfiles('cleartext', '.sig')

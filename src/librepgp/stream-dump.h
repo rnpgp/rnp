@@ -31,10 +31,12 @@
 #include <stdbool.h>
 #include <sys/types.h>
 #include <memory>
+#include <vector>
 #include <nlohmann/json.hpp>
 #include "rnp.h"
 #include "stream-def.h"
 #include "stream-common.h"
+#include "stream-parse.h"
 #include "stream-packet.h"
 #include "sig_subpacket.hpp"
 #include "key_material.hpp"
@@ -58,6 +60,14 @@ class DumpContext {
     size_t stream_pkts{};
     size_t failures{};
     size_t dumped_pkts{};
+    /* decryption of the encrypted packets: providers are used to obtain the session
+     * key, raw PKESK/SKESK packets are collected while dumping and fed to the
+     * decrypting source together with the encrypted packet which follows them */
+    pgp_password_provider_t *pass_provider{};
+    rnp::KeyProvider *       key_provider{};
+    rnp_ctx_t *              rnpctx{};
+    std::vector<uint8_t>     skey_pkts{};
+    bool                     skey_overflow{};
     /* shared between all (nested) dump contexts */
     std::shared_ptr<dump_budget_t> zbudget{};
     pgp_source_t &                 src;
@@ -65,7 +75,30 @@ class DumpContext {
     virtual rnp_result_t dump_raw_packets() = 0;
     void                 copy_params(const DumpContext &ctx);
     bool                 get_aead_hdr(pgp_aead_hdr_t &hdr);
-    bool                 skip_cleartext();
+    /* Peek the AEAD packet header without consuming it. pkthdr is the header of
+     * the AEAD packet, peeked earlier by the caller. */
+    bool peek_aead_hdr(pgp_aead_hdr_t &hdr, const pgp_packet_hdr_t &pkthdr);
+    bool skip_cleartext();
+    /* Whether encrypted packets may be decrypted during the dump */
+    bool decrypt_enabled() const;
+    /* Store the raw bytes of the PKESK/SKESK packet for the decryption of the
+     * encrypted packet which follows it. No-op unless decryption is enabled and
+     * the packet has a well-known length. */
+    void stash_session_key_pkt(pgp_packet_hdr_t &hdr);
+    /* Try to initialize the decrypting source for the encrypted packet at the current
+     * position in src, using the collected session key packets. Both sources and the
+     * buffer must be declared by the caller in handler, dsrc, esrc, buf order, so
+     * that the decrypting source is destroyed first and the buffer outlives it.
+     * Nothing is consumed from src, so on failure the caller may skip the packet
+     * with stream_skip_packet(). */
+    rnp_result_t init_decrypt_src(pgp_parse_handler_t &   handler,
+                                  rnp::Source &           dsrc,
+                                  rnp::Source &           esrc,
+                                  const pgp_packet_hdr_t &hdr,
+                                  std::vector<uint8_t> &  buf);
+    /* Position the underlying source after the consumed encrypted packet, once
+     * the decrypting source dsrc is fully processed. */
+    void finish_decrypt_src(rnp::Source &dsrc, const pgp_packet_hdr_t &hdr);
 
   public:
     DumpContext(pgp_source_t &asrc)
@@ -92,6 +125,19 @@ class DumpContext {
         dump_packets = value;
     }
 
+    /* Enable decryption of the encrypted packets during the dump, obtaining session
+     * keys via the given providers. All three parameters must be set, otherwise
+     * decryption stays disabled. */
+    void
+    set_decrypt_params(pgp_password_provider_t *pass,
+                       rnp::KeyProvider *       key,
+                       rnp_ctx_t *              ctx) noexcept
+    {
+        pass_provider = pass;
+        key_provider = key;
+        rnpctx = ctx;
+    }
+
     virtual rnp_result_t dump(bool raw_only = false) = 0;
 };
 
@@ -107,8 +153,14 @@ class DumpContextDst : public DumpContext {
     rnp_result_t dump_userid();
     rnp_result_t dump_pk_session_key();
     rnp_result_t dump_sk_session_key();
-    rnp_result_t dump_aead_encrypted();
-    rnp_result_t dump_encrypted(int tag);
+    rnp_result_t dump_aead_encrypted(pgp_packet_hdr_t &hdr);
+    rnp_result_t dump_encrypted(pgp_packet_hdr_t &hdr);
+    /* Try to decrypt the encrypted packet and dump the decrypted packet sequence,
+     * otherwise skip the contents of the packet. */
+    rnp_result_t dump_decrypted(pgp_packet_hdr_t &hdr);
+    /* Dump the decrypted contents of the encrypted packet after the successful
+     * attempt in esrc, including the integrity check result. */
+    rnp_result_t dump_decrypted_contents(rnp::Source &esrc);
     rnp_result_t dump_one_pass();
     rnp_result_t dump_compressed();
     rnp_result_t dump_literal();
@@ -136,7 +188,13 @@ class DumpContextJson : public DumpContext {
     rnp_result_t dump_user_id(nlohmann::ordered_json &pkt);
     rnp_result_t dump_pk_session_key(nlohmann::ordered_json &pkt);
     rnp_result_t dump_sk_session_key(nlohmann::ordered_json &pkt);
-    rnp_result_t dump_encrypted(nlohmann::ordered_json &pkt, pgp_pkt_type_t tag);
+    rnp_result_t dump_encrypted(nlohmann::ordered_json &pkt, pgp_packet_hdr_t &hdr);
+    /* Try to decrypt the encrypted packet and dump the decrypted packet sequence,
+     * otherwise skip the contents of the packet. */
+    rnp_result_t dump_decrypted(nlohmann::ordered_json &pkt, pgp_packet_hdr_t &hdr);
+    /* Dump the decrypted contents of the encrypted packet after the successful
+     * attempt in esrc, including the integrity check result. */
+    rnp_result_t dump_decrypted_contents(nlohmann::ordered_json &pkt, rnp::Source &esrc);
     rnp_result_t dump_one_pass(nlohmann::ordered_json &pkt);
     rnp_result_t dump_marker(nlohmann::ordered_json &pkt);
     rnp_result_t dump_compressed(nlohmann::ordered_json &pkt);

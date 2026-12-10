@@ -102,6 +102,8 @@ static const char *usage =
   "    --grips               Dump key fingerprints and grips.\n"
   "    --mpi                 Dump MPI values from packets.\n"
   "    --raw                 Dump raw packet contents as well.\n"
+  "    --decrypt             Decrypt encrypted packets when secret key or password\n"
+  "                          is available, dumping the decrypted contents.\n"
   "\n"
   "Other options:\n"
   "  --homedir path          Override home directory (default is ~/.rnp/).\n"
@@ -351,6 +353,14 @@ setcmd(rnp_cfg &cfg, int cmd, const char *arg)
         newcmd = CMD_PROTECT;
         break;
     case CMD_DECRYPT:
+        /* --decrypt together with --list-packets dumps the decrypted contents */
+        if (cfg.has(CFG_COMMAND) && (cfg.get_int(CFG_COMMAND) == CMD_LIST_PACKETS)) {
+            cfg.set_bool(CFG_DUMP_DECRYPT, true);
+            /* secret keys and passwords may be needed to obtain the session key */
+            cfg.set_bool(CFG_NEEDSSECKEY, true);
+            cfg.set_bool(CFG_KEYSTORE_DISABLED, false);
+            return true;
+        }
         /* for decryption, we probably need a seckey */
         cfg.set_bool(CFG_NEEDSSECKEY, true);
         newcmd = CMD_PROCESS;
@@ -363,7 +373,16 @@ setcmd(rnp_cfg &cfg, int cmd, const char *arg)
         newcmd = CMD_PROCESS;
         break;
     case CMD_LIST_PACKETS:
-        cfg.set_bool(CFG_KEYSTORE_DISABLED, true);
+        /* --decrypt given before --list-packets: dump with decryption */
+        if (cfg.has(CFG_COMMAND) && (cfg.get_int(CFG_COMMAND) == CMD_PROCESS) &&
+            cfg.get_bool(CFG_NEEDSSECKEY)) {
+            cfg.set_bool(CFG_DUMP_DECRYPT, true);
+            cfg.set_int(CFG_COMMAND, CMD_LIST_PACKETS);
+            return true;
+        }
+        if (!cfg.get_bool(CFG_DUMP_DECRYPT)) {
+            cfg.set_bool(CFG_KEYSTORE_DISABLED, true);
+        }
         break;
     case CMD_DEARMOR:
         cfg.set_bool(CFG_KEYSTORE_DISABLED, true);
