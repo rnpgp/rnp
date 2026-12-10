@@ -2472,11 +2472,27 @@ Key::refresh_revocations()
                 continue;
             }
             auto &uid = get_uid(sig.uid);
-            if (uid.revoked) {
+            /* pick the latest revocation for the userid */
+            if (uid.revoked &&
+                (get_sig(uid.revocation.sigid).sig.creation() >= sig.sig.creation())) {
                 continue;
             }
             uid.revoked = true;
             uid.revocation = Revocation(sig);
+        }
+    }
+    /* Userid revocation is overridden by the self-certification which was issued later:
+     * since the key itself was not compromised, and the userid was just re-certified, it
+     * must not be marked as revoked, see issue #1499. */
+    for (size_t idx = 0; idx < uid_count(); idx++) {
+        auto &uid = get_uid(idx);
+        if (!uid.revoked) {
+            continue;
+        }
+        auto cert = latest_uid_selfcert(idx);
+        if (cert && (cert->sig.creation() > get_sig(uid.revocation.sigid).sig.creation())) {
+            uid.revoked = false;
+            uid.revocation = {};
         }
     }
 }

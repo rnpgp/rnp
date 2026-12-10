@@ -189,31 +189,37 @@ TEST_F(rnp_tests, test_ffi_uid_validity)
     assert_non_null(newkey);
     rnp_key_handle_destroy(newkey);
 
-    /* Now import key with revoked primary userid */
+    /* Now import key with revoked primary userid, which is self-certified later, see
+     * issue #1499. The revocation is superseded by the later self-certification, so
+     * userid must be valid. */
     assert_true(import_pub_keys(ffi, "data/test_uid_validity/key-uids-revoked-valid.pgp"));
     uids = 0;
     assert_rnp_success(rnp_key_get_uid_count(key, &uids));
     assert_int_equal(uids, 4);
 
-    /* userid 0 : invalid since it is revoked */
+    /* userid 0 : valid since it was self-certified after the revocation */
     assert_rnp_success(rnp_key_get_uid_handle_at(key, 0, &uid));
     assert_rnp_success(rnp_uid_is_valid(uid, &valid));
-    assert_false(valid);
-    bool primary = true;
+    assert_true(valid);
+    bool revoked = true;
+    assert_rnp_success(rnp_uid_is_revoked(uid, &revoked));
+    assert_false(revoked);
+    bool primary = false;
     assert_rnp_success(rnp_uid_is_primary(uid, &primary));
-    assert_false(primary);
+    assert_true(primary);
     rnp_uid_handle_destroy(uid);
 
-    /* Primary userid now should be userid-expired */
+    /* Primary userid now should be userid-valid again */
     char *uid_str = NULL;
     assert_rnp_success(rnp_key_get_primary_uid(key, &uid_str));
     assert_non_null(uid_str);
-    assert_string_equal(uid_str, "userid-expired");
+    assert_string_equal(uid_str, "userid-valid");
     rnp_buffer_destroy(uid_str);
 
-    /* We should not be able to find key via userid-valid */
+    /* We should be able to find key via userid-valid */
     assert_rnp_success(rnp_locate_key(ffi, "userid", "userid-valid", &newkey));
-    assert_null(newkey);
+    assert_non_null(newkey);
+    rnp_key_handle_destroy(newkey);
 
     rnp_key_handle_destroy(key);
 
