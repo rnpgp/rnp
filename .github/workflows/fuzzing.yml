@@ -140,7 +140,9 @@ jobs:
   fuzz-smoke:
     name: bounded libFuzzer smoke (10 min budget)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Botan builds from source (~20 min on a 4-core hosted runner) on top of
+    # the ~8 min fuzz budget; 45 leaves headroom without hanging the tier.
+    timeout-minutes: 45
     continue-on-error: true
     env:
       CC: clang
