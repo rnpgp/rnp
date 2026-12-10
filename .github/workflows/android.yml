@@ -113,9 +113,11 @@ jobs:
           NDK="${{ steps.setup-ndk.outputs.ndk-path }}"
           TOOLCHAIN="${NDK}/build/cmake/android.toolchain.cmake"
           test -f "$TOOLCHAIN"
-          echo "TOOLCHAIN=$TOOLCHAIN" >> $GITHUB_ENV
-          echo "SYSROOT=${NDK}/toolchains/llvm/prebuilt/linux-x86_64/sysroot" >> $GITHUB_ENV
-          echo "ANDROID_NDK_HOME=$NDK" >> $GITHUB_ENV
+          {
+            echo "TOOLCHAIN=$TOOLCHAIN"
+            echo "SYSROOT=${NDK}/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+            echo "ANDROID_NDK_HOME=$NDK"
+          } >> "$GITHUB_ENV"
 
       # ── OpenSSL cross-build (for the openssl backend) ──
       - name: Cross-build OpenSSL for aarch64-linux-android
@@ -155,7 +157,7 @@ jobs:
             --without-documentation \
             --disable-shared-library \
             --minimized-build \
-            --enable-modules="$(cat "$GITHUB_WORKSPACE/ci/botan3-pqc-modules" | tr '\n' ',')" \
+            --enable-modules="$(tr '\n' ',' < "$GITHUB_WORKSPACE/ci/botan3-pqc-modules")" \
             --prefix="$HOME/android-deps/botan"
           make -j"$(nproc)"
           make install
@@ -184,7 +186,7 @@ jobs:
             -DENABLE_DOC=OFF \
             -DDOWNLOAD_GTEST=OFF \
             -DCRYPTO_BACKEND=${{ matrix.backend }} \
-            $EXTRA_FLAGS \
+            "$EXTRA_FLAGS" \
             .
 
       - name: Build librnp.a

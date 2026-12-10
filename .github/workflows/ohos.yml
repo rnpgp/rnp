@@ -108,8 +108,8 @@ jobs:
           SYSROOT="${NDK}/sysroot"
           test -f "$TOOLCHAIN"
           test -d "$SYSROOT/usr/lib/aarch64-linux-ohos"
-          echo "TOOLCHAIN=$TOOLCHAIN" >> $GITHUB_ENV
-          echo "SYSROOT=$SYSROOT" >> $GITHUB_ENV
+          echo "TOOLCHAIN=$TOOLCHAIN" >> "$GITHUB_ENV"
+          echo "SYSROOT=$SYSROOT" >> "$GITHUB_ENV"
 
       - name: Cache cross-built Botan
         id: cache-botan
@@ -139,7 +139,7 @@ jobs:
             --without-documentation \
             --disable-shared-library \
             --minimized-build \
-            --enable-modules="$(cat "$GITHUB_WORKSPACE/ci/botan3-pqc-modules" | tr '\n' ',')" \
+            --enable-modules="$(tr '\n' ',' < "$GITHUB_WORKSPACE/ci/botan3-pqc-modules")" \
             --prefix="$HOME/ohos-deps/botan"
           # Botan declares explicit_bzero for all linux targets (build-data
           # os/linux.txt), but OHOS musl's declaration is feature-gated out

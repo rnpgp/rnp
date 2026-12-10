@@ -104,16 +104,16 @@ jobs:
         shell: bash
         # rnpuser is only needed for rnpkeys_generatekey_verifykeyHomeDirNoPermission test
         run: |
-          echo "ENABLE_PQC=${{ matrix.image.pqc }}" >> $GITHUB_ENV
+          echo "ENABLE_PQC=${{ matrix.image.pqc }}" >> "$GITHUB_ENV"
 
           # Use ccache if available (container-agnostic: falls back gracefully)
           if command -v ccache >/dev/null 2>&1; then
             ccache --set-config=max_size=500M 2>/dev/null || true
             ccache --set-config=compression=true 2>/dev/null || true
-            echo "CCACHE_DIR=$HOME/.ccache" >> $GITHUB_ENV
-            echo "RNP_CCACHE_LAUNCHER=-DCMAKE_CXX_COMPILER_LAUNCHER=ccache" >> $GITHUB_ENV
+            echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
+            echo "RNP_CCACHE_LAUNCHER=-DCMAKE_CXX_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
           else
-            echo "RNP_CCACHE_LAUNCHER=" >> $GITHUB_ENV
+            echo "RNP_CCACHE_LAUNCHER=" >> "$GITHUB_ENV"
           fi
           useradd rnpuser
           printf "\nrnpuser\tALL=(ALL)\tNOPASSWD:\tALL" > /etc/sudoers.d/rnpuser
@@ -123,20 +123,18 @@ jobs:
         shell: bash
         run: |
           set -eux
-          [ -n "$ENABLE_PQC" ] && pqc_opt=(-DENABLE_PQC="$ENABLE_PQC" -DENABLE_CRYPTO_REFRESH="$ENABLE_PQC")
-
-          [ -n "${{ matrix.image.coverage }}" ] && cov_opt=(-DENABLE_COVERAGE=yes)
-
-          cmake -B build                                           \
-                -DENABLE_CRYPTO_REFRESH=${{ matrix.image.backend == 'botan' && 'OFF' || 'ON' }} \
-                -DBUILD_SHARED_LIBS=ON                             \
-                -DCRYPTO_BACKEND=${{ matrix.image.backend }}       \
-                -DDOWNLOAD_GTEST=ON                                \
-                ${RNP_CCACHE_LAUNCHER:-}                           \
-                -DCMAKE_BUILD_TYPE=Release                         \
-                -DCMAKE_CXX_FLAGS_RELEASE="-UNDEBUG"               \
-                -DCMAKE_C_FLAGS_RELEASE="-UNDEBUG"                 \
-                ${pqc_opt[@]:-} "${cov_opt[@]:-}"
+          cmake_args=(-B build \
+                      "-DENABLE_CRYPTO_REFRESH=${{ matrix.image.backend == 'botan' && 'OFF' || 'ON' }}" \
+                      -DBUILD_SHARED_LIBS=ON \
+                      "-DCRYPTO_BACKEND=${{ matrix.image.backend }}" \
+                      -DDOWNLOAD_GTEST=ON \
+                      -DCMAKE_BUILD_TYPE=Release \
+                      "-DCMAKE_CXX_FLAGS_RELEASE=-UNDEBUG" \
+                      "-DCMAKE_C_FLAGS_RELEASE=-UNDEBUG")
+          if [ -n "${RNP_CCACHE_LAUNCHER:-}" ]; then cmake_args+=("$RNP_CCACHE_LAUNCHER"); fi
+          [ -n "$ENABLE_PQC" ] && cmake_args+=(-DENABLE_PQC="$ENABLE_PQC" -DENABLE_CRYPTO_REFRESH="$ENABLE_PQC")
+          [ -n "${{ matrix.image.coverage }}" ] && cmake_args+=(-DENABLE_COVERAGE=yes)
+          cmake "${cmake_args[@]}"
 
       - name: Build
         run: cmake --build build --parallel ${{ env.CORES }} -- VERBOSE=1
@@ -146,7 +144,7 @@ jobs:
           mkdir -p "build/Testing/Temporary"
           cp "cmake/CTestCostData.txt" "build/Testing/Temporary"
           export PATH="$PWD/build/src/lib:$PATH"
-          chown -R rnpuser:rnpuser $PWD
+          chown -R rnpuser:rnpuser "$PWD"
           exec su rnpuser -c "ctest --parallel 1 --test-dir build --output-on-failure -E '_slow$'"
 
       - name: Coverage

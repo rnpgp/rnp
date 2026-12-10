@@ -41,16 +41,22 @@ jobs:
           set -eux
           mkdir botan_build
           mkdir botan_install
-          export BOTAN_INSTALL=$(pwd)/botan_install && echo "BOTAN_INSTALL=$BOTAN_INSTALL" >> $GITHUB_ENV
-          export BOTAN_MODULES=$(<$(pwd)/ci/botan-modules tr '\n' ',') && echo "BOTAN_MODULES=$BOTAN_MODULES" >> $GITHUB_ENV
+          BOTAN_INSTALL="$(pwd)/botan_install"
+          export BOTAN_INSTALL
+          echo "BOTAN_INSTALL=${BOTAN_INSTALL}" >> "$GITHUB_ENV"
+          BOTAN_MODULES="$(<"$(pwd)/ci/botan-modules" tr '\n' ',')"
+          export BOTAN_MODULES
+          echo "BOTAN_MODULES=${BOTAN_MODULES}" >> "$GITHUB_ENV"
           git clone --depth 1 --branch 2.17.3 https://github.com/randombit/botan botan_build
           pushd botan_build
-          ./configure.py --prefix=${BOTAN_INSTALL} --with-debug-info --cxxflags="-fno-omit-frame-pointer" --without-documentation --without-openssl --build-targets=shared --minimized-build --enable-modules="$BOTAN_MODULES"
+          ./configure.py --prefix="${BOTAN_INSTALL}" --with-debug-info --cxxflags="-fno-omit-frame-pointer" --without-documentation --without-openssl --build-targets=shared --minimized-build --enable-modules="${BOTAN_MODULES}"
           make -j2 install
           popd
           mkdir cmake314
           wget --quiet -O - https://cmake.org/files/v3.18/cmake-3.18.6-Linux-x86_64.tar.gz | tar --strip-components=1 -xz -C cmake314
-          export PATH=$(pwd)/cmake314/bin:${PATH} && echo "PATH=$PATH" >> $GITHUB_ENV
+          PATH="$(pwd)/cmake314/bin:${PATH}"
+          export PATH
+          echo "PATH=${PATH}" >> "$GITHUB_ENV"
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v3
@@ -67,7 +73,7 @@ jobs:
         run: |
           pwd
           mkdir rnp-build; pushd rnp-build
-          cmake $GITHUB_WORKSPACE -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_PREFIX_PATH="${BOTAN_INSTALL}" -DDOWNLOAD_GTEST=Off -DENABLE_CRYPTO_REFRESH=OFF
+          cmake "$GITHUB_WORKSPACE" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_PREFIX_PATH="${BOTAN_INSTALL}" -DDOWNLOAD_GTEST=Off -DENABLE_CRYPTO_REFRESH=OFF
           make -j2
 
       - name: Perform CodeQL Analysis

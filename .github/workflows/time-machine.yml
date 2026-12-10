@@ -107,16 +107,16 @@ jobs:
           /opt/tools/tools.sh select_gpg_version_for_gha 'system'
           /opt/tools/tools.sh select_botan_version_for_gha 'system'
 
-          echo CORES="$(nproc --all)" >> $GITHUB_ENV
+          echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
 
           # Use ccache if available (container-agnostic: falls back gracefully)
           if command -v ccache >/dev/null 2>&1; then
             ccache --set-config=max_size=500M 2>/dev/null || true
             ccache --set-config=compression=true 2>/dev/null || true
-            echo "CCACHE_DIR=$HOME/.ccache" >> $GITHUB_ENV
-            echo "RNP_CCACHE_LAUNCHER=-DCMAKE_CXX_COMPILER_LAUNCHER=ccache" >> $GITHUB_ENV
+            echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
+            echo "RNP_CCACHE_LAUNCHER=-DCMAKE_CXX_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
           else
-            echo "RNP_CCACHE_LAUNCHER=" >> $GITHUB_ENV
+            echo "RNP_CCACHE_LAUNCHER=" >> "$GITHUB_ENV"
           fi
           useradd rnpuser
           printf "\nrnpuser\tALL=(ALL)\tNOPASSWD:\tALL" > /etc/sudoers.d/rnpuser
@@ -124,12 +124,15 @@ jobs:
 
       - name: Configure
         run: |
-          cmake -B build                                           \
-                -DBUILD_SHARED_LIBS=ON                             \
-                -DDOWNLOAD_GTEST=ON                                \
-                ${RNP_CCACHE_LAUNCHER:-}                           \
-                -DCMAKE_BUILD_TYPE=Release                         \
-                -DCRYPTO_BACKEND=${{ matrix.image.backend }}
+          CMAKE_ARGS=(-B build \
+                      -DBUILD_SHARED_LIBS=ON \
+                      -DDOWNLOAD_GTEST=ON \
+                      -DCMAKE_BUILD_TYPE=Release \
+                      "-DCRYPTO_BACKEND=${{ matrix.image.backend }}")
+          if [ -n "${RNP_CCACHE_LAUNCHER:-}" ]; then
+            CMAKE_ARGS+=("${RNP_CCACHE_LAUNCHER}")
+          fi
+          cmake "${CMAKE_ARGS[@]}"
 
       - name: Build
         run: cmake --build build --parallel ${{ env.CORES }}
@@ -185,16 +188,16 @@ jobs:
           /opt/tools/tools.sh select_gpg_version_for_gha 'system'
           /opt/tools/tools.sh select_botan_version_for_gha 'system'
 
-          echo CORES="$(nproc --all)" >> $GITHUB_ENV
+          echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
 
           # Use ccache if available (container-agnostic: falls back gracefully)
           if command -v ccache >/dev/null 2>&1; then
             ccache --set-config=max_size=500M 2>/dev/null || true
             ccache --set-config=compression=true 2>/dev/null || true
-            echo "CCACHE_DIR=$HOME/.ccache" >> $GITHUB_ENV
-            echo "RNP_CCACHE_LAUNCHER=-DCMAKE_CXX_COMPILER_LAUNCHER=ccache" >> $GITHUB_ENV
+            echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
+            echo "RNP_CCACHE_LAUNCHER=-DCMAKE_CXX_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
           else
-            echo "RNP_CCACHE_LAUNCHER=" >> $GITHUB_ENV
+            echo "RNP_CCACHE_LAUNCHER=" >> "$GITHUB_ENV"
           fi
           useradd rnpuser
           printf "\nrnpuser\tALL=(ALL)\tNOPASSWD:\tALL" > /etc/sudoers.d/rnpuser
@@ -211,7 +214,7 @@ jobs:
       - name: Configure fake time
         run: |
           set -o errexit -o pipefail -o noclobber -o nounset
-          echo FAKETIME="${{ matrix.date-offset }}" >> $GITHUB_ENV
+          echo FAKETIME="${{ matrix.date-offset }}" >> "$GITHUB_ENV"
 
       - name: Test
         run: |
@@ -219,6 +222,6 @@ jobs:
           mkdir -p "build/Testing/Temporary"
           cp "cmake/CTestCostData.txt" "build/Testing/Temporary"
           export PATH="$PWD/build/src/lib:$PATH"
-          chown -R rnpuser:rnpuser $PWD
+          chown -R rnpuser:rnpuser "$PWD"
           echo Running tests for "$(LD_PRELOAD=/usr/lib64/faketime/libfaketime.so.1 date)"
           exec su rnpuser -c "LD_PRELOAD=/usr/lib64/faketime/libfaketime.so.1 ctest --parallel 1 --test-dir build --output-on-failure -E '_slow$'"

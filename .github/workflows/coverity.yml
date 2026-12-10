@@ -27,7 +27,7 @@ jobs:
 
       - name: Configure
         run: |
-          echo CORES="$(nproc --all)" >> $GITHUB_ENV
+          echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
           cmake -B build   -DBUILD_SHARED_LIBS=ON      \
                            -DCRYPTO_BACKEND=botan      \
                            -DDOWNLOAD_GTEST=Off        \

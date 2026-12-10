@@ -131,7 +131,7 @@ jobs:
 
       - name: Configure
         run: |
-          echo CORES="$(nproc --all)" >> $GITHUB_ENV
+          echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
           cmake -B build   -DBUILD_SHARED_LIBS=${{ matrix.shared_libs}}   \
                            -DCRYPTO_BACKEND=${{ matrix.backend.name }}    \
                            -DENABLE_CRYPTO_REFRESH=${{ matrix.backend.name == 'botan' && 'OFF' || 'ON' }} \
@@ -195,7 +195,7 @@ jobs:
 
       - name: Configure
         run: |
-          echo CORES="$(nproc --all)" >> $GITHUB_ENV
+          echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
           cmake -B build   -DBUILD_SHARED_LIBS=on                     \
                            -DCRYPTO_BACKEND=${{ matrix.backend.name }} \
                            -DENABLE_CRYPTO_REFRESH=${{ matrix.backend.name == 'botan' && 'OFF' || 'ON' }} \
@@ -244,7 +244,7 @@ jobs:
 
       - name: Configure
         run: |
-          echo CORES="$(nproc --all)" >> $GITHUB_ENV
+          echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
           cmake -B build -DBUILD_SHARED_LIBS=ON              \
                 -DCRYPTO_BACKEND=${{ matrix.backend.name }} \
                 -DENABLE_CRYPTO_REFRESH=${{ matrix.backend.name == 'botan' && 'OFF' || 'ON' }} \
@@ -305,7 +305,7 @@ jobs:
 
       - name: Configure
         run: |
-          echo CORES="$(nproc --all)" >> $GITHUB_ENV
+          echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
           cmake -B build   -DBUILD_SHARED_LIBS=on                    \
                            -DCRYPTO_BACKEND=openssl                  \
                            -DOPENSSL_ROOT_DIR="${HOME}/libressl"     \
@@ -341,7 +341,7 @@ jobs:
 
       - name: Configure
         run: |
-          echo CORES="$(nproc --all)" >> $GITHUB_ENV
+          echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
           cmake -B build   -DBUILD_SHARED_LIBS=ON              \
                            -DCRYPTO_BACKEND=botan              \
                            -DENABLE_CRYPTO_REFRESH=OFF          \
@@ -390,7 +390,7 @@ jobs:
 
       - name: Configure
         run: |
-          echo CORES="$(nproc --all)" >> $GITHUB_ENV
+          echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
           cmake -B build   -DBUILD_SHARED_LIBS=ON              \
                            -DCRYPTO_BACKEND=botan              \
                            -DENABLE_CRYPTO_REFRESH=OFF          \
@@ -439,7 +439,7 @@ jobs:
 
       - name: Configure sexpp
         run: |
-          echo CORES="$(nproc --all)" >> $GITHUB_ENV
+          echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
           cmake -S sexpp -B sexpp/build       \
                 -DCMAKE_BUILD_TYPE=Release    \
                 -DDOWNLOAD_GTEST=OFF          \
@@ -502,7 +502,7 @@ jobs:
 
       - name: Configure
         run: |
-          echo CORES="$(nproc --all)" >> $GITHUB_ENV
+          echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
           cmake -B build   -DBUILD_SHARED_LIBS=ON              \
                            -DCRYPTO_BACKEND=botan              \
                            -DENABLE_G10=OFF                    \
@@ -594,7 +594,7 @@ jobs:
 
       - name: Configure
         run: |
-          echo CORES="$(nproc --all)" >> $GITHUB_ENV
+          echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
           cmake rnp -B rnp/build                \
                     -DBUILD_SHARED_LIBS=ON      \
                     -DBUILD_TESTING=OFF         \

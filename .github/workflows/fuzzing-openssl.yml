@@ -63,7 +63,7 @@ jobs:
 
       - name: Configure
         run: |
-          echo CORES="$(nproc --all)" >> $GITHUB_ENV
+          echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
           cmake -B build \
                 -DCRYPTO_BACKEND=openssl \
                 -DENABLE_FUZZERS=ON \

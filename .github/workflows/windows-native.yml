@@ -165,11 +165,14 @@ jobs:
         shell: bash
         run: |
           dir_u=$(cygpath -u  ${{ env.VCPKG_DIR }})
-          echo "VCPKG_DIR_U=$dir_u" >> $GITHUB_ENV
+          echo "VCPKG_DIR_U=$dir_u" >> "$GITHUB_ENV"
           # See https://github.com/microsoft/vcpkg/issues/41339#issuecomment-2394308597 for lines below.
-          export SystemDrive="$SYSTEMDRIVE"
-          export SystemRoot="$SYSTEMROOT"
-          export windir="$WINDIR"
+          SystemDrive="$(printenv SYSTEMDRIVE)"
+          export SystemDrive
+          SystemRoot="$(printenv SYSTEMROOT)"
+          export SystemRoot
+          windir="$(printenv WINDIR)"
+          export windir
           vcpkg install --triplet ${{ matrix.arch.triplet }} bzip2 zlib getopt dirent ${{ matrix.backend }}
 
       - name: Upload vcpkg logs on failure
@@ -188,9 +191,11 @@ jobs:
         if: matrix.backend == 'openssl'
         shell: bash
         run: |
-          echo OPENSSL_ROOT_DIR=${{ env.VCPKG_DIR_U }}/installed/${{ matrix.arch.triplet }} >> $GITHUB_ENV
-          echo OPENSSL_MODULES=${{ env.VCPKG_DIR_U }}/installed/${{ matrix.arch.triplet }}/bin >> $GITHUB_ENV
-          echo RNP_TESTS_OPENSSL_ROOT=${{ env.VCPKG_DIR_U }}/installed/${{ matrix.arch.triplet }} >> $GITHUB_ENV
+          {
+            echo "OPENSSL_ROOT_DIR=${{ env.VCPKG_DIR_U }}/installed/${{ matrix.arch.triplet }}"
+            echo "OPENSSL_MODULES=${{ env.VCPKG_DIR_U }}/installed/${{ matrix.arch.triplet }}/bin"
+            echo "RNP_TESTS_OPENSSL_ROOT=${{ env.VCPKG_DIR_U }}/installed/${{ matrix.arch.triplet }}"
+          } >> "$GITHUB_ENV"
 
       - name: Adjust settings for s2k_iteration_tuning test
         # This step adjusts s2k_iteration_tuning threshold for
@@ -198,7 +203,7 @@ jobs:
         # It looks like cl on Win32 does not provide robust response
         if: matrix.arch.name == 'Win32' && matrix.toolset == 'ClangCL'
         shell: bash
-        run: echo CXXFLAGS="-DS2K_MINIMUM_TUNING_RATIO=4" >> $GITHUB_ENV
+        run: echo CXXFLAGS="-DS2K_MINIMUM_TUNING_RATIO=4" >> "$GITHUB_ENV"
 
       # Detect the actually-installed Visual Studio and derive the generator
       # from it: image contents have drifted from the runner-images READMEs
@@ -218,47 +223,43 @@ jobs:
             *)  echo "Unsupported Visual Studio version: '$ver'" >&2; exit 1;;
           esac
           echo "Detected Visual Studio $ver -> $gen"
-          echo "CMAKE_GENERATOR=$gen" >> $GITHUB_ENV
+          echo "CMAKE_GENERATOR=$gen" >> "$GITHUB_ENV"
 
       - name: Configure using vpkg toolchain file
         if: matrix.use_cmake_prefix_path != 'on'
         shell: bash
         run: |
-          echo CORES="$(nproc --all)" >> $GITHUB_ENV
+          echo "CORES=$(nproc --all)" >> "$GITHUB_ENV"
           export PATH=${{ env.VCPKG_DIR_U }}/installed/${{ matrix.arch.triplet }}/bin:$PATH
           # Keep the requested toolset for VS2022; VS2026 images may not ship
           # v143, so use their default toolset.
-          TOOLSET_ARG=""
+          cmake_args=(-B build -G "$CMAKE_GENERATOR" -A "${{ matrix.arch.name }}")
           if [[ "$CMAKE_GENERATOR" != *"18 2026"* ]] && [ -n "${{ matrix.toolset }}" ]; then
-            TOOLSET_ARG="-T ${{ matrix.toolset }}"
+            cmake_args+=(-T "${{ matrix.toolset }}")
           fi
-          cmake -B build   -G "$CMAKE_GENERATOR"      \
-                           -A ${{ matrix.arch.name }}  \
-                           $TOOLSET_ARG                \
-                           -DBUILD_SHARED_LIBS=${{ matrix.shared_libs}} \
-                           -DENABLE_SANITIZERS=${{ matrix.sanitizers }} \
-                           -DCRYPTO_BACKEND=${{ matrix.backend }}       \
-                           -DCMAKE_TOOLCHAIN_FILE=${{ env.VCPKG_DIR }}/scripts/buildsystems/vcpkg.cmake .
+          cmake_args+=(-DBUILD_SHARED_LIBS=${{ matrix.shared_libs}} \
+                       -DENABLE_SANITIZERS=${{ matrix.sanitizers }} \
+                       -DCRYPTO_BACKEND=${{ matrix.backend }}       \
+                       "-DCMAKE_TOOLCHAIN_FILE=${{ env.VCPKG_DIR }}/scripts/buildsystems/vcpkg.cmake" .)
+          cmake "${cmake_args[@]}"
 
       - name: Configure using CMake prefix path
         if: matrix.use_cmake_prefix_path == 'on'
         shell: bash
         run: |
-          echo CORES="$(nproc --all)" >> $GITHUB_ENV
+          echo "CORES=$(nproc --all)" >> "$GITHUB_ENV"
           export PATH=${{ env.VCPKG_DIR_U }}/installed/${{ matrix.arch.triplet }}/bin:$PATH
           # Keep the requested toolset for VS2022; VS2026 images may not ship
           # v143, so use their default toolset.
-          TOOLSET_ARG=""
+          cmake_args=(-B build -G "$CMAKE_GENERATOR" -A "${{ matrix.arch.name }}")
           if [[ "$CMAKE_GENERATOR" != *"18 2026"* ]] && [ -n "${{ matrix.toolset }}" ]; then
-            TOOLSET_ARG="-T ${{ matrix.toolset }}"
+            cmake_args+=(-T "${{ matrix.toolset }}")
           fi
-          cmake -B build   -G "$CMAKE_GENERATOR"      \
-                           -A ${{ matrix.arch.name }}  \
-                           $TOOLSET_ARG                \
-                           -DBUILD_SHARED_LIBS=${{ matrix.shared_libs}} \
-                           -DENABLE_SANITIZERS=${{ matrix.sanitizers }} \
-                           -DCRYPTO_BACKEND=${{ matrix.backend }}       \
-                           -DCMAKE_PREFIX_PATH=${{ env.VCPKG_DIR }}/installed/${{ matrix.arch.triplet }} .
+          cmake_args+=(-DBUILD_SHARED_LIBS=${{ matrix.shared_libs}} \
+                       -DENABLE_SANITIZERS=${{ matrix.sanitizers }} \
+                       -DCRYPTO_BACKEND=${{ matrix.backend }}       \
+                       "-DCMAKE_PREFIX_PATH=${{ env.VCPKG_DIR }}/installed/${{ matrix.arch.triplet }}" .)
+          cmake "${cmake_args[@]}"
 
       - name: Build
         shell: bash
