@@ -2650,6 +2650,80 @@ TEST_F(rnp_tests, test_ffi_v5_signatures)
     rnp_ffi_destroy(ffi);
 }
 
+TEST_F(rnp_tests, test_ffi_verify_misused_onepass_nested_flag)
+{
+    /* Some implementations set the nested flag in every one-pass signature packet,
+     * so it must not be used to stop reading them. See
+     * https://github.com/rnpgp/rnp/issues/1806 for the details. */
+    rnp_ffi_t        ffi = NULL;
+    rnp_input_t      input = NULL;
+    rnp_output_t     output = NULL;
+    rnp_op_sign_t    op = NULL;
+    rnp_key_handle_t key = NULL;
+
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password"));
+    assert_true(
+      load_keys_gpg(ffi, "data/keyrings/1/pubring.gpg", "data/keyrings/1/secring.gpg"));
+
+    /* Sign the data with two keys, producing the uncompressed message with two one-pass
+     * signature packets. */
+    const char *data = "Data signed with the misused nested flag.";
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) data, strlen(data), false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_op_sign_create(&op, ffi, input, output));
+    assert_rnp_success(rnp_op_sign_set_compression(op, "Uncompressed", 0));
+    assert_rnp_success(rnp_locate_key(ffi, "userid", "key0-uid2", &key));
+    assert_rnp_success(rnp_op_sign_add_signature(op, key, NULL));
+    rnp_key_handle_destroy(key);
+    key = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "userid", "key1-uid1", &key));
+    assert_rnp_success(rnp_op_sign_add_signature(op, key, NULL));
+    rnp_key_handle_destroy(key);
+    key = NULL;
+    assert_rnp_success(rnp_op_sign_execute(op));
+    rnp_op_sign_destroy(op);
+    op = NULL;
+    rnp_input_destroy(input);
+    input = NULL;
+
+    uint8_t *buf = NULL;
+    size_t   len = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+    std::vector<uint8_t> msg(buf, buf + len);
+    rnp_output_destroy(output);
+    output = NULL;
+
+    /* Misuse the nested flag, setting it in the first one-pass signature packet. */
+    assert_true(msg.size() > 15);
+    assert_int_equal(msg[0], 0xc4);
+    assert_int_equal(msg[1], 0x0d);
+    assert_int_equal(msg[14], 0);
+    msg[14] = 1;
+
+    /* Both signatures must still be verified. */
+    assert_rnp_success(rnp_input_from_memory(&input, msg.data(), msg.size(), false));
+    assert_rnp_success(rnp_output_to_null(&output));
+    rnp_op_verify_t verify = NULL;
+    assert_rnp_success(rnp_op_verify_create(&verify, ffi, input, output));
+    assert_rnp_success(rnp_op_verify_execute(verify));
+    size_t sigcount = 0;
+    assert_rnp_success(rnp_op_verify_get_signature_count(verify, &sigcount));
+    assert_int_equal(sigcount, 2);
+    for (size_t i = 0; i < sigcount; i++) {
+        rnp_op_verify_signature_t sig = NULL;
+        assert_rnp_success(rnp_op_verify_get_signature_at(verify, i, &sig));
+        assert_rnp_success(rnp_op_verify_signature_get_status(sig));
+    }
+    rnp_op_verify_destroy(verify);
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+
+    rnp_ffi_destroy(ffi);
+}
+
 TEST_F(rnp_tests, test_ffi_mimemode_signature)
 {
     rnp_ffi_t ffi = NULL;

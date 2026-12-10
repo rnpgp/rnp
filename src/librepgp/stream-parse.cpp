@@ -2846,10 +2846,12 @@ init_signed_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *r
                 goto finish;
             }
 
-            if (onepass.nested) {
-                /* despite the name non-zero value means that it is the last one-pass */
-                break;
-            }
+            /* Do not stop on the non-zero nested flag here, even though it means that
+             * this is the last one-pass signature packet: some implementations misuse
+             * the flag, setting it in every one-pass signature packet, so the actual
+             * number of one-pass signatures is known only when the other packet type
+             * is encountered. See https://github.com/rnpgp/rnp/issues/1806 for the
+             * details. */
         } else if (ptype == PGP_PKT_SIGNATURE) {
             /* no need to check the error here - we already know tag */
             if (signed_read_single_signature(param, readsrc, &sig)) {
