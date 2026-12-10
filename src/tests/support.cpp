@@ -301,6 +301,8 @@ copy_recursively(const char *src, const char *dst)
 #else
     snprintf(buf, sizeof(buf), "xcopy \"%s\" \"%s\" /I /Q /E /Y", src, dst);
 #endif // _WIN32
+    // Test-support paths only (TMPDIR-derived); no untrusted input reaches here.
+    // codeql[cpp/command-line-injection]
     assert_int_equal(0, system(buf));
 #endif // WINSHELLAPI
 }
