@@ -2852,7 +2852,7 @@ init_signed_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *r
             }
         } else if (ptype == PGP_PKT_SIGNATURE) {
             /* no need to check the error here - we already know tag */
-            if (signed_read_single_signature(param, readsrc, &sig)) {
+            if (signed_read_single_signature(param, readsrc, &sig) || !sig) {
                 sigerrors++;
             }
             /* adding hash context */
@@ -2894,7 +2894,9 @@ init_signed_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *r
     /* checking what we have now */
     if (param->onepasses.empty() && param->sigs.empty()) {
         RNP_LOG("no signatures");
-        errcode = RNP_ERROR_BAD_PARAMETERS;
+        /* if we have failed to read/parse signature(s), then the input is malformed and
+         * must be reported as bad format, instead of masking the underlying error. */
+        errcode = sigerrors ? RNP_ERROR_BAD_FORMAT : RNP_ERROR_BAD_PARAMETERS;
         goto finish;
     }
     if (!param->onepasses.empty() && !param->sigs.empty()) {

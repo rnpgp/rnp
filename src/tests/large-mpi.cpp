@@ -73,13 +73,14 @@ TEST_F(rnp_tests, test_large_mpi_rsa_pub)
     rnp_input_destroy(signature);
     assert_rnp_success(rnp_op_verify_destroy(verify));
 
-    /* Load RSA signature with PGP_MPINT_BITS + 1 size (16385) MPI. Must fail. */
+    /* Load RSA signature with PGP_MPINT_BITS + 1 size (16385) MPI. Must fail with
+     * bad format, see #1045. */
     assert_rnp_success(
       rnp_input_from_path(&input, "data/test_large_MPIs/rsa-pub-65535bits.pgp"));
     assert_rnp_success(rnp_input_from_path(
       &signature, "data/test_large_MPIs/rsa-pub-65535bits.pgp.16385sig.sig"));
     assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, input, signature));
-    assert_rnp_failure(rnp_op_verify_execute(verify));
+    assert_int_equal(RNP_ERROR_BAD_FORMAT, rnp_op_verify_execute(verify));
     rnp_input_destroy(input);
     rnp_input_destroy(signature);
     assert_rnp_success(rnp_op_verify_destroy(verify));
