@@ -651,6 +651,9 @@ int rnp_main(int argc, char **argv);
 int
 wmain(int argc, wchar_t *wargv[])
 {
+    /* Issue #1370: the console decodes what we write with the console output
+     * code page, so make it UTF-8 for the lifetime of the CLI. */
+    win_console_utf8 console;
     try {
         std::vector<std::string> storage;
         storage.reserve(static_cast<size_t>(argc));

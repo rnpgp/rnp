@@ -482,6 +482,34 @@ TEST_F(rnp_tests, test_cli_rnpkeys_unicode)
 #endif
 }
 
+TEST_F(rnp_tests, test_win_console_utf8)
+{
+#ifdef _WIN32
+    /* Issue #1370: while the guard is alive a real console must decode the
+     * UTF-8 output we write, while redirected output must be left alone. The
+     * console code page is restored when the guard goes out of scope. */
+    const UINT before = GetConsoleOutputCP();
+    {
+        win_console_utf8 guard;
+        DWORD            mode = 0;
+        HANDLE           handle = GetStdHandle(STD_OUTPUT_HANDLE);
+        bool             console =
+          handle && (handle != INVALID_HANDLE_VALUE) && GetConsoleMode(handle, &mode);
+        if (!console) {
+            handle = GetStdHandle(STD_ERROR_HANDLE);
+            console =
+              handle && (handle != INVALID_HANDLE_VALUE) && GetConsoleMode(handle, &mode);
+        }
+        if (console) {
+            assert_int_equal(CP_UTF8, GetConsoleOutputCP());
+        } else {
+            assert_int_equal(before, GetConsoleOutputCP());
+        }
+    }
+    assert_int_equal(before, GetConsoleOutputCP());
+#endif
+}
+
 TEST_F(rnp_tests, test_cli_rnp)
 {
     int ret;
