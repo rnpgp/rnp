@@ -120,11 +120,15 @@ jobs:
 
   # GitHub Actions security lint (zizmor). Advisory until the findings
   # inventory is triaged; flip to a hard gate once existing findings are
-  # fixed or inline-suppressed.
+  # fixed or inline-suppressed. No security-events permission: the scan
+  # stays in-log (a SARIF upload would create a code-scanning check that
+  # fails the PR on error-severity findings, bypassing continue-on-error).
   zizmor:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     continue-on-error: true
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
         with:
