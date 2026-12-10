@@ -151,6 +151,7 @@ set(RNP_TEST_SOURCES
   issues/1770.cpp
   issues/2370.cpp
   issues/2223.cpp
+  issues/1479.cpp
   fuzz_keyring.cpp
   fuzz_keyring_kbx.cpp
   fuzz_keyimport.cpp

@@ -1045,9 +1045,10 @@ Signature::parse_v4up(pgp_packet_body_t &pkt, size_t depth)
         RNP_LOG("not enough data for unhashed subpackets");
         return RNP_ERROR_BAD_FORMAT;
     }
+    /* Unhashed subpackets are not covered by the signature, so errors in them
+     * must not invalidate the whole signature: warn and skip the area. */
     if (!parse_subpackets(pkt.cur(), splen, false, depth)) {
-        RNP_LOG("failed to parse unhashed subpackets");
-        return RNP_ERROR_BAD_FORMAT;
+        RNP_LOG("Warning: failed to parse unhashed subpackets, skipping them");
     }
     pkt.skip(splen);
     return RNP_SUCCESS;
