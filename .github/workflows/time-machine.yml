@@ -65,6 +65,9 @@ concurrency:
 env:
   RNP_LOG_CONSOLE: 1
 
+permissions:
+  contents: read
+
 jobs:
   build:
     name: ${{ matrix.image.name }} [CC ${{ matrix.env.CC }}; backend ${{ matrix.image.backend }}]

@@ -41,6 +41,9 @@ env:
   RNP_LOG_CONSOLE: 1
   CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
+permissions:
+  contents: read
+
 jobs:
   tests:
     name: ${{ matrix.image.name }} [CC ${{ matrix.env.CC }}; backend ${{ matrix.image.backend }} ${{ matrix.image.botan_ver }}; gpg ${{ matrix.image.gpg_ver }}; build ${{ matrix.env.BUILD_MODE }}; SM2 ${{ matrix.image.sm2 }}; IDEA ${{ matrix.image.idea }}; PQC ${{ matrix.image.pqc || 'Auto' }}]

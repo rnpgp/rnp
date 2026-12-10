@@ -16,6 +16,9 @@ on:
       - '**.nix'
       - 'flake.lock'
 
+permissions:
+  contents: read
+
 jobs:
   clang-format:
     runs-on: ubuntu-latest

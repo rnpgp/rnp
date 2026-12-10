@@ -44,6 +44,9 @@ env:
   LC_LANG: C.UTF-8
   RNP_LOG_CONSOLE: 1
 
+permissions:
+  contents: read
+
 jobs:
   tests:
     name: ${{ matrix.image.container }} [CC ${{ matrix.env.CC }}; backend ${{ matrix.image.backend }}; GnuPG system-shipped]

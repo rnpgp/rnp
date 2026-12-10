@@ -67,7 +67,7 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   # Cancel in-progress runs when a new push lands on the same PR or
@@ -197,10 +197,12 @@ jobs:
         working-directory: ${{ github.workspace }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          CHECKOUT_REF: ${{ inputs.tag || github.event.pull_request.head.sha || github.ref }}
+          CLONE_URL: ${{ github.event.repository.clone_url }}
         run: |
           set -eux
           git config --global --add safe.directory '*'
-          ref="${{ inputs.tag || github.event.pull_request.head.sha || github.ref }}"
+          ref="${CHECKOUT_REF}"
           ref="${ref#refs/tags/}"
           ref="${ref#refs/heads/}"
           shopt -s nullglob dotglob
@@ -212,7 +214,7 @@ jobs:
               exit 1
           fi
           git init .
-          git remote add origin "${{ github.event.repository.clone_url }}"
+          git remote add origin "${CLONE_URL}"
           # The credential helper that actions/checkout installs does not reach the container,
           # and a private repository cannot be fetched anonymously. Pass the token as the
           # Authorization header instead, the way actions/checkout does, without tracing it.
@@ -302,6 +304,10 @@ jobs:
         include: ${{ fromJson(needs.config.outputs.rnp_matrix) }}
     runs-on: ${{ matrix.target.runner }}
     container: ${{ matrix.target.container }}
+    # Release-asset upload (softprops/action-gh-release, gh release upload)
+    # in production runs needs contents: write; everything else stays read.
+    permissions:
+      contents: write
     env:
       # Job-level default; bash steps override to $GITHUB_WORKSPACE
       # for container-correctness. JS actions read this (host path)
@@ -343,10 +349,12 @@ jobs:
         working-directory: ${{ github.workspace }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          CHECKOUT_REF: ${{ inputs.tag || github.event.pull_request.head.sha || github.ref }}
+          CLONE_URL: ${{ github.event.repository.clone_url }}
         run: |
           set -eux
           git config --global --add safe.directory '*'
-          ref="${{ inputs.tag || github.event.pull_request.head.sha || github.ref }}"
+          ref="${CHECKOUT_REF}"
           ref="${ref#refs/tags/}"
           ref="${ref#refs/heads/}"
           shopt -s nullglob dotglob
@@ -358,7 +366,7 @@ jobs:
               exit 1
           fi
           git init .
-          git remote add origin "${{ github.event.repository.clone_url }}"
+          git remote add origin "${CLONE_URL}"
           # The credential helper that actions/checkout installs does not reach the container,
           # and a private repository cannot be fetched anonymously. Pass the token as the
           # Authorization header instead, the way actions/checkout does, without tracing it.

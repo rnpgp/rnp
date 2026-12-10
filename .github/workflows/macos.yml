@@ -62,6 +62,9 @@ env:
   BOTAN_VERSION: 2.19.4
   CORES: 3
 
+permissions:
+  contents: read
+
 jobs:
   tests:
     name: ${{ matrix.os }} [ backend ${{ matrix.backend }}, shared libs ${{ matrix.shared_libs }} ]
