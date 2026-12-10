@@ -790,10 +790,12 @@ rnp_armored_guess_type_by_readahead(pgp_source_t *src)
                      false)) {
         return PGP_ARMORED_UNKNOWN;
     }
+    /* This is just a type guess on the possibly truncated data, so do not flood
+     * the log with the errors of the armored source reading. */
+    rnp::LogStop logstop;
     rnp_result_t res = init_armored_src(&armorsrc, &memsrc);
     if (res) {
         memsrc.close();
-        RNP_LOG("failed to parse armored data");
         return PGP_ARMORED_UNKNOWN;
     }
     pgp_armored_msg_t guessed = rnp_armor_guess_type(&armorsrc);
