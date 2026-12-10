@@ -323,7 +323,7 @@ rnp_cfg::get_cipher() const
 }
 
 bool
-rnp_cfg::get_expiration(const std::string &key, uint32_t &seconds) const
+rnp_cfg::get_expiration(const std::string &key, uint32_t &seconds, uint64_t base) const
 {
     if (!has(key)) {
         return false;
@@ -332,7 +332,7 @@ rnp_cfg::get_expiration(const std::string &key, uint32_t &seconds) const
     uint64_t           delta;
     uint64_t           t;
     if (parse_date(val, t)) {
-        uint64_t now = time();
+        uint64_t now = base ? base : time();
         if (t > now) {
             delta = t - now;
             if (delta > UINT32_MAX) {

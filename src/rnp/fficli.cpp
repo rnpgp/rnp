@@ -2798,10 +2798,13 @@ cli_rnp_sign(const rnp_cfg &cfg, cli_rnp_t *rnp, rnp_input_t input, rnp_output_t
     if (rnp_op_sign_set_hash(op, cfg.get_hashalg().c_str())) {
         goto done;
     }
-    rnp_op_sign_set_creation_time(op, cfg.get_sig_creation());
     {
+        /* signature expiration must be relative to the signature creation time, so the
+         * exact date is kept as is, see issue #1421 */
+        uint64_t sig_creation = cfg.get_sig_creation();
+        rnp_op_sign_set_creation_time(op, sig_creation);
         uint32_t expiration = 0;
-        if (cfg.get_expiration(CFG_EXPIRATION, expiration)) {
+        if (cfg.get_expiration(CFG_EXPIRATION, expiration, sig_creation)) {
             rnp_op_sign_set_expiration_time(op, expiration);
         }
     }
@@ -2954,9 +2957,11 @@ cli_rnp_encrypt_and_sign(const rnp_cfg &cfg,
 
     /* adding signatures if encrypt-and-sign is used */
     if (cfg.get_bool(CFG_SIGN_NEEDED)) {
-        rnp_op_encrypt_set_creation_time(op, cfg.get_sig_creation());
+        uint64_t sig_creation = cfg.get_sig_creation();
+        rnp_op_encrypt_set_creation_time(op, sig_creation);
+        /* expiration must be relative to the signature creation time, see issue #1421 */
         uint32_t expiration;
-        if (cfg.get_expiration(CFG_EXPIRATION, expiration)) {
+        if (cfg.get_expiration(CFG_EXPIRATION, expiration, sig_creation)) {
             rnp_op_encrypt_set_expiration_time(op, expiration);
         }
 

@@ -196,9 +196,9 @@ class rnp_cfg {
     /** @brief get cipher algorithm */
     const std::string get_cipher() const;
 
-    /** @brief Get expiration time from the cfg variable, as value relative to the current
-     * time. As per OpenPGP standard it should fit in 32 bit value, otherwise error is
-     * returned.
+    /** @brief Get expiration time from the cfg variable, as value relative to the base
+     * time (current time by default). As per OpenPGP standard it should fit in 32 bit
+     * value, otherwise error is returned.
      *
      *  Expiration may be specified in different formats:
      *  - 10d : 10 days (you can use [h]ours, d[ays], [w]eeks, [m]onthes)
@@ -206,9 +206,10 @@ class rnp_cfg {
      *  - 60000 : number of seconds
      *
      *  @param seconds On successful return result will be placed here
+     *  @param base time to which the exact date is related, current time if 0
      *  @return true on success or false otherwise
      */
-    bool get_expiration(const std::string &key, uint32_t &seconds) const;
+    bool get_expiration(const std::string &key, uint32_t &seconds, uint64_t base = 0) const;
 
     /** @brief Get signature creation time from the config.
      *  Creation time may be specified in different formats:

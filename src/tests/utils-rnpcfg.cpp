@@ -168,3 +168,25 @@ TEST_F(rnp_tests, test_rnpcfg_get_expiration)
     cfg.set_str("expiry", "2037-13-01");
     assert_false(cfg.get_expiration("expiry", raw_expiry));
 }
+
+TEST_F(rnp_tests, test_rnpcfg_get_expiration_base)
+{
+    rnp_cfg  cfg;
+    uint32_t seconds_now = 0;
+    uint32_t seconds_base = 0;
+
+    /* exact date must be relative to the current time by default */
+    cfg.set_str(CFG_CURTIME, "1577808000");
+    cfg.set_str(CFG_EXPIRATION, "2030-01-01");
+    assert_true(cfg.get_expiration(CFG_EXPIRATION, seconds_now));
+    /* and to the base time, if it is provided, see issue #1421 */
+    assert_true(cfg.get_expiration(CFG_EXPIRATION, seconds_base, 1580000000));
+    assert_int_equal(seconds_now - seconds_base, 1580000000 - 1577808000);
+    /* expiration date before the base time is an error */
+    assert_false(
+      cfg.get_expiration(CFG_EXPIRATION, seconds_base, seconds_now + 1577808000 + 1));
+    /* relative expiration is not affected by the base time */
+    cfg.set_str(CFG_EXPIRATION, "100d");
+    assert_true(cfg.get_expiration(CFG_EXPIRATION, seconds_base, 1580000000));
+    assert_int_equal(seconds_base, 100 * 86400);
+}

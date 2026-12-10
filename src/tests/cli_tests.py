@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import date
 import random
 import ctypes
 from platform import architecture
@@ -3037,6 +3038,30 @@ class Misc(unittest.TestCase):
         self.assertEqual(ret, 0, 'symmetric w/o pubring failed')
 
         shutil.rmtree(test_dir)
+
+    def test_signature_expiration(self):
+        '''
+        Exact expiration date must be kept as is during signing, i.e. it must be
+        calculated from the signature creation time, and not from the current time,
+        see issue #1421
+        '''
+        # the keyrings may be cleared by the other tests in this suite
+        key = 'sigexp@rnp'
+        rnp_genkey_rsa(key)
+        src, dst = reg_workfiles('expiration', '.txt', '.pgp')
+        random_text(src, 100)
+        pipe = pswd_pipe(PASSWORD)
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--sign', '--userid', key,
+                                     '--pass-fd', str(pipe), '--creation', '2027-06-01',
+                                     '--expiration', '2030-01-01', '--output', dst,
+                                     '--overwrite', src])
+        os.close(pipe)
+        self.assertEqual(
+            ret, 0, 'failed to sign with the exact expiration date: {}'.format(err))
+        ret, out, _ = run_proc(RNP, ['--list-packets', dst])
+        self.assertEqual(ret, 0, 'failed to list packets of the signed message')
+        seconds = int((date(2030, 1, 1) - date(2027, 6, 1)).total_seconds())
+        self.assertRegex(out, r'(?s)^.*signature expiration time: %d seconds' % seconds)
 
     def test_homedir_accessibility(self):
         ret, _, err = run_proc(RNPK, ['--homedir', os.path.join(RNPDIR, 'non-existing'), '--generate', '--password=none'])
