@@ -3348,6 +3348,13 @@ cli_rnp_process_file(cli_rnp_t *rnp)
         goto done;
     }
 
+    /* Make sure the user understands that the validated signatures are not
+     * detached, and no corresponding source data was checked against them. */
+    if (!rnp::str_case_eq(contents, "signature")) {
+        ERR_MSG("Note: validated signature(s) are not detached, they are embedded in the "
+                "processed data.");
+    }
+
     for (size_t i = 0; i < scount; i++) {
         rnp_op_verify_signature_t sig = NULL;
         if (rnp_op_verify_get_signature_at(verify, i, &sig)) {
