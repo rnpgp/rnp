@@ -120,9 +120,10 @@ jobs:
 
   # GitHub Actions security lint (zizmor). Advisory until the findings
   # inventory is triaged; flip to a hard gate once existing findings are
-  # fixed or inline-suppressed. No security-events permission: the scan
-  # stays in-log (a SARIF upload would create a code-scanning check that
-  # fails the PR on error-severity findings, bypassing continue-on-error).
+  # fixed or inline-suppressed. advanced-security: false keeps the scan
+  # in-log: the SARIF upload route ignores the job's restricted token and
+  # creates a code-scanning check that fails the PR on error-severity
+  # findings, bypassing continue-on-error.
   zizmor:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -136,3 +137,4 @@ jobs:
       - uses: zizmorcore/zizmor-action@v0.9.2
         with:
           persona: regular
+          advanced-security: false
