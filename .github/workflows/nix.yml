@@ -27,6 +27,9 @@ on:
       - '**.md'
       - 'ci/**'
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ${{ matrix.os }}

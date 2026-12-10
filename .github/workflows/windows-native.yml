@@ -63,6 +63,9 @@ env:
   VCPKG_DEFAULT_BINARY_CACHE: ${{github.workspace}}\cache
   RNP_TEST_DATA: ${{github.workspace}}\src\tests\data
 
+permissions:
+  contents: read
+
 jobs:
   build_and_test:
     name: ${{ matrix.os }} [arch ${{ matrix.arch.name }}, toolset ${{ matrix.toolset }}, backend ${{ matrix.backend }}, build shared libs ${{ matrix.shared_libs }}, use CMake prefix path ${{ matrix.use_cmake_prefix_path }}, sanitizers ${{ matrix.sanitizers }}]

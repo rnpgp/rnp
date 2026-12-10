@@ -60,6 +60,9 @@ concurrency:
   group: '${{ github.workflow }}-${{ github.job }}-${{ github.head_ref || github.ref_name }}'
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   aarch64-ohos-smoke:
     name: aarch64-linux-ohos cross-compile (Botan backend)

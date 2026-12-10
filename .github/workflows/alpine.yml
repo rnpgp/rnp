@@ -73,6 +73,9 @@ env:
 # error-number string tables, passwd-related paths, and the more pedantic
 # warnings-as-errors compilers) behave differently. We test the current
 # Alpine stable (3.23) and edge in parallel.
+permissions:
+  contents: read
+
 jobs:
   tests:
     name: alpine:${{ matrix.alpine }} [CC ${{ matrix.env.CC }}; ${{ matrix.backend.name }}]

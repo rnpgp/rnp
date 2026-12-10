@@ -38,6 +38,9 @@ concurrency:
   group: '${{ github.workflow }}-${{ github.job }}-${{ github.head_ref || github.ref_name }}'
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   cross-arch-build-test:
     name: ${{ matrix.arch }} linux cross-compile (botan backend)

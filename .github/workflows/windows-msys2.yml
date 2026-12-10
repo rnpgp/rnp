@@ -64,6 +64,9 @@ concurrency:
 env:
   RNP_INSTALL: /home/runneradmin/rnp-install
 
+permissions:
+  contents: read
+
 jobs:
   tests:
     name: windows-latest msys2 [msystem ${{ matrix.msystem }}; backend ${{ matrix.backend.name }}; build shared libs ${{ matrix.shared_libs }}; GnuPG stable]

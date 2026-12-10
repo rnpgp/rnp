@@ -41,6 +41,9 @@ concurrency:
   group: '${{ github.workflow }}-${{ github.job }}-${{ github.head_ref || github.ref_name }}'
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   fips-build-and-test:
     name: FIPS mode (openssl 3.x)
