@@ -574,6 +574,66 @@ parse_seckey(pgp_key_pkt_t &seckey, const sexp_list_t *s_exp)
     }
 }
 
+/* Parse the shadowed (stored on the smartcard/token) secret key. Only public key fields
+ * are available in the file, while the secret material resides on the token. The format
+ * is described in GnuPG's doc/keyformat.txt:
+ *   (shadowed-private-key
+ *    (rsa
+ *     (n #...#)
+ *     (e #010001#)
+ *     (shadowed t1-v1 (#D276...# OPENPGP.1))))
+ */
+static bool
+parse_shadowed_seckey(pgp_key_pkt_t &seckey, const sexp_list_t *list)
+{
+    const sexp_list_t *shadow = lookup_var(list, "shadowed");
+    if (!shadow || shadow->size() < 3 || !shadow->at(1)->is_sexp_string() ||
+        !shadow->at(2)->is_sexp_list()) {
+        RNP_LOG("Wrong shadow info in the shadowed private key");
+        return false;
+    }
+    auto &protocol = shadow->sexp_string_at(1)->get_string();
+    if (protocol != "t1-v1") {
+        RNP_LOG("Unsupported shadow protocol: '%.*s'",
+                (int) protocol.size(),
+                (const char *) protocol.data());
+        return false;
+    }
+    /* t1-v1 info: (card_serial_number key_reference [fixed_pin_length]) */
+    auto info = shadow->sexp_list_at(2);
+    if (info->size() < 1 || !info->at(0)->is_sexp_string()) {
+        RNP_LOG("Wrong token info for the t1-v1 shadow protocol");
+        return false;
+    }
+    /* card serial number, stored as raw bytes or ASCII hex string */
+    auto &               serial_str = info->sexp_string_at(0)->get_string();
+    std::vector<uint8_t> serial;
+    if ((serial_str.size() >= 16) && (serial_str.size() % 2 == 0)) {
+        /* this may be a hex string, as written by GnuPG in the advanced format */
+        serial = rnp::hex_to_bin(std::string(serial_str.begin(), serial_str.end()));
+    }
+    if (serial.empty()) {
+        serial.assign(serial_str.begin(), serial_str.end());
+    }
+    if (serial.empty()) {
+        RNP_LOG("Empty card serial number in the shadowed private key");
+        return false;
+    }
+    /* mark the key as the smartcard stub, mirroring the OpenPGP secret key packet with
+     * the GnuPG experimental s2k: secret material is available on the token only */
+    seckey.sec_protection.s2k.usage = PGP_S2KU_ENCRYPTED_AND_HASHED;
+    seckey.sec_protection.s2k.specifier = PGP_S2KS_EXPERIMENTAL;
+    seckey.sec_protection.s2k.gpg_ext_num = PGP_S2K_GPG_SMARTCARD;
+    seckey.sec_protection.s2k.gpg_serial_len =
+      serial.size() > sizeof(seckey.sec_protection.s2k.gpg_serial) ?
+        sizeof(seckey.sec_protection.s2k.gpg_serial) :
+        serial.size();
+    memcpy(seckey.sec_protection.s2k.gpg_serial,
+           serial.data(),
+           seckey.sec_protection.s2k.gpg_serial_len);
+    return true;
+}
+
 static bool
 decrypt_protected_section(const sexp_simple_string_t &encrypted_data,
                           const pgp_key_pkt_t &       seckey,
@@ -884,12 +944,16 @@ g23_parse_seckey(pgp_key_pkt_t &  seckey,
     }
 
     bool is_protected = false;
+    bool is_shadowed = false;
 
     auto &name = g10_key.sexp_string_at(0)->get_string();
     if (name == "private-key") {
         is_protected = false;
     } else if (name == "protected-private-key") {
         is_protected = true;
+    } else if (name == "shadowed-private-key") {
+        /* secret key material is stored on the smartcard/token, see issue #1284 */
+        is_shadowed = true;
     } else {
         RNP_LOG("Unsupported top-level block: '%.*s'",
                 (int) name.size(),
@@ -926,7 +990,15 @@ g23_parse_seckey(pgp_key_pkt_t &  seckey,
         }
     }
 
-    if (is_protected) {
+    if (is_shadowed) {
+        if (password) {
+            RNP_LOG("Cannot decrypt shadowed key: secret material is stored on the token");
+            goto done;
+        }
+        if (!parse_shadowed_seckey(seckey, alg_s_exp)) {
+            goto done;
+        }
+    } else if (is_protected) {
         if (!parse_protected_seckey(seckey, alg_s_exp, password)) {
             goto done;
         }
