@@ -2816,8 +2816,9 @@ cli_rnp_sign(const rnp_cfg &cfg, cli_rnp_t *rnp, rnp_input_t input, rnp_output_t
         goto done;
     }
     for (rnp_key_handle_t key : signkeys) {
-        if (rnp_op_sign_add_signature(op, key, NULL)) {
-            ERR_MSG("Failed to add signature");
+        rnp_result_t ret = rnp_op_sign_add_signature(op, key, NULL);
+        if (ret) {
+            ERR_MSG("Failed to add signature: %s", rnp_result_to_string(ret));
             goto done;
         }
     }
@@ -2970,8 +2971,9 @@ cli_rnp_encrypt_and_sign(const rnp_cfg &cfg,
             goto done;
         }
         for (rnp_key_handle_t key : signkeys) {
-            if (rnp_op_encrypt_add_signature(op, key, NULL)) {
-                ERR_MSG("Failed to add signature");
+            ret = rnp_op_encrypt_add_signature(op, key, NULL);
+            if (ret) {
+                ERR_MSG("Failed to add signature: %s", rnp_result_to_string(ret));
                 goto done;
             }
         }

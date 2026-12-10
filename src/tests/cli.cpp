@@ -28,6 +28,9 @@
 #include "support.h"
 #include "time-utils.h"
 
+#include <fcntl.h>
+#include <unistd.h>
+
 #ifdef HAVE_SYS_WAIT_H
 #include <sys/wait.h>
 #else
@@ -198,6 +201,44 @@ TEST_F(rnp_tests, test_cli_rnp_keyfile)
                    NULL);
     assert_int_equal(ret, 0);
     assert_int_equal(rnp_unlink(FILES "/hello.txt.asc"), 0);
+}
+
+TEST_F(rnp_tests, test_cli_rnp_add_signature_error)
+{
+    /* Signing with the expired key must fail with the explanatory message,
+     * telling the user why the signature cannot be added. See
+     * https://github.com/rnpgp/rnp/issues/1841 for the details. */
+    const char *errmsg = "errmsg.dat";
+    int         fd = open(errmsg, O_CREAT | O_TRUNC | O_WRONLY, 0600);
+    assert_true(fd >= 0);
+    fflush(stderr);
+    int saved_stderr = dup(STDERR_FILENO);
+    assert_true(saved_stderr >= 0);
+    assert_int_equal(dup2(fd, STDERR_FILENO), STDERR_FILENO);
+    close(fd);
+
+    rnp_unlink(FILES "/hello.txt.pgp");
+    int ret = call_rnp("rnp",
+                       "--keyfile",
+                       "data/test_key_validity/alice-sign-sub-exp-sec.asc",
+                       "--password",
+                       "password",
+                       "-u",
+                       "Alice <alice@rnp>",
+                       "-s",
+                       FILES "/hello.txt",
+                       NULL);
+
+    /* restore stderr */
+    fflush(stderr);
+    assert_int_equal(dup2(saved_stderr, STDERR_FILENO), STDERR_FILENO);
+    close(saved_stderr);
+
+    assert_int_not_equal(ret, 0);
+    assert_false(rnp_file_exists(FILES "/hello.txt.pgp"));
+    std::string log = file_to_str(errmsg);
+    assert_int_equal(rnp_unlink(errmsg), 0);
+    assert_true(log.find("Failed to add signature: No suitable key") != std::string::npos);
 }
 
 static bool
