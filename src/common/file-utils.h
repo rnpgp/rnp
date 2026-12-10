@@ -40,6 +40,7 @@ int     rnp_open(const char *filename, int oflag, int pmode);
 FILE *  rnp_fopen(const char *filename, const char *mode);
 FILE *  rnp_fdopen(int fildes, const char *mode);
 int     rnp_access(const char *path, int mode);
+bool    rnp_dir_writable(const char *path);
 #if defined(_WIN32) && !defined(HAVE_WIN_STAT)
 /* Default to __stat64 structure unless defined by mingw since commit [07e345] */
 #define stat __stat64

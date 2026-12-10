@@ -43,6 +43,11 @@
   switched to UTF-8 for the duration of `rnp` and `rnpkeys` and restored afterwards, so
   non-ASCII output such as userids is no longer displayed as mojibake. Output redirected
   to a file or a pipe is left untouched. (#1370)
+* Check that the home directory is actually writable on Windows by creating and
+  removing a test file, since `_waccess()` reports success for write access on
+  directories regardless of the ACLs and the read-only attribute, so a
+  non-writable home directory passed the check and failed later with a
+  confusing error while setting up the keystore. (#1515)
 * Fix shifted curve names for RFC 9980 post-quantum composite algorithms in `rnp --list-packets` output.
 * Enforce OpenSSL 3.5+ at both CMake configure time and compile time when building with `ENABLE_PQC=ON`.
 * Enable PQC in the OpenSSL prebuilt libraries (including Windows MSVC) and verify PQC support in `ci/test_prebuilt.sh`.
