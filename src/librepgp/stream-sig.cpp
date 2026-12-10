@@ -918,13 +918,23 @@ Signature::parse_subpackets(uint8_t *buf, size_t len, bool hashed, size_t depth)
         }
 
         /* subpacket data */
+        bool truncated = false;
         if (len < splen) {
+            /* Truncated subpacket, as seen in the PGP Global Directory verification key
+             * (issue 1474). Clamp it to the remaining bytes, as GnuPG does, instead of
+             * failing the whole signature. */
             RNP_LOG("got subpacket len %zu, while only %zu bytes left", splen, len);
-            return false;
+            splen = len;
+            truncated = true;
         }
 
         auto subpkt = sigsub::Raw::create(buf, splen, hashed, depth);
         if (!subpkt) {
+            /* Do not fail the whole signature if the trailing truncated subpacket cannot
+             * be parsed - the data is already damaged, so just stop parsing it. */
+            if (truncated) {
+                break;
+            }
             res = false;
         } else {
             subpkts.items.push_back(std::move(subpkt));
