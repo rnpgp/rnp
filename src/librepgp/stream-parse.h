@@ -84,6 +84,20 @@ typedef struct pgp_parse_handler_t {
  **/
 rnp_result_t process_pgp_source(pgp_parse_handler_t *handler, pgp_source_t &src);
 
+/* @brief Initialize the source with the encrypted data packet, reading the
+ *        pk/sk-encrypted session key packets from the beginning of readsrc first.
+ *        The session key is obtained via the handler's key/password providers and
+ *        the decrypting source is set up, so reading from src yields decrypted data.
+ * @param handler handler with the key/password providers used to obtain the session key
+ * @param src initialized decrypting source
+ * @param readsrc source which contains session key packets followed by the encrypted
+ *        data packet
+ * @return RNP_SUCCESS on success or error code otherwise. On failure src is closed.
+ */
+rnp_result_t init_encrypted_src(pgp_parse_handler_t *handler,
+                                pgp_source_t *       src,
+                                pgp_source_t *       readsrc);
+
 /* @brief Init source with OpenPGP compressed data packet
  * @param src allocated pgp_source_t structure
  * @param readsrc source to read compressed data from

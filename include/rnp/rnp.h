@@ -69,10 +69,14 @@ typedef uint32_t rnp_result_t;
 #define RNP_JSON_DUMP_MPI (1U << 0)
 #define RNP_JSON_DUMP_RAW (1U << 1)
 #define RNP_JSON_DUMP_GRIP (1U << 2)
+/** try to decrypt the encrypted packets, dumping their decrypted contents */
+#define RNP_JSON_DUMP_DECRYPT (1U << 3)
 
 #define RNP_DUMP_MPI (1U << 0)
 #define RNP_DUMP_RAW (1U << 1)
 #define RNP_DUMP_GRIP (1U << 2)
+/** try to decrypt the encrypted packets, dumping their decrypted contents */
+#define RNP_DUMP_DECRYPT (1U << 3)
 
 /**
  * Flags for the key loading/saving functions.
@@ -3072,6 +3076,26 @@ RNP_API rnp_result_t rnp_dump_packets_to_json(rnp_input_t input,
                                               uint32_t    flags,
                                               char **     result);
 
+/** Dump OpenPGP packets stream information to the JSON string, optionally decrypting
+ *         the encrypted packets.
+ * @param ffi ffi handle with the key/password providers used to obtain the session keys.
+ *            Must be non-NULL if RNP_JSON_DUMP_DECRYPT is used, otherwise ignored.
+ * @param input source with OpenPGP data
+ * @param flags include additional fields in JSON (see RNP_JSON_DUMP_MPI and other
+ *              RNP_JSON_DUMP_* flags). RNP_JSON_DUMP_DECRYPT tries to decrypt the
+ *              encrypted packets using secret keys and/or passwords available via
+ *              the ffi, dumping the decrypted packet sequence in the "contents"
+ *              member of the packet object, recursively for the nested layers.
+ * @param result resulting JSON string will be stored here. You must free it using the
+ *         rnp_buffer_destroy() function. See rnp_dump_packets_to_json()
+ *         for detailed JSON format description.
+ * @return RNP_SUCCESS on success, or any other value on error
+ */
+RNP_API rnp_result_t rnp_dump_packets_to_json_ex(rnp_ffi_t   ffi,
+                                                 rnp_input_t input,
+                                                 uint32_t    flags,
+                                                 char **     result);
+
 /** Dump OpenPGP packets stream information to output in humand-readable format.
  * @param input source with OpenPGP data
  * @param output text, describing packet sequence, will be written here
@@ -3081,6 +3105,23 @@ RNP_API rnp_result_t rnp_dump_packets_to_json(rnp_input_t input,
 RNP_API rnp_result_t rnp_dump_packets_to_output(rnp_input_t  input,
                                                 rnp_output_t output,
                                                 uint32_t     flags);
+
+/** Dump OpenPGP packets stream information to output in humand-readable format,
+ *         optionally decrypting the encrypted packets.
+ * @param ffi ffi handle with the key/password providers used to obtain the session keys.
+ *            Must be non-NULL if RNP_DUMP_DECRYPT is used, otherwise ignored.
+ * @param input source with OpenPGP data
+ * @param output text, describing packet sequence, will be written here
+ * @param flags see RNP_DUMP_MPI and other RNP_DUMP_* constants. RNP_DUMP_DECRYPT
+ *        tries to decrypt the encrypted packets using secret keys and/or passwords
+ *        available via the ffi, dumping the decrypted packets as well, recursively
+ *        for the nested layers.
+ * @return RNP_SUCCESS on success, or any other value on error
+ */
+RNP_API rnp_result_t rnp_dump_packets_to_output_ex(rnp_ffi_t    ffi,
+                                                   rnp_input_t  input,
+                                                   rnp_output_t output,
+                                                   uint32_t     flags);
 
 /* Signing operations */
 

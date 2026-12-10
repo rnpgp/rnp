@@ -166,6 +166,9 @@ Additional options can be used:
 *--grips*::: print out key fingerprints and grips
 *--mpi*::: print out all MPI values
 *--raw*::: print raw, hex-encoded packets too
+*--decrypt*::: decrypt the encrypted packets when the secret key or password is
+available, dumping the decrypted packet contents as well, including the nested
+encryption layers. Undecryptable packets are dumped as usual, without their contents.
 
 *--enarmor*[=_msg_|_pubkey_|_seckey_|_sign_]::
 Convert binary data to the ASCII-armored as per OpenPGP standard.

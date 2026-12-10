@@ -2491,7 +2491,7 @@ encrypted_read_packet_data(pgp_source_encrypted_param_t *param)
  * false (user cancellation) exits the retry loop immediately. */
 #define RNP_PASSWORD_MAX_ATTEMPTS 3
 
-static rnp_result_t
+rnp_result_t
 init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *readsrc)
 {
     bool pub_decrypt_tried = false;
