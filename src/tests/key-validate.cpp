@@ -813,6 +813,42 @@ TEST_F(rnp_tests, test_key_validity_subkey_latest_binding)
     delete secring;
 }
 
+TEST_F(rnp_tests, test_key_certify_capability)
+{
+    auto secring = new rnp::KeyStore(KEYSIG_PATH "alice-sub-sec.pgp", global_ctx);
+    assert_true(secring->load());
+    rnp::Key *key = nullptr;
+    assert_non_null(key = rnp_tests_key_search(secring, "Alice <alice@rnp>"));
+    rnp::Key *sub = nullptr;
+    assert_non_null(sub = rnp_tests_get_key_by_id(secring, "dd23ceb7febeff17"));
+
+    /* encryption-capable subkey can neither certify nor revoke */
+    assert_false(sub->can_certify());
+    assert_false(sub->usable_for(PGP_OP_CERTIFY));
+    pgp::pkt::Signature sig;
+    rnp::Revocation     revinfo;
+    revinfo.code = PGP_REVOCATION_RETIRED;
+    pgp_password_provider_t pprov(string_copy_password_callback, (void *) "password");
+    assert_true(sub->unlock(pprov));
+    assert_throw(sub->gen_revocation(revinfo, PGP_HASH_SHA256, key->pkt(), sig, global_ctx));
+    sub->lock();
+
+    /* primary key can always certify, even if its key flags do not include the
+     * certify flag, see #751 */
+    key->sign_init(global_ctx.rng, sig, PGP_HASH_SHA256, global_ctx.time(), key->version());
+    sig.set_type(PGP_SIG_DIRECT);
+    sig.set_key_flags(PGP_KF_SIGN);
+    assert_true(key->unlock(pprov));
+    key->sign_direct(key->pkt(), sig, global_ctx);
+    key->lock();
+    key->add_sig(sig);
+    key->revalidate(*secring);
+    assert_int_equal(key->flags(), PGP_KF_SIGN);
+    assert_true(key->can_certify());
+    assert_true(key->usable_for(PGP_OP_CERTIFY));
+    delete secring;
+}
+
 static void
 add_key_revocation(rnp::Key &            key,
                    rnp::Key &            target,

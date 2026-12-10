@@ -901,7 +901,8 @@ Key::can_sign() const noexcept
 bool
 Key::can_certify() const noexcept
 {
-    return flags_ & PGP_KF_CERTIFY;
+    /* primary key may always certify, even if it is not stated in the key flags */
+    return is_primary() || (flags_ & PGP_KF_CERTIFY);
 }
 
 bool
@@ -2272,6 +2273,10 @@ Key::gen_revocation(const Revocation &   rev,
                     pgp::pkt::Signature &sig,
                     SecurityContext &    ctx)
 {
+    if (!can_certify()) {
+        RNP_LOG("key is not capable of certification or revocation");
+        throw rnp_exception(RNP_ERROR_BAD_STATE);
+    }
     sign_init(ctx.rng, sig, hash, ctx.time(), key.version);
     sig.set_type(is_primary_key_pkt(key.tag) ? PGP_SIG_REV_KEY : PGP_SIG_REV_SUBKEY);
     sig.set_revocation_reason(rev.code, rev.reason);
@@ -2307,6 +2312,10 @@ Key::sign_subkey_binding(Key &                sub,
 void
 Key::add_direct_sig(CertParams &cert, pgp_hash_alg_t hash, SecurityContext &ctx, Key *pubkey)
 {
+    if (!can_certify()) {
+        RNP_LOG("key is not capable of certification");
+        throw rnp_exception(RNP_ERROR_BAD_STATE);
+    }
     // We only support modifying v4 and newer keys
     if (pkt().version < PGP_V4) {
         RNP_LOG("adding a direct-key sig to V2/V3 key is not supported");
