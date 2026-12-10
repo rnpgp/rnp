@@ -4214,8 +4214,11 @@ try {
         }
     }
     if (armored) {
-        dst_finish(&armordst);
-        dst_close(&armordst, false);
+        rnp_result_t finres = dst_finish(&armordst);
+        dst_close(&armordst, finres != RNP_SUCCESS);
+        if (finres) {
+            return finres;
+        }
     }
     output->keep = true;
     return RNP_SUCCESS;

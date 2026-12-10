@@ -3202,7 +3202,12 @@ process_pgp_source(pgp_parse_handler_t *handler, pgp_source_t &src)
     }
 
     if (closeout && (ctx.msg_type != PGP_MESSAGE_DETACHED)) {
-        dst_close(outdest, res != RNP_SUCCESS);
+        /* track the errors of the final flush of the output as well */
+        rnp_result_t finres = dst_finish(outdest);
+        dst_close(outdest, (res != RNP_SUCCESS) || (finres != RNP_SUCCESS));
+        if (!res) {
+            res = finres;
+        }
     }
 
 finish:

@@ -1374,6 +1374,12 @@ rnp_armor_source(pgp_source_t *src, pgp_dest_t *dst, pgp_armored_msg_t msgtype)
         RNP_LOG("armoring failed");
     }
 
+    /* Make sure that everything, including the armor trailer, is written to
+     * the output, tracking errors of the final flush. */
+    rnp_result_t finres = dst_finish(&armordst);
+    if (!res) {
+        res = finres;
+    }
     dst_close(&armordst, res != RNP_SUCCESS);
     return res;
 }
