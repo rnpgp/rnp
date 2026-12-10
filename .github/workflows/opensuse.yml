@@ -78,7 +78,7 @@ jobs:
         shell: bash
         # rnpuser is only needed for rnpkeys_generatekey_verifykeyHomeDirNoPermission test
         run: |
-          echo "CXX_STD=${{ matrix.image.cxx_std }}" >> $GITHUB_ENV
+          echo "CXX_STD=${{ matrix.image.cxx_std }}" >> "$GITHUB_ENV"
 
           groupadd rnpuser
           useradd -g rnpuser -m rnpuser
@@ -91,17 +91,16 @@ jobs:
         shell: bash
         run: |
           set -eux
-          [ -n "$CXX_STD" ] && cxx_opt=(-DCMAKE_CXX_STANDARD=${CXX_STD})
-
-          cmake -B build                                           \
-                -DENABLE_CRYPTO_REFRESH=${{ matrix.image.refresh }} \
-                -DBUILD_SHARED_LIBS=ON                             \
-                -DCRYPTO_BACKEND=${{ matrix.image.backend }}       \
-                -DDOWNLOAD_GTEST=Off                               \
-                -DCMAKE_CXX_FLAGS_RELEASE="-UNDEBUG"               \
-                -DCMAKE_C_FLAGS_RELEASE="-UNDEBUG"                 \
-                ${cxx_opt[@]:-}                                    \
-                -DCMAKE_BUILD_TYPE=Release                         .
+          cmake_args=(-B build \
+                      "-DENABLE_CRYPTO_REFRESH=${{ matrix.image.refresh }}" \
+                      -DBUILD_SHARED_LIBS=ON \
+                      "-DCRYPTO_BACKEND=${{ matrix.image.backend }}" \
+                      -DDOWNLOAD_GTEST=Off \
+                      "-DCMAKE_CXX_FLAGS_RELEASE=-UNDEBUG" \
+                      "-DCMAKE_C_FLAGS_RELEASE=-UNDEBUG" \
+                      -DCMAKE_BUILD_TYPE=Release .)
+          [ -n "$CXX_STD" ] && cmake_args+=("-DCMAKE_CXX_STANDARD=${CXX_STD}")
+          cmake "${cmake_args[@]}"
 
       - name: Build
         run: cmake --build build --parallel ${{ env.CORES }}
@@ -111,5 +110,5 @@ jobs:
           mkdir -p "build/Testing/Temporary"
           cp "cmake/CTestCostData.txt" "build/Testing/Temporary"
           export PATH="$PWD/build/src/lib:$PATH"
-          chown -R rnpuser:rnpuser $PWD
+          chown -R rnpuser:rnpuser "$PWD"
           exec su rnpuser -c "ctest --parallel 1 --test-dir build --output-on-failure -E '_slow$'"

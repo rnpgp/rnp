@@ -51,7 +51,7 @@ jobs:
         run: |
           sudo apt-get -y update
           sudo apt-get -y install cmake ninja-build clang python3
-          echo CORES="$(nproc --all)" >> $GITHUB_ENV
+          echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
 
       - name: Build MSan libc++
         run: |

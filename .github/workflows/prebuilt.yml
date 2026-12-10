@@ -331,7 +331,7 @@ jobs:
       - name: Install build dependencies (Windows)
         if: runner.os == 'Windows'
         run: |
-          echo "VCPKG_ROOT=C:\vcpkg" >> "$GITHUB_ENV"
+          printf 'VCPKG_ROOT=C:\\vcpkg\n' >> "$GITHUB_ENV"
 
       - name: Pre-checkout setup (alpine containers only)
         if: matrix.target.container != ''
