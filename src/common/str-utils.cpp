@@ -33,6 +33,7 @@
 #include <stdexcept>
 #include "str-utils.h"
 #ifdef _WIN32
+#include <cstdio>
 #include <windows.h>
 #endif
 
@@ -279,5 +280,38 @@ wstr_to_utf8(const std::wstring &ws)
         throw std::runtime_error("WideCharToMultiByte failed");
     }
     return out;
+}
+
+win_console_utf8::win_console_utf8() : prev_cp_(0)
+{
+    /* Only a console decodes the bytes written to it. When both stdout and
+     * stderr are redirected there is nothing to adjust, and the raw UTF-8
+     * bytes must reach the consumer of the file or pipe unchanged. */
+    DWORD  mode = 0;
+    HANDLE handle = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (!handle || (handle == INVALID_HANDLE_VALUE) || !GetConsoleMode(handle, &mode)) {
+        handle = GetStdHandle(STD_ERROR_HANDLE);
+        if (!handle || (handle == INVALID_HANDLE_VALUE) || !GetConsoleMode(handle, &mode)) {
+            return;
+        }
+    }
+    const UINT cp = GetConsoleOutputCP();
+    /* Nothing to do when the code page is unknown or already UTF-8, and no
+     * point in remembering a code page we failed to replace. */
+    if (!cp || (cp == CP_UTF8) || !SetConsoleOutputCP(CP_UTF8)) {
+        return;
+    }
+    prev_cp_ = cp;
+}
+
+win_console_utf8::~win_console_utf8()
+{
+    if (!prev_cp_) {
+        return;
+    }
+    /* Anything still buffered has to reach the console while it decodes UTF-8,
+     * and the console shared with the parent shell is left as it was found. */
+    fflush(nullptr);
+    SetConsoleOutputCP(prev_cp_);
 }
 #endif
