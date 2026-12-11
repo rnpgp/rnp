@@ -69,11 +69,22 @@ TEST_F(rnp_tests, test_rnp_access)
     /* Should fail, but unfortunately _waccess() works this way */
     assert_int_equal(0, rnp_access("C:\\Windows\\System32\\User32.dll", W_OK));
 #else
-    /* Assume we are running as non-root and root directory is non-writable for us */
-    assert_int_equal(0, rnp_access("/", F_OK));
-    assert_int_equal(0, rnp_access("/", R_OK));
-    assert_int_equal(-1, rnp_access("/", W_OK));
-    assert_int_equal(0, rnp_access("/tmp", R_OK | W_OK));
+    /* Assume nothing about '/', '/tmp' or the current uid: sandboxed build
+     * environments may deny access even to '/' (MacPorts, #2328), root passes
+     * W_OK everywhere, and '/tmp' may be read-only. Check only the paths
+     * which this test controls instead. */
+    assert_int_equal(0, rnp_access(".", F_OK));
+    assert_int_equal(0, rnp_access(".", R_OK));
+    FILE *tmpf = fopen("rnp-access-test.tmp", "w");
+    assert_non_null(tmpf);
+    assert_int_equal(0, fclose(tmpf));
+    assert_int_equal(0, rnp_access("rnp-access-test.tmp", F_OK));
+    assert_int_equal(0, rnp_access("rnp-access-test.tmp", R_OK | W_OK));
+    assert_int_equal(0, unlink("rnp-access-test.tmp"));
+    assert_int_equal(-1, rnp_access("rnp-access-test.tmp", F_OK));
+    /* Nonexistent paths must fail for any mode, regardless of the uid. */
+    assert_int_equal(-1, rnp_access("rnp-access-nonexistent", F_OK));
+    assert_int_equal(-1, rnp_access("rnp-access-nonexistent", W_OK));
 #endif
 }
 
