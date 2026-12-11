@@ -3149,8 +3149,8 @@ TEST_F(rnp_tests, test_ffi_v6_signature_keyid)
     rnp_buffer_destroy(keyid);
     char *keyfp = NULL;
     assert_rnp_success(rnp_signature_get_key_fprint(sig, &keyfp));
-    assert_string_equal(
-      keyfp, "CB186C4F0609A697E4D52DFA6C722B0C1F1E27C18A56708F6525EC27BAD9ACC9");
+    assert_string_equal(keyfp,
+                        "CB186C4F0609A697E4D52DFA6C722B0C1F1E27C18A56708F6525EC27BAD9ACC9");
     rnp_buffer_destroy(keyfp);
     rnp_signature_handle_destroy(sig);
     rnp_op_verify_destroy(verify);
@@ -3159,6 +3159,69 @@ TEST_F(rnp_tests, test_ffi_v6_signature_keyid)
     assert_rnp_success(rnp_ffi_destroy(ffi));
 }
 #endif
+
+/* Remove the Issuer Key ID subpacket from the unhashed area of the v4 signature
+ * packet (new-format packet header), leaving the issuer fingerprint only */
+static void
+strip_unhashed_keyid(std::vector<uint8_t> &pkt)
+{
+    assert_true(pkt.size() > 45);
+    assert_int_equal(pkt[0], 0xc2);
+    assert_int_equal(pkt[1], pkt.size() - 2);
+    assert_int_equal(pkt[2], 4);
+    /* ver, type, palg, halg, 2-octet hashed length, then the hashed area */
+    size_t upos = 8 + ((pkt[6] << 8) | pkt[7]);
+    size_t ulen = (pkt[upos] << 8) | pkt[upos + 1];
+    assert_true(ulen >= 10);
+    assert_int_equal(pkt[upos + 2], 9);  /* subpacket length */
+    assert_int_equal(pkt[upos + 3], 16); /* Issuer Key ID */
+    pkt.erase(pkt.begin() + upos + 2, pkt.begin() + upos + 2 + ulen);
+    pkt[upos] = 0;
+    pkt[upos + 1] = 0;
+    pkt[1] -= ulen;
+}
+
+TEST_F(rnp_tests, test_ffi_v4_signature_keyid_from_fingerprint)
+{
+    /* v4 signature which carries only the Issuer Fingerprint subpacket (the
+     * Issuer Key ID one was stripped from the unhashed area): the key id must
+     * be derived from the low 64 bits of the v4 fingerprint, and the signature
+     * must still verify since the unhashed area is not signed */
+    std::vector<uint8_t> sigpkt = file_to_vec("data/test_messages/message.txt.sig");
+    strip_unhashed_keyid(sigpkt);
+
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_true(load_keys_gpg(ffi, "data/keyrings/1/pubring.gpg"));
+    rnp_input_t     input = NULL;
+    rnp_input_t     siginput = NULL;
+    rnp_op_verify_t verify = NULL;
+    assert_rnp_success(rnp_input_from_path(&input, "data/test_messages/message.txt"));
+    assert_rnp_success(rnp_input_from_memory(&siginput, sigpkt.data(), sigpkt.size(), false));
+    assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, input, siginput));
+    assert_rnp_success(rnp_op_verify_execute(verify));
+    size_t sigcount = 0;
+    assert_rnp_success(rnp_op_verify_get_signature_count(verify, &sigcount));
+    assert_int_equal(sigcount, 1);
+    rnp_op_verify_signature_t vsig = NULL;
+    assert_rnp_success(rnp_op_verify_get_signature_at(verify, 0, &vsig));
+    assert_rnp_success(rnp_op_verify_signature_get_status(vsig));
+    rnp_signature_handle_t sig = NULL;
+    assert_rnp_success(rnp_op_verify_signature_get_handle(vsig, &sig));
+    char *keyid = NULL;
+    assert_rnp_success(rnp_signature_get_keyid(sig, &keyid));
+    assert_string_equal(keyid, "7BC6709B15C23A4A");
+    rnp_buffer_destroy(keyid);
+    char *keyfp = NULL;
+    assert_rnp_success(rnp_signature_get_key_fprint(sig, &keyfp));
+    assert_string_equal(keyfp, "E95A3CBF583AA80A2CCC53AA7BC6709B15C23A4A");
+    rnp_buffer_destroy(keyfp);
+    rnp_signature_handle_destroy(sig);
+    rnp_op_verify_destroy(verify);
+    rnp_input_destroy(input);
+    rnp_input_destroy(siginput);
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}
 
 /* Add a subpacket to the unhashed area of the dearmored old-format v4 signature packet */
 static void
