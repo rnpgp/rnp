@@ -2508,38 +2508,42 @@ PersistentSymmetricKeyMaterial::clone()
 }
 
 /* draft-ietf-openpgp-persistent-symmetric-keys, section 7.4: the
- * key-encryption key and IV are derived from the persistent key material and
- * the salt with HKDF-SHA512, over the packet type, packet version, the key's
- * symmetric algorithm and the AEAD algorithm. The session key is then
- * AEAD-encrypted with an empty associated data string (section 7.2). */
+ * key-encryption (or message authentication) key and IV are derived from the
+ * persistent key material and the salt with HKDF-SHA512, over the packet
+ * type, packet version, the key's symmetric algorithm and the AEAD
+ * algorithm. The payload is then AEAD-encrypted with the given associated
+ * data (empty for a PKESK, the hash digest for a signature). */
 static rnp_result_t
 psk_derive_and_crypt(const PersistentSymmetricKeyMaterial &mat,
-                     const PSKEncMaterial &               enc,
+                     const uint8_t *                      salt,
+                     size_t                               salt_len,
+                     uint8_t                              pkt_tag,
+                     uint8_t                              pkt_version,
+                     pgp_aead_alg_t                       aead_alg,
+                     const uint8_t *                      ad,
+                     size_t                               ad_len,
                      const uint8_t *                      in,
                      size_t                               in_len,
                      rnp::secure_bytes &                  out,
                      bool                                 decrypt)
 {
     size_t keylen = pgp_key_size(mat.symm_alg());
-    size_t nonce_len = pgp_cipher_aead_nonce_len(enc.aead_alg);
-    size_t tag_len = pgp_cipher_aead_tag_len(enc.aead_alg);
-    if (!keylen || !nonce_len || !tag_len) {
+    size_t nonce_len = pgp_cipher_aead_nonce_len(aead_alg);
+    size_t tag_len = pgp_cipher_aead_tag_len(aead_alg);
+    if (!keylen || !nonce_len || !tag_len || (salt_len != PersistentSymmetricKeyMaterial::SEED_LEN)) {
         RNP_LOG("invalid persistent symmetric algorithm or AEAD mode");
         return RNP_ERROR_BAD_PARAMETERS;
     }
     const std::vector<uint8_t> info = {
-      (uint8_t)(PGP_PKT_PK_SESSION_KEY | 0xC0),
-      (uint8_t) enc.version,
-      (uint8_t) mat.symm_alg(),
-      (uint8_t) enc.aead_alg};
+      (uint8_t)(pkt_tag | 0xC0), pkt_version, (uint8_t) mat.symm_alg(), (uint8_t) aead_alg};
 
     auto hkdf = rnp::Hkdf::create(PGP_HASH_SHA512);
     if (!hkdf) {
         return RNP_ERROR_NOT_SUPPORTED;
     }
     rnp::secure_vector<uint8_t> okm(keylen + nonce_len, 0);
-    hkdf->extract_expand(enc.salt.data(),
-                         enc.salt.size(),
+    hkdf->extract_expand(salt,
+                         salt_len,
                          mat.key().data(),
                          mat.key().size(),
                          info.data(),
@@ -2547,20 +2551,25 @@ psk_derive_and_crypt(const PersistentSymmetricKeyMaterial &mat,
                          okm.data(),
                          okm.size());
 
+    if (decrypt && (in_len < tag_len)) {
+        RNP_LOG("persistent symmetric ciphertext is shorter than the tag");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
     pgp_crypt_t crypt;
-    if (!pgp_cipher_aead_init(&crypt, mat.symm_alg(), enc.aead_alg, okm.data(), decrypt)) {
+    if (!pgp_cipher_aead_init(&crypt, mat.symm_alg(), aead_alg, okm.data(), decrypt)) {
         RNP_LOG("failed to init persistent symmetric AEAD");
         return RNP_ERROR_ENCRYPT_FAILED;
     }
-    /* the associated data is the empty string; a valid pointer with zero
-     * length (Botan's FFI rejects a null input) */
-    bool success = pgp_cipher_aead_set_ad(&crypt, okm.data(), 0);
+    /* a null associated-data pointer is rejected by Botan's FFI, so pass a
+     * valid pointer for the empty case */
+    bool success = pgp_cipher_aead_set_ad(
+      &crypt, ad_len ? ad : okm.data(), ad_len);
     if (success) {
         success = pgp_cipher_aead_start(&crypt, okm.data() + keylen, nonce_len);
     }
     if (success) {
         try {
-            out.resize(in_len + (decrypt ? -tag_len : tag_len));
+            out.resize(decrypt ? in_len - tag_len : in_len + tag_len);
         } catch (const std::exception &e) {
             RNP_LOG("%s", e.what());
             success = false;
@@ -2587,7 +2596,18 @@ PersistentSymmetricKeyMaterial::encrypt(rnp::SecurityContext &   ctx,
     enc->salt.resize(SEED_LEN);
     ctx.rng.get(enc->salt.data(), enc->salt.size());
     rnp::secure_bytes ct;
-    rnp_result_t     res = psk_derive_and_crypt(*this, *enc, data.data(), data.size(), ct, false);
+    rnp_result_t     res = psk_derive_and_crypt(*this,
+                                        enc->salt.data(),
+                                        enc->salt.size(),
+                                        PGP_PKT_PK_SESSION_KEY,
+                                        (uint8_t) enc->version,
+                                        enc->aead_alg,
+                                        NULL,
+                                        0,
+                                        data.data(),
+                                        data.size(),
+                                        ct,
+                                        false);
     if (res) {
         return res;
     }
@@ -2604,7 +2624,84 @@ PersistentSymmetricKeyMaterial::decrypt(rnp::SecurityContext &ctx,
     if (!enc || !secret_ || (enc->salt.size() != SEED_LEN)) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    return psk_derive_and_crypt(*this, *enc, enc->ct.data(), enc->ct.size(), out, true);
+    return psk_derive_and_crypt(*this,
+                                enc->salt.data(),
+                                enc->salt.size(),
+                                PGP_PKT_PK_SESSION_KEY,
+                                (uint8_t) enc->version,
+                                enc->aead_alg,
+                                NULL,
+                                0,
+                                enc->ct.data(),
+                                enc->ct.size(),
+                                out,
+                                true);
+}
+
+rnp_result_t
+PersistentSymmetricKeyMaterial::verify(const rnp::SecurityContext &ctx,
+                                       const SigMaterial &         sig,
+                                       const rnp::secure_bytes &   hash) const
+{
+    auto *sm = dynamic_cast<const PSKSigMaterial *>(&sig);
+    if (!sm || !secret_ || (sm->salt.size() != SEED_LEN)) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    /* section 7.3: the tag is the AEAD encryption of the empty string with
+     * the hash digest as associated data, under a key and IV derived per
+     * section 7.4. Only version 6 signatures may carry this algorithm. */
+    rnp::secure_bytes out;
+    rnp_result_t     res = psk_derive_and_crypt(*this,
+                                        sm->salt.data(),
+                                        sm->salt.size(),
+                                        PGP_PKT_SIGNATURE,
+                                        PGP_V6,
+                                        sm->aead_alg,
+                                        hash.data(),
+                                        hash.size(),
+                                        sm->tag.data(),
+                                        sm->tag.size(),
+                                        out,
+                                        true);
+    if (res) {
+        return RNP_ERROR_SIGNATURE_INVALID;
+    }
+    return RNP_SUCCESS;
+}
+
+rnp_result_t
+PersistentSymmetricKeyMaterial::sign(rnp::SecurityContext &   ctx,
+                                     SigMaterial &            sig,
+                                     const rnp::secure_bytes &hash) const
+{
+    auto *sm = dynamic_cast<PSKSigMaterial *>(&sig);
+    if (!sm || !secret_) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    /* the AEAD mode defaults to OCB unless the caller chose one */
+    if (sm->aead_alg == PGP_AEAD_NONE) {
+        sm->aead_alg = PGP_AEAD_OCB;
+    }
+    sm->salt.resize(SEED_LEN);
+    ctx.rng.get(sm->salt.data(), sm->salt.size());
+    rnp::secure_bytes tag;
+    rnp_result_t     res = psk_derive_and_crypt(*this,
+                                        sm->salt.data(),
+                                        sm->salt.size(),
+                                        PGP_PKT_SIGNATURE,
+                                        PGP_V6,
+                                        sm->aead_alg,
+                                        hash.data(),
+                                        hash.size(),
+                                        NULL,
+                                        0,
+                                        tag,
+                                        false);
+    if (res) {
+        return res;
+    }
+    sm->tag.assign(tag.begin(), tag.end());
+    return RNP_SUCCESS;
 }
 #endif
 

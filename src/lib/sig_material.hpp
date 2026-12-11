@@ -126,6 +126,28 @@ class SlhdsaSigMaterial : public SigMaterial {
     void write(pgp_packet_body_t &pkt) const override;
 };
 #endif
+
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+/* Signature material for a persistent symmetric key
+ * (draft-ietf-openpgp-persistent-symmetric-keys, section 7.3):
+ * AEAD algorithm ID || 32-octet salt || authentication tag. The tag is the
+ * AEAD encryption of the empty string with the hash digest as associated
+ * data, under the key and IV derived per section 7.4. */
+class PSKSigMaterial : public SigMaterial {
+  public:
+    static constexpr size_t SALT_LEN = 32;
+
+    pgp_aead_alg_t      aead_alg = PGP_AEAD_NONE;
+    std::vector<uint8_t> salt;
+    std::vector<uint8_t> tag;
+
+    PSKSigMaterial(pgp_hash_alg_t ahalg) : SigMaterial(ahalg){};
+
+    bool parse(pgp_packet_body_t &pkt) noexcept override;
+    void write(pgp_packet_body_t &pkt) const override;
+};
+#endif
+
 } // namespace pgp
 
 #endif // RNP_SIG_MATERIAL_HPP_

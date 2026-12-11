@@ -1438,7 +1438,12 @@ pgp_one_pass_sig_t::write(pgp_dest_t &dst) const
     pktbody.add_byte(version);
     pktbody.add_byte(type);
     pktbody.add_byte(halg);
+    /* the persistent symmetric algorithm has wire ID 0 */
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    pktbody.add_byte(palg == PGP_PKA_PERSISTENT_SYMMETRIC ? 0 : palg);
+#else
     pktbody.add_byte(palg);
+#endif
 #if defined(ENABLE_CRYPTO_REFRESH)
     if (version == PGP_OPS_V6) {
         pktbody.add_byte(salt.size());
