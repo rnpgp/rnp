@@ -167,6 +167,8 @@ typedef struct pgp_source_signed_param_t {
     rnp::HashList                   hashes;     /* hash contexts */
     rnp::HashList                   txt_hashes; /* hash contexts for text-mode sigs */
 
+    size_t skipped_onepasses{}; /* one-pass signatures which failed to parse */
+
     pgp_source_signed_param_t() = default;
     ~pgp_source_signed_param_t() = default;
 } pgp_source_signed_param_t;
@@ -1302,8 +1304,10 @@ signed_read_signatures(pgp_source_t *src)
 {
     pgp_source_signed_param_t *param = (pgp_source_signed_param_t *) src->param;
 
-    /* reading signatures */
-    for (auto op = param->onepasses.rbegin(); op != param->onepasses.rend(); op++) {
+    /* reading signatures, including the ones for skipped one-passes */
+    size_t total = param->onepasses.size() + param->skipped_onepasses;
+    auto   op = param->onepasses.rbegin();
+    for (size_t i = 0; i < total; i++) {
         pgp::pkt::Signature *sig = NULL;
         rnp_result_t         ret = signed_read_single_signature(param, src, &sig);
         /* we have more onepasses then signatures */
@@ -1316,9 +1320,13 @@ signed_read_signatures(pgp_source_t *src)
         if (ret) {
             return ret;
         }
-        if (sig && !sig->matches_onepass(*op)) {
+        if (!sig || (op == param->onepasses.rend())) {
+            continue;
+        }
+        if (!sig->matches_onepass(*op)) {
             RNP_LOG("Warning: signature doesn't match one-pass");
         }
+        op++;
     }
     return RNP_SUCCESS;
 }
@@ -2815,6 +2823,8 @@ init_signed_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *r
                     errcode = RNP_ERROR_BAD_FORMAT;
                     goto finish;
                 }
+                /* e.g. unsupported version: skip it, its signature is read later */
+                param->skipped_onepasses++;
                 sigerrors++;
                 continue;
             }
@@ -2894,7 +2904,7 @@ init_signed_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *r
     }
 
     /* checking what we have now */
-    if (param->onepasses.empty() && param->sigs.empty()) {
+    if (param->onepasses.empty() && param->siginfos.empty() && !param->skipped_onepasses) {
         RNP_LOG("no signatures");
         errcode = RNP_ERROR_BAD_PARAMETERS;
         goto finish;
