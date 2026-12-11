@@ -3967,10 +3967,12 @@ class Misc(unittest.TestCase):
         ret, _, err = run_proc(RNP, ['--keyfile', key, '-v', data_path('test_messages/message.txt.signed-2-2-onepass')])
         self.assertEqual(ret, 0)
         self.assertRegex(err, r'(?s)^.*Good signature made.*0451409669ffde3c.*Good signature made.*0451409669ffde3c.*')
-        # Two one-passes and two sigs, but first one-pass is of unknown version
+        # Two one-passes and two sigs, but first one-pass is of unknown version:
+        # the skipped one-pass's signature is consumed as well, so the stream
+        # has no unexpected trailing data and both signatures verify
         ret, _, err = run_proc(RNP, ['--keyfile', key, '-v', onepass22])
         self.assertEqual(ret, 0)
-        self.assertRegex(err, r'(?s)^.*wrong packet version.*warning: unexpected data on the stream end.*Good signature made.*0451409669ffde3c.*')
+        self.assertRegex(err, r'(?s)^.*wrong packet version.*Good signature made.*0451409669ffde3c.*Good signature made.*0451409669ffde3c.*')
         # Dump it as well
         ret, out, err = run_proc(RNP, ['--list-packets', onepass22])
         self.assertEqual(ret, 0)

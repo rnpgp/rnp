@@ -4167,14 +4167,15 @@ TEST_F(rnp_tests, test_ffi_op_verify_sig_count)
     rnp_input_destroy(input);
     rnp_output_destroy(output);
 
-    /* malformed detached signature */
+    /* malformed detached signature: it cannot be parsed, so it is reported
+     * as a single signature with a parse error and verification fails */
     sigcount = 255;
     assert_rnp_success(rnp_input_from_path(&source, "data/test_messages/message.txt"));
     assert_rnp_success(rnp_input_from_path(&input, "data/test_messages/message.txt.sig.malf"));
     assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, source, input));
     assert_rnp_failure(rnp_op_verify_execute(verify));
     assert_rnp_success(rnp_op_verify_get_signature_count(verify, &sigcount));
-    assert_int_equal(sigcount, 0);
+    assert_int_equal(sigcount, 1);
     rnp_op_verify_destroy(verify);
     rnp_input_destroy(source);
     rnp_input_destroy(input);
@@ -4325,13 +4326,25 @@ TEST_F(rnp_tests, test_ffi_op_verify_sig_count)
     rnp_input_destroy(input);
     rnp_output_destroy(output);
 
-    /* signed message with one-pass with wrong version */
+    /* signed message with one-pass with wrong version: the message is
+     * still delivered and the signature is reported, but verification
+     * fails since there is no hash context for it */
     assert_rnp_success(
       rnp_input_from_path(&input, "data/test_messages/message.txt.signed-no-z-malf"));
-    assert_rnp_success(rnp_output_to_null(&output));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
     verify = NULL;
     assert_rnp_success(rnp_op_verify_create(&verify, ffi, input, output));
-    assert_rnp_failure(rnp_op_verify_execute(verify));
+    assert_int_equal(rnp_op_verify_execute(verify), RNP_ERROR_SIGNATURE_INVALID);
+    sigcount = 255;
+    assert_rnp_success(rnp_op_verify_get_signature_count(verify, &sigcount));
+    assert_int_equal(sigcount, 1);
+    assert_true(check_signature(verify, 0, RNP_ERROR_SIGNATURE_INVALID));
+    {
+        uint8_t *data = NULL;
+        size_t   dsize = 0;
+        assert_rnp_success(rnp_output_memory_get_buf(output, &data, &dsize, false));
+        assert_true(dsize > 0);
+    }
     rnp_op_verify_destroy(verify);
     rnp_input_destroy(input);
     rnp_output_destroy(output);
