@@ -1,0 +1,253 @@
+# Copyright (c) 2026 Ribose Inc.
+# All rights reserved.
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions
+# are met:
+# 1. Redistributions of source code must retain the above copyright
+#    notice, this list of conditions and the following disclaimer.
+# 2. Redistributions in binary form must reproduce the above copyright
+#    notice, this list of conditions and the following disclaimer in the
+#    documentation and/or other materials provided with the distribution.
+#
+# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+# ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+# TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+# PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR
+# CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+# EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+# PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
+# OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+# WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+# OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
+# ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+# Repeat one CTest test many times on the runners where it is suspected to
+# fail intermittently (#2274), and keep the complete output of the first
+# failure. Every job builds once and then loops the selected test, so the
+# cost of a hunt is dominated by the test itself instead of by the build.
+#
+# The workflow is dispatch only: it never runs on a push or on a pull request,
+# so it adds no load to the ordinary CI.
+
+name: flake-hunt
+
+on:
+  workflow_dispatch:
+    inputs:
+      test_regex:
+        description: 'Regular expression selecting the CTest test to repeat.'
+        type: string
+        default: 'cli_tests-Encryption'
+      iterations:
+        description: 'How many times the selected test is repeated in every job.'
+        type: number
+        default: 200
+
+concurrency:
+  group: '${{ github.workflow }}-${{ github.ref }}'
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  VCPKG_DIR: C:/vcpkg
+  VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/cache
+
+jobs:
+  hunt:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: 'windows-2022 native [openssl]'
+            leg: native
+            os: windows-2022
+          - name: 'windows-latest msys2 ucrt64 [openssl]'
+            leg: msys2
+            os: windows-latest
+          - name: 'ubuntu-24.04 [openssl] control'
+            leg: ubuntu
+            os: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          submodules: true
+
+      # Windows with the native tools, following the windows-native workflow:
+      # dependencies from vcpkg, static libraries, and the Visual Studio
+      # generator detected via vswhere because the image labels drift.
+      - name: vcpkg parameters
+        if: matrix.leg == 'native'
+        shell: bash
+        run: |
+          vcpkg version >> vcpkg.version
+          mkdir -p ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+
+      - name: vcpkg cache
+        if: matrix.leg == 'native'
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-${{ hashFiles('vcpkg.version') }}-x64-windows-v143-openssl-flake-hunt
+
+      - name: vcpkg packages
+        if: matrix.leg == 'native'
+        shell: bash
+        run: |
+          dir_u=$(cygpath -u "${{ env.VCPKG_DIR }}")
+          {
+            echo "VCPKG_DIR_U=$dir_u"
+            # OPENSSL_ROOT_DIR keeps the tests and the build on the same OpenSSL.
+            echo "OPENSSL_ROOT_DIR=$dir_u/installed/x64-windows"
+            echo "OPENSSL_MODULES=$dir_u/installed/x64-windows/bin"
+            echo "RNP_TESTS_OPENSSL_ROOT=$dir_u/installed/x64-windows"
+          } >> "$GITHUB_ENV"
+          # See https://github.com/microsoft/vcpkg/issues/41339#issuecomment-2394308597 for lines below.
+          # The uppercase spellings are the ones the runner exports.
+          # shellcheck disable=SC2153
+          export SystemDrive="$SYSTEMDRIVE"
+          # shellcheck disable=SC2153
+          export SystemRoot="$SYSTEMROOT"
+          # shellcheck disable=SC2153
+          export windir="$WINDIR"
+          vcpkg install --triplet x64-windows bzip2 zlib getopt dirent openssl
+
+      - name: Configure with the vcpkg toolchain file
+        if: matrix.leg == 'native'
+        shell: bash
+        run: |
+          echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
+          export PATH="${{ env.VCPKG_DIR_U }}/installed/x64-windows/bin:$PATH"
+          # The generator is detected via vswhere: the image labels have drifted
+          # from the runner-images READMEs, so they cannot be trusted.
+          ver=$(cmd //c 'C:\ProgramData\Chocolatey\bin\vswhere.exe -latest -products * -property installationVersion' | tr -d '\r')
+          major=${ver%%.*}
+          case "$major" in
+            17) gen="Visual Studio 17 2022";;
+            18) gen="Visual Studio 18 2026";;
+            *)  echo "Unsupported Visual Studio version: '$ver'" >&2; exit 1;;
+          esac
+          echo "Detected Visual Studio $ver -> $gen"
+          # Keep the v143 toolset for VS2022; the VS2026 images may not ship it.
+          TOOLSET_ARG="-T v143"
+          if [[ "$gen" == *"18 2026"* ]]; then
+            TOOLSET_ARG=""
+          fi
+          # An empty toolset argument must expand to nothing, hence unquoted.
+          # shellcheck disable=SC2086
+          cmake -B build   -G "$gen"                     \
+                           -A x64                        \
+                           $TOOLSET_ARG                  \
+                           -DBUILD_SHARED_LIBS=off       \
+                           -DCRYPTO_BACKEND=openssl      \
+                           -DCMAKE_TOOLCHAIN_FILE="${{ env.VCPKG_DIR }}/scripts/buildsystems/vcpkg.cmake" .
+
+      # Windows with the msys2 tools, following the windows-msys2 workflow:
+      # packages from pacman, shared libraries, and the UTF-8 manifest embedded
+      # into the executables so the console output is comparable.
+      - name: Install MSys2
+        if: matrix.leg == 'msys2'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: ucrt64
+          update: true
+          install: >-
+            git
+            base-devel
+            p7zip
+          pacboy: >-
+            toolchain:p
+            cmake:p
+            openssl:p
+            asciidoctor:p
+            gtest:p
+          path-type: minimal
+
+      - name: Configure with the msys2 toolchain
+        if: matrix.leg == 'msys2'
+        shell: msys2 {0}
+        run: |
+          echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
+          cmake -B build   -DBUILD_SHARED_LIBS=on          \
+                           -DCRYPTO_BACKEND=openssl        \
+                           -DDOWNLOAD_GTEST=OFF            \
+                           -DCMAKE_BUILD_TYPE=Debug .
+
+      # Linux control job: the same test on a platform where the failure has
+      # never been reported, so a red Windows job can be told apart from a
+      # test that is broken everywhere.
+      - name: Install dependencies
+        if: matrix.leg == 'ubuntu'
+        run: |
+          sudo apt-get -y update
+          sudo apt-get -y install cmake libbz2-dev libssl-dev
+
+      - name: Configure on Linux
+        if: matrix.leg == 'ubuntu'
+        run: |
+          echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
+          cmake -B build   -DBUILD_SHARED_LIBS=on          \
+                           -DCRYPTO_BACKEND=openssl        \
+                           -DDOWNLOAD_GTEST=ON             \
+                           -DCMAKE_BUILD_TYPE=Release -DENABLE_DOC=Off .
+
+      - name: Build
+        if: matrix.leg == 'ubuntu'
+        run: cmake --build build --config Release --parallel ${{ env.CORES }}
+
+      - name: Build with the msys2 tools
+        if: matrix.leg == 'msys2'
+        shell: msys2 {0}
+        run: cmake --build build --config Release --parallel ${{ env.CORES }}
+
+      - name: Build with the native tools
+        if: matrix.leg == 'native'
+        shell: bash
+        run: |
+          export PATH="${{ env.VCPKG_DIR_U }}/installed/x64-windows/bin:$PATH"
+          cmake --build build --parallel ${{ env.CORES }} --config Release
+
+      - name: Repeat the test with the native tools
+        if: matrix.leg == 'native'
+        shell: bash
+        run: |
+          export PATH="${{ env.VCPKG_DIR_U }}/installed/x64-windows/bin:$PATH"
+          ci/flake-hunt.sh "${{ inputs.iterations }}" "${{ inputs.test_regex }}" -C Release
+
+      - name: Repeat the test with the msys2 tools
+        if: matrix.leg == 'msys2'
+        shell: msys2 {0}
+        run: |
+          # Add mt.exe (manifest tool) to the PATH and embed the manifest which
+          # forces the UTF-8 encoding, as the windows-msys2 workflow does.
+          win_sdk=$(reg query "HKLM\SOFTWARE\Microsoft\Windows Kits\Installed Roots" | sort -r | head -n 1 | sed 's/.*\\//')
+          echo "Windows SDK: $win_sdk"
+          export PATH="/c/Program Files (x86)/Windows Kits/10/bin/$win_sdk/x64/":$PATH
+          for exe in "tests/rnp_tests" "rnp/rnp" "rnpkeys/rnpkeys"; do
+            mt.exe -manifest ./ci/utf8-manifest "-outputresource:./build/src/${exe}.exe;1" > /dev/null
+          done
+          export PATH="$PWD/build/src/lib:$PATH"
+          export RNP_LOG_CONSOLE=1
+          ci/flake-hunt.sh "${{ inputs.iterations }}" "${{ inputs.test_regex }}" -C Debug
+
+      - name: Repeat the test on Linux
+        if: matrix.leg == 'ubuntu'
+        shell: bash
+        run: |
+          export PATH="$PWD/build/src/lib:$PATH"
+          ci/flake-hunt.sh "${{ inputs.iterations }}" "${{ inputs.test_regex }}"
+
+      - name: Upload the iteration logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: flake-hunt-${{ matrix.leg }}
+          path: flake-hunt/
+          retention-days: 30
