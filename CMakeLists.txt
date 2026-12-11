@@ -131,6 +131,18 @@ tristate_feature_auto(ENABLE_BZIP2 "Enable BZip2 compression support.")
 option(ENABLE_CRYPTO_REFRESH "Enable crypto-refresh (RFC 9580) support (v6)." ON)
 tristate_feature_auto(ENABLE_PQC "Enable post-quantum cryptography (ML-KEM, ML-DSA, SLH-DSA composites).")
 
+# Persistent symmetric keys (draft-ietf-openpgp-persistent-symmetric-keys):
+# the Persistent Symmetric Key Packet (type 40, algorithm ID 0) and its
+# grammar. The draft is still a working-group document, so this is off by
+# default. It builds on the v6 key format, so it requires crypto-refresh.
+option(ENABLE_PERSISTENT_SYMMETRIC_KEYS
+  "Enable persistent symmetric keys (draft-ietf-openpgp-persistent-symmetric-keys)."
+  OFF)
+if(ENABLE_PERSISTENT_SYMMETRIC_KEYS AND NOT ENABLE_CRYPTO_REFRESH)
+  message(FATAL_ERROR
+    "ENABLE_PERSISTENT_SYMMETRIC_KEYS requires ENABLE_CRYPTO_REFRESH (v6 key format).")
+endif()
+
 # Note: The following flag is only temporary and will be removed once POC is in a stable state
 option(ENABLE_PQC_DBG_LOG "Enable debug logging for PQC")
 

@@ -86,6 +86,9 @@
 #ifndef ENABLE_CRYPTO_REFRESH
 #cmakedefine ENABLE_CRYPTO_REFRESH
 #endif
+#ifndef ENABLE_PERSISTENT_SYMMETRIC_KEYS
+#cmakedefine ENABLE_PERSISTENT_SYMMETRIC_KEYS
+#endif
 #ifndef ENABLE_PQC
 #cmakedefine ENABLE_PQC
 #endif

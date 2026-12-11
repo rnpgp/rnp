@@ -181,7 +181,12 @@ typedef enum : uint8_t {
     PGP_PKT_SE_IP_DATA = 18,     /* Sym. Encrypted and Integrity Protected Data Packet */
     PGP_PKT_MDC = 19,            /* Modification Detection Code Packet */
     PGP_PKT_AEAD_ENCRYPTED = 20, /* AEAD Encrypted Data Packet, RFC 4880bis */
-    PGP_PKT_PADDING = 21         /* Padding Packet, RFC 9580 */
+    PGP_PKT_PADDING = 21,        /* Padding Packet, RFC 9580 */
+    /* Persistent Symmetric Key Packet,
+     * draft-ietf-openpgp-persistent-symmetric-keys. The draft's type ID 40
+     * falls in RFC 9580's non-critical 40-63 range: implementations without
+     * PSK support skip it, so adding it here does not break older readers. */
+    PGP_PKT_PERSISTENT_SYMMETRIC_KEY = 40
 } pgp_pkt_type_t;
 
 /** Public Key Algorithm Numbers.
@@ -217,6 +222,14 @@ typedef enum : uint8_t {
 #endif
 
     PGP_PKA_SM2 = 99, /* SM2 encryption/signature schemes */
+
+    /* The persistent symmetric algorithm of
+     * draft-ietf-openpgp-persistent-symmetric-keys has wire ID 0, which
+     * collides with PGP_PKA_NOTHING. rnp therefore represents it with this
+     * internal-only value and maps 0 <-> PGP_PKA_PERSISTENT_SYMMETRIC when
+     * parsing/writing the Persistent Symmetric Key Packet (and, later, the
+     * PKESK and signature formats). It MUST NOT appear on the wire. */
+    PGP_PKA_PERSISTENT_SYMMETRIC = 111,
 
 /* PQC(/T) Algorithms */
 #if defined(ENABLE_PQC)

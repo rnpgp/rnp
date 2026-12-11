@@ -156,6 +156,13 @@ legacy_pqc_alg_description(pgp_pubkey_alg_t alg) noexcept
 static bool
 pkt_is_ignorable(int ptag)
 {
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* The persistent symmetric key packet is type 40 (a non-critical ID),
+     * and is a key packet now that the draft is supported. */
+    if (ptag == PGP_PKT_PERSISTENT_SYMMETRIC_KEY) {
+        return false;
+    }
+#endif
     return ((ptag >= 40) && (ptag <= 63)) || (ptag == PGP_PKT_PADDING);
 }
 
@@ -1281,6 +1288,22 @@ pgp_key_pkt_t::parse(pgp_source_t &src)
         return RNP_ERROR_BAD_FORMAT;
     }
     alg = (pgp_pubkey_alg_t) analg;
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    if (tag == PGP_PKT_PERSISTENT_SYMMETRIC_KEY) {
+        /* draft-ietf-openpgp-persistent-symmetric-keys: only version 6 is
+         * defined, the algorithm field is the special algorithm ID 0, and the
+         * body layout is identical to the v6 secret key packet. */
+        if (version != PGP_V6) {
+            RNP_LOG("persistent symmetric key packet must be version 6");
+            return RNP_ERROR_BAD_FORMAT;
+        }
+        if (analg != 0) {
+            RNP_LOG("persistent symmetric key packet must use algorithm ID 0");
+            return RNP_ERROR_BAD_FORMAT;
+        }
+        alg = PGP_PKA_PERSISTENT_SYMMETRIC;
+    }
+#endif
     material = pgp::KeyMaterial::create(alg);
     if (!material) {
         /* Unknown or unsupported-in-this-build algorithm (for example a PQC
@@ -1361,6 +1384,18 @@ pgp_key_pkt_t::parse(pgp_source_t &src)
 #endif
         sec_protection.s2k.usage = (pgp_s2k_usage_t) usage;
         sec_protection.cipher_mode = PGP_CIPHER_MODE_CFB;
+
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+        /* Protected persistent symmetric key material MUST use AEAD
+         * (S2K usage 253); legacy CFB protection is not permitted. */
+        if ((tag == PGP_PKT_PERSISTENT_SYMMETRIC_KEY) &&
+            (sec_protection.s2k.usage != PGP_S2KU_NONE) &&
+            (sec_protection.s2k.usage != PGP_S2KU_AEAD)) {
+            RNP_LOG("persistent symmetric key material must use AEAD protection "
+                    "or be unprotected");
+            return RNP_ERROR_BAD_FORMAT;
+        }
+#endif
 
         /* v5 s2k length, ignored for now */
         if (version == PGP_V5) {
@@ -1516,7 +1551,9 @@ pgp_key_pkt_t::fill_hashed_data()
     pgp_packet_body_t hbody(PGP_PKT_RESERVED);
     hbody.add_byte(version);
     hbody.add_uint32(creation_time);
-    hbody.add_byte(alg);
+    /* The persistent symmetric algorithm's wire ID is 0; the internal
+     * representation is PGP_PKA_PERSISTENT_SYMMETRIC. */
+    hbody.add_byte(alg == PGP_PKA_PERSISTENT_SYMMETRIC ? 0 : alg);
 
     /* Algorithm specific fields */
     pgp_packet_body_t alg_spec_fields(PGP_PKT_RESERVED);

@@ -414,6 +414,10 @@ KeyMaterial::create(pgp_pubkey_alg_t alg)
     case PGP_PKA_X448:
         return std::unique_ptr<KeyMaterial>(new X448KeyMaterial());
 #endif
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    case PGP_PKA_PERSISTENT_SYMMETRIC:
+        return std::unique_ptr<KeyMaterial>(new PersistentSymmetricKeyMaterial());
+#endif
     case PGP_PKA_SM2:
         return std::unique_ptr<KeyMaterial>(new SM2KeyMaterial());
 #if defined(ENABLE_PQC)
@@ -2350,6 +2354,155 @@ const pgp_sphincsplus_private_key_t &
 SlhdsaKeyMaterial::priv() const noexcept
 {
     return key_.priv;
+}
+#endif
+
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+/* Symmetric algorithms allowed for persistent symmetric keys: AES-128/192/256
+ * and Camellia-128/192/256 (draft-ietf-openpgp-persistent-symmetric-keys,
+ * section 7.1). */
+static bool
+is_psk_symm_alg(pgp_symm_alg_t alg)
+{
+    switch (alg) {
+    case PGP_SA_AES_128:
+    case PGP_SA_AES_192:
+    case PGP_SA_AES_256:
+    case PGP_SA_CAMELLIA_128:
+    case PGP_SA_CAMELLIA_192:
+    case PGP_SA_CAMELLIA_256:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool
+PersistentSymmetricKeyMaterial::parse(pgp_packet_body_t &pkt) noexcept
+{
+    secret_ = false;
+    uint8_t salg = 0;
+    if (!pkt.get(salg)) {
+        RNP_LOG("failed to parse persistent symmetric key algorithm");
+        return false;
+    }
+    if (!is_psk_symm_alg((pgp_symm_alg_t) salg)) {
+        RNP_LOG("unsupported persistent symmetric algorithm: %d", (int) salg);
+        return false;
+    }
+    symm_alg_ = (pgp_symm_alg_t) salg;
+    seed_.resize(SEED_LEN);
+    if (!pkt.get(seed_.data(), seed_.size())) {
+        RNP_LOG("failed to parse persistent symmetric key seed");
+        return false;
+    }
+    return true;
+}
+
+bool
+PersistentSymmetricKeyMaterial::parse_secret(pgp_packet_body_t &pkt) noexcept
+{
+    if (symm_alg_ == PGP_SA_UNKNOWN) {
+        RNP_LOG("persistent symmetric key algorithm is not set");
+        return false;
+    }
+    size_t keylen = pgp_key_size(symm_alg_);
+    if (!keylen) {
+        RNP_LOG("unknown key size for persistent symmetric algorithm");
+        return false;
+    }
+    key_.resize(keylen);
+    if (!pkt.get(key_.data(), key_.size())) {
+        RNP_LOG("failed to parse persistent symmetric key material");
+        return false;
+    }
+    secret_ = true;
+    return true;
+}
+
+void
+PersistentSymmetricKeyMaterial::write(pgp_packet_body_t &pkt) const
+{
+    pkt.add_byte((uint8_t) symm_alg_);
+    pkt.add(seed_);
+}
+
+void
+PersistentSymmetricKeyMaterial::write_secret(pgp_packet_body_t &pkt) const
+{
+    pkt.add(key_);
+}
+
+void
+PersistentSymmetricKeyMaterial::clear_secret() noexcept
+{
+    KeyMaterial::clear_secret();
+    key_.assign(key_.size(), 0);
+    key_.clear();
+}
+
+bool
+PersistentSymmetricKeyMaterial::validate_material(rnp::SecurityContext &ctx, bool reset)
+{
+    if (!is_psk_symm_alg(symm_alg_) || (seed_.size() != SEED_LEN)) {
+        return false;
+    }
+    if (secret_ && (key_.size() != pgp_key_size(symm_alg_))) {
+        return false;
+    }
+    return true;
+}
+
+void
+PersistentSymmetricKeyMaterial::grip_update(rnp::Hash &hash) const
+{
+    hash.add(seed_);
+    if (secret_) {
+        hash.add(key_);
+    }
+}
+
+bool
+PersistentSymmetricKeyMaterial::generate(rnp::SecurityContext &ctx, const KeyParams &params)
+{
+    /* The draft permits AES-128/192/256 and Camellia at the same strengths;
+     * generation produces an AES key of the requested size, defaulting to
+     * AES-256. */
+    size_t bits = params.bits();
+    if (!bits) {
+        bits = 256;
+    }
+    switch (bits) {
+    case 128:
+        symm_alg_ = PGP_SA_AES_128;
+        break;
+    case 192:
+        symm_alg_ = PGP_SA_AES_192;
+        break;
+    case 256:
+        symm_alg_ = PGP_SA_AES_256;
+        break;
+    default:
+        RNP_LOG("unsupported persistent symmetric key size: %zu", bits);
+        return false;
+    }
+    seed_.resize(SEED_LEN);
+    ctx.rng.get(seed_.data(), seed_.size());
+    key_.resize(bits / 8);
+    ctx.rng.get(key_.data(), key_.size());
+    return finish_generate();
+}
+
+size_t
+PersistentSymmetricKeyMaterial::bits() const noexcept
+{
+    return key_.empty() ? 8 * pgp_key_size(symm_alg_) : 8 * key_.size();
+}
+
+std::unique_ptr<KeyMaterial>
+PersistentSymmetricKeyMaterial::clone()
+{
+    return std::unique_ptr<KeyMaterial>(new PersistentSymmetricKeyMaterial(*this));
 }
 #endif
 
