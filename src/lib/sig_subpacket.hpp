@@ -955,6 +955,82 @@ class IntendedRecipientFingerprint : public Raw {
 };
 #endif
 
+/* Replacement key signature subpacket (draft-ietf-openpgp-replacementkey).
+ * Type 100 is the TEMPORARY code point assigned by the draft and collides
+ * with the private/experimental range until a permanent one is assigned. */
+class ReplacementKey : public Raw {
+  public:
+    /* 0x01 of the class octet: the targets are the deprecated primary key(s)
+     * this key replaces; otherwise the single target is this key's replacement. */
+    static constexpr uint8_t FLAG_BACKWARD_REFERENCES = 0x01;
+    /* Imprint digest per draft section 4.1.1: SHA3-256 for all target key
+     * versions, guarding the reference against weaker fingerprint digests. */
+    static constexpr size_t IMPRINT_LEN = 32;
+    static constexpr size_t V4_FINGERPRINT_LEN = 20;
+    static constexpr size_t V6_FINGERPRINT_LEN = 32;
+
+    struct Target {
+        uint8_t              version{};
+        std::vector<uint8_t> fingerprint; /* empty when the version is unknown */
+        std::vector<uint8_t> imprint;
+        /* Verbatim record body for records this implementation does not
+         * interpret (unknown version, or malformed and skipped per the
+         * draft), so a round-trip preserves the subpacket byte-for-byte. */
+        std::vector<uint8_t> raw;
+    };
+
+  private:
+    uint8_t             class_{};
+    std::vector<Target> targets_;
+    size_t              record_count_{};
+
+  protected:
+    void write_data() override;
+    bool check_size(size_t size) const noexcept override;
+    bool parse_data(const uint8_t *data, size_t size) override;
+
+  public:
+    ReplacementKey(bool hashed = true, bool critical = false)
+        : Raw(Type::Private_100, hashed, critical)
+    {
+    }
+
+    uint8_t
+    raw_class() const noexcept
+    {
+        return class_;
+    }
+
+    void
+    set_raw_class(uint8_t value) noexcept
+    {
+        class_ = value;
+        data_.clear();
+    }
+
+    bool
+    backward_references() const noexcept
+    {
+        return class_ & FLAG_BACKWARD_REFERENCES;
+    }
+
+    const std::vector<Target> &
+    targets() const noexcept
+    {
+        return targets_;
+    }
+
+    void
+    set_targets(const std::vector<Target> &targets)
+    {
+        targets_ = targets;
+        record_count_ = targets.size();
+        data_.clear();
+    }
+
+    RawPtr clone() const override;
+};
+
 class List {
   public:
     std::vector<RawPtr> items;
