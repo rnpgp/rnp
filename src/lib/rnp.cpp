@@ -4852,12 +4852,21 @@ parse_protection(nlohmann::ordered_json &jso, rnp_key_protection_params_t &prote
     /* Argon2 parameters, used for v6 secret key protection (RFC 9580) */
     int argon2_param = 0;
     if (rnp::json::get_int(jso, "argon2_t", argon2_param)) {
+        if (argon2_param < 0) {
+            return false;
+        }
         protection.argon2_t = argon2_param;
     }
     if (rnp::json::get_int(jso, "argon2_p", argon2_param)) {
+        if (argon2_param < 0) {
+            return false;
+        }
         protection.argon2_p = argon2_param;
     }
     if (rnp::json::get_int(jso, "argon2_m_kib", argon2_param)) {
+        if (argon2_param < 0) {
+            return false;
+        }
         protection.argon2_m_kib = argon2_param;
     }
     /* Do not allow extra unknown keys */
@@ -8377,6 +8386,16 @@ try {
                 argon2_m = pgp_s2k_argon2_encode_m(params->argon2_m_kib);
             } else {
                 argon2_m = PGP_S2K_ARGON2_DEFAULT_M;
+            }
+            /* reject parameters which would silently truncate or produce a key
+             * which cannot be unlocked later */
+            if (!pgp_s2k_argon2_params_valid(argon2_t, argon2_p, argon2_m)) {
+                FFI_LOG(handle->ffi,
+                        "Invalid Argon2 parameters: t = %d, p = %d, m = 2^%d KiB",
+                        (int) argon2_t,
+                        (int) argon2_p,
+                        (int) argon2_m);
+                return RNP_ERROR_BAD_PARAMETERS;
             }
 #endif
         } else {

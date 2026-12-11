@@ -1344,12 +1344,22 @@ Key::protect(pgp_key_pkt_t &                    decrypted,
          * (t=1, p=4, m=2^21), it is fast to run and does not require
          * large amounts of memory, which matters for applications that
          * unlock keys frequently and interactively. */
+        const uint8_t argon2_t =
+          protection.argon2_t ? protection.argon2_t : PGP_S2K_ARGON2_DEFAULT_T;
+        const uint8_t argon2_p =
+          protection.argon2_p ? protection.argon2_p : PGP_S2K_ARGON2_DEFAULT_P;
+        const uint8_t argon2_m = protection.argon2_m_kib ?
+                                   pgp_s2k_argon2_encode_m(protection.argon2_m_kib) :
+                                   PGP_S2K_ARGON2_DEFAULT_M;
+        /* reject parameters which would silently truncate or produce a key which
+         * cannot be unlocked later, see pgp_s2k_argon2_params_valid() */
+        if (!pgp_s2k_argon2_params_valid(argon2_t, argon2_p, argon2_m)) {
+            return false;
+        }
         auto &s2k = pkt_.sec_protection.s2k;
-        s2k.argon2_t = protection.argon2_t ? protection.argon2_t : PGP_S2K_ARGON2_DEFAULT_T;
-        s2k.argon2_p = protection.argon2_p ? protection.argon2_p : PGP_S2K_ARGON2_DEFAULT_P;
-        s2k.argon2_encoded_m =
-          protection.argon2_m_kib ? pgp_s2k_argon2_encode_m(protection.argon2_m_kib) :
-                                    PGP_S2K_ARGON2_DEFAULT_M;
+        s2k.argon2_t = argon2_t;
+        s2k.argon2_p = argon2_p;
+        s2k.argon2_encoded_m = argon2_m;
         s2k.iterations = 0;
     } else
 #endif
