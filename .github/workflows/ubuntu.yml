@@ -258,6 +258,22 @@ jobs:
           retention-days: 5
           if-no-files-found: ignore
 
+      # Draft: per-build CBOM and capability-matrix generation (issues
+      # #2645 / #2646), off by default pending an owner decision. The
+      # capability-generators ctest above already exercises both generators
+      # on every CI run; this step would additionally emit the artifacts:
+      #   - build/rnp-<version>-<backend>-cbom.json: upload as a workflow or
+      #     release artifact (the release signing pipeline attaches the
+      #     .asc/.sha256 sidecars with no changes), and
+      #   - docs/algorithm-capability-matrix.md: regenerated in the checkout;
+      #     on a release build the resulting diff is committed to ship the
+      #     per-release matrix.
+      # - name: Generate CBOM and capability matrix
+      #   run: |
+      #     pip install jsonschema
+      #     cmake --build build --target cbom
+      #     cmake --build build --target capability-matrix
+
   # Ubuntu 22.04 LTS (jammy) coverage as a container on a current runner:
   # the ubuntu-22.04 runner image entered deprecation on 2026-09-17 and is
   # fully unsupported 2027-04-17 (actions/runner-images#14254). Jammy ships

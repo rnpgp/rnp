@@ -342,3 +342,20 @@ string(REGEX REPLACE "\n" ";" suitelist "${suitelist}")
 foreach(suite IN LISTS suitelist)
   add_cli_test("${suite}")
 endforeach()
+
+# capability-matrix / CBOM generator tests (issues #2645, #2646):
+# determinism, registry consistency and CycloneDX 1.6 schema validity.
+# The schema is fetched from the CycloneDX specification repo at test time
+# and cached; without network (or jsonschema) the test degrades to the
+# structural checks and says so.
+if(Python3_EXECUTABLE)
+  add_test(
+    NAME capability-generators
+    COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/capability_generators.py"
+            --rnp "$<TARGET_FILE:rnp>"
+            --tools "${PROJECT_SOURCE_DIR}/tools"
+            --schema-cache "${CMAKE_CURRENT_BINARY_DIR}/cbom-schema-cache"
+  )
+  set_tests_properties(capability-generators PROPERTIES TIMEOUT 300)
+endif()

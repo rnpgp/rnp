@@ -1,0 +1,105 @@
+= Cryptography Bill of Materials (CBOM)
+
+An SBOM tells a downstream consumer "this product uses librnp"; only a CBOM
+tells them *which cryptography this build provides*: the algorithms with
+their families and parameter sets, the specifications they implement, their
+classical and quantum security levels, and the policy under which the build
+ships them. rnp generates a CycloneDX CBOM for every build from its single
+algorithm registry (`src/lib/crypto/alg_registry.{h,cpp}`) - the same source
+that powers `rnp --capabilities` (the machine-readable capability report in
+xref:crypto-backends.adoc[Crypto backends]) and the human-readable
+xref:algorithm-capability-matrix.md[algorithm capability matrix] - so the
+machine inventory, the capability report and the documentation matrix can
+never disagree.
+
+== Why: compliance drivers
+
+- **US executive order on advanced cryptographic attacks (June 22, 2026)**:
+  CISA, in coordination with NIST, must publish public guidance on the
+  minimum elements of a CBOM (expected around March 19, 2027). The same
+  order sets the post-quantum migration deadlines for federal high-value
+  assets - key establishment by December 31, 2030, digital signatures by
+  December 31, 2031 - and OMB Memorandum M-26-15 requires automated
+  cryptographic discovery and inventory where feasible.
+- **EU Cyber Resilience Act**: main obligations apply from December 2027;
+  products must be able to document the cryptography they provide.
+- **CNSA 2.0** migration planning and ordinary downstream vendor
+  questionnaires ask the same questions today.
+
+Downstream users embedding librnp inherit its algorithm set. A per-build
+CBOM means they do not have to reconstruct that inventory themselves.
+
+== Generating the CBOM
+
+The CBOM is produced from a built tree - only the build knows which
+algorithms are actually compiled in (backend choice, feature flags):
+
+----
+cmake -B build -DCRYPTO_BACKEND=botan ... && cmake --build build
+cmake --build build --target cbom
+# -> build/rnp-<version>-<backend>-cbom.json
+----
+
+`tools/generate-cbom.py` runs `rnp --capabilities` on the built binary (or
+reads a previously captured report via `--capability-report FILE`) and
+renders the document. It needs only Python 3; validating the output against
+the official CycloneDX 1.6 schema additionally needs the `jsonschema` module
+(the schema itself is fetched from the CycloneDX specification repository at
+validation time). Nothing generates or validates the CBOM by default: it is
+an opt-in build target and the `capability-generators` ctest
+(determinism, registry consistency, schema validity), plus a drafted CI
+step awaiting an owner decision.
+
+Release builds attach `rnp-<version>-<backend>-cbom.json` to the release
+assets; the existing local signing pipeline signs and checksums everything
+except `.asc`/`.sha256`, so the CBOM receives a PGP signature and sidecar
+checksum with no pipeline changes.
+
+== Document shape
+
+The CBOM is a CycloneDX 1.6 document (`cryptoProperties`, the published
+ECMA-424 specification):
+
+- `metadata.component` is the librnp library, tagged with the crypto backend
+  and backend version of the build.
+- One `cryptographic-asset` component per algorithm compiled into this build
+  - symmetric ciphers and hashes included, not only public-key algorithms -
+  with `cryptoProperties.assetType: algorithm` and
+  `algorithmProperties`: parameter set, primitive, cryptographic functions,
+  classical security level where the registry name encodes it, and
+  `nistQuantumSecurityLevel` per algorithm (0 for classical algorithms).
+- Specification references - RFC 9580 (crypto refresh), RFC 9980 (ML-KEM and
+  composites), RFC 9881 / ML-DSA key formats, the draft-ietf-openpgp-nist-bp-comp
+  Internet-Draft code points - ride along as `rnp:openpgp-identifier`
+  component properties, together with the per-algorithm policy status,
+  FIPS prohibition and feature-flag gates.
+- The dependency graph records that librnp *provides* every listed asset, so
+  the CBOM composes cleanly with an SBOM.
+
+Every field is derived from the capability report by rule - no
+hand-maintained algorithm list - and the output is deterministic: the serial
+number is a content-derived UUID (no clock, no timestamp), so the same build
+produces byte-identical documents and a diff between releases shows exactly
+when an algorithm appears or disappears.
+
+== Consuming the CBOM as an integrator
+
+* Validate it against the official
+  https://cyclonedx.org/[CycloneDX 1.6 schema] and feed it to any
+  CycloneDX-aware tooling (grype, dependency-track, OWASP software
+  composition analysis, or the CADI discovery drafts).
+* Read the `dependencies[].provides` edge from the librnp component to
+  enumerate what your embedded build provides - this is per *your* build:
+  a Botan 3.x PQC build and an OpenSSL build list different assets, and
+  algorithms compiled out behind feature flags are absent, not merely
+  marked.
+* Use `nistQuantumSecurityLevel` and the policy properties for PQC
+  migration planning (CNSA 2.0, the 2030/2031 federal deadlines) and for
+  the CRA documentation duties.
+* Track the document across releases: because the output is deterministic
+  and complete, a version-control diff of two CBOMs is the change history
+  of the cryptographic surface.
+
+The human-readable counterpart - which algorithms exist per backend and
+feature flag, independent of any single build - is the
+xref:algorithm-capability-matrix.md[algorithm capability matrix].

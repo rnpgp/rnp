@@ -364,6 +364,32 @@ add_subdirectory(src/rnp)
 add_subdirectory(src/rnpkeys)
 add_subdirectory(src/rnpsopv)
 
+# Capability-matrix and CBOM generators (issues #2645 / #2646).
+# Opt-in developer/release targets: nothing depends on them, so a default
+# build (and CI) never runs them. `capability-matrix` regenerates the
+# in-tree docs/algorithm-capability-matrix.md from the algorithm registry;
+# `cbom` writes rnp-<version>-<backend>-cbom.json into the build directory.
+# Both consume the `rnp --capabilities` report of this build tree.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_EXECUTABLE AND TARGET rnp)
+  add_custom_target(capability-matrix
+    COMMAND "${Python3_EXECUTABLE}"
+            "${PROJECT_SOURCE_DIR}/tools/generate-capability-matrix.py"
+            --rnp "$<TARGET_FILE:rnp>"
+            --output "${PROJECT_SOURCE_DIR}/docs/algorithm-capability-matrix.md"
+    COMMENT "Regenerating docs/algorithm-capability-matrix.md from the algorithm registry"
+    VERBATIM
+  )
+  add_custom_target(cbom
+    COMMAND "${Python3_EXECUTABLE}"
+            "${PROJECT_SOURCE_DIR}/tools/generate-cbom.py"
+            --rnp "$<TARGET_FILE:rnp>"
+            --output-dir "${CMAKE_BINARY_DIR}"
+    COMMENT "Generating the CycloneDX CBOM into the build directory"
+    VERBATIM
+  )
+endif()
+
 # build tests, if desired
 if (BUILD_TESTING)
   # Googletest source path
