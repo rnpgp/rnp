@@ -156,13 +156,6 @@ legacy_pqc_alg_description(pgp_pubkey_alg_t alg) noexcept
 static bool
 pkt_is_ignorable(int ptag)
 {
-#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
-    /* The persistent symmetric key packet is type 40 (a non-critical ID),
-     * and is a key packet now that the draft is supported. */
-    if (ptag == PGP_PKT_PERSISTENT_SYMMETRIC_KEY) {
-        return false;
-    }
-#endif
     return ((ptag >= 40) && (ptag <= 63)) || (ptag == PGP_PKT_PADDING);
 }
 
@@ -278,8 +271,18 @@ process_pgp_key_auto(pgp_source_t &          src,
 {
     key = {};
     uint64_t srcpos = src.readb;
-    if (!skip_ignorable_packets(src) && src.error()) {
-        return RNP_ERROR_READ;
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* A type-40 packet at a transferable-key boundary may be a persistent
+     * symmetric key (draft-ietf-openpgp-persistent-symmetric-keys), so it must
+     * not be skipped as an unknown non-critical packet: process_pgp_key()
+     * below attempts to read it as a key and falls back to the non-critical
+     * skip if it does not parse. */
+    if (stream_pkt_type(src) != PGP_PKT_PERSISTENT_SYMMETRIC_KEY)
+#endif
+    {
+        if (!skip_ignorable_packets(src) && src.error()) {
+            return RNP_ERROR_READ;
+        }
     }
     int ptag = stream_pkt_type(src);
     if (ptag <= 0) {
@@ -433,6 +436,19 @@ process_pgp_key(pgp_source_t &src, pgp_transferable_key_t &key, bool skiperrors)
         return ret;
     }
     if (ret) {
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+        if (ptag == PGP_PKT_PERSISTENT_SYMMETRIC_KEY) {
+            /* RFC 9580, 4.3: type ID 40 is non-critical. A type-40 packet that
+             * does not parse as a persistent symmetric key packet — another
+             * draft revision, or a producer using the ID for something else —
+             * is ignored, and loading continues with the next transferable key.
+             * The failed parse consumed the whole packet. */
+            RNP_LOG("ignoring unparseable persistent symmetric key packet at %" PRIu64,
+                    keypos);
+            key.key = {};
+            return RNP_ERROR_NOT_SUPPORTED;
+        }
+#endif
         RNP_LOG("failed to parse key pkt at %" PRIu64, keypos);
         key.key = {};
         return ret;
