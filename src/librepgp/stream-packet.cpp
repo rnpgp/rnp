@@ -404,6 +404,9 @@ is_key_pkt(int tag)
     case PGP_PKT_PUBLIC_SUBKEY:
     case PGP_PKT_SECRET_KEY:
     case PGP_PKT_SECRET_SUBKEY:
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    case PGP_PKT_PERSISTENT_SYMMETRIC_KEY:
+#endif
         return true;
     default:
         return false;
@@ -419,7 +422,16 @@ is_subkey_pkt(int tag)
 bool
 is_primary_key_pkt(int tag)
 {
-    return (tag == PGP_PKT_PUBLIC_KEY) || (tag == PGP_PKT_SECRET_KEY);
+    switch (tag) {
+    case PGP_PKT_PUBLIC_KEY:
+    case PGP_PKT_SECRET_KEY:
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    case PGP_PKT_PERSISTENT_SYMMETRIC_KEY:
+#endif
+        return true;
+    default:
+        return false;
+    }
 }
 
 bool
@@ -440,6 +452,9 @@ is_secret_key_pkt(int tag)
     switch (tag) {
     case PGP_PKT_SECRET_KEY:
     case PGP_PKT_SECRET_SUBKEY:
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    case PGP_PKT_PERSISTENT_SYMMETRIC_KEY:
+#endif
         return true;
     default:
         return false;

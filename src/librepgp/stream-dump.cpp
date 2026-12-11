@@ -62,6 +62,9 @@ static const id_str_pair packet_tag_map[] = {
   {PGP_PKT_SK_SESSION_KEY, "Symmetric-Key Encrypted Session Key"},
   {PGP_PKT_ONE_PASS_SIG, "One-Pass Signature"},
   {PGP_PKT_SECRET_KEY, "Secret Key"},
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+  {PGP_PKT_PERSISTENT_SYMMETRIC_KEY, "Persistent Symmetric Key"},
+#endif
   {PGP_PKT_PUBLIC_KEY, "Public Key"},
   {PGP_PKT_SECRET_SUBKEY, "Secret Subkey"},
   {PGP_PKT_COMPRESSED, "Compressed Data"},
@@ -152,6 +155,9 @@ static const id_str_pair pubkey_alg_map[] = {
   {PGP_PKA_RESERVED_DH, "Reserved for DH (X9.42)"},
   {PGP_PKA_EDDSA, "EdDSA"},
   {PGP_PKA_SM2, "SM2"},
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+  {PGP_PKA_PERSISTENT_SYMMETRIC, "Persistent Symmetric (algorithm ID 0)"},
+#endif
 #if defined(ENABLE_CRYPTO_REFRESH)
   {PGP_PKA_ED25519, "Ed25519"},
   {PGP_PKA_X25519, "X25519"},
