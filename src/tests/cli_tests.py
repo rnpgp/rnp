@@ -6,6 +6,7 @@ import os
 import os.path
 import re
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -628,30 +629,89 @@ def run_gpg(params):
         ret, out, err = run_proc(GPG, params)
     return ret, out, err
 
+def skip_special_files(dirpath, names):
+    ''' gpg-agent keeps sockets and other special files in its homedir,
+        those cannot be copied '''
+    skipped = []
+    for name in names:
+        try:
+            mode = os.lstat(os.path.join(dirpath, name)).st_mode
+        except OSError:
+            skipped += [name]
+            continue
+        if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
+            skipped += [name]
+    return skipped
+
+def remove_dir(path):
+    ''' Remove a directory, giving gpg-agent time to release its files after
+        it was killed. Surfaces the error if the directory is stuck. '''
+    for _ in range(50):
+        shutil.rmtree(path, ignore_errors=True)
+        if not os.path.isdir(path):
+            return
+        time.sleep(0.1)
+    shutil.rmtree(path)
+
+# Tests mutate the keyring directories (key imports and deletions, generated
+# keys), and gpg-agent keeps the imported secret keys cached between
+# invocations. A whole-test retry must therefore start from the keyrings the
+# failed attempt started from: re-running against the leftovers of the failed
+# attempt turns a recoverable gpg failure into a hard one, since the re-run
+# reaches un-retried gpg calls with a keyring a fresh runner would never have
+# (issue #2672).
+def keyring_dirs():
+    return (RNPDIR, RNPDIR2, GPGDIR)
+
+def save_keyrings():
+    ''' Copy the keyring directories, so a retry can be run on the same state
+        the failed attempt was started from '''
+    snapshot = tempfile.mkdtemp(prefix='rnpkeyrings')
+    for path in keyring_dirs():
+        if os.path.isdir(path):
+            shutil.copytree(path, os.path.join(snapshot, os.path.basename(path)),
+                            symlinks = True, ignore = skip_special_files)
+    return snapshot
+
+def restore_keyrings(snapshot):
+    ''' Put the keyrings back and restart gpg-agent, so the re-run sees what a
+        fresh runner would see '''
+    run_proc(GPGCONF, ['--homedir', GPGHOME, '--kill', 'gpg-agent'])
+    for path in keyring_dirs():
+        saved = os.path.join(snapshot, os.path.basename(path))
+        remove_dir(path)
+        if os.path.isdir(saved):
+            shutil.copytree(saved, path, symlinks = True)
+
 def retry_transient(func):
     # Retrying the gpg invocation alone cannot recover when gpg produced or
     # verified a broken artifact (the retry re-verifies the same file and
     # fails identically -- observed as "BAD signature" surviving both plain
     # and agent-restart retries on CI). Re-running the whole test with fresh
-    # workfiles is the smallest retry unit that recovers, mirroring a rerun
-    # on a fresh runner. Genuine regressions fail every attempt, so they
-    # still fail the test.
+    # workfiles and the keyrings restored is the smallest retry unit that
+    # recovers, mirroring a rerun on a fresh runner. Genuine regressions fail
+    # every attempt, so they still fail the test.
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
-        for attempt in range(1, GPG_TRANSIENT_RETRIES + 1):
-            try:
-                return func(*args, **kwargs)
-            except CLIError as err:
-                log = getattr(err, 'log', '') or ''
-                if attempt == GPG_TRANSIENT_RETRIES:
-                    raise
-                if not any(sig in log for sig in GPG_TRANSIENT_ERRORS):
-                    raise
-                print('gpg transient failure, re-running test (attempt %d/%d): %s' %
-                      (attempt + 1, GPG_TRANSIENT_RETRIES, err.message), file=sys.stderr)
-                clear_workfiles()
-                time.sleep(1)
-        raise AssertionError('unreachable: the last attempt always re-raises')
+        keyrings = save_keyrings()
+        try:
+            for attempt in range(1, GPG_TRANSIENT_RETRIES + 1):
+                try:
+                    return func(*args, **kwargs)
+                except CLIError as err:
+                    log = getattr(err, 'log', '') or ''
+                    if attempt == GPG_TRANSIENT_RETRIES:
+                        raise
+                    if not any(sig in log for sig in GPG_TRANSIENT_ERRORS):
+                        raise
+                    print('gpg transient failure, re-running test (attempt %d/%d): %s' %
+                          (attempt + 1, GPG_TRANSIENT_RETRIES, err.message), file=sys.stderr)
+                    restore_keyrings(keyrings)
+                    clear_workfiles()
+                    time.sleep(1)
+            raise AssertionError('unreachable: the last attempt always re-raises')
+        finally:
+            remove_dir(keyrings)
     return wrapper
 
 def rerun_transient_gpg_tests():
