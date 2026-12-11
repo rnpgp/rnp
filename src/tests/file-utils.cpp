@@ -156,6 +156,7 @@ TEST_F(rnp_tests, test_path_home_env)
     } else {
         unsetenv("HOMEPATH");
     }
+}
 
 TEST_F(rnp_tests, test_rnp_dir_writable)
 {
