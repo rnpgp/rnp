@@ -3119,6 +3119,45 @@ TEST_F(rnp_tests, test_ffi_v6_sig_salt)
     assert_rnp_success(rnp_key_handle_destroy(handle));
     assert_rnp_success(rnp_ffi_destroy(ffi));
 }
+
+TEST_F(rnp_tests, test_ffi_v6_signature_keyid)
+{
+    /* RFC 9580: v6 signatures never carry an Issuer Key ID subpacket, so
+     * rnp_signature_get_keyid() must derive the key id from the issuer
+     * fingerprint (the high 64 bits of the v6 fingerprint). */
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_true(import_pub_keys(ffi, "data/RFC9580/A.3.transferable-pubkey-v6.asc"));
+    rnp_input_t     input = NULL;
+    rnp_output_t    output = NULL;
+    rnp_op_verify_t verify = NULL;
+    assert_rnp_success(
+      rnp_input_from_path(&input, "data/RFC9580/A.7.-sample-inline-signed-message.asc"));
+    assert_rnp_success(rnp_output_to_null(&output));
+    assert_rnp_success(rnp_op_verify_create(&verify, ffi, input, output));
+    assert_rnp_success(rnp_op_verify_execute(verify));
+    size_t sigcount = 0;
+    assert_rnp_success(rnp_op_verify_get_signature_count(verify, &sigcount));
+    assert_int_equal(sigcount, 1);
+    rnp_op_verify_signature_t vsig = NULL;
+    assert_rnp_success(rnp_op_verify_get_signature_at(verify, 0, &vsig));
+    rnp_signature_handle_t sig = NULL;
+    assert_rnp_success(rnp_op_verify_signature_get_handle(vsig, &sig));
+    char *keyid = NULL;
+    assert_rnp_success(rnp_signature_get_keyid(sig, &keyid));
+    assert_string_equal(keyid, "CB186C4F0609A697");
+    rnp_buffer_destroy(keyid);
+    char *keyfp = NULL;
+    assert_rnp_success(rnp_signature_get_key_fprint(sig, &keyfp));
+    assert_string_equal(
+      keyfp, "CB186C4F0609A697E4D52DFA6C722B0C1F1E27C18A56708F6525EC27BAD9ACC9");
+    rnp_buffer_destroy(keyfp);
+    rnp_signature_handle_destroy(sig);
+    rnp_op_verify_destroy(verify);
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}
 #endif
 
 /* Add a subpacket to the unhashed area of the dearmored old-format v4 signature packet */
