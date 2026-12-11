@@ -1263,7 +1263,11 @@ pgp_pk_sesskey_t::write(pgp_dest_t &dst) const
         }
     }
 #endif
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    pktbody.add_byte(alg == PGP_PKA_PERSISTENT_SYMMETRIC ? 0 : alg);
+#else
     pktbody.add_byte(alg);
+#endif
     pktbody.add(material_buf.data(), material_buf.size());
     pktbody.write(dst);
 }
@@ -1366,6 +1370,14 @@ pgp_pk_sesskey_t::parse(pgp_source_t &src)
         return RNP_ERROR_BAD_FORMAT;
     }
     alg = (pgp_pubkey_alg_t) bt;
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* The persistent symmetric algorithm has wire ID 0
+     * (draft-ietf-openpgp-persistent-symmetric-keys); rnp represents it with
+     * the internal PGP_PKA_PERSISTENT_SYMMETRIC value. */
+    if (alg == PGP_PKA_NOTHING) {
+        alg = PGP_PKA_PERSISTENT_SYMMETRIC;
+    }
+#endif
 
     /* symmetric algorithm */
     salg = PGP_SA_UNKNOWN;

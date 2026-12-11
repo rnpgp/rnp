@@ -726,6 +726,12 @@ class PersistentSymmetricKeyMaterial : public KeyMaterial {
     void         write(pgp_packet_body_t &pkt) const override;
     void         write_secret(pgp_packet_body_t &pkt) const override;
     bool         generate(rnp::SecurityContext &ctx, const KeyParams &params) override;
+    rnp_result_t encrypt(rnp::SecurityContext &   ctx,
+                         EncMaterial &            out,
+                         const rnp::secure_bytes &data) const override;
+    rnp_result_t decrypt(rnp::SecurityContext &ctx,
+                         rnp::secure_bytes &   out,
+                         const EncMaterial &   in) const override;
     size_t       bits() const noexcept override;
 };
 #endif

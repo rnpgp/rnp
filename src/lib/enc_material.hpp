@@ -114,6 +114,25 @@ class MlkemEcdhEncMaterial : public EncMaterial {
 };
 #endif
 
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+/* PKESK material for a persistent symmetric key
+ * (draft-ietf-openpgp-persistent-symmetric-keys, section 7.2):
+ * AEAD algorithm ID || 32-octet salt || ciphertext with authentication tag.
+ * The version and salg fields of the base class carry the PKESK packet
+ * version and the session key's algorithm. */
+class PSKEncMaterial : public EncMaterial {
+  public:
+    static constexpr size_t SALT_LEN = 32;
+
+    pgp_aead_alg_t      aead_alg = PGP_AEAD_NONE;
+    std::vector<uint8_t> salt;
+    std::vector<uint8_t> ct;
+
+    bool parse(pgp_packet_body_t &pkt) noexcept override;
+    void write(pgp_packet_body_t &pkt) const override;
+};
+#endif
+
 } // namespace pgp
 
 #endif // RNP_ENC_MATERIAL_HPP_
