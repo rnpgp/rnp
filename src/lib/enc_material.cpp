@@ -42,6 +42,10 @@ EncMaterial::create(pgp_pubkey_alg_t alg)
         return std::unique_ptr<EncMaterial>(new EGEncMaterial());
     case PGP_PKA_SM2:
         return std::unique_ptr<EncMaterial>(new SM2EncMaterial());
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    case PGP_PKA_PERSISTENT_SYMMETRIC:
+        return std::unique_ptr<EncMaterial>(new PSKEncMaterial());
+#endif
     case PGP_PKA_ECDH:
         return std::unique_ptr<EncMaterial>(new ECDHEncMaterial());
 #if defined(ENABLE_CRYPTO_REFRESH)
@@ -275,6 +279,45 @@ MlkemEcdhEncMaterial::write(pgp_packet_body_t &pkt) const
         pkt.add_byte(salg); /* added as plaintext */
     }
     pkt.add(enc.wrapped_sesskey);
+}
+#endif
+
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+bool
+PSKEncMaterial::parse(pgp_packet_body_t &pkt) noexcept
+{
+    uint8_t aalg = 0;
+    if (!pkt.get(aalg)) {
+        RNP_LOG("failed to parse persistent symmetric PKESK AEAD algorithm");
+        return false;
+    }
+    if (!pgp_cipher_aead_nonce_len((pgp_aead_alg_t) aalg)) {
+        RNP_LOG("unknown AEAD algorithm in persistent symmetric PKESK: %d", (int) aalg);
+        return false;
+    }
+    aead_alg = (pgp_aead_alg_t) aalg;
+    salt.resize(SALT_LEN);
+    if (!pkt.get(salt.data(), salt.size())) {
+        RNP_LOG("failed to parse persistent symmetric PKESK salt");
+        return false;
+    }
+    /* everything after the salt is the ciphertext with the authentication
+     * tag; it must at least hold a tag */
+    if (pkt.left() < pgp_cipher_aead_tag_len(aead_alg)) {
+        RNP_LOG("no encrypted session key in persistent symmetric PKESK");
+        return false;
+    }
+    ct.resize(pkt.left());
+    pkt.get(ct.data(), ct.size());
+    return true;
+}
+
+void
+PSKEncMaterial::write(pgp_packet_body_t &pkt) const
+{
+    pkt.add_byte((uint8_t) aead_alg);
+    pkt.add(salt);
+    pkt.add(ct);
 }
 #endif
 

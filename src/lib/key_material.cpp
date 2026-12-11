@@ -26,10 +26,12 @@
 
 #include "key_material.hpp"
 #include "librepgp/stream-packet.h"
+#include "crypto/hkdf.hpp"
 #include "logging.h"
 #include "utils.h"
 #include "config.h"
 #include <cassert>
+#include <stdexcept>
 
 namespace {
 void
@@ -2503,6 +2505,106 @@ std::unique_ptr<KeyMaterial>
 PersistentSymmetricKeyMaterial::clone()
 {
     return std::unique_ptr<KeyMaterial>(new PersistentSymmetricKeyMaterial(*this));
+}
+
+/* draft-ietf-openpgp-persistent-symmetric-keys, section 7.4: the
+ * key-encryption key and IV are derived from the persistent key material and
+ * the salt with HKDF-SHA512, over the packet type, packet version, the key's
+ * symmetric algorithm and the AEAD algorithm. The session key is then
+ * AEAD-encrypted with an empty associated data string (section 7.2). */
+static rnp_result_t
+psk_derive_and_crypt(const PersistentSymmetricKeyMaterial &mat,
+                     const PSKEncMaterial &               enc,
+                     const uint8_t *                      in,
+                     size_t                               in_len,
+                     rnp::secure_bytes &                  out,
+                     bool                                 decrypt)
+{
+    size_t keylen = pgp_key_size(mat.symm_alg());
+    size_t nonce_len = pgp_cipher_aead_nonce_len(enc.aead_alg);
+    size_t tag_len = pgp_cipher_aead_tag_len(enc.aead_alg);
+    if (!keylen || !nonce_len || !tag_len) {
+        RNP_LOG("invalid persistent symmetric algorithm or AEAD mode");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    const std::vector<uint8_t> info = {
+      (uint8_t)(PGP_PKT_PK_SESSION_KEY | 0xC0),
+      (uint8_t) enc.version,
+      (uint8_t) mat.symm_alg(),
+      (uint8_t) enc.aead_alg};
+
+    auto hkdf = rnp::Hkdf::create(PGP_HASH_SHA512);
+    if (!hkdf) {
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
+    rnp::secure_vector<uint8_t> okm(keylen + nonce_len, 0);
+    hkdf->extract_expand(enc.salt.data(),
+                         enc.salt.size(),
+                         mat.key().data(),
+                         mat.key().size(),
+                         info.data(),
+                         info.size(),
+                         okm.data(),
+                         okm.size());
+
+    pgp_crypt_t crypt;
+    if (!pgp_cipher_aead_init(&crypt, mat.symm_alg(), enc.aead_alg, okm.data(), decrypt)) {
+        RNP_LOG("failed to init persistent symmetric AEAD");
+        return RNP_ERROR_ENCRYPT_FAILED;
+    }
+    /* the associated data is the empty string; a valid pointer with zero
+     * length (Botan's FFI rejects a null input) */
+    bool success = pgp_cipher_aead_set_ad(&crypt, okm.data(), 0);
+    if (success) {
+        success = pgp_cipher_aead_start(&crypt, okm.data() + keylen, nonce_len);
+    }
+    if (success) {
+        try {
+            out.resize(in_len + (decrypt ? -tag_len : tag_len));
+        } catch (const std::exception &e) {
+            RNP_LOG("%s", e.what());
+            success = false;
+        }
+    }
+    if (success) {
+        success = pgp_cipher_aead_finish(&crypt, out.data(), in, in_len);
+    }
+    pgp_cipher_aead_destroy(&crypt);
+    return success ? RNP_SUCCESS : (decrypt ? RNP_ERROR_DECRYPT_FAILED
+                                             : RNP_ERROR_ENCRYPT_FAILED);
+}
+
+rnp_result_t
+PersistentSymmetricKeyMaterial::encrypt(rnp::SecurityContext &   ctx,
+                                        EncMaterial &            out,
+                                        const rnp::secure_bytes &data) const
+{
+    auto *enc = dynamic_cast<PSKEncMaterial *>(&out);
+    if (!enc || !secret_) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    /* a fresh salt binds this PKESK's key-encryption key */
+    enc->salt.resize(SEED_LEN);
+    ctx.rng.get(enc->salt.data(), enc->salt.size());
+    rnp::secure_bytes ct;
+    rnp_result_t     res = psk_derive_and_crypt(*this, *enc, data.data(), data.size(), ct, false);
+    if (res) {
+        return res;
+    }
+    enc->ct.assign(ct.begin(), ct.end());
+    return RNP_SUCCESS;
+}
+
+rnp_result_t
+PersistentSymmetricKeyMaterial::decrypt(rnp::SecurityContext &ctx,
+                                        rnp::secure_bytes &   out,
+                                        const EncMaterial &   in) const
+{
+    auto *enc = dynamic_cast<const PSKEncMaterial *>(&in);
+    if (!enc || !secret_ || (enc->salt.size() != SEED_LEN)) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    return psk_derive_and_crypt(*this, *enc, enc->ct.data(), enc->ct.size(), out, true);
 }
 #endif
 

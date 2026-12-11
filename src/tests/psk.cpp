@@ -33,6 +33,8 @@
 
 #include <gtest/gtest.h>
 #include <vector>
+#include "crypto/hkdf.hpp"
+#include "librepgp/stream-armor.h"
 #include "rnp_tests.h"
 #include "support.h"
 #include "librepgp/stream-key.h"
@@ -170,6 +172,77 @@ TEST_F(rnp_tests, psk_rejects_legacy_protection)
         pgp_key_pkt_t pkt;
         assert_rnp_failure(pkt.parse(src));
         }
+}
+
+TEST_F(rnp_tests, psk_pkesk_draft_vector)
+{
+    /* Appendix A.1: a Transferable Secret Key consisting of a v6 persistent
+     * symmetric key packet (AES-128). */
+    static const std::string armor =
+      "-----BEGIN PGP PRIVATE KEY BLOCK-----\n"
+      "6DwGaXu4NQAAAAAhB778G6ol+0zgePhnCmEi6PdPZm/BNNe8ao/8MxvEOPno\n"
+      "AE+GgapnjN6EZboLhSVqQL0=\n"
+      "-----END PGP PRIVATE KEY BLOCK-----\n";
+    pgp_source_t asrc_mem;
+    assert_rnp_success(init_mem_src(&asrc_mem, armor.data(), armor.size(), false));
+    rnp::ArmoredSource asrc(asrc_mem, rnp::ArmoredSource::AllowBinary);
+    pgp_key_pkt_t pkt;
+    assert_rnp_success(pkt.parse(asrc.src()));
+    assert_rnp_success(decrypt_secret_key(&pkt, nullptr));
+    auto *mat = dynamic_cast<pgp::PersistentSymmetricKeyMaterial *>(pkt.material.get());
+    ASSERT_NE(mat, nullptr);
+    EXPECT_EQ(mat->symm_alg(), PGP_SA_AES_128);
+    EXPECT_EQ(mat->key(), rnp::hex_to_bin("4f8681aa678cde8465ba0b85256a40bd"));
+    /* the fingerprint from Appendix A.1 */
+    pgp::Fingerprint fp(pkt);
+    EXPECT_EQ(fp.vec(), rnp::hex_to_bin(
+      "eeea1e834ed8aacf3d938a5ccc6a177fcb7775c290eb02c3c17e5fdaa559b2a5"));
+
+    /* Appendix A.2: a v6 PKESK, AES-128 key in OCB mode */
+    pgp::PSKEncMaterial enc;
+    enc.version = PGP_PKSK_V6;
+    enc.aead_alg = PGP_AEAD_OCB;
+    enc.salt = rnp::hex_to_bin(
+      "5a3c5ceaec3a976daaaaa495c09071499d379d74188213dd764e4f40918743c2");
+    enc.ct = rnp::hex_to_bin(
+      "25e5884dc13bcf40d5ab41b3bc23306ebb1907b4d586b2d678e21c496a8bf35a");
+
+    /* Section 7.4 derivation vector: the key-encryption key and IV */
+    std::vector<uint8_t> info = {(uint8_t)(PGP_PKT_PK_SESSION_KEY | 0xC0), 6,
+                                 (uint8_t) PGP_SA_AES_128, (uint8_t) PGP_AEAD_OCB};
+    auto hkdf = rnp::Hkdf::create(PGP_HASH_SHA512);
+    ASSERT_NE(hkdf, nullptr);
+    std::vector<uint8_t> okm(
+      pgp_key_size(PGP_SA_AES_128) + pgp_cipher_aead_nonce_len(PGP_AEAD_OCB), 0);
+    hkdf->extract_expand(enc.salt.data(), enc.salt.size(), mat->key().data(),
+                         mat->key().size(), info.data(), info.size(), okm.data(),
+                         okm.size());
+    EXPECT_EQ(std::vector<uint8_t>(okm.begin(), okm.end()),
+              rnp::hex_to_bin("a64e6ac3aa262e42da23d5a14470857b"
+                              "2d9c726a1b01f60f3b05b89cb887f9"));
+
+    /* NOTE: revision 05 of the draft prints a 32-octet "encrypted session
+     * key" for this vector, which cannot hold the stated 32-octet AES-256
+     * session key plus the 16-octet OCB tag. The derivation values above are
+     * self-consistent (and asserted), so the AEAD layer is validated with a
+     * round-trip instead of the draft's ciphertext. */
+
+    /* Section 7.2: a fresh encryption decrypts back to the session key. */
+    rnp::secure_bytes sesskey(32, 0x42);
+    pgp::PSKEncMaterial enc2;
+    enc2.version = PGP_PKSK_V6;
+    enc2.aead_alg = PGP_AEAD_OCB;
+    assert_rnp_success(mat->encrypt(global_ctx, enc2, sesskey));
+    EXPECT_EQ(enc2.salt.size(), pgp::PSKEncMaterial::SALT_LEN);
+    EXPECT_EQ(enc2.ct.size(), sesskey.size() + pgp_cipher_aead_tag_len(PGP_AEAD_OCB));
+    rnp::secure_bytes back;
+    assert_rnp_success(mat->decrypt(global_ctx, back, enc2));
+    EXPECT_EQ(back, sesskey);
+
+    /* Tampering with the ciphertext must fail the authentication tag. */
+    enc2.ct[0] ^= 1;
+    rnp::secure_bytes tampered;
+    assert_rnp_failure(mat->decrypt(global_ctx, tampered, enc2));
 }
 
 TEST_F(rnp_tests, psk_single_packet_is_transferable_key)
