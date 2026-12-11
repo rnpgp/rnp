@@ -170,6 +170,20 @@ pgp_s2k_iterated(pgp_hash_alg_t alg,
 }
 #endif
 
+#if defined(ENABLE_CRYPTO_REFRESH)
+uint8_t
+pgp_s2k_argon2_encode_m(size_t m_kib)
+{
+    /* on-wire field is log2 of the memory size in KiB (RFC 9580) */
+    uint8_t encoded_m = 0;
+    while (m_kib > 1) {
+        m_kib >>= 1;
+        encoded_m++;
+    }
+    return encoded_m;
+}
+#endif
+
 size_t
 pgp_s2k_decode_iterations(uint8_t c)
 {

@@ -4849,6 +4849,17 @@ parse_protection(nlohmann::ordered_json &jso, rnp_key_protection_params_t &prote
             return false;
         }
     }
+    /* Argon2 parameters, used for v6 secret key protection (RFC 9580) */
+    int argon2_param = 0;
+    if (rnp::json::get_int(jso, "argon2_t", argon2_param)) {
+        protection.argon2_t = argon2_param;
+    }
+    if (rnp::json::get_int(jso, "argon2_p", argon2_param)) {
+        protection.argon2_p = argon2_param;
+    }
+    if (rnp::json::get_int(jso, "argon2_m_kib", argon2_param)) {
+        protection.argon2_m_kib = argon2_param;
+    }
     /* Do not allow extra unknown keys */
     return jso.empty();
 }
@@ -8353,23 +8364,19 @@ try {
                     return RNP_ERROR_BAD_PARAMETERS;
                 }
             }
-            /* Default Argon2 params follow RFC 9100 §4: t=1, p=4, m=2^21 on
-             * 64-bit; t=3, p=4, m=2^16 on memory-constrained 32-bit. */
+            /* Default Argon2 params follow the second recommended Argon2id
+             * parameter set (RFC 9106 §4): t=3, p=4, m=2^16 (64 MiB), which
+             * is fast to run and does not require large amounts of memory. */
             argon2_t = params->argon2_t ? (uint8_t) params->argon2_t :
-                                          (uint8_t)(sizeof(size_t) > 4 ? 1 : 3);
-            argon2_p = params->argon2_p ? (uint8_t) params->argon2_p : (uint8_t) 4;
+                                          (uint8_t) PGP_S2K_ARGON2_DEFAULT_T;
+            argon2_p = params->argon2_p ? (uint8_t) params->argon2_p :
+                                          (uint8_t) PGP_S2K_ARGON2_DEFAULT_P;
             if (params->argon2_m_kib) {
                 /* On-wire field is log2 of the memory in KiB (RFC 9580),
                  * matching Botan::Argon2 from_params(). */
-                size_t  m_kib = params->argon2_m_kib;
-                uint8_t log = 0;
-                while (m_kib > 1) {
-                    m_kib >>= 1;
-                    log++;
-                }
-                argon2_m = log;
+                argon2_m = pgp_s2k_argon2_encode_m(params->argon2_m_kib);
             } else {
-                argon2_m = (uint8_t)(sizeof(size_t) > 4 ? 21 : 16);
+                argon2_m = PGP_S2K_ARGON2_DEFAULT_M;
             }
 #endif
         } else {

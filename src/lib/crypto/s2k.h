@@ -45,6 +45,21 @@ int pgp_s2k_argon2(uint8_t *      out,
                    uint8_t        t,
                    uint8_t        p,
                    uint8_t        encoded_m);
+
+/** @brief Encode the Argon2 memory parameter for the on-wire representation
+ *  (RFC 9580): log2 of the memory size in KiB.
+ *  @param m_kib memory size in KiB, must be a power of 2 (larger values are
+ *  rounded down to the nearest power of 2)
+ *  @return encoded m value
+ */
+uint8_t pgp_s2k_argon2_encode_m(size_t m_kib);
+
+/** @brief Default Argon2 parameters used by rnp for v6 secret key protection:
+ *  the second recommended Argon2id parameter set (RFC 9106, section 4):
+ *  t=3, p=4, m=2^16 (64 MiB), reasonably fast and memory-friendly. */
+#define PGP_S2K_ARGON2_DEFAULT_T 3
+#define PGP_S2K_ARGON2_DEFAULT_P 4
+#define PGP_S2K_ARGON2_DEFAULT_M 16
 #endif
 
 int pgp_s2k_iterated(pgp_hash_alg_t alg,
