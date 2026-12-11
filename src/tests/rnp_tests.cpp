@@ -62,6 +62,11 @@ rnp_tests::rnp_tests() : m_dir(make_temp_dir())
     }
     EXPECT_EQ(0, setenv("HOME", m_dir, 1));
     EXPECT_EQ(0, chdir(m_dir));
+    /* Tests may run several per process, and the console log switch is cached
+     * on the first lookup or set by a test: start each test from the
+     * process-start value, otherwise a test which relies on an unset switch
+     * (test_ffi_set_log_fd) depends on which tests ran before it. */
+    reset_rnp_log_switch();
     /* fully specified path works correctly here with cp and xcopy */
     std::string data_str = std::string(m_dir) + "/data";
     copy_recursively(getenv("RNP_TEST_DATA"), data_str.c_str());

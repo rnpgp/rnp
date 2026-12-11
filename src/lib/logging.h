@@ -36,6 +36,9 @@ static const char RNP_LOG_CONSOLE[] = "RNP_LOG_CONSOLE";
 
 bool rnp_log_switch();
 void set_rnp_log_switch(int8_t);
+/* Put the switch back to the value it has at process start, undoing both
+ * set_rnp_log_switch() and the lazy RNP_LOG_CONSOLE lookup. */
+void reset_rnp_log_switch();
 void rnp_log_stop();
 void rnp_log_continue();
 

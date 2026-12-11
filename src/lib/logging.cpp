@@ -39,6 +39,10 @@ static int8_t _rnp_log_switch =
 #endif
   ;
 
+/* Value the switch has at process start: tests which share one process
+ * restore it, so the logging state does not leak from one test to the next. */
+static const int8_t _rnp_log_switch_default = _rnp_log_switch;
+
 /* Temporary disable logging */
 static size_t _rnp_log_disable = 0;
 
@@ -46,6 +50,12 @@ void
 set_rnp_log_switch(int8_t value)
 {
     _rnp_log_switch = value;
+}
+
+void
+reset_rnp_log_switch()
+{
+    _rnp_log_switch = _rnp_log_switch_default;
 }
 
 bool
