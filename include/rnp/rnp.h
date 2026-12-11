@@ -909,6 +909,9 @@ RNP_API rnp_result_t rnp_key_handle_destroy(rnp_key_handle_t key);
  *         "hash"      | string, protection hash, see rnp_op_generate_set_protection_hash()
  *         "mode"      | string, protection mode, see rnp_op_generate_set_protection_mode()
  *         "iterations"| integer, see rnp_op_generate_set_protection_iterations()
+ *         "argon2_t"  | integer, Argon2 time parameter, used for v6 keys. 0 = default.
+ *         "argon2_p"  | integer, Argon2 parallelism, used for v6 keys. 0 = default.
+ *         "argon2_m_kib"| integer, Argon2 memory in KiB, used for v6 keys. 0 = default.
  *         Example JSON input:\n
  *
  *             {
@@ -2943,6 +2946,8 @@ typedef struct rnp_protection_params_t {
     size_t argon2_t;         /**< Argon2 time parameter (1-4 typical). 0 = default. */
     size_t argon2_p;         /**< Argon2 parallelism (lanes). 0 = default. */
     size_t argon2_m_kib;     /**< Argon2 memory in KiB. 0 = default. */
+                             /**< Defaults (RFC 9106 recommended option 2):
+                                  t=3, p=4, m=64 MiB (2^16 KiB). */
 } rnp_protection_params_t;
 #endif
 

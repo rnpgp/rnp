@@ -452,3 +452,60 @@ TEST_F(rnp_tests, test_key_rawpkt_sec_data)
     rnp::Key copy(skey);
     assert_true(copy.rawpkt().data() == skey.rawpkt().data());
 }
+
+#if defined(ENABLE_CRYPTO_REFRESH)
+TEST_F(rnp_tests, test_key_protect_v6_argon2)
+{
+    /* generate an unprotected v6 secret key */
+    rnp::KeygenParams keygen(PGP_PKA_EDDSA, global_ctx);
+    keygen.set_version(PGP_V6);
+    rnp::CertParams cert;
+    cert.userid = "v6 <v6@rnp>";
+    rnp::Key skey, pkey;
+    assert_true(keygen.generate(cert, skey, pkey));
+    assert_int_equal(skey.pkt().version, PGP_V6);
+
+    /* default protection must use the second recommended Argon2id parameter
+     * set (RFC 9106): t=3, p=4, m=2^16 (64 MiB) - fast and memory-friendly */
+    pgp_password_provider_t     pprov(string_copy_password_callback, (void *) "password");
+    rnp_key_protection_params_t prot = {};
+    assert_true(skey.protect(prot, pprov, global_ctx));
+    {
+        pgp_key_pkt_t pkt;
+        {
+            const rnp::secure_bytes &raw = skey.rawpkt().data();
+            rnp::MemorySource        src(raw.data(), raw.size(), false);
+            assert_rnp_success(pkt.parse(src.src()));
+        }
+        assert_int_equal(pkt.sec_protection.s2k.usage, PGP_S2KU_AEAD);
+        assert_int_equal(pkt.sec_protection.s2k.specifier, PGP_S2KS_ARGON2);
+        assert_int_equal(pkt.sec_protection.s2k.argon2_t, PGP_S2K_ARGON2_DEFAULT_T);
+        assert_int_equal(pkt.sec_protection.s2k.argon2_p, PGP_S2K_ARGON2_DEFAULT_P);
+        assert_int_equal(pkt.sec_protection.s2k.argon2_encoded_m, PGP_S2K_ARGON2_DEFAULT_M);
+    }
+    assert_true(skey.unlock(pprov));
+    assert_true(skey.lock());
+
+    /* caller-supplied parameters must be respected */
+    assert_true(skey.unlock(pprov));
+    rnp_key_protection_params_t prot2 = {};
+    prot2.argon2_t = 1;
+    prot2.argon2_p = 2;
+    prot2.argon2_m_kib = 8192; /* 8 MiB */
+    assert_true(skey.protect(prot2, pprov, global_ctx));
+    {
+        pgp_key_pkt_t pkt;
+        {
+            const rnp::secure_bytes &raw = skey.rawpkt().data();
+            rnp::MemorySource        src(raw.data(), raw.size(), false);
+            assert_rnp_success(pkt.parse(src.src()));
+        }
+        assert_int_equal(pkt.sec_protection.s2k.usage, PGP_S2KU_AEAD);
+        assert_int_equal(pkt.sec_protection.s2k.specifier, PGP_S2KS_ARGON2);
+        assert_int_equal(pkt.sec_protection.s2k.argon2_t, 1);
+        assert_int_equal(pkt.sec_protection.s2k.argon2_p, 2);
+        assert_int_equal(pkt.sec_protection.s2k.argon2_encoded_m, 13); /* log2(8192 KiB) */
+    }
+    assert_true(skey.unlock(pprov));
+}
+#endif

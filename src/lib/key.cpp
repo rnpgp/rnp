@@ -1329,7 +1329,7 @@ Key::protect(pgp_key_pkt_t &                    decrypted,
     }
 
 #if defined(ENABLE_CRYPTO_REFRESH)
-    /* force AEAD-encrypted and Argon2 at least for v6 keys */
+    /* v6 keys are protected with AEAD encryption and Argon2 (RFC 9580) */
     if (decrypted.version == PGP_V6) {
         pkt_.sec_protection.s2k.usage = PGP_S2KU_AEAD;
         pkt_.sec_protection.s2k.specifier = PGP_S2KS_ARGON2;
@@ -1338,18 +1338,19 @@ Key::protect(pgp_key_pkt_t &                    decrypted,
         pkt_.sec_protection.aead_alg = PGP_AEAD_OCB;
         pkt_.sec_protection.cipher_mode = PGP_CIPHER_MODE_NONE;
         pkt_.sec_protection.s2k.hash_alg = PGP_HASH_UNKNOWN;
-        // use reasonable defaults for argon2 (RFC 9106, section 4):
-        // t=1, p=4, m=2^21 (2 GiB) on 64-bit platforms; t=3, p=4, m=2^16 (64 MiB)
-        // on memory-constrained 32-bit platforms
-        if (sizeof(size_t) > 4) {
-            pkt_.sec_protection.s2k.argon2_encoded_m = 21;
-            pkt_.sec_protection.s2k.argon2_t = 1;
-        } else {
-            pkt_.sec_protection.s2k.argon2_encoded_m = 16;
-            pkt_.sec_protection.s2k.argon2_t = 3;
-        }
-        pkt_.sec_protection.s2k.argon2_p = 4;
-        pkt_.sec_protection.s2k.iterations = 0;
+        /* respect the caller-supplied Argon2 parameters, defaulting to the
+         * second recommended Argon2id parameter set (RFC 9106, section 4):
+         * t=3, p=4, m=2^16 (64 MiB). Unlike the first recommended set
+         * (t=1, p=4, m=2^21), it is fast to run and does not require
+         * large amounts of memory, which matters for applications that
+         * unlock keys frequently and interactively. */
+        auto &s2k = pkt_.sec_protection.s2k;
+        s2k.argon2_t = protection.argon2_t ? protection.argon2_t : PGP_S2K_ARGON2_DEFAULT_T;
+        s2k.argon2_p = protection.argon2_p ? protection.argon2_p : PGP_S2K_ARGON2_DEFAULT_P;
+        s2k.argon2_encoded_m =
+          protection.argon2_m_kib ? pgp_s2k_argon2_encode_m(protection.argon2_m_kib) :
+                                    PGP_S2K_ARGON2_DEFAULT_M;
+        s2k.iterations = 0;
     } else
 #endif
     {

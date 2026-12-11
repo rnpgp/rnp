@@ -218,6 +218,11 @@ typedef struct rnp_key_protection_params_t {
     pgp_cipher_mode_t cipher_mode;
     unsigned          iterations;
     pgp_hash_alg_t    hash_alg;
+    /* Argon2 parameters for v6 secret key protection (RFC 9580).
+     * Zero value means "use the default" for each field. */
+    unsigned argon2_t;
+    unsigned argon2_p;
+    unsigned argon2_m_kib;
 } rnp_key_protection_params_t;
 
 #endif /* TYPES_H_ */
