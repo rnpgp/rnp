@@ -244,6 +244,7 @@ target_compile_definitions(rnp_tests
     # let the crypto-refresh/pqc-gated test files see the feature flags
     $<$<BOOL:${ENABLE_CRYPTO_REFRESH}>:ENABLE_CRYPTO_REFRESH>
     $<$<BOOL:${ENABLE_PQC}>:ENABLE_PQC>
+    $<$<BOOL:${ENABLE_PERSISTENT_SYMMETRIC_KEYS}>:ENABLE_PERSISTENT_SYMMETRIC_KEYS>
     $<$<BOOL:${ENABLE_AEAD_GCM}>:ENABLE_AEAD_GCM>
 )
 

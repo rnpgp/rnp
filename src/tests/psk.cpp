@@ -37,6 +37,7 @@
 #include "support.h"
 #include "librepgp/stream-key.h"
 #include "librepgp/stream-packet.h"
+#include "librepgp/stream-common.h"
 #include "key_material.hpp"
 #include "fingerprint.hpp"
 
@@ -70,7 +71,7 @@ build_psk_packet(uint8_t                    version,
     body.add(key);
 
     pgp_dest_t dst;
-    rnp_tests_support::init_mem_dest(dst);
+    (void) init_mem_dest(&dst, NULL, 0);
     body.write(dst);
     auto *mem = static_cast<uint8_t *>(mem_dest_get_memory(&dst));
     std::vector<uint8_t> out(mem, mem + dst.writeb);
@@ -91,7 +92,6 @@ TEST_F(rnp_tests, psk_packet_roundtrip)
     assert_rnp_success(init_mem_src(&src, bytes.data(), bytes.size(), false));
     pgp_key_pkt_t pkt;
     assert_rnp_success(pkt.parse(src));
-    src_close(&src);
 
     EXPECT_EQ(pkt.tag, PGP_PKT_PERSISTENT_SYMMETRIC_KEY);
     EXPECT_EQ(pkt.version, PGP_V6);
@@ -123,7 +123,6 @@ TEST_F(rnp_tests, psk_fingerprint)
     assert_rnp_success(init_mem_src(&src, bytes.data(), bytes.size(), false));
     pgp_key_pkt_t pkt;
     assert_rnp_success(pkt.parse(src));
-    src_close(&src);
 
     const pgp::Fingerprint fp(pkt);
     EXPECT_EQ(fp.size(), PGP_FINGERPRINT_V6_SIZE);
@@ -137,7 +136,7 @@ TEST_F(rnp_tests, psk_fingerprint)
     assert_rnp_success(init_mem_src(&src2, other.data(), other.size(), false));
     pgp_key_pkt_t pkt2;
     assert_rnp_success(pkt2.parse(src2));
-    src_close(&src2);
+
     EXPECT_NE(fp, pgp::Fingerprint(pkt2));
 }
 
@@ -149,7 +148,6 @@ TEST_F(rnp_tests, psk_rejects_wrong_version)
     assert_rnp_success(init_mem_src(&src, bytes.data(), bytes.size(), false));
     pgp_key_pkt_t pkt;
     assert_rnp_failure(pkt.parse(src));
-    src_close(&src);
 }
 
 TEST_F(rnp_tests, psk_rejects_nonzero_algorithm)
@@ -159,7 +157,6 @@ TEST_F(rnp_tests, psk_rejects_nonzero_algorithm)
     assert_rnp_success(init_mem_src(&src, bytes.data(), bytes.size(), false));
     pgp_key_pkt_t pkt;
     assert_rnp_failure(pkt.parse(src));
-    src_close(&src);
 }
 
 TEST_F(rnp_tests, psk_rejects_legacy_protection)
@@ -172,8 +169,7 @@ TEST_F(rnp_tests, psk_rejects_legacy_protection)
         assert_rnp_success(init_mem_src(&src, bytes.data(), bytes.size(), false));
         pgp_key_pkt_t pkt;
         assert_rnp_failure(pkt.parse(src));
-        src_close(&src);
-    }
+        }
 }
 
 TEST_F(rnp_tests, psk_single_packet_is_transferable_key)
@@ -184,8 +180,7 @@ TEST_F(rnp_tests, psk_single_packet_is_transferable_key)
     pgp_source_t src;
     assert_rnp_success(init_mem_src(&src, bytes.data(), bytes.size(), false));
     pgp_transferable_key_t tk;
-    assert_rnp_success(tk.parse(src));
-    src_close(&src);
+    assert_rnp_success(process_pgp_key_auto(src, tk, false, false));
     EXPECT_EQ(tk.key.tag, PGP_PKT_PERSISTENT_SYMMETRIC_KEY);
     EXPECT_TRUE(tk.userids.empty());
     EXPECT_TRUE(tk.subkeys.empty());
