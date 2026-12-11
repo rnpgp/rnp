@@ -107,6 +107,7 @@ set(RNP_TEST_SOURCES
   cipher_cxx.cpp
   cli.cpp
   exportkey.cpp
+  sig-subpacket.cpp
   ffi.cpp
   ffi-enc.cpp
   ffi-uid.cpp

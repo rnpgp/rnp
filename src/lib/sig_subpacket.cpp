@@ -31,6 +31,7 @@
 #include "key.hpp"
 #include <cinttypes>
 #include <cassert>
+#include <stdexcept>
 
 namespace pgp {
 
@@ -93,7 +94,6 @@ static void
 report_unknown(uint8_t type, bool critical)
 {
     switch (type) {
-    case (uint8_t) Type::Private_100:
     case (uint8_t) Type::Private_101:
     case (uint8_t) Type::Private_102:
     case (uint8_t) Type::Private_103:
@@ -176,6 +176,10 @@ Raw::create(uint8_t type, bool hashed, bool critical)
         return RawPtr(new IssuerFingerprint(hashed, critical));
     case (uint8_t) Type::PreferredAEAD:
         return RawPtr(new PreferredAEAD(hashed, critical));
+    case (uint8_t) Type::Private_100:
+        /* Type 100 is the TEMPORARY code point of the replacement-key subpacket
+         * (draft-ietf-openpgp-replacementkey) until a permanent one is assigned. */
+        return RawPtr(new ReplacementKey(hashed, critical));
 #if defined(ENABLE_CRYPTO_REFRESH)
     case (uint8_t) Type::IntendedRecipientFingerprint:
         return RawPtr(new IntendedRecipientFingerprint(hashed, critical));
@@ -772,6 +776,99 @@ IntendedRecipientFingerprint::clone() const
     return RawPtr(new IntendedRecipientFingerprint(*this));
 }
 #endif
+
+/* Replacement key signature subpacket (draft-ietf-openpgp-replacementkey) */
+
+bool
+ReplacementKey::check_size(size_t size) const noexcept
+{
+    return size >= 1;
+}
+
+bool
+ReplacementKey::parse_data(const uint8_t *data, size_t size)
+{
+    class_ = data[0];
+    targets_.clear();
+    record_count_ = 0;
+    const bool backward = class_ & FLAG_BACKWARD_REFERENCES;
+    size_t     off = 1;
+    while (off < size) {
+        const uint8_t reclen = data[off];
+        /* The record length octet is authoritative; a record that overruns
+         * the subpacket body is malformed and fails the whole subpacket. */
+        if (!reclen || off + 1 + reclen > size) {
+            RNP_LOG("malformed replacement-key target record (length %" PRIu8 ")", reclen);
+            return false;
+        }
+        record_count_++;
+        const uint8_t *rec = data + off + 1;
+        const uint8_t  version = rec[0];
+        size_t         fplen = 0;
+        switch (version) {
+        case 4:
+            fplen = V4_FINGERPRINT_LEN;
+            break;
+        case 6:
+            fplen = V6_FINGERPRINT_LEN;
+            break;
+        default:
+            /* Unknown target key version: skip the record, keeping it raw. */
+            break;
+        }
+        Target target;
+        target.version = version;
+        if (fplen && reclen >= 1 + fplen + IMPRINT_LEN) {
+            target.fingerprint.assign(rec + 1, rec + 1 + fplen);
+            /* Any octets beyond the imprint are ignored, per the draft. */
+            target.imprint.assign(rec + 1 + fplen, rec + 1 + fplen + IMPRINT_LEN);
+        } else {
+            /* Unknown version, or a record too short for the known layout:
+             * keep the body verbatim so a round-trip preserves the octets. */
+            target.raw.assign(rec, rec + reclen);
+        }
+        targets_.push_back(std::move(target));
+        off += 1 + reclen;
+    }
+    if (!record_count_) {
+        return false;
+    }
+    /* Forward references name exactly one replacement primary key; only
+     * backward references may carry multiple target records. */
+    if (!backward && record_count_ != 1) {
+        RNP_LOG("replacement-key forward reference must carry exactly one record");
+        return false;
+    }
+    return true;
+}
+
+void
+ReplacementKey::write_data()
+{
+    data_.clear();
+    data_.push_back(class_);
+    for (const auto &target : targets_) {
+        if (target.raw.empty()) {
+            const size_t reclen = 1 + target.fingerprint.size() + target.imprint.size();
+            if (reclen > UINT8_MAX) {
+                throw std::invalid_argument("replacement-key target record too long");
+            }
+            data_.push_back(static_cast<uint8_t>(reclen));
+            data_.push_back(target.version);
+            data_.insert(data_.end(), target.fingerprint.begin(), target.fingerprint.end());
+            data_.insert(data_.end(), target.imprint.begin(), target.imprint.end());
+        } else {
+            data_.push_back(static_cast<uint8_t>(target.raw.size()));
+            data_.insert(data_.end(), target.raw.begin(), target.raw.end());
+        }
+    }
+}
+
+RawPtr
+ReplacementKey::clone() const
+{
+    return RawPtr(new ReplacementKey(*this));
+}
 
 List::List(const List &src)
 {
