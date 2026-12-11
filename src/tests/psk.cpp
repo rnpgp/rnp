@@ -245,6 +245,53 @@ TEST_F(rnp_tests, psk_pkesk_draft_vector)
     assert_rnp_failure(mat->decrypt(global_ctx, tampered, enc2));
 }
 
+TEST_F(rnp_tests, psk_signature_roundtrip)
+{
+    /* Appendix A.1 key */
+    static const std::string armor =
+      "-----BEGIN PGP PRIVATE KEY BLOCK-----\n"
+      "6DwGaXu4NQAAAAAhB778G6ol+0zgePhnCmEi6PdPZm/BNNe8ao/8MxvEOPno\n"
+      "AE+GgapnjN6EZboLhSVqQL0=\n"
+      "-----END PGP PRIVATE KEY BLOCK-----\n";
+    pgp_source_t asrc_mem;
+    assert_rnp_success(init_mem_src(&asrc_mem, armor.data(), armor.size(), false));
+    rnp::ArmoredSource asrc(asrc_mem, rnp::ArmoredSource::AllowBinary);
+    pgp_key_pkt_t pkt;
+    assert_rnp_success(pkt.parse(asrc.src()));
+    assert_rnp_success(decrypt_secret_key(&pkt, nullptr));
+    auto *mat = dynamic_cast<pgp::PersistentSymmetricKeyMaterial *>(pkt.material.get());
+    ASSERT_NE(mat, nullptr);
+
+    /* sign a digest; the material layout is AEAD alg || salt || tag */
+    const rnp::secure_bytes digest(32, 0x77);
+    pgp::PSKSigMaterial      sig(PGP_HASH_SHA256);
+    assert_rnp_success(mat->sign(global_ctx, sig, digest));
+    EXPECT_EQ(sig.salt.size(), pgp::PSKSigMaterial::SALT_LEN);
+    EXPECT_EQ(sig.tag.size(), pgp_cipher_aead_tag_len(PGP_AEAD_OCB));
+    assert_rnp_success(mat->verify(global_ctx, sig, digest));
+
+    /* a different digest must not verify */
+    const rnp::secure_bytes other(32, 0x78);
+    assert_rnp_failure(mat->verify(global_ctx, sig, other));
+
+    /* tampered tag must not verify */
+    sig.tag[0] ^= 1;
+    assert_rnp_failure(mat->verify(global_ctx, sig, digest));
+}
+
+TEST_F(rnp_tests, psk_signature_rejects_v4)
+{
+    /* the persistent symmetric algorithm may only appear in version 6
+     * signatures */
+    const std::vector<uint8_t> v4sig = {4,        0x00, /* type */
+                                        0x00,     /* palg 0 */
+                                        (uint8_t) PGP_HASH_SHA256, 0, 0, 0, 0};
+    pgp_source_t               src;
+    assert_rnp_success(init_mem_src(&src, v4sig.data(), v4sig.size(), false));
+    pgp::pkt::Signature sig;
+    assert_rnp_failure(sig.parse(src));
+}
+
 TEST_F(rnp_tests, psk_single_packet_is_transferable_key)
 {
     /* A single Persistent Symmetric Key Packet constitutes a valid

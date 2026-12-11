@@ -684,8 +684,6 @@ class SlhdsaKeyMaterial : public KeyMaterial {
  * Public: 1-octet symmetric algorithm ID + 32-octet random seed.
  * Secret: symmetric key material of the algorithm's key size. */
 class PersistentSymmetricKeyMaterial : public KeyMaterial {
-    static constexpr size_t SEED_LEN = 32;
-
     pgp_symm_alg_t       symm_alg_;
     std::vector<uint8_t> seed_;
     std::vector<uint8_t> key_;
@@ -695,6 +693,9 @@ class PersistentSymmetricKeyMaterial : public KeyMaterial {
     bool validate_material(rnp::SecurityContext &ctx, bool reset) override;
 
   public:
+    /* 32-octet random seed of the public key material */
+    static constexpr size_t SEED_LEN = 32;
+
     PersistentSymmetricKeyMaterial()
         : KeyMaterial(PGP_PKA_PERSISTENT_SYMMETRIC), symm_alg_(PGP_SA_UNKNOWN)
     {
@@ -732,6 +733,12 @@ class PersistentSymmetricKeyMaterial : public KeyMaterial {
     rnp_result_t decrypt(rnp::SecurityContext &ctx,
                          rnp::secure_bytes &   out,
                          const EncMaterial &   in) const override;
+    rnp_result_t verify(const rnp::SecurityContext &ctx,
+                        const SigMaterial &         sig,
+                        const rnp::secure_bytes &   hash) const override;
+    rnp_result_t sign(rnp::SecurityContext &   ctx,
+                      SigMaterial &            sig,
+                      const rnp::secure_bytes &hash) const override;
     size_t       bits() const noexcept override;
 };
 #endif

@@ -475,6 +475,16 @@ Key::Key(const Key &src, bool pubonly)
         }
     }
 
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* A persistent symmetric key has no public representation: a Transferable
+     * Public Key must not contain a PSK packet
+     * (draft-ietf-openpgp-persistent-symmetric-keys, section 6). */
+    if (pubonly && (src.alg() == PGP_PKA_PERSISTENT_SYMMETRIC)) {
+        RNP_LOG("attempt to export the public part of a persistent symmetric key");
+        throw std::invalid_argument("pubonly");
+    }
+#endif
+
     if (pubonly) {
         pkt_ = pgp_key_pkt_t(src.pkt_, true);
         rawpkt_ = RawPacket(pkt_);

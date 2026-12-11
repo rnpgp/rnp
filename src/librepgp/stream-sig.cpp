@@ -874,6 +874,11 @@ Signature::parse_v2v3(pgp_packet_body_t &pkt)
     memcpy(signer.data(), &buf[6], PGP_KEY_ID_SIZE);
     /* public key algorithm */
     palg = (pgp_pubkey_alg_t) buf[14];
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    if (palg == PGP_PKA_NOTHING) {
+        palg = PGP_PKA_PERSISTENT_SYMMETRIC;
+    }
+#endif
     /* hash algorithm */
     halg = (pgp_hash_alg_t) buf[15];
     return RNP_SUCCESS;
@@ -1012,6 +1017,18 @@ Signature::parse_v4up(pgp_packet_body_t &pkt, size_t depth)
     type_ = (pgp_sig_type_t) buf[0];
     /* public key algorithm */
     palg = (pgp_pubkey_alg_t) buf[1];
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* the persistent symmetric algorithm (wire ID 0) may only appear in
+     * version 6 signatures (draft-ietf-openpgp-persistent-symmetric-keys,
+     * section 7) */
+    if (palg == PGP_PKA_NOTHING) {
+        if (version < PGP_V6) {
+            RNP_LOG("persistent symmetric signatures must be version 6");
+            return RNP_ERROR_BAD_FORMAT;
+        }
+        palg = PGP_PKA_PERSISTENT_SYMMETRIC;
+    }
+#endif
     /* hash algorithm */
     halg = (pgp_hash_alg_t) buf[2];
     /* hashed subpackets length */
@@ -1183,7 +1200,11 @@ Signature::write(pgp_dest_t &dst, bool hdr) const
         pktbody.add_byte(hashed_data.size());
         pktbody.add(hashed_data);
         pktbody.add(signer);
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+        pktbody.add_byte(palg == PGP_PKA_PERSISTENT_SYMMETRIC ? 0 : palg);
+#else
         pktbody.add_byte(palg);
+#endif
         pktbody.add_byte(halg);
     } else {
         /* for v4 sig->hashed_data must contain most of signature fields */
@@ -1233,7 +1254,11 @@ Signature::fill_hashed_data()
     } else {
         hbody.add_byte(version);
         hbody.add_byte(type());
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+        hbody.add_byte(palg == PGP_PKA_PERSISTENT_SYMMETRIC ? 0 : palg);
+#else
         hbody.add_byte(palg);
+#endif
         hbody.add_byte(halg);
         hbody.add_subpackets(*this, true);
     }

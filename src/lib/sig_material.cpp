@@ -47,6 +47,10 @@ SigMaterial::create(pgp_pubkey_alg_t palg, pgp_hash_alg_t halg)
     case PGP_PKA_ELGAMAL: /* we support reading it but will not validate */
     case PGP_PKA_ELGAMAL_ENCRYPT_OR_SIGN:
         return std::unique_ptr<SigMaterial>(new EGSigMaterial(halg));
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    case PGP_PKA_PERSISTENT_SYMMETRIC:
+        return std::unique_ptr<SigMaterial>(new PSKSigMaterial(halg));
+#endif
 #if defined(ENABLE_CRYPTO_REFRESH)
     case PGP_PKA_ED25519: {
         return std::unique_ptr<SigMaterial>(new Ed25519SigMaterial(halg));
@@ -207,6 +211,42 @@ void
 SlhdsaSigMaterial::write(pgp_packet_body_t &pkt) const
 {
     pkt.add(sig.sig);
+}
+#endif
+
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+bool
+PSKSigMaterial::parse(pgp_packet_body_t &pkt) noexcept
+{
+    uint8_t aalg = 0;
+    if (!pkt.get(aalg)) {
+        RNP_LOG("failed to parse persistent symmetric signature AEAD algorithm");
+        return false;
+    }
+    if (!pgp_cipher_aead_nonce_len((pgp_aead_alg_t) aalg)) {
+        RNP_LOG("unknown AEAD algorithm in persistent symmetric signature: %d", (int) aalg);
+        return false;
+    }
+    aead_alg = (pgp_aead_alg_t) aalg;
+    salt.resize(SALT_LEN);
+    if (!pkt.get(salt.data(), salt.size())) {
+        RNP_LOG("failed to parse persistent symmetric signature salt");
+        return false;
+    }
+    tag.resize(pgp_cipher_aead_tag_len(aead_alg));
+    if (!pkt.get(tag.data(), tag.size())) {
+        RNP_LOG("failed to parse persistent symmetric signature tag");
+        return false;
+    }
+    return true;
+}
+
+void
+PSKSigMaterial::write(pgp_packet_body_t &pkt) const
+{
+    pkt.add_byte((uint8_t) aead_alg);
+    pkt.add(salt);
+    pkt.add(tag);
 }
 #endif
 
