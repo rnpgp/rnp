@@ -55,15 +55,7 @@ pgp_s2k_argon2(uint8_t *      out,
 {
     const size_t argon2_salt_size = 16;
 
-    /* check constraints on p and t */
-    if (!p || !t) {
-        RNP_LOG("Argon2 t and p must be non-zero");
-        return -1;
-    }
-    /* check constraints on m. Floating point calculation is fine due to restricted data range
-     * (uint8_t) */
-    if (encoded_m < (3 + (uint8_t) std::ceil(std::log2(p))) || encoded_m > 31) {
-        RNP_LOG("Argon2 encoded_m must be between 3+ceil(log2(p)) and 31");
+    if (!pgp_s2k_argon2_params_valid(t, p, encoded_m)) {
         return -1;
     }
 

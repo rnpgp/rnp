@@ -1287,6 +1287,15 @@ TEST_F(rnp_tests, test_ffi_key_protect_ex_argon2_roundtrip)
     /* Correct password must succeed */
     assert_rnp_success(rnp_key_unlock(key, "password"));
 
+    /* Invalid Argon2 parameter combinations must be rejected */
+    params.argon2_m_kib = 4; /* below the 8 * p KiB minimum */
+    assert_int_equal(RNP_ERROR_BAD_PARAMETERS, rnp_key_protect_ex(key, "password", &params));
+    params.argon2_t = 512; /* narrowed down to zero */
+    params.argon2_m_kib = 8192;
+    assert_int_equal(RNP_ERROR_BAD_PARAMETERS, rnp_key_protect_ex(key, "password", &params));
+    /* the failed attempts did not change the key protection */
+    assert_rnp_success(rnp_key_unlock(key, "password"));
+
     /* Round-trip: export secret key, reload into a fresh FFI, unlock */
     rnp_output_t output = NULL;
     assert_rnp_success(rnp_output_to_memory(&output, 0));

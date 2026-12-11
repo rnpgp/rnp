@@ -67,6 +67,14 @@ TEST_F(rnp_tests, test_ffi_keygen_json_pair)
     // load our JSON
     auto json = file_to_str("data/test_ffi_json/generate-pair.json");
 
+    // negative Argon2 parameters in the protection object must be rejected
+    for (const char *param : {"argon2_t", "argon2_p", "argon2_m_kib"}) {
+        std::string bad = json;
+        bad.insert(bad.find("\"iterations\""), std::string("\"") + param + "\" : -1, ");
+        assert_rnp_failure(rnp_generate_key_json(ffi, bad.c_str(), &results));
+        assert_null(results);
+    }
+
     // generate the keys
     assert_rnp_success(rnp_generate_key_json(ffi, json.c_str(), &results));
     assert_non_null(results);

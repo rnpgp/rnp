@@ -54,6 +54,13 @@ int pgp_s2k_argon2(uint8_t *      out,
  */
 uint8_t pgp_s2k_argon2_encode_m(size_t m_kib);
 
+/** @brief Check whether Argon2 parameters are usable for key derivation:
+ *  t and p must be non-zero, encoded_m must be between 3 + ceil(log2(p))
+ *  (memory of at least 8 * p KiB) and 31.
+ *  @return true if parameters are valid, false otherwise
+ */
+bool pgp_s2k_argon2_params_valid(uint8_t t, uint8_t p, uint8_t encoded_m);
+
 /** @brief Default Argon2 parameters used by rnp for v6 secret key protection:
  *  the second recommended Argon2id parameter set (RFC 9106, section 4):
  *  t=3, p=4, m=2^16 (64 MiB), reasonably fast and memory-friendly. */

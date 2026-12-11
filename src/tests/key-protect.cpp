@@ -507,5 +507,39 @@ TEST_F(rnp_tests, test_key_protect_v6_argon2)
         assert_int_equal(pkt.sec_protection.s2k.argon2_encoded_m, 13); /* log2(8192 KiB) */
     }
     assert_true(skey.unlock(pprov));
+
+    /* invalid parameter combinations must be rejected instead of producing a
+     * key which cannot be unlocked: m below the 8 * p KiB minimum, and values
+     * which are truncated to zero when narrowed down to the on-wire type */
+    assert_true(skey.unlock(pprov));
+    rnp_key_protection_params_t protbad = {};
+    protbad.argon2_t = 1;
+    protbad.argon2_p = 4;
+    protbad.argon2_m_kib = 16; /* below 8 * p = 32 KiB */
+    assert_false(skey.protect(protbad, pprov, global_ctx));
+    protbad.argon2_p = 256; /* truncated to zero */
+    assert_false(skey.protect(protbad, pprov, global_ctx));
+    /* the failed protection attempts did not touch the key */
+    {
+        pgp_key_pkt_t pkt;
+        {
+            const rnp::secure_bytes &raw = skey.rawpkt().data();
+            rnp::MemorySource        src(raw.data(), raw.size(), false);
+            assert_rnp_success(pkt.parse(src.src()));
+        }
+        assert_int_equal(pkt.sec_protection.s2k.argon2_t, 1);
+        assert_int_equal(pkt.sec_protection.s2k.argon2_p, 2);
+        assert_int_equal(pkt.sec_protection.s2k.argon2_encoded_m, 13);
+    }
+    assert_true(skey.unlock(pprov));
+
+    /* parameter validity constraints, shared with the key derivation */
+    assert_true(pgp_s2k_argon2_params_valid(1, 4, 21)); /* RFC 9106 first set */
+    assert_true(pgp_s2k_argon2_params_valid(3, 4, PGP_S2K_ARGON2_DEFAULT_M));
+    assert_true(pgp_s2k_argon2_params_valid(1, 1, 31)); /* maximal memory */
+    assert_false(pgp_s2k_argon2_params_valid(0, 4, 16));
+    assert_false(pgp_s2k_argon2_params_valid(3, 0, 16));
+    assert_false(pgp_s2k_argon2_params_valid(1, 4, 4));  /* below 3 + ceil(log2(4)) */
+    assert_false(pgp_s2k_argon2_params_valid(3, 4, 32)); /* over the wire maximum */
 }
 #endif
