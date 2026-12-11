@@ -332,7 +332,13 @@ if(CRYPTO_BACKEND_BOTAN)
   # instead of failing the compile. Both flags go off together: the
   # source list compiles exdsa_ecdhkem.cpp when either one is enabled.
   # The FFI loader probe links the library, unlike the module macro checks.
-  set(CMAKE_REQUIRED_LIBRARIES ${BOTAN_LIBRARIES})
+  # A static Botan archive depends on the thread library: on glibc Linux the
+  # probe's link dies inside Botan's own thread users (pthread_setname_np,
+  # pthread_create, ...) unless -lpthread is carried along, which would make
+  # check_cxx_symbol_exists() report false and silently drop both gated
+  # features (#2667). macOS folds pthread into libSystem and never sees this.
+  find_package(Threads REQUIRED)
+  set(CMAKE_REQUIRED_LIBRARIES ${BOTAN_LIBRARIES} Threads::Threads)
   check_cxx_symbol_exists("botan_pubkey_load_ecdsa_sec1" "botan/ffi.h" _botan_has_sec1_loaders)
   set(CMAKE_REQUIRED_LIBRARIES)
   if(NOT _botan_has_sec1_loaders)
