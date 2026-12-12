@@ -4506,6 +4506,13 @@ try {
         FFI_LOG(key->ffi, "Revoker secret key not found");
         return RNP_ERROR_BAD_PARAMETERS;
     }
+    /* Only a primary key or a certifying key may issue the revocation
+     * signature (issue #751). The validity is deliberately not required:
+     * an invalid key is exactly the one that may need revoking. */
+    if (!((revoker->is_primary()) || (revoker->can_certify())) || !revoker->has_secret()) {
+        FFI_LOG(key->ffi, "Revoker key cannot issue certifications");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
 
     pgp::pkt::Signature sig;
     rnp_result_t        ret =

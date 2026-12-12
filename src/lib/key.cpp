@@ -1031,7 +1031,9 @@ Key::usable_for(pgp_op_t op, bool if_secret) const
     case PGP_OP_SIGN:
         return can_sign() && valid() && (if_secret || has_secret());
     case PGP_OP_CERTIFY:
-        return can_certify() && valid() && (if_secret || has_secret());
+        /* A primary key can always certify, regardless of the certified
+         * key flags -- matching GnuPG's behavior (issue #751). */
+        return (is_primary() || can_certify()) && valid() && (if_secret || has_secret());
     case PGP_OP_DECRYPT:
         return can_encrypt() && valid() && (if_secret || has_secret());
     case PGP_OP_UNLOCK:
