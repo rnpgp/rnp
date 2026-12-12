@@ -1977,10 +1977,19 @@ try {
         if (!pub && key.is_public()) {
             continue;
         }
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+        /* A persistent symmetric key has no public representation: a Transferable
+         * Public Key must not contain it (draft-ietf-openpgp-persistent-symmetric-keys,
+         * section 6), so it is imported to the secret keyring only. */
+        const bool is_psk = key.alg() == PGP_PKA_PERSISTENT_SYMMETRIC;
+#endif
         // if we got here then we add public key itself or public part of the secret key
-        if (!ffi->pubring->import_key(key, true, &pub_status)) {
-            return RNP_ERROR_BAD_PARAMETERS;
-        }
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+        if (!is_psk)
+#endif
+            if (!ffi->pubring->import_key(key, true, &pub_status)) {
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
         // import secret key part if available and requested
         if (sec && key.is_secret()) {
             if (!ffi->secring->import_key(key, false, &sec_status)) {

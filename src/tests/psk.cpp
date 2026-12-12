@@ -292,6 +292,72 @@ TEST_F(rnp_tests, psk_signature_rejects_v4)
     assert_rnp_failure(sig.parse(src));
 }
 
+TEST_F(rnp_tests, psk_ffi_import_export)
+{
+    /* Import the Appendix A.1 transferable secret key through the FFI, export
+     * it back, and check the section 6 rule that a public export skips it. */
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+
+    static const std::string armor =
+      "-----BEGIN PGP PRIVATE KEY BLOCK-----\n"
+      "6DwGaXu4NQAAAAAhB778G6ol+0zgePhnCmEi6PdPZm/BNNe8ao/8MxvEOPno\n"
+      "AE+GgapnjN6EZboLhSVqQL0=\n"
+      "-----END PGP PRIVATE KEY BLOCK-----\n";
+    rnp_input_t input = NULL;
+    assert_rnp_success(rnp_input_from_memory(&input, (const uint8_t *) armor.data(),
+                                             armor.size(), true));
+    /* the draft does not require a self-signature for a PSK-only TSK */
+    rnp_result_t imp = rnp_import_keys(ffi, input, RNP_LOAD_SAVE_SECRET_KEYS, NULL);
+    rnp_input_destroy(input);
+    assert_rnp_success(imp);
+    size_t count = 0;
+    assert_rnp_success(rnp_get_secret_key_count(ffi, &count));
+    EXPECT_EQ(count, 1);
+
+    rnp_key_handle_t key = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "fingerprint",
+                                      "eeea1e834ed8aacf3d938a5ccc6a177f"
+                                      "cb7775c290eb02c3c17e5fdaa559b2a5",
+                                      &key));
+    ASSERT_NE(key, nullptr);
+
+    /* a public export must not contain the persistent symmetric key */
+    rnp_output_t pub = NULL;
+    assert_rnp_success(rnp_output_to_memory(&pub, 0));
+    assert_rnp_failure(rnp_key_export(key, pub, RNP_KEY_EXPORT_PUBLIC));
+    rnp_output_destroy(pub);
+
+    /* the secret export round-trips */
+    rnp_output_t sec = NULL;
+    assert_rnp_success(rnp_output_to_memory(&sec, 0));
+    assert_rnp_success(rnp_key_export(key, sec, RNP_KEY_EXPORT_SECRET));
+    uint8_t *buf = NULL;
+    size_t   len = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(sec, &buf, &len, false));
+    ASSERT_GT(len, 0);
+
+    rnp_ffi_t ffi2 = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi2, "GPG", "GPG"));
+    rnp_input_t input2 = NULL;
+    assert_rnp_success(rnp_input_from_memory(&input2, buf, len, false));
+    assert_rnp_success(
+      rnp_import_keys(ffi2, input2, RNP_LOAD_SAVE_SECRET_KEYS, NULL));
+    rnp_key_handle_t key2 = NULL;
+    assert_rnp_success(rnp_locate_key(ffi2, "fingerprint",
+                                      "eeea1e834ed8aacf3d938a5ccc6a177f"
+                                      "cb7775c290eb02c3c17e5fdaa559b2a5",
+                                      &key2));
+    ASSERT_NE(key2, nullptr);
+
+    rnp_input_destroy(input2);
+    rnp_output_destroy(sec);
+    rnp_key_handle_destroy(key);
+    rnp_key_handle_destroy(key2);
+    rnp_ffi_destroy(ffi);
+    rnp_ffi_destroy(ffi2);
+}
+
 TEST_F(rnp_tests, psk_single_packet_is_transferable_key)
 {
     /* A single Persistent Symmetric Key Packet constitutes a valid
