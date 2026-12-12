@@ -2517,22 +2517,23 @@ PersistentSymmetricKeyMaterial::clone()
  * data (empty for a PKESK, the hash digest for a signature). */
 static rnp_result_t
 psk_derive_and_crypt(const PersistentSymmetricKeyMaterial &mat,
-                     const uint8_t *                      salt,
-                     size_t                               salt_len,
-                     uint8_t                              pkt_tag,
-                     uint8_t                              pkt_version,
-                     pgp_aead_alg_t                       aead_alg,
-                     const uint8_t *                      ad,
-                     size_t                               ad_len,
-                     const uint8_t *                      in,
-                     size_t                               in_len,
-                     rnp::secure_bytes &                  out,
-                     bool                                 decrypt)
+                     const uint8_t *                       salt,
+                     size_t                                salt_len,
+                     uint8_t                               pkt_tag,
+                     uint8_t                               pkt_version,
+                     pgp_aead_alg_t                        aead_alg,
+                     const uint8_t *                       ad,
+                     size_t                                ad_len,
+                     const uint8_t *                       in,
+                     size_t                                in_len,
+                     rnp::secure_bytes &                   out,
+                     bool                                  decrypt)
 {
     size_t keylen = pgp_key_size(mat.symm_alg());
     size_t nonce_len = pgp_cipher_aead_nonce_len(aead_alg);
     size_t tag_len = pgp_cipher_aead_tag_len(aead_alg);
-    if (!keylen || !nonce_len || !tag_len || (salt_len != PersistentSymmetricKeyMaterial::SEED_LEN)) {
+    if (!keylen || !nonce_len || !tag_len ||
+        (salt_len != PersistentSymmetricKeyMaterial::SEED_LEN)) {
         RNP_LOG("invalid persistent symmetric algorithm or AEAD mode");
         return RNP_ERROR_BAD_PARAMETERS;
     }
@@ -2564,8 +2565,7 @@ psk_derive_and_crypt(const PersistentSymmetricKeyMaterial &mat,
     }
     /* a null associated-data pointer is rejected by Botan's FFI, so pass a
      * valid pointer for the empty case */
-    bool success = pgp_cipher_aead_set_ad(
-      &crypt, ad_len ? ad : okm.data(), ad_len);
+    bool success = pgp_cipher_aead_set_ad(&crypt, ad_len ? ad : okm.data(), ad_len);
     if (success) {
         success = pgp_cipher_aead_start(&crypt, okm.data() + keylen, nonce_len);
     }
@@ -2581,8 +2581,8 @@ psk_derive_and_crypt(const PersistentSymmetricKeyMaterial &mat,
         success = pgp_cipher_aead_finish(&crypt, out.data(), in, in_len);
     }
     pgp_cipher_aead_destroy(&crypt);
-    return success ? RNP_SUCCESS : (decrypt ? RNP_ERROR_DECRYPT_FAILED
-                                             : RNP_ERROR_ENCRYPT_FAILED);
+    return success ? RNP_SUCCESS :
+                     (decrypt ? RNP_ERROR_DECRYPT_FAILED : RNP_ERROR_ENCRYPT_FAILED);
 }
 
 rnp_result_t
@@ -2604,18 +2604,18 @@ PersistentSymmetricKeyMaterial::encrypt(rnp::SecurityContext &   ctx,
     enc->salt.resize(SEED_LEN);
     ctx.rng.get(enc->salt.data(), enc->salt.size());
     rnp::secure_bytes ct;
-    rnp_result_t     res = psk_derive_and_crypt(*this,
-                                        enc->salt.data(),
-                                        enc->salt.size(),
-                                        PGP_PKT_PK_SESSION_KEY,
-                                        (uint8_t) enc->version,
-                                        enc->aead_alg,
-                                        NULL,
-                                        0,
-                                        data.data(),
-                                        data.size(),
-                                        ct,
-                                        false);
+    rnp_result_t      res = psk_derive_and_crypt(*this,
+                                            enc->salt.data(),
+                                            enc->salt.size(),
+                                            PGP_PKT_PK_SESSION_KEY,
+                                            (uint8_t) enc->version,
+                                            enc->aead_alg,
+                                            NULL,
+                                            0,
+                                            data.data(),
+                                            data.size(),
+                                            ct,
+                                            false);
     if (res) {
         return res;
     }
@@ -2659,18 +2659,18 @@ PersistentSymmetricKeyMaterial::verify(const rnp::SecurityContext &ctx,
      * the hash digest as associated data, under a key and IV derived per
      * section 7.4. Only version 6 signatures may carry this algorithm. */
     rnp::secure_bytes out;
-    rnp_result_t     res = psk_derive_and_crypt(*this,
-                                        sm->salt.data(),
-                                        sm->salt.size(),
-                                        PGP_PKT_SIGNATURE,
-                                        PGP_V6,
-                                        sm->aead_alg,
-                                        hash.data(),
-                                        hash.size(),
-                                        sm->tag.data(),
-                                        sm->tag.size(),
-                                        out,
-                                        true);
+    rnp_result_t      res = psk_derive_and_crypt(*this,
+                                            sm->salt.data(),
+                                            sm->salt.size(),
+                                            PGP_PKT_SIGNATURE,
+                                            PGP_V6,
+                                            sm->aead_alg,
+                                            hash.data(),
+                                            hash.size(),
+                                            sm->tag.data(),
+                                            sm->tag.size(),
+                                            out,
+                                            true);
     if (res) {
         return RNP_ERROR_SIGNATURE_INVALID;
     }
@@ -2693,18 +2693,18 @@ PersistentSymmetricKeyMaterial::sign(rnp::SecurityContext &   ctx,
     sm->salt.resize(SEED_LEN);
     ctx.rng.get(sm->salt.data(), sm->salt.size());
     rnp::secure_bytes tag;
-    rnp_result_t     res = psk_derive_and_crypt(*this,
-                                        sm->salt.data(),
-                                        sm->salt.size(),
-                                        PGP_PKT_SIGNATURE,
-                                        PGP_V6,
-                                        sm->aead_alg,
-                                        hash.data(),
-                                        hash.size(),
-                                        NULL,
-                                        0,
-                                        tag,
-                                        false);
+    rnp_result_t      res = psk_derive_and_crypt(*this,
+                                            sm->salt.data(),
+                                            sm->salt.size(),
+                                            PGP_PKT_SIGNATURE,
+                                            PGP_V6,
+                                            sm->aead_alg,
+                                            hash.data(),
+                                            hash.size(),
+                                            NULL,
+                                            0,
+                                            tag,
+                                            false);
     if (res) {
         return res;
     }

@@ -435,7 +435,8 @@ process_pgp_key(pgp_source_t &src, pgp_transferable_key_t &key, bool skiperrors)
         try {
             ret = key.key.parse(armor.src());
         } catch (const std::exception &e) {
-            RNP_LOG("unparseable persistent symmetric key packet at %" PRIu64 ": %s", keypos,
+            RNP_LOG("unparsable persistent symmetric key packet at %" PRIu64 ": %s",
+                    keypos,
                     e.what());
             key.key = {};
             return RNP_ERROR_NOT_SUPPORTED;
@@ -468,8 +469,7 @@ process_pgp_key(pgp_source_t &src, pgp_transferable_key_t &key, bool skiperrors)
              * draft revision, or a producer using the ID for something else —
              * is ignored, and loading continues with the next transferable key.
              * The failed parse consumed the whole packet. */
-            RNP_LOG("ignoring unparseable persistent symmetric key packet at %" PRIu64,
-                    keypos);
+            RNP_LOG("ignoring unparsable persistent symmetric key packet at %" PRIu64, keypos);
             key.key = {};
             return RNP_ERROR_NOT_SUPPORTED;
         }

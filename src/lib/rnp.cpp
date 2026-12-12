@@ -2752,11 +2752,8 @@ rnp_op_add_signature(rnp_ffi_t                 ffi,
      * message signal support of post-quantum algorithms, and the caller didn't opt out */
     pref_pqc_sign = ctx.pref_pqc_sign_subkey && ctx.recipients_signal_pqc();
 #endif
-    auto *signkey = find_suitable_key(PGP_OP_SIGN,
-                                      get_key_require_secret(key),
-                                      &key->ffi->key_provider,
-                                      false,
-                                      pref_pqc_sign);
+    auto *signkey = find_suitable_key(
+      PGP_OP_SIGN, get_key_require_secret(key), &key->ffi->key_provider, false, pref_pqc_sign);
     if (!signkey) {
         return RNP_ERROR_NO_SUITABLE_KEY;
     }
@@ -6058,8 +6055,7 @@ get_key_require_public(rnp_key_handle_t handle)
      * has a public keyring entry: its only representation answers the
      * key-property queries. A public key export is still refused by the
      * public-only copy guard. */
-    if (!handle->pub && handle->sec &&
-        (handle->sec->alg() == PGP_PKA_PERSISTENT_SYMMETRIC)) {
+    if (!handle->pub && handle->sec && (handle->sec->alg() == PGP_PKA_PERSISTENT_SYMMETRIC)) {
         return handle->sec;
     }
 #endif
