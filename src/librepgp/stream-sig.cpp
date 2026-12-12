@@ -937,6 +937,14 @@ Signature::parse_subpackets(uint8_t *buf, size_t len, bool hashed, size_t depth)
             if (truncated) {
                 break;
             }
+            /* Unhashed subpackets are not protected by the signature and may be
+             * damaged in transit, so a malformed one is skipped instead of failing
+             * the whole signature (issue #1479). */
+            if (!hashed) {
+                len -= splen;
+                buf += splen;
+                continue;
+            }
             res = false;
         } else {
             subpkts.items.push_back(std::move(subpkt));
