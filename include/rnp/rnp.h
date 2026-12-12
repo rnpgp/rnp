@@ -405,9 +405,11 @@ typedef void (*rnp_key_signatures_cb)(rnp_ffi_t              ffi,
  *
  *  @param ffi pointer that will be set to the created ffi object
  *  @param pub_format the format of the public keyring, RNP_KEYSTORE_GPG or other
- *         RNP_KEYSTORE_* constant
+ *         RNP_KEYSTORE_* constant. RNP_KEYSTORE_GPG21 is accepted here and
+ *         resolved to the KBX format.
  *  @param sec_format the format of the secret keyring, RNP_KEYSTORE_GPG or other
- *         RNP_KEYSTORE_* constant
+ *         RNP_KEYSTORE_* constant. RNP_KEYSTORE_GPG21 is accepted here and
+ *         resolved to the G10 format.
  *  @return RNP_SUCCESS on success, or any other value on error
  */
 RNP_API rnp_result_t rnp_ffi_create(rnp_ffi_t * ffi,

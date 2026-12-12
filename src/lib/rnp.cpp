@@ -513,7 +513,10 @@ str_to_key_flag(const char *str, uint8_t *flag)
 }
 
 static bool
-parse_ks_format(rnp::KeyFormat *key_store_format, const char *format)
+parse_ks_format(rnp::KeyFormat *key_store_format,
+                const char *    format,
+                bool            is_pub,
+                bool            allow_combined = false)
 {
     if (!strcmp(format, RNP_KEYSTORE_GPG)) {
         *key_store_format = rnp::KeyFormat::GPG;
@@ -521,6 +524,15 @@ parse_ks_format(rnp::KeyFormat *key_store_format, const char *format)
         *key_store_format = rnp::KeyFormat::KBX;
     } else if (!strcmp(format, RNP_KEYSTORE_G10)) {
         *key_store_format = rnp::KeyFormat::G10;
+    } else if (!strcmp(format, RNP_KEYSTORE_GPG21)) {
+        if (!allow_combined) {
+            /* GPG21 addresses both keyrings at once and cannot be used for
+             * an operation on a single key store. */
+            return false;
+        }
+        /* The combined GPG21 format: KBX for the public keyring and G10 for
+         * the secret one, so the resolved format depends on the position. */
+        *key_store_format = is_pub ? rnp::KeyFormat::KBX : rnp::KeyFormat::G10;
     } else {
         return false;
     }
@@ -678,8 +690,8 @@ try {
 
     auto pub_ks_format = rnp::KeyFormat::Unknown;
     auto sec_ks_format = rnp::KeyFormat::Unknown;
-    if (!parse_ks_format(&pub_ks_format, pub_format) ||
-        !parse_ks_format(&sec_ks_format, sec_format)) {
+    if (!parse_ks_format(&pub_ks_format, pub_format, true, true) ||
+        !parse_ks_format(&sec_ks_format, sec_format, false, true)) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
 
@@ -1809,7 +1821,7 @@ try {
         return RNP_ERROR_BAD_PARAMETERS;
     }
     auto ks_format = rnp::KeyFormat::Unknown;
-    if (!parse_ks_format(&ks_format, format)) {
+    if (!parse_ks_format(&ks_format, format, false)) {
         FFI_LOG(ffi, "invalid key store format: %s", format);
         return RNP_ERROR_BAD_PARAMETERS;
     }
@@ -2260,7 +2272,7 @@ try {
         return RNP_ERROR_BAD_PARAMETERS;
     }
     auto ks_format = rnp::KeyFormat::Unknown;
-    if (!parse_ks_format(&ks_format, format)) {
+    if (!parse_ks_format(&ks_format, format, false)) {
         FFI_LOG(ffi, "unknown key store format: %s", format);
         return RNP_ERROR_BAD_PARAMETERS;
     }
