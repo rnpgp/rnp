@@ -2905,10 +2905,32 @@ init_signed_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *r
         }
     }
 
+    /* A detached verification where not a single signature of the file could
+     * be parsed is a malformed-input condition: report it as a format error
+     * instead of a signature-validation failure (issue #1045). */
+    if (param->detached && param->sigs.empty() && param->onepasses.empty() &&
+        !param->siginfos.empty()) {
+        bool all_unparsed = true;
+        for (const auto &siginfo : param->siginfos) {
+            if (siginfo.sig) {
+                all_unparsed = false;
+                break;
+            }
+        }
+        if (all_unparsed) {
+            RNP_LOG("no signature of the detached signature file could be parsed");
+            errcode = RNP_ERROR_BAD_FORMAT;
+            goto finish;
+        }
+    }
+
     /* checking what we have now */
     if (param->onepasses.empty() && param->siginfos.empty() && !param->skipped_onepasses) {
         RNP_LOG("no signatures");
-        errcode = RNP_ERROR_BAD_PARAMETERS;
+        /* A malformed detached signature file ends up here: not a single
+         * signature could be parsed, which is a malformed-input condition
+         * rather than a missing-parameter one (issue #1045). */
+        errcode = sigerrors ? RNP_ERROR_BAD_FORMAT : RNP_ERROR_BAD_PARAMETERS;
         goto finish;
     }
     if (!param->onepasses.empty() && !param->sigs.empty()) {
