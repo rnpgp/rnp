@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021-2024, [Ribose Inc](https://www.ribose.com).
+ * Copyright (c) 2023-2026 [Ribose Inc](https://www.ribose.com).
  * All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without modification,
@@ -24,53 +24,68 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include <string.h>
+/* SM2 operations on the OpenSSL backend.
+ *
+ * The backend does not implement the OpenPGP SM2 operations yet (see
+ * https://github.com/rnpgp/rnp/issues/1877), so every function below returns
+ * RNP_ERROR_NOT_IMPLEMENTED, and the CMake gate keeps ENABLE_SM2 off for the
+ * OpenSSL backend. This file only exists so that enabling the gate during
+ * development compiles and links; operations still report not-implemented at
+ * runtime. The Botan implementation is in sm2.cpp.
+ */
+
 #include "sm2.h"
 #include "utils.h"
 
+namespace pgp {
+namespace sm2 {
+
 rnp_result_t
-sm2_validate_key(rnp::RNG &rng, const pgp::ec::Key &key, bool secret)
+validate_key(rnp::RNG &rng, const ec::Key &key, bool secret)
 {
     return RNP_ERROR_NOT_IMPLEMENTED;
 }
 
 rnp_result_t
-sm2_sign(rnp::RNG &          rng,
-         pgp::ec::Signature &sig,
-         pgp_hash_alg_t      hash_alg,
-         const uint8_t *     hash,
-         size_t              hash_len,
-         const pgp::ec::Key &key)
+compute_za(const ec::Key &key, rnp::Hash &hash, const char *ident_field)
 {
     return RNP_ERROR_NOT_IMPLEMENTED;
 }
 
 rnp_result_t
-sm2_verify(const pgp::ec::Signature &sig,
-           pgp_hash_alg_t            hash_alg,
-           const uint8_t *           hash,
-           size_t                    hash_len,
-           const pgp::ec::Key &      key)
+sign(rnp::RNG &               rng,
+     ec::Signature &          sig,
+     pgp_hash_alg_t           hash_alg,
+     const rnp::secure_bytes &hash,
+     const ec::Key &          key)
 {
     return RNP_ERROR_NOT_IMPLEMENTED;
 }
 
 rnp_result_t
-sm2_encrypt(rnp::RNG &           rng,
-            pgp_sm2_encrypted_t &out,
-            const uint8_t *      in,
-            size_t               in_len,
-            pgp_hash_alg_t       hash_algo,
-            const pgp::ec::Key & key)
+verify(const ec::Signature &    sig,
+       pgp_hash_alg_t           hash_alg,
+       const rnp::secure_bytes &hash,
+       const ec::Key &          key)
 {
     return RNP_ERROR_NOT_IMPLEMENTED;
 }
 
 rnp_result_t
-sm2_decrypt(uint8_t *                  out,
-            size_t *                   out_len,
-            const pgp_sm2_encrypted_t &in,
-            const pgp::ec::Key &       key)
+encrypt(rnp::RNG &               rng,
+        Encrypted &              out,
+        const rnp::secure_bytes &in,
+        pgp_hash_alg_t           hash_algo,
+        const ec::Key &          key)
 {
     return RNP_ERROR_NOT_IMPLEMENTED;
 }
+
+rnp_result_t
+decrypt(rnp::secure_bytes &out, const Encrypted &in, const ec::Key &key)
+{
+    return RNP_ERROR_NOT_IMPLEMENTED;
+}
+
+} // namespace sm2
+} // namespace pgp

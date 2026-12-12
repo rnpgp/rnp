@@ -433,8 +433,13 @@ if(CRYPTO_BACKEND_OPENSSL)
     set(ENABLE_AEAD_GCM Off CACHE STRING "Auto -> Off as no support" FORCE)
     set(ENABLE_AEAD_OCB Off)
   endif()
-  resolve_feature_state(ENABLE_SM2 "SM2;SM3;SM4-ECB")
-  #openssl_nope(ENABLE_SM2 "it's on our roadmap, see https://github.com/rnpgp/rnp/issues/1877")
+  # OpenSSL provides the SM2/SM3/SM4 primitives, but the backend does not
+  # implement the OpenPGP SM2 operations: crypto/sm2_ossl.cpp is a stub, so
+  # enabling the gate would build code whose every operation returns
+  # NOT_IMPLEMENTED. Keep the feature off until the backend is implemented,
+  # see https://github.com/rnpgp/rnp/issues/1877.
+  openssl_nope(ENABLE_SM2 "the OpenSSL backend does not implement SM2 yet, see https://github.com/rnpgp/rnp/issues/1877")
+  #resolve_feature_state(ENABLE_SM2 "SM2;SM3;SM4-ECB")
   openssl_nope(ENABLE_TWOFISH "Twofish isn't and won't be supported by OpenSSL, see https://github.com/openssl/openssl/issues/2046")
   if(CRYPTO_BACKEND_OPENSSL3)
     # Argon2 KDFs are available since OpenSSL 3.2
