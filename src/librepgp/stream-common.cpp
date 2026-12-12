@@ -332,35 +332,40 @@ pgp_source_t::skip_chars(const std::string &chars)
 bool
 pgp_source_t::peek_line(char *buf, size_t len, size_t *readres)
 {
-    size_t scan_pos = 0;
-    size_t inc = 64;
-    len = len - 1;
+    /* Scan in an internal window: the raw line may be longer than the
+     * caller's buffer, e.g. a short line padded with stray carriage
+     * returns by windows text-mode round-trips. */
+    char   scratch[4096];
+    size_t read = 0;
 
-    do {
-        size_t to_peek = scan_pos + inc;
-        to_peek = to_peek > len ? len : to_peek;
-        inc = inc * 2;
+    if (!peek(scratch, sizeof(scratch) - 1, &read)) {
+        return false;
+    }
 
-        /* inefficient, each time we again read from the beginning */
-        if (!peek(buf, to_peek, readres)) {
+    for (size_t pos = 0; pos < read; pos++) {
+        if (scratch[pos] != '\n') {
+            continue;
+        }
+        /* strip all trailing carriage returns */
+        size_t end = pos;
+        if ((end > 0) && (scratch[end - 1] == '\r')) {
+            do {
+                end--;
+            } while ((end > 0) && (scratch[end - 1] == '\r'));
+        }
+        if (end >= len) {
+            /* line content does not fit the caller's buffer */
+            *readres = len - 1;
             return false;
         }
-
-        /* we continue scanning where we stopped previously */
-        for (; scan_pos < *readres; scan_pos++) {
-            if (buf[scan_pos] == '\n') {
-                if ((scan_pos > 0) && (buf[scan_pos - 1] == '\r')) {
-                    scan_pos--;
-                }
-                buf[scan_pos] = '\0';
-                *readres = scan_pos;
-                return true;
-            }
-        }
-        if (*readres < to_peek) {
-            return false;
-        }
-    } while (scan_pos < len);
+        memcpy(buf, scratch, end);
+        buf[end] = '\0';
+        *readres = end;
+        return true;
+    }
+    /* no newline within the available data, or the raw line is too long:
+     * report the same length the incremental scan used to report */
+    *readres = (read < len) ? read : (len - 1);
     return false;
 }
 

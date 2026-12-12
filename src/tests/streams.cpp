@@ -1761,6 +1761,18 @@ TEST_F(rnp_tests, test_stream_dearmor_edge_cases)
     len = snprintf(msg, sizeof(msg), "%s\r\n\n%s\r\n%s\n%s\r\n", HDR, b64, CRC, FTR);
     assert_true(try_dearmor(msg, len));
 
+    /* stray carriage returns before each line ending: files round-tripped
+     * through windows text mode may end up with them */
+    len = snprintf(msg, sizeof(msg), "%s\r\r\n\n%s\n%s\n%s\n", HDR, b64, CRC, FTR);
+    assert_true(try_dearmor(msg, len));
+    /* every line ending damaged */
+    len =
+      snprintf(msg, sizeof(msg), "%s\r\r\n\r\r\n%s\r\r\n%s\r\r\n%s\r\r\n", HDR, b64, CRC, FTR);
+    assert_true(try_dearmor(msg, len));
+    /* stray carriage return only in the middle of the message */
+    len = snprintf(msg, sizeof(msg), "%s\n\n%s\r\n%s\r\n%s\n", HDR, b64, CRC, FTR);
+    assert_true(try_dearmor(msg, len));
+
     /* extra line before the footer */
     len = snprintf(msg, sizeof(msg), "%s\n\n%s\n%s\n\n%s\n", HDR, b64, CRC, FTR);
     assert_true(try_dearmor(msg, len));
