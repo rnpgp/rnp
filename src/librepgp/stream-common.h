@@ -157,6 +157,13 @@ typedef struct pgp_source_t {
      */
     bool skip_eol();
 
+    /** @brief skip end of line, allowing stray carriage returns around it
+     *  (data with CRLF line endings written through windows text mode ends up
+     *  with CR CR LF). Never skips more than one line ending.
+     *  @return true if eol was found and skipped or false otherwise
+     */
+    bool skip_eol_tolerant();
+
     /**
      * @brief skip specified chars starting from the current position in input
      * @param chars null-terminated string with chars to skip

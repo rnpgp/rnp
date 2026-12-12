@@ -310,6 +310,25 @@ pgp_source_t::skip_eol()
 }
 
 bool
+pgp_source_t::skip_eol_tolerant()
+{
+    if (skip_eol()) {
+        return true;
+    }
+    bool res = false;
+    while (!res) {
+        char   ch = 0;
+        size_t read = 0;
+        if (!peek(&ch, 1, &read) || !read || (ch != '\r')) {
+            break;
+        }
+        skip(1);
+        res = skip_eol();
+    }
+    return res;
+}
+
+bool
 pgp_source_t::skip_chars(const std::string &chars)
 {
     do {

@@ -1473,13 +1473,15 @@ cleartext_parse_headers(pgp_source_signed_param_t *param)
 
         param->readsrc->skip(hdrlen);
 
-        if (!param->readsrc->skip_eol()) {
+        if (!param->readsrc->skip_eol_tolerant()) {
             return false;
         }
     } while (1);
 
-    /* we have exactly one empty line after the headers */
-    return param->readsrc->skip_eol();
+    /* we have exactly one empty line after the headers. Stray carriage
+     * returns around it are part of this very line ending, so tolerating
+     * them does not touch the signed text which follows. */
+    return param->readsrc->skip_eol_tolerant();
 }
 
 static void
@@ -2720,7 +2722,7 @@ init_cleartext_signed_src(pgp_source_t *src)
     }
 
     /* eol */
-    if (!param->readsrc->skip_eol()) {
+    if (!param->readsrc->skip_eol_tolerant()) {
         RNP_LOG("no eol after the cleartext header");
         return RNP_ERROR_BAD_FORMAT;
     }
