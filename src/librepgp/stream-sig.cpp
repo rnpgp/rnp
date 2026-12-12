@@ -872,13 +872,10 @@ Signature::parse_v2v3(pgp_packet_body_t &pkt)
     static_assert(std::tuple_size<decltype(signer)>::value == PGP_KEY_ID_SIZE,
                   "v3 signer field size mismatch");
     memcpy(signer.data(), &buf[6], PGP_KEY_ID_SIZE);
-    /* public key algorithm */
+    /* public key algorithm: the persistent symmetric algorithm can only be
+     * used in version 6 signatures (Section 7 of the draft), so the wire ID
+     * 0 is not mapped on the v2/v3 path */
     palg = (pgp_pubkey_alg_t) buf[14];
-#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
-    if (palg == PGP_PKA_NOTHING) {
-        palg = PGP_PKA_PERSISTENT_SYMMETRIC;
-    }
-#endif
     /* hash algorithm */
     halg = (pgp_hash_alg_t) buf[15];
     return RNP_SUCCESS;

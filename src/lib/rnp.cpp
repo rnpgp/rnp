@@ -162,6 +162,11 @@ static const id_str_pair pubkey_alg_map[] = {
   {PGP_PKA_ECDSA, RNP_ALGNAME_ECDSA},
   {PGP_PKA_EDDSA, RNP_ALGNAME_EDDSA},
   {PGP_PKA_SM2, RNP_ALGNAME_SM2},
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+  /* internal-only value for wire algorithm ID 0,
+   * draft-ietf-openpgp-persistent-symmetric-keys */
+  {PGP_PKA_PERSISTENT_SYMMETRIC, "Persistent Symmetric"},
+#endif
 #if defined(ENABLE_CRYPTO_REFRESH)
   {PGP_PKA_ED25519, RNP_ALGNAME_ED25519},
   {PGP_PKA_X25519, RNP_ALGNAME_X25519},
@@ -1734,6 +1739,17 @@ do_load_keys(
             continue;
         }
 
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+        /* Section 6 of the draft: a sequence containing persistent symmetric
+         * keys must yield only the asymmetric keys when public keys are
+         * extracted, so a persistent symmetric key is ignored here instead
+         * of failing the whole load (it has no public representation). */
+        if (key.alg() == PGP_PKA_PERSISTENT_SYMMETRIC) {
+            FFI_LOG(ffi, "Ignoring persistent symmetric key for the public keyring");
+            continue;
+        }
+#endif
+
         rnp::Key keycp;
         try {
             keycp = rnp::Key(key, true);
@@ -1977,10 +1993,19 @@ try {
         if (!pub && key.is_public()) {
             continue;
         }
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+        /* A persistent symmetric key has no public representation: a Transferable
+         * Public Key must not contain it (draft-ietf-openpgp-persistent-symmetric-keys,
+         * section 6), so it is imported to the secret keyring only. */
+        const bool is_psk = key.alg() == PGP_PKA_PERSISTENT_SYMMETRIC;
+#endif
         // if we got here then we add public key itself or public part of the secret key
-        if (!ffi->pubring->import_key(key, true, &pub_status)) {
-            return RNP_ERROR_BAD_PARAMETERS;
-        }
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+        if (!is_psk)
+#endif
+            if (!ffi->pubring->import_key(key, true, &pub_status)) {
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
         // import secret key part if available and requested
         if (sec && key.is_secret()) {
             if (!ffi->secring->import_key(key, false, &sec_status)) {
@@ -2738,11 +2763,8 @@ rnp_op_add_signature(rnp_ffi_t                 ffi,
      * message signal support of post-quantum algorithms, and the caller didn't opt out */
     pref_pqc_sign = ctx.pref_pqc_sign_subkey && ctx.recipients_signal_pqc();
 #endif
-    auto *signkey = find_suitable_key(PGP_OP_SIGN,
-                                      get_key_require_secret(key),
-                                      &key->ffi->key_provider,
-                                      false,
-                                      pref_pqc_sign);
+    auto *signkey = find_suitable_key(
+      PGP_OP_SIGN, get_key_require_secret(key), &key->ffi->key_provider, false, pref_pqc_sign);
     if (!signkey) {
         return RNP_ERROR_NO_SUITABLE_KEY;
     }
@@ -4189,6 +4211,22 @@ try {
     bool           armored = extract_flag(flags, RNP_KEY_EXPORT_ARMORED);
     rnp::Key *     key = nullptr;
     rnp::KeyStore *store = nullptr;
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* A persistent symmetric key has no public representation
+     * (draft-ietf-openpgp-persistent-symmetric-keys, section 6): refuse a
+     * public export up front. Resolving the key below would otherwise hand
+     * back its secret-only representation, and write_xfer() would put the
+     * secret key material into a file labelled as a public key. */
+    if (flags & RNP_KEY_EXPORT_PUBLIC) {
+        rnp::Key *psk = handle->pub ? handle->pub : handle->sec;
+        if (psk && (psk->alg() == PGP_PKA_PERSISTENT_SYMMETRIC)) {
+            FFI_LOG(handle->ffi,
+                    "a persistent symmetric key cannot be exported without its secret "
+                    "part");
+            return RNP_ERROR_NO_SUITABLE_KEY;
+        }
+    }
+#endif
     if (flags & RNP_KEY_EXPORT_PUBLIC) {
         extract_flag(flags, RNP_KEY_EXPORT_PUBLIC);
         key = get_key_require_public(handle);
@@ -4492,6 +4530,14 @@ try {
     if (!exkey) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    if (exkey->alg() == PGP_PKA_PERSISTENT_SYMMETRIC) {
+        /* Section 6.1 of the draft: a persistent symmetric key cannot be
+         * revoked. */
+        FFI_LOG(key->ffi, "A persistent symmetric key cannot be revoked");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+#endif
     auto *revoker = rnp_key_get_revoker(key);
     if (!revoker) {
         FFI_LOG(key->ffi, "Revoker secret key not found");
@@ -6022,6 +6068,16 @@ get_key_require_public(rnp_key_handle_t handle)
         rnp::KeyIDSearch idsrch(handle->sec->keyid());
         handle->pub = handle->ffi->key_provider.request_key(idsrch);
     }
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* A persistent symmetric key has no public representation
+     * (draft-ietf-openpgp-persistent-symmetric-keys, section 6), so it never
+     * has a public keyring entry: its only representation answers the
+     * key-property queries. A public key export is still refused by the
+     * public-only copy guard. */
+    if (!handle->pub && handle->sec && (handle->sec->alg() == PGP_PKA_PERSISTENT_SYMMETRIC)) {
+        return handle->sec;
+    }
+#endif
     return handle->pub;
 }
 

@@ -55,10 +55,10 @@ filled(size_t n, uint8_t b)
  * version || creation time || algorithm || v6 public length ||
  * symmetric algorithm || 32-octet seed || S2K usage || key material. */
 static std::vector<uint8_t>
-build_psk_packet(uint8_t                    version,
-                 uint8_t                    wire_alg,
-                 uint8_t                    salg,
-                 uint8_t                    usage,
+build_psk_packet(uint8_t                     version,
+                 uint8_t                     wire_alg,
+                 uint8_t                     salg,
+                 uint8_t                     usage,
                  const std::vector<uint8_t> &seed,
                  const std::vector<uint8_t> &key)
 {
@@ -75,7 +75,7 @@ build_psk_packet(uint8_t                    version,
     pgp_dest_t dst;
     (void) init_mem_dest(&dst, NULL, 0);
     body.write(dst);
-    auto *mem = static_cast<uint8_t *>(mem_dest_get_memory(&dst));
+    auto *               mem = static_cast<uint8_t *>(mem_dest_get_memory(&dst));
     std::vector<uint8_t> out(mem, mem + dst.writeb);
     dst_close(&dst, true);
     return out;
@@ -89,7 +89,7 @@ valid_psk_packet()
 
 TEST_F(rnp_tests, psk_packet_roundtrip)
 {
-    const auto bytes = valid_psk_packet();
+    const auto   bytes = valid_psk_packet();
     pgp_source_t src;
     assert_rnp_success(init_mem_src(&src, bytes.data(), bytes.size(), false));
     pgp_key_pkt_t pkt;
@@ -112,7 +112,7 @@ TEST_F(rnp_tests, psk_packet_roundtrip)
     pgp_dest_t dst;
     assert_rnp_success(init_mem_dest(&dst, NULL, 0));
     pkt.write(dst);
-    auto *mem = static_cast<uint8_t *>(mem_dest_get_memory(&dst));
+    auto *               mem = static_cast<uint8_t *>(mem_dest_get_memory(&dst));
     std::vector<uint8_t> out(mem, mem + dst.writeb);
     dst_close(&dst, true);
     EXPECT_EQ(out, bytes);
@@ -120,7 +120,7 @@ TEST_F(rnp_tests, psk_packet_roundtrip)
 
 TEST_F(rnp_tests, psk_fingerprint)
 {
-    const auto bytes = valid_psk_packet();
+    const auto   bytes = valid_psk_packet();
     pgp_source_t src;
     assert_rnp_success(init_mem_src(&src, bytes.data(), bytes.size(), false));
     pgp_key_pkt_t pkt;
@@ -171,7 +171,7 @@ TEST_F(rnp_tests, psk_rejects_legacy_protection)
         assert_rnp_success(init_mem_src(&src, bytes.data(), bytes.size(), false));
         pgp_key_pkt_t pkt;
         assert_rnp_failure(pkt.parse(src));
-        }
+    }
 }
 
 TEST_F(rnp_tests, psk_pkesk_draft_vector)
@@ -186,7 +186,7 @@ TEST_F(rnp_tests, psk_pkesk_draft_vector)
     pgp_source_t asrc_mem;
     assert_rnp_success(init_mem_src(&asrc_mem, armor.data(), armor.size(), false));
     rnp::ArmoredSource asrc(asrc_mem, rnp::ArmoredSource::AllowBinary);
-    pgp_key_pkt_t pkt;
+    pgp_key_pkt_t      pkt;
     assert_rnp_success(pkt.parse(asrc.src()));
     assert_rnp_success(decrypt_secret_key(&pkt, nullptr));
     auto *mat = dynamic_cast<pgp::PersistentSymmetricKeyMaterial *>(pkt.material.get());
@@ -195,27 +195,35 @@ TEST_F(rnp_tests, psk_pkesk_draft_vector)
     EXPECT_EQ(mat->key(), rnp::hex_to_bin("4f8681aa678cde8465ba0b85256a40bd"));
     /* the fingerprint from Appendix A.1 */
     pgp::Fingerprint fp(pkt);
-    EXPECT_EQ(fp.vec(), rnp::hex_to_bin(
-      "eeea1e834ed8aacf3d938a5ccc6a177fcb7775c290eb02c3c17e5fdaa559b2a5"));
+    EXPECT_EQ(
+      fp.vec(),
+      rnp::hex_to_bin("eeea1e834ed8aacf3d938a5ccc6a177fcb7775c290eb02c3c17e5fdaa559b2a5"));
 
     /* Appendix A.2: a v6 PKESK, AES-128 key in OCB mode */
     pgp::PSKEncMaterial enc;
     enc.version = PGP_PKSK_V6;
     enc.aead_alg = PGP_AEAD_OCB;
-    enc.salt = rnp::hex_to_bin(
-      "5a3c5ceaec3a976daaaaa495c09071499d379d74188213dd764e4f40918743c2");
-    enc.ct = rnp::hex_to_bin(
-      "25e5884dc13bcf40d5ab41b3bc23306ebb1907b4d586b2d678e21c496a8bf35a");
+    enc.salt =
+      rnp::hex_to_bin("5a3c5ceaec3a976daaaaa495c09071499d379d74188213dd764e4f40918743c2");
+    enc.ct =
+      rnp::hex_to_bin("25e5884dc13bcf40d5ab41b3bc23306ebb1907b4d586b2d678e21c496a8bf35a");
 
     /* Section 7.4 derivation vector: the key-encryption key and IV */
-    std::vector<uint8_t> info = {(uint8_t)(PGP_PKT_PK_SESSION_KEY | 0xC0), 6,
-                                 (uint8_t) PGP_SA_AES_128, (uint8_t) PGP_AEAD_OCB};
-    auto hkdf = rnp::Hkdf::create(PGP_HASH_SHA512);
+    std::vector<uint8_t> info = {(uint8_t)(PGP_PKT_PK_SESSION_KEY | 0xC0),
+                                 6,
+                                 (uint8_t) PGP_SA_AES_128,
+                                 (uint8_t) PGP_AEAD_OCB};
+    auto                 hkdf = rnp::Hkdf::create(PGP_HASH_SHA512);
     ASSERT_NE(hkdf, nullptr);
     std::vector<uint8_t> okm(
       pgp_key_size(PGP_SA_AES_128) + pgp_cipher_aead_nonce_len(PGP_AEAD_OCB), 0);
-    hkdf->extract_expand(enc.salt.data(), enc.salt.size(), mat->key().data(),
-                         mat->key().size(), info.data(), info.size(), okm.data(),
+    hkdf->extract_expand(enc.salt.data(),
+                         enc.salt.size(),
+                         mat->key().data(),
+                         mat->key().size(),
+                         info.data(),
+                         info.size(),
+                         okm.data(),
                          okm.size());
     EXPECT_EQ(std::vector<uint8_t>(okm.begin(), okm.end()),
               rnp::hex_to_bin("a64e6ac3aa262e42da23d5a14470857b"
@@ -228,7 +236,7 @@ TEST_F(rnp_tests, psk_pkesk_draft_vector)
      * round-trip instead of the draft's ciphertext. */
 
     /* Section 7.2: a fresh encryption decrypts back to the session key. */
-    rnp::secure_bytes sesskey(32, 0x42);
+    rnp::secure_bytes   sesskey(32, 0x42);
     pgp::PSKEncMaterial enc2;
     enc2.version = PGP_PKSK_V6;
     enc2.aead_alg = PGP_AEAD_OCB;
@@ -256,7 +264,7 @@ TEST_F(rnp_tests, psk_signature_roundtrip)
     pgp_source_t asrc_mem;
     assert_rnp_success(init_mem_src(&asrc_mem, armor.data(), armor.size(), false));
     rnp::ArmoredSource asrc(asrc_mem, rnp::ArmoredSource::AllowBinary);
-    pgp_key_pkt_t pkt;
+    pgp_key_pkt_t      pkt;
     assert_rnp_success(pkt.parse(asrc.src()));
     assert_rnp_success(decrypt_secret_key(&pkt, nullptr));
     auto *mat = dynamic_cast<pgp::PersistentSymmetricKeyMaterial *>(pkt.material.get());
@@ -264,7 +272,7 @@ TEST_F(rnp_tests, psk_signature_roundtrip)
 
     /* sign a digest; the material layout is AEAD alg || salt || tag */
     const rnp::secure_bytes digest(32, 0x77);
-    pgp::PSKSigMaterial      sig(PGP_HASH_SHA256);
+    pgp::PSKSigMaterial     sig(PGP_HASH_SHA256);
     assert_rnp_success(mat->sign(global_ctx, sig, digest));
     EXPECT_EQ(sig.salt.size(), pgp::PSKSigMaterial::SALT_LEN);
     EXPECT_EQ(sig.tag.size(), pgp_cipher_aead_tag_len(PGP_AEAD_OCB));
@@ -283,20 +291,492 @@ TEST_F(rnp_tests, psk_signature_rejects_v4)
 {
     /* the persistent symmetric algorithm may only appear in version 6
      * signatures */
-    const std::vector<uint8_t> v4sig = {4,        0x00, /* type */
-                                        0x00,     /* palg 0 */
-                                        (uint8_t) PGP_HASH_SHA256, 0, 0, 0, 0};
+    const std::vector<uint8_t> v4sig = {4,
+                                        0x00, /* type */
+                                        0x00, /* palg 0 */
+                                        (uint8_t) PGP_HASH_SHA256,
+                                        0,
+                                        0,
+                                        0,
+                                        0};
     pgp_source_t               src;
     assert_rnp_success(init_mem_src(&src, v4sig.data(), v4sig.size(), false));
     pgp::pkt::Signature sig;
     assert_rnp_failure(sig.parse(src));
 }
 
+TEST_F(rnp_tests, psk_ffi_import_export)
+{
+    /* Import the Appendix A.1 transferable secret key through the FFI, export
+     * it back, and check the section 6 rule that a public export skips it. */
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+
+    static const std::string armor =
+      "-----BEGIN PGP PRIVATE KEY BLOCK-----\n"
+      "6DwGaXu4NQAAAAAhB778G6ol+0zgePhnCmEi6PdPZm/BNNe8ao/8MxvEOPno\n"
+      "AE+GgapnjN6EZboLhSVqQL0=\n"
+      "-----END PGP PRIVATE KEY BLOCK-----\n";
+    rnp_input_t input = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) armor.data(), armor.size(), true));
+    /* the draft does not require a self-signature for a PSK-only TSK */
+    rnp_result_t imp = rnp_import_keys(ffi, input, RNP_LOAD_SAVE_SECRET_KEYS, NULL);
+    rnp_input_destroy(input);
+    assert_rnp_success(imp);
+    size_t count = 0;
+    assert_rnp_success(rnp_get_secret_key_count(ffi, &count));
+    EXPECT_EQ(count, 1);
+
+    rnp_key_handle_t key = NULL;
+    assert_rnp_success(rnp_locate_key(ffi,
+                                      "fingerprint",
+                                      "eeea1e834ed8aacf3d938a5ccc6a177f"
+                                      "cb7775c290eb02c3c17e5fdaa559b2a5",
+                                      &key));
+    ASSERT_NE(key, nullptr);
+
+    /* a public export must not contain the persistent symmetric key */
+    rnp_output_t pub = NULL;
+    assert_rnp_success(rnp_output_to_memory(&pub, 0));
+    assert_rnp_failure(rnp_key_export(key, pub, RNP_KEY_EXPORT_PUBLIC));
+    rnp_output_destroy(pub);
+
+    /* the secret export round-trips */
+    rnp_output_t sec = NULL;
+    assert_rnp_success(rnp_output_to_memory(&sec, 0));
+    assert_rnp_success(rnp_key_export(key, sec, RNP_KEY_EXPORT_SECRET));
+    uint8_t *buf = NULL;
+    size_t   len = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(sec, &buf, &len, false));
+    ASSERT_GT(len, 0);
+
+    rnp_ffi_t ffi2 = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi2, "GPG", "GPG"));
+    rnp_input_t input2 = NULL;
+    assert_rnp_success(rnp_input_from_memory(&input2, buf, len, false));
+    assert_rnp_success(rnp_import_keys(ffi2, input2, RNP_LOAD_SAVE_SECRET_KEYS, NULL));
+    rnp_key_handle_t key2 = NULL;
+    assert_rnp_success(rnp_locate_key(ffi2,
+                                      "fingerprint",
+                                      "eeea1e834ed8aacf3d938a5ccc6a177f"
+                                      "cb7775c290eb02c3c17e5fdaa559b2a5",
+                                      &key2));
+    ASSERT_NE(key2, nullptr);
+
+    rnp_input_destroy(input2);
+    rnp_output_destroy(sec);
+    rnp_key_handle_destroy(key);
+    rnp_key_handle_destroy(key2);
+    rnp_ffi_destroy(ffi);
+    rnp_ffi_destroy(ffi2);
+}
+
+/* Decrypt one of the draft's Appendix A messages with the Appendix A.1 key:
+ * A.2 is a v6 PKESK + v2 SEIPD, A.3 is a v3 PKESK + v1 SEIPD. The armored
+ * messages are the draft's own bytes, so a successful decrypt to "Hello
+ * World" is the interop check for the whole PKESK path. */
+static void
+decrypt_draft_message(const std::string &armor)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+
+    static const std::string keyarmor =
+      "-----BEGIN PGP PRIVATE KEY BLOCK-----\n"
+      "6DwGaXu4NQAAAAAhB778G6ol+0zgePhnCmEi6PdPZm/BNNe8ao/8MxvEOPno\n"
+      "AE+GgapnjN6EZboLhSVqQL0=\n"
+      "-----END PGP PRIVATE KEY BLOCK-----\n";
+    rnp_input_t keyin = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&keyin, (const uint8_t *) keyarmor.data(), keyarmor.size(), true));
+    assert_rnp_success(rnp_import_keys(ffi, keyin, RNP_LOAD_SAVE_SECRET_KEYS, NULL));
+    rnp_input_destroy(keyin);
+
+    rnp_input_t input = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) armor.data(), armor.size(), true));
+    rnp_output_t output = NULL;
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_decrypt(ffi, input, output));
+
+    uint8_t *buf = NULL;
+    size_t   len = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+    EXPECT_EQ(std::string(buf, buf + len), "Hello World");
+
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, psk_decrypt_draft_a2_v6_pkesk)
+{
+    /* Appendix A.2: v6 PKESK (AES-128/OCB KEK) + v2 SEIPD (AES-256/GCM) */
+    static const std::string msg =
+      "-----BEGIN PGP MESSAGE-----\n"
+      "wXUGIQbu6h6DTtiqzz2TilzMahd/y3d1wpDrAsPBfl/apVmypQACWjxc6uw6\n"
+      "l22qqqSVwJBxSZ03nXQYghPddk5PQJGHQ8L2bADc0Me4GKcpz1SEfGaRxAqt\n"
+      "fkmO2J4WRfPr3ciaacmwbL2EE4TWbUC3nKnyaeHSVwIJAwzL9pRdO5Sazs1T\n"
+      "1f6fl9MfUD/3NqbADxVAiGMbw7e3QbKrMsX0ulYJRsi61DQVummllYExiVnt\n"
+      "K7uBUriICKUzqo+8Q2V8HpMeyV+audJkp62Yuw==\n"
+      "-----END PGP MESSAGE-----\n";
+    decrypt_draft_message(msg);
+}
+
+TEST_F(rnp_tests, psk_decrypt_draft_a3_v3_pkesk)
+{
+    /* Appendix A.3: v3 PKESK (AES-128/OCB KEK) + v1 SEIPD */
+    static const std::string msg =
+      "-----BEGIN PGP MESSAGE-----\n"
+      "wVwD7uoeg07Yqs8AAuvkkq5zcghyUHMUZa6aZS90Ro/C+7vJFoRjkKCUKRCa\n"
+      "DcKFbmZ3oFj3lq28Ibe8hkTfqr8SLDTcl0P7TnkufzeHBvH6AwPYNCEhvPKS\n"
+      "yyoL/tI8AThJZhgKkUZDFTKhU8CY4r7dCpbAUGz4wjVMseFDKZOAc+ywKt4s\n"
+      "nrX5PNU9VtHTO1ceJmJJq2DKrH+Y\n"
+      "=+t4C\n"
+      "-----END PGP MESSAGE-----\n";
+    decrypt_draft_message(msg);
+}
+
+TEST_F(rnp_tests, psk_usable_for_all_operations)
+{
+    /* section 6.1: implicitly allowed for all usages, and valid without a
+     * self-signature (it cannot have one) */
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    static const std::string keyarmor =
+      "-----BEGIN PGP PRIVATE KEY BLOCK-----\n"
+      "6DwGaXu4NQAAAAAhB778G6ol+0zgePhnCmEi6PdPZm/BNNe8ao/8MxvEOPno\n"
+      "AE+GgapnjN6EZboLhSVqQL0=\n"
+      "-----END PGP PRIVATE KEY BLOCK-----\n";
+    rnp_input_t keyin = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&keyin, (const uint8_t *) keyarmor.data(), keyarmor.size(), true));
+    assert_rnp_success(rnp_import_keys(ffi, keyin, RNP_LOAD_SAVE_SECRET_KEYS, NULL));
+    rnp_input_destroy(keyin);
+
+    rnp_key_handle_t key = NULL;
+    assert_rnp_success(rnp_locate_key(ffi,
+                                      "fingerprint",
+                                      "eeea1e834ed8aacf3d938a5ccc6a177f"
+                                      "cb7775c290eb02c3c17e5fdaa559b2a5",
+                                      &key));
+    ASSERT_NE(key, nullptr);
+    bool valid = false;
+    assert_rnp_success(rnp_key_is_valid(key, &valid));
+    EXPECT_TRUE(valid);
+    /* it cannot be revoked (section 6.1) */
+    bool revoked = true;
+    assert_rnp_success(rnp_key_is_revoked(key, &revoked));
+    EXPECT_FALSE(revoked);
+    char *alg = NULL;
+    assert_rnp_success(rnp_key_get_alg(key, &alg));
+    ASSERT_NE(alg, nullptr);
+    rnp_buffer_destroy(alg);
+    rnp_key_handle_destroy(key);
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, psk_v3_pkesk_predicates)
+{
+    /* section 7.2: no OpenPGP checksum, and the algorithm identifier is
+     * encrypted with the session key */
+    EXPECT_FALSE(have_pkesk_checksum(PGP_PKA_PERSISTENT_SYMMETRIC));
+    EXPECT_TRUE(do_encrypt_pkesk_v3_alg_id(PGP_PKA_PERSISTENT_SYMMETRIC));
+    /* unchanged for the pre-existing algorithms */
+    EXPECT_TRUE(have_pkesk_checksum(PGP_PKA_RSA));
+    EXPECT_TRUE(do_encrypt_pkesk_v3_alg_id(PGP_PKA_RSA));
+}
+
+TEST_F(rnp_tests, psk_grip_is_public)
+{
+    /* the grip depends on the public parameters only: same seed, same grip,
+     * with or without the secret material */
+    pgp_key_pkt_t pkt1;
+    pkt1.tag = PGP_PKT_PERSISTENT_SYMMETRIC_KEY;
+    pkt1.version = PGP_V6;
+    pkt1.alg = PGP_PKA_PERSISTENT_SYMMETRIC;
+    pkt1.material = pgp::KeyMaterial::create(PGP_PKA_PERSISTENT_SYMMETRIC);
+    auto *mat1 = dynamic_cast<pgp::PersistentSymmetricKeyMaterial *>(pkt1.material.get());
+    ASSERT_NE(mat1, nullptr);
+    /* populate via parse: build a public-only body and a secret one */
+    pgp_packet_body_t pub(PGP_PKT_RESERVED);
+    pub.add_byte((uint8_t) PGP_SA_AES_128);
+    pub.add(filled(32, 0x11));
+    pgp_packet_body_t pubcpy(PGP_PKT_RESERVED);
+    pubcpy.add(pub.data(), pub.size());
+    ASSERT_TRUE(mat1->parse(pubcpy));
+    const auto grip_pub = mat1->grip();
+
+    pgp_packet_body_t sec(PGP_PKT_RESERVED);
+    sec.add(filled(32, 0x22));
+    pgp_packet_body_t seccpy(PGP_PKT_RESERVED);
+    seccpy.add(sec.data(), sec.size());
+    ASSERT_TRUE(mat1->parse_secret(seccpy));
+    EXPECT_EQ(mat1->grip(), grip_pub);
+}
+
+/* Import the Appendix A.1 key into an FFI and return its handle. */
+static void
+ffi_with_draft_key(rnp_ffi_t *ffi, rnp_key_handle_t *key)
+{
+    assert_rnp_success(rnp_ffi_create(ffi, "GPG", "GPG"));
+    static const std::string keyarmor =
+      "-----BEGIN PGP PRIVATE KEY BLOCK-----\n"
+      "6DwGaXu4NQAAAAAhB778G6ol+0zgePhnCmEi6PdPZm/BNNe8ao/8MxvEOPno\n"
+      "AE+GgapnjN6EZboLhSVqQL0=\n"
+      "-----END PGP PRIVATE KEY BLOCK-----\n";
+    rnp_input_t keyin = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&keyin, (const uint8_t *) keyarmor.data(), keyarmor.size(), true));
+    assert_rnp_success(rnp_import_keys(*ffi, keyin, RNP_LOAD_SAVE_SECRET_KEYS, NULL));
+    rnp_input_destroy(keyin);
+    *key = NULL;
+    assert_rnp_success(rnp_locate_key(*ffi,
+                                      "fingerprint",
+                                      "eeea1e834ed8aacf3d938a5ccc6a177f"
+                                      "cb7775c290eb02c3c17e5fdaa559b2a5",
+                                      key));
+}
+
+TEST_F(rnp_tests, psk_sentinel_does_not_shadow_legacy_algorithms)
+{
+    /* The internal representation of the persistent symmetric algorithm
+     * (wire ID 0) must not shadow the algorithm identifiers rnp 0.18.x
+     * used for its provisional post-quantum algorithms (105-119, see
+     * issue #2370): those keys keep hitting the legacy diagnostics. */
+    assert_null(pgp::KeyMaterial::create((pgp_pubkey_alg_t) 111));
+    assert_null(pgp::KeyMaterial::create((pgp_pubkey_alg_t) 119));
+    assert_non_null(pgp::KeyMaterial::create(PGP_PKA_PERSISTENT_SYMMETRIC));
+}
+
+TEST_F(rnp_tests, psk_encrypt_to_and_decrypt)
+{
+    /* end-to-end through the encrypt path: a v6 PKESK is written for the
+     * persistent symmetric key recipient (fresh salt, HKDF-derived KEK), and
+     * the message decrypts back with the same key */
+    const std::string msg = "Hello World from rnp";
+    rnp_key_handle_t  key = NULL;
+    rnp_ffi_t         ffi = NULL;
+    ffi_with_draft_key(&ffi, &key);
+    ASSERT_NE(key, nullptr);
+    assert_rnp_success(rnp_ffi_set_log_fd(ffi, 2));
+
+    rnp_input_t input = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) msg.data(), msg.size(), true));
+    rnp_output_t encrypted = NULL;
+    assert_rnp_success(rnp_output_to_memory(&encrypted, 0));
+    rnp_op_encrypt_t op = NULL;
+    assert_rnp_success(rnp_op_encrypt_create(&op, ffi, input, encrypted));
+    assert_rnp_success(rnp_op_encrypt_add_recipient(op, key));
+    assert_rnp_success(rnp_op_encrypt_execute(op));
+    rnp_op_encrypt_destroy(op);
+    rnp_input_destroy(input);
+
+    uint8_t *enc = NULL;
+    size_t   enclen = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(encrypted, &enc, &enclen, false));
+    ASSERT_GT(enclen, 0);
+
+    rnp_input_t encin = NULL;
+    assert_rnp_success(rnp_input_from_memory(&encin, enc, enclen, false));
+    rnp_output_t decrypted = NULL;
+    assert_rnp_success(rnp_output_to_memory(&decrypted, 0));
+    assert_rnp_success(rnp_decrypt(ffi, encin, decrypted));
+
+    uint8_t *dec = NULL;
+    size_t   declen = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(decrypted, &dec, &declen, false));
+    EXPECT_EQ(std::string(dec, dec + declen), msg);
+
+    rnp_input_destroy(encin);
+    rnp_output_destroy(encrypted);
+    rnp_output_destroy(decrypted);
+    rnp_key_handle_destroy(key);
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, psk_sign_and_verify)
+{
+    /* end-to-end through the sign path: a v6 signature with the persistent
+     * symmetric algorithm (AEAD tag over the empty string with the digest as
+     * associated data), verified back with the same key */
+    const std::string msg = "Hello World from rnp";
+    rnp_key_handle_t  key = NULL;
+    rnp_ffi_t         ffi = NULL;
+    ffi_with_draft_key(&ffi, &key);
+    ASSERT_NE(key, nullptr);
+
+    rnp_input_t input = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) msg.data(), msg.size(), true));
+    rnp_output_t signedmsg = NULL;
+    assert_rnp_success(rnp_output_to_memory(&signedmsg, 0));
+    rnp_op_sign_t op = NULL;
+    assert_rnp_success(rnp_op_sign_create(&op, ffi, input, signedmsg));
+    assert_rnp_success(rnp_op_sign_add_signature(op, key, NULL));
+    assert_rnp_success(rnp_op_sign_execute(op));
+    rnp_op_sign_destroy(op);
+    rnp_input_destroy(input);
+
+    uint8_t *sigbuf = NULL;
+    size_t   siglen = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(signedmsg, &sigbuf, &siglen, false));
+    ASSERT_GT(siglen, msg.size());
+
+    rnp_input_t sigin = NULL;
+    assert_rnp_success(rnp_input_from_memory(&sigin, sigbuf, siglen, false));
+    rnp_output_t output = NULL;
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    rnp_op_verify_t verify = NULL;
+    assert_rnp_success(rnp_op_verify_create(&verify, ffi, sigin, output));
+    assert_rnp_success(rnp_op_verify_execute(verify));
+    rnp_op_verify_signature_t sig = NULL;
+    assert_rnp_success(rnp_op_verify_get_signature_at(verify, 0, &sig));
+    ASSERT_NE(sig, nullptr);
+    assert_rnp_success(rnp_op_verify_signature_get_status(sig));
+    /* the verify path reports the signer's algorithm via the key */
+    rnp_key_handle_t signer = NULL;
+    assert_rnp_success(rnp_op_verify_signature_get_key(sig, &signer));
+    ASSERT_NE(signer, nullptr);
+    char *alg = NULL;
+    assert_rnp_success(rnp_key_get_alg(signer, &alg));
+    ASSERT_NE(alg, nullptr);
+    EXPECT_EQ(std::string(alg), "Persistent Symmetric");
+    rnp_buffer_destroy(alg);
+    rnp_key_handle_destroy(signer);
+    rnp_op_verify_destroy(verify);
+
+    rnp_input_destroy(sigin);
+    rnp_output_destroy(signedmsg);
+    rnp_output_destroy(output);
+    rnp_key_handle_destroy(key);
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, psk_mixed_key_sequence_import)
+{
+    /* section 6: persistent symmetric keys may be concatenated together with
+     * other transferable secret keys in a single sequence */
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    static const std::string seq =
+      "-----BEGIN PGP PRIVATE KEY BLOCK-----\n"
+      "6DwGaXu4NQAAAAAhB778G6ol+0zgePhnCmEi6PdPZm/BNNe8ao/8MxvEOPno\n"
+      "AE+GgapnjN6EZboLhSVqQL0=\n"
+      "-----END PGP PRIVATE KEY BLOCK-----\n"
+      "-----BEGIN PGP PRIVATE KEY BLOCK-----\n"
+      "6DwGaXu4NQAAAAAhB778G6ol+0zgePhnCmEi6PdPZm/BNNe8ao/8MxvEOPno\n"
+      "AE+GgapnjN6EZboLhSVqQL0=\n"
+      "-----END PGP PRIVATE KEY BLOCK-----\n";
+    rnp_input_t input = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) seq.data(), seq.size(), true));
+    assert_rnp_success(rnp_import_keys(ffi, input, RNP_LOAD_SAVE_SECRET_KEYS, NULL));
+    rnp_input_destroy(input);
+    size_t count = 0;
+    assert_rnp_success(rnp_get_secret_key_count(ffi, &count));
+    /* the same key twice imports once */
+    EXPECT_EQ(count, 1);
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, psk_after_padding_imports)
+{
+    /* a persistent symmetric key preceded by a padding packet must still
+     * be parsed: the boundary skip stops at the type-40 packet instead of
+     * consuming it as an unknown non-critical packet */
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+
+    /* the Appendix A.1 key packet, binary */
+    static const uint8_t psk_bin[] = {
+      0xe8, 0x3c, 0x06, 0x69, 0x7b, 0xb8, 0x35, 0x00, 0x00, 0x00, 0x00, 0x21, 0x07,
+      0xbe, 0xfc, 0x1b, 0xaa, 0x25, 0xfb, 0x4c, 0xe0, 0x78, 0xf8, 0x67, 0x0a, 0x61,
+      0x22, 0xe8, 0xf7, 0x4f, 0x66, 0x6f, 0xc1, 0x34, 0xd7, 0xbc, 0x6a, 0x8f, 0xfc,
+      0x33, 0x1b, 0xc4, 0x38, 0xf9, 0xe8, 0x00, 0x4f, 0x86, 0x81, 0xaa, 0x67, 0x8c,
+      0xde, 0x84, 0x65, 0xba, 0x0b, 0x85, 0x25, 0x6a, 0x40, 0xbd};
+    /* a padding packet (tag 21, four zero octets) before the key */
+    std::string seq;
+    seq += (char) 0xd5;
+    seq += (char) 0x04;
+    seq += std::string("\x00\x00\x00\x00", 4);
+    seq += std::string((const char *) psk_bin, sizeof(psk_bin));
+    rnp_input_t input = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) seq.data(), seq.size(), true));
+    rnp_result_t imp = rnp_import_keys(ffi, input, RNP_LOAD_SAVE_SECRET_KEYS, NULL);
+    rnp_input_destroy(input);
+    assert_rnp_success(imp);
+    size_t count = 0;
+    assert_rnp_success(rnp_get_secret_key_count(ffi, &count));
+    EXPECT_EQ(count, 1);
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, psk_with_uid_is_rejected)
+{
+    /* section 6: a persistent symmetric key Transferable Secret Key is a
+     * single packet; user IDs (and the rest) MUST NOT follow it, and such
+     * a key is rejected -- skipped, per the non-critical packet type */
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+
+    /* the Appendix A.1 key packet, binary, followed by a raw user id
+     * packet (tag 13) */
+    static const uint8_t psk_bin[] = {
+      0xe8, 0x3c, 0x06, 0x69, 0x7b, 0xb8, 0x35, 0x00, 0x00, 0x00, 0x00, 0x21, 0x07,
+      0xbe, 0xfc, 0x1b, 0xaa, 0x25, 0xfb, 0x4c, 0xe0, 0x78, 0xf8, 0x67, 0x0a, 0x61,
+      0x22, 0xe8, 0xf7, 0x4f, 0x66, 0x6f, 0xc1, 0x34, 0xd7, 0xbc, 0x6a, 0x8f, 0xfc,
+      0x33, 0x1b, 0xc4, 0x38, 0xf9, 0xe8, 0x00, 0x4f, 0x86, 0x81, 0xaa, 0x67, 0x8c,
+      0xde, 0x84, 0x65, 0xba, 0x0b, 0x85, 0x25, 0x6a, 0x40, 0xbd};
+    std::string seq;
+    seq += std::string((const char *) psk_bin, sizeof(psk_bin));
+    seq += (char) 0xcd;
+    seq += (char) 0x08;
+    seq += "some@uid";
+    rnp_input_t input = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) seq.data(), seq.size(), true));
+    rnp_result_t imp = rnp_import_keys(ffi, input, RNP_LOAD_SAVE_SECRET_KEYS, NULL);
+    rnp_input_destroy(input);
+    assert_rnp_success(imp);
+    size_t count = 0;
+    assert_rnp_success(rnp_get_secret_key_count(ffi, &count));
+    EXPECT_EQ(count, 0);
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, psk_public_load_ignores_psk)
+{
+    /* section 6: loading public keys from a sequence with a persistent
+     * symmetric key ignores the key instead of failing the load */
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+
+    static const std::string armor =
+      "-----BEGIN PGP PRIVATE KEY BLOCK-----\n"
+      "6DwGaXu4NQAAAAAhB778G6ol+0zgePhnCmEi6PdPZm/BNNe8ao/8MxvEOPno\n"
+      "AE+GgapnjN6EZboLhSVqQL0=\n"
+      "-----END PGP PRIVATE KEY BLOCK-----\n";
+    rnp_input_t input = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) armor.data(), armor.size(), true));
+    rnp_result_t res = rnp_load_keys(ffi, "GPG", input, RNP_LOAD_SAVE_PUBLIC_KEYS);
+    rnp_input_destroy(input);
+    assert_rnp_success(res);
+    size_t count = 0;
+    assert_rnp_success(rnp_get_public_key_count(ffi, &count));
+    EXPECT_EQ(count, 0);
+    rnp_ffi_destroy(ffi);
+}
+
 TEST_F(rnp_tests, psk_single_packet_is_transferable_key)
 {
     /* A single Persistent Symmetric Key Packet constitutes a valid
      * Transferable Secret Key: no user IDs, subkeys or signatures. */
-    const auto bytes = valid_psk_packet();
+    const auto   bytes = valid_psk_packet();
     pgp_source_t src;
     assert_rnp_success(init_mem_src(&src, bytes.data(), bytes.size(), false));
     pgp_transferable_key_t tk;

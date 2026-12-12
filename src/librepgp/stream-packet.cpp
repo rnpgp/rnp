@@ -1512,6 +1512,14 @@ pgp_one_pass_sig_t::parse_v6(pgp_packet_body_t &pkt)
     halg = (pgp_hash_alg_t) buf[1];
     /* pk algorithm */
     palg = (pgp_pubkey_alg_t) buf[2];
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* The persistent symmetric algorithm has wire ID 0
+     * (draft-ietf-openpgp-persistent-symmetric-keys); rnp represents it
+     * with the internal PGP_PKA_PERSISTENT_SYMMETRIC value. */
+    if (palg == PGP_PKA_NOTHING) {
+        palg = PGP_PKA_PERSISTENT_SYMMETRIC;
+    }
+#endif
 
     /* salt */
     salt_size = buf[3];
@@ -1567,6 +1575,15 @@ pgp_one_pass_sig_t::parse_v3(pgp_packet_body_t &pkt)
     halg = (pgp_hash_alg_t) buf[1];
     /* pk algorithm */
     palg = (pgp_pubkey_alg_t) buf[2];
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* The persistent symmetric algorithm has wire ID 0
+     * (draft-ietf-openpgp-persistent-symmetric-keys); rnp represents it
+     * with the internal PGP_PKA_PERSISTENT_SYMMETRIC value. */
+    if (palg == PGP_PKA_NOTHING) {
+        palg = PGP_PKA_PERSISTENT_SYMMETRIC;
+    }
+#endif
+
     /* key id */
     static_assert(std::tuple_size<decltype(keyid)>::value == PGP_KEY_ID_SIZE,
                   "pgp_one_pass_sig_t.keyid size mismatch");
