@@ -790,13 +790,20 @@ rnp_armored_guess_type_by_readahead(pgp_source_t *src)
                      false)) {
         return PGP_ARMORED_UNKNOWN;
     }
-    rnp_result_t res = init_armored_src(&armorsrc, &memsrc);
-    if (res) {
-        memsrc.close();
-        RNP_LOG("failed to parse armored data");
-        return PGP_ARMORED_UNKNOWN;
+    pgp_armored_msg_t guessed = PGP_ARMORED_UNKNOWN;
+    {
+        /* The readahead window may cut a valid armored message in half, so
+         * this speculative parse must not report a missing CRC line or a
+         * wrong trailer: the real parse that follows logs real problems
+         * (issue #1801). */
+        rnp::LogStop  logstop;
+        rnp_result_t res = init_armored_src(&armorsrc, &memsrc);
+        if (res) {
+            memsrc.close();
+            return PGP_ARMORED_UNKNOWN;
+        }
+        guessed = rnp_armor_guess_type(&armorsrc);
     }
-    pgp_armored_msg_t guessed = rnp_armor_guess_type(&armorsrc);
     armorsrc.close();
     memsrc.close();
     return guessed;
