@@ -546,6 +546,32 @@ TEST_F(rnp_tests, test_ffi_save_keys)
     free(temp_dir);
 }
 
+TEST_F(rnp_tests, test_ffi_keystore_gpg21)
+{
+    /* The combined GPG21 keystore format resolves to KBX for the public
+     * keyring and G10 for the secret one, see issue #1894. */
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, RNP_KEYSTORE_GPG21, RNP_KEYSTORE_GPG21));
+    if (g10_enabled()) {
+        assert_true(load_keys_kbx_g10(
+          ffi, "data/keyrings/3/pubring.kbx", "data/keyrings/3/private-keys-v1.d"));
+        size_t count = 0;
+        assert_rnp_success(rnp_get_secret_key_count(ffi, &count));
+        assert_int_equal(2, count);
+        count = 0;
+        assert_rnp_success(rnp_get_public_key_count(ffi, &count));
+        assert_int_equal(2, count);
+    }
+    rnp_ffi_destroy(ffi);
+    ffi = NULL;
+
+    /* GPG21 mixes with the plain formats in either position */
+    assert_rnp_success(rnp_ffi_create(&ffi, RNP_KEYSTORE_GPG21, RNP_KEYSTORE_GPG));
+    rnp_ffi_destroy(ffi);
+    assert_rnp_success(rnp_ffi_create(&ffi, RNP_KEYSTORE_GPG, RNP_KEYSTORE_GPG21));
+    rnp_ffi_destroy(ffi);
+}
+
 TEST_F(rnp_tests, test_ffi_load_save_keys_to_utf8_path)
 {
     const char kbx_pubring_utf8_filename[] = "pubring_\xC2\xA2.kbx";

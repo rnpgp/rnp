@@ -790,13 +790,20 @@ rnp_armored_guess_type_by_readahead(pgp_source_t *src)
                      false)) {
         return PGP_ARMORED_UNKNOWN;
     }
-    rnp_result_t res = init_armored_src(&armorsrc, &memsrc);
-    if (res) {
-        memsrc.close();
-        RNP_LOG("failed to parse armored data");
-        return PGP_ARMORED_UNKNOWN;
+    pgp_armored_msg_t guessed = PGP_ARMORED_UNKNOWN;
+    {
+        /* The readahead window may cut a valid armored message in half, so
+         * this speculative parse must not report a missing CRC line or a
+         * wrong trailer: the real parse that follows logs real problems
+         * (issue #1801). */
+        rnp::LogStop  logstop;
+        rnp_result_t res = init_armored_src(&armorsrc, &memsrc);
+        if (res) {
+            memsrc.close();
+            return PGP_ARMORED_UNKNOWN;
+        }
+        guessed = rnp_armor_guess_type(&armorsrc);
     }
-    pgp_armored_msg_t guessed = rnp_armor_guess_type(&armorsrc);
     armorsrc.close();
     memsrc.close();
     return guessed;
@@ -1239,7 +1246,7 @@ armored_dst_close(pgp_dest_t *dst, bool discard)
 }
 
 rnp_result_t
-init_armored_dst(pgp_dest_t *dst, pgp_dest_t *writedst, pgp_armored_msg_t msgtype)
+init_armored_dst(pgp_dest_t *dst, pgp_dest_t *writedst, pgp_armored_msg_t msgtype, bool crlf)
 {
     try {
         *dst = pgp_dest_t();
@@ -1272,8 +1279,8 @@ init_armored_dst(pgp_dest_t *dst, pgp_dest_t *writedst, pgp_armored_msg_t msgtyp
     }
     /* create crc context */
     param->crc_ctx = rnp::CRC24::create();
-    param->eol[0] = CH_CR;
-    param->eol[1] = CH_LF;
+    param->eol[0] = crlf ? CH_CR : CH_LF;
+    param->eol[1] = crlf ? CH_LF : 0;
     param->llen = 76; /* must be multiple of 4 */
     /* armor header */
     armor_write_message_header(param, false);
