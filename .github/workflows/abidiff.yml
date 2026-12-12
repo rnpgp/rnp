@@ -110,18 +110,27 @@ jobs:
           echo "HEAD: ${head_so}"
           echo '## librnp ABI diff (last release -> HEAD)' >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
-          # abidiff(1) exits with a bitmask: bit 0 incompatible changes
-          # (removed/changed symbols), bit 1 tool error, bit 2 compatible
-          # additions (added symbols). Added symbols are compatibility-safe
-          # and are reported in the summary, but they must not fail the
-          # job, so bit 2 is masked out and only bits 0 and 1 gate it.
+          # abidiff(1) exits with a bitmask, see the Return values section
+          # of the libabigail manual: bit 0 (1) ABIDIFF_ERROR, bit 1 (2)
+          # ABIDIFF_USAGE_ERROR, bit 2 (4) ABIDIFF_CHANGE (any reported
+          # change, additions included) and bit 3 (8)
+          # ABIDIFF_ABI_INCOMPATIBLE_CHANGE (removed symbols, vtable
+          # changes). Tool errors and incompatible changes fail the job.
+          # A compatible addition only sets bit 2 and stays informational,
+          # reported in the summary. A changed -- but not removed --
+          # symbol does not set bit 3 either, while it still breaks the
+          # callers, so the summary counts are checked as well.
           set +e
           abidiff --redundant \
             "${base_so}" "${head_so}" 2>&1 | tee abi.log
           code=${PIPESTATUS[0]}
           cat abi.log >> "$GITHUB_STEP_SUMMARY" || true
           echo '```' >> "$GITHUB_STEP_SUMMARY"
-          exit $(( code & 3 ))
+          if (( code & 11 )) || \
+             grep -Eq 'changes summary:.*[1-9][0-9]* (Removed|Changed)' abi.log; then
+            exit 1
+          fi
+          exit 0
 
       - name: Upload ABI log
         if: always()
