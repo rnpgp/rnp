@@ -27,6 +27,7 @@
 #include <string.h>
 #include <assert.h>
 #include <algorithm>
+#include <tuple>
 #include <vector>
 #include "defaults.h"
 #include "utils.h"
@@ -122,6 +123,20 @@ rnp_ctx_t::pkeskv6_capable(rnp::KeyProvider *key_provider)
     return true;
 }
 
+/* Strength ranking of a candidate symmetric algorithm, in descending order of
+ * preference: a cipher which is not deprecated always wins, then the one with the
+ * longer key, then the lower algorithm id. IDEA, TripleDES, CAST5 and Blowfish are
+ * deprecated by RFC 9580, 9.3 and all encrypt 64-bit blocks, and TripleDES provides
+ * about 112 bits of security despite its 24-octet key, so key length on its own does
+ * not order them against AES. */
+static std::tuple<bool, size_t, int>
+symm_alg_rank(pgp_symm_alg_t alg)
+{
+    bool deprecated = (alg == PGP_SA_IDEA) || (alg == PGP_SA_TRIPLEDES) ||
+                      (alg == PGP_SA_CAST5) || (alg == PGP_SA_BLOWFISH);
+    return std::make_tuple(!deprecated, pgp_key_size(alg), PGP_SA_UNKNOWN - (int) alg);
+}
+
 static void
 key_preferred_symm_algs(
   rnp::Key *key, rnp::KeyProvider *key_provider, std::vector<pgp_symm_alg_t> &algs)
@@ -211,7 +226,6 @@ rnp_ctx_t::derive_ealg()
     /* pick the strongest candidate which is supported and not below the current
      * security floor */
     pgp_symm_alg_t best = PGP_SA_UNKNOWN;
-    size_t         best_size = 0;
     for (auto alg : common) {
         if (!pgp_is_sa_supported(alg, true)) {
             continue;
@@ -222,13 +236,11 @@ rnp_ctx_t::derive_ealg()
                 continue;
             }
         }
-        size_t size = pgp_key_size(alg);
-        if (!size) {
+        if (!pgp_key_size(alg)) {
             continue;
         }
-        if ((size > best_size) || ((size == best_size) && (alg < best))) {
+        if ((best == PGP_SA_UNKNOWN) || (symm_alg_rank(alg) > symm_alg_rank(best))) {
             best = alg;
-            best_size = size;
         }
     }
     if (best != PGP_SA_UNKNOWN) {
