@@ -4021,6 +4021,21 @@ class Misc(unittest.TestCase):
         if GPG_BRAINPOOL:
             gpg_verify_cleartext(sig, KEY_ALICE)
 
+    def test_clearsign_stray_cr(self):
+        # Stray carriage returns in the line endings of the header region
+        # (data round-tripped through windows text mode) must not break the
+        # verification: the signed text itself is not touched by them
+        srcsig = data_path('test_messages/message.4k-long-lines.asc')
+        dmg = reg_workfiles('cleartext-stray-cr', '.asc')[0]
+        with open(srcsig, 'rb') as f:
+            head, _, rest = f.read().partition(b'\r\n\r\n')
+        with open(dmg, 'wb') as f:
+            f.write(head.replace(b'\r\n', b'\r\r\n') + b'\r\r\n\r\r\n' + rest)
+        pubkey = data_path(KEY_ALICE_SUB_PUB)
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--keyfile', pubkey, '-v', dmg])
+        self.assertEqual(ret, 0)
+        self.assertIn('Good signature made', err)
+
     def test_eddsa_sig_lead_zero(self):
         # Cover case with lead zeroes in EdDSA signature
         srcs = data_path('test_messages/eddsa-zero-s.txt.sig')

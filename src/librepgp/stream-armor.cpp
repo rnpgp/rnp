@@ -341,27 +341,6 @@ static const uint8_t B64DEC[256] = {
   0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
   0xff};
 
-/* Skip the end of line, tolerating stray carriage returns around it: files
- * round-tripped through windows text mode may end up with doubled CRs. */
-static bool
-armor_skip_eol(pgp_source_t &src)
-{
-    if (src.skip_eol()) {
-        return true;
-    }
-    bool res = false;
-    while (!res) {
-        char   ch = 0;
-        size_t read = 0;
-        if (!src.peek(&ch, 1, &read) || !read || (ch != '\r')) {
-            break;
-        }
-        src.skip(1);
-        res = src.skip_eol();
-    }
-    return res;
-}
-
 static bool
 armor_read_padding(pgp_source_t &src, size_t *read)
 {
@@ -379,7 +358,7 @@ armor_read_padding(pgp_source_t &src, size_t *read)
 
         *read = stlen;
         src.skip(stlen);
-        return armor_skip_eol(src);
+        return src.skip_eol_tolerant();
     } else if (stlen == 5) {
         *read = 0;
         return true;
@@ -455,7 +434,7 @@ armor_read_crc(pgp_source_armored_param_t *param)
     param->has_crc = true;
 
     param->readsrc->skip(5);
-    return armor_skip_eol(*param->readsrc);
+    return param->readsrc->skip_eol_tolerant();
 }
 
 static bool
@@ -473,7 +452,7 @@ armor_read_trailer(pgp_source_armored_param_t *param)
     }
     param->readsrc->skip(st.size());
     (void) param->readsrc->skip_chars("\t ");
-    (void) armor_skip_eol(*param->readsrc);
+    (void) param->readsrc->skip_eol_tolerant();
     return true;
 }
 
@@ -947,11 +926,11 @@ armor_parse_headers(pgp_source_armored_param_t *param)
             }
             param->readsrc->skip(hdrlen);
             if (rnp::is_blank_line(header.data(), hdrlen)) {
-                return armor_skip_eol(*param->readsrc);
+                return param->readsrc->skip_eol_tolerant();
             }
         } else {
             /* empty line - end of the headers */
-            return armor_skip_eol(*param->readsrc);
+            return param->readsrc->skip_eol_tolerant();
         }
 
         std::string hdrst(header.begin(), header.begin() + hdrlen);
@@ -962,7 +941,7 @@ armor_parse_headers(pgp_source_armored_param_t *param)
             RNP_LOG("unknown header '%s'", hdrst.c_str());
         }
 
-        if (!armor_skip_eol(*param->readsrc)) {
+        if (!param->readsrc->skip_eol_tolerant()) {
             return false;
         }
     } while (1);
@@ -1001,7 +980,7 @@ init_armored_src(pgp_source_t *src, pgp_source_t *readsrc, bool noheaders)
         goto finish;
     }
     /* eol */
-    if (!armor_skip_eol(*param->readsrc)) {
+    if (!param->readsrc->skip_eol_tolerant()) {
         RNP_LOG("no eol after the armor header");
         errcode = RNP_ERROR_BAD_FORMAT;
         goto finish;
