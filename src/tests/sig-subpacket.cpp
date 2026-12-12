@@ -36,6 +36,9 @@
 #include "sig_subpacket.hpp"
 #include "rnp_tests.h"
 #include "support.h"
+#include "librepgp/stream-packet.h"
+#include "librepgp/stream-sig.h"
+#include "librepgp/stream-common.h"
 
 namespace pgp::pkt::sigsub {
 
@@ -79,6 +82,57 @@ expect_roundtrip(const std::vector<uint8_t> &bytes)
     ASSERT_NE(parsed, nullptr);
     ASSERT_TRUE(parsed->parse(bytes.data(), bytes.size()));
     EXPECT_EQ(parsed->write(), bytes);
+}
+
+/* Build a v4 RSA/SHA256 signature packet with a good creation-time subpacket
+ * and a malformed issuer fingerprint subpacket, putting the malformed one in
+ * the unhashed or the hashed area. */
+static std::vector<uint8_t>
+build_sig_with_malformed_subpkt(bool malformed_hashed)
+{
+    pgp_packet_body_t body(PGP_PKT_SIGNATURE);
+    body.add_byte(4);               /* version */
+    body.add_byte(PGP_SIG_BINARY);  /* signature type */
+    body.add_byte(PGP_PKA_RSA);     /* public key algorithm */
+    body.add_byte(PGP_HASH_SHA256); /* hash algorithm */
+    const std::vector<uint8_t> good = {5, 2, 0x70, 0x00, 0x00, 0x00};
+    /* issuer fingerprint with version 4 but only three fingerprint octets */
+    const std::vector<uint8_t> bad = {6, 33, 4, 1, 2, 3, 0};
+    const auto &               hashed = malformed_hashed ? bad : good;
+    const auto &               unhashed = malformed_hashed ? good : bad;
+    body.add_uint16(hashed.size());
+    body.add(hashed);
+    body.add_uint16(unhashed.size());
+    body.add(unhashed);
+    body.add_uint16(0); /* left two octets of the hash */
+    body.add_uint16(8); /* a one-octet MPI */
+    body.add_byte(0x80);
+
+    pgp_dest_t dst;
+    (void) init_mem_dest(&dst, NULL, 0);
+    body.write(dst);
+    auto *               mem = static_cast<uint8_t *>(mem_dest_get_memory(&dst));
+    std::vector<uint8_t> out(mem, mem + dst.writeb);
+    dst_close(&dst, true);
+    return out;
+}
+
+TEST_F(rnp_tests, sig_unhashed_malformed_subpacket_skipped)
+{
+    /* issue #1479: unhashed subpackets are not protected by the signature, so a
+     * malformed one must not fail the whole signature parse */
+    auto         bytes = build_sig_with_malformed_subpkt(false);
+    pgp_source_t src;
+    assert_rnp_success(init_mem_src(&src, bytes.data(), bytes.size(), false));
+    pgp::pkt::Signature sig;
+    assert_rnp_success(sig.parse(src));
+    src.close();
+    /* the same malformation in the hashed area still fails the parse */
+    bytes = build_sig_with_malformed_subpkt(true);
+    assert_rnp_success(init_mem_src(&src, bytes.data(), bytes.size(), false));
+    pgp::pkt::Signature sig2;
+    assert_rnp_failure(sig2.parse(src));
+    src.close();
 }
 
 TEST_F(rnp_tests, replacement_key_forward_single_target_roundtrip)
@@ -127,11 +181,13 @@ TEST_F(rnp_tests, replacement_key_forward_rejects_multiple_records)
     std::vector<uint8_t> bytes;
     bytes.push_back(0x00); /* forward reference */
     push_record(bytes,
-                1 + ReplacementKey::V4_FINGERPRINT_LEN + ReplacementKey::IMPRINT_LEN, 4,
+                1 + ReplacementKey::V4_FINGERPRINT_LEN + ReplacementKey::IMPRINT_LEN,
+                4,
                 filled(ReplacementKey::V4_FINGERPRINT_LEN, 1),
                 filled(ReplacementKey::IMPRINT_LEN, 1));
     push_record(bytes,
-                1 + ReplacementKey::V4_FINGERPRINT_LEN + ReplacementKey::IMPRINT_LEN, 4,
+                1 + ReplacementKey::V4_FINGERPRINT_LEN + ReplacementKey::IMPRINT_LEN,
+                4,
                 filled(ReplacementKey::V4_FINGERPRINT_LEN, 2),
                 filled(ReplacementKey::IMPRINT_LEN, 2));
     auto parsed = Raw::create(100, true, false);
@@ -148,7 +204,8 @@ TEST_F(rnp_tests, replacement_key_unknown_version_record_preserved)
      * the record must survive a round-trip byte-for-byte. */
     push_record(bytes, 1 + 20 + 32, 5, filled(20, 0x55), filled(32, 0x55));
     push_record(bytes,
-                1 + ReplacementKey::V6_FINGERPRINT_LEN + ReplacementKey::IMPRINT_LEN, 6,
+                1 + ReplacementKey::V6_FINGERPRINT_LEN + ReplacementKey::IMPRINT_LEN,
+                6,
                 filled(ReplacementKey::V6_FINGERPRINT_LEN, 0x66),
                 filled(ReplacementKey::IMPRINT_LEN, 0x66));
     expect_roundtrip(bytes);
@@ -171,7 +228,8 @@ TEST_F(rnp_tests, replacement_key_short_record_is_skipped)
      * malformed and ignored, the record length still advances the cursor. */
     push_record(bytes, 10, 4, filled(9, 0x99), {});
     push_record(bytes,
-                1 + ReplacementKey::V4_FINGERPRINT_LEN + ReplacementKey::IMPRINT_LEN, 4,
+                1 + ReplacementKey::V4_FINGERPRINT_LEN + ReplacementKey::IMPRINT_LEN,
+                4,
                 filled(ReplacementKey::V4_FINGERPRINT_LEN, 0xAA),
                 filled(ReplacementKey::IMPRINT_LEN, 0xAA));
     auto parsed = Raw::create(100, true, false);
@@ -191,7 +249,8 @@ TEST_F(rnp_tests, replacement_key_trailing_octets_ignored)
     /* The record declares more octets than version + fingerprint + imprint:
      * accepted, the trailing octets are ignored. */
     push_record(bytes,
-                1 + ReplacementKey::V4_FINGERPRINT_LEN + ReplacementKey::IMPRINT_LEN + 5, 4,
+                1 + ReplacementKey::V4_FINGERPRINT_LEN + ReplacementKey::IMPRINT_LEN + 5,
+                4,
                 filled(ReplacementKey::V4_FINGERPRINT_LEN, 0x77),
                 filled(ReplacementKey::IMPRINT_LEN + 5, 0x77));
     auto parsed = Raw::create(100, true, false);
@@ -253,7 +312,7 @@ TEST_F(rnp_tests, replacement_key_factory_maps_type_100)
     auto *rk = dynamic_cast<ReplacementKey *>(sub.get());
     ASSERT_NE(rk, nullptr);
     rk->set_targets(targets);
-    auto copy = sub->clone();
+    auto        copy = sub->clone();
     const auto *clone = dynamic_cast<const ReplacementKey *>(copy.get());
     ASSERT_NE(clone, nullptr);
     ASSERT_EQ(clone->targets().size(), 1);
