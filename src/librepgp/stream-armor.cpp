@@ -1384,6 +1384,11 @@ rnp_armor_source(pgp_source_t *src, pgp_dest_t *dst, pgp_armored_msg_t msgtype)
         RNP_LOG("armoring failed");
     }
 
+    if (!res) {
+        /* report the flush/finish failure instead of silently succeeding
+         * while the data may not have been saved at all (issue #1168) */
+        res = dst_finish(&armordst);
+    }
     dst_close(&armordst, res != RNP_SUCCESS);
     return res;
 }
