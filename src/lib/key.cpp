@@ -2116,6 +2116,15 @@ Key::validate_primary(KeyStore &keyring)
      * valid self-signature, and is not revoked */
     validity_.reset();
     validity_.validated = true;
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* draft-ietf-openpgp-persistent-symmetric-keys, section 6.1: a persistent
+     * symmetric key has no self-signature, cannot expire and cannot be
+     * revoked, so it is valid as long as its material is. */
+    if (pkt_.alg == PGP_PKA_PERSISTENT_SYMMETRIC) {
+        validity_.valid = true;
+        return;
+    }
+#endif
     bool has_cert = false;
     bool has_expired = false;
     /* check whether key is revoked */
@@ -2514,6 +2523,14 @@ void
 Key::refresh_revocations()
 {
     clear_revokes();
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* draft-ietf-openpgp-persistent-symmetric-keys, section 6.1: a persistent
+     * symmetric key cannot be revoked, so revocation signatures over it are
+     * ignored. */
+    if (pkt_.alg == PGP_PKA_PERSISTENT_SYMMETRIC) {
+        return;
+    }
+#endif
     for (auto &sigid : sigs_) {
         auto &sig = get_sig(sigid);
         if (!sig.validity.valid() || !is_authorized(sig)) {
@@ -2782,6 +2799,13 @@ pgp_pk_alg_capabilities(pgp_pubkey_alg_t alg)
     case PGP_PKA_X25519:
     case PGP_PKA_X448:
         return PGP_KF_ENCRYPT;
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    case PGP_PKA_PERSISTENT_SYMMETRIC:
+        /* draft-ietf-openpgp-persistent-symmetric-keys, section 6.1: a
+         * persistent symmetric key is implicitly allowed for all usages. */
+        return pgp_key_flags_t(PGP_KF_SIGN | PGP_KF_CERTIFY | PGP_KF_ENCRYPT_COMMS |
+                               PGP_KF_ENCRYPT_STORAGE | PGP_KF_AUTH);
+#endif
 #endif
 
     case PGP_PKA_SM2:

@@ -162,6 +162,11 @@ static const id_str_pair pubkey_alg_map[] = {
   {PGP_PKA_ECDSA, RNP_ALGNAME_ECDSA},
   {PGP_PKA_EDDSA, RNP_ALGNAME_EDDSA},
   {PGP_PKA_SM2, RNP_ALGNAME_SM2},
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+  /* internal-only value for wire algorithm ID 0,
+   * draft-ietf-openpgp-persistent-symmetric-keys */
+  {PGP_PKA_PERSISTENT_SYMMETRIC, "Persistent Symmetric"},
+#endif
 #if defined(ENABLE_CRYPTO_REFRESH)
   {PGP_PKA_ED25519, RNP_ALGNAME_ED25519},
   {PGP_PKA_X25519, RNP_ALGNAME_X25519},
@@ -4198,6 +4203,22 @@ try {
     bool           armored = extract_flag(flags, RNP_KEY_EXPORT_ARMORED);
     rnp::Key *     key = nullptr;
     rnp::KeyStore *store = nullptr;
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* A persistent symmetric key has no public representation
+     * (draft-ietf-openpgp-persistent-symmetric-keys, section 6): refuse a
+     * public export up front. Resolving the key below would otherwise hand
+     * back its secret-only representation, and write_xfer() would put the
+     * secret key material into a file labelled as a public key. */
+    if (flags & RNP_KEY_EXPORT_PUBLIC) {
+        rnp::Key *psk = handle->pub ? handle->pub : handle->sec;
+        if (psk && (psk->alg() == PGP_PKA_PERSISTENT_SYMMETRIC)) {
+            FFI_LOG(handle->ffi,
+                    "a persistent symmetric key cannot be exported without its secret "
+                    "part");
+            return RNP_ERROR_NO_SUITABLE_KEY;
+        }
+    }
+#endif
     if (flags & RNP_KEY_EXPORT_PUBLIC) {
         extract_flag(flags, RNP_KEY_EXPORT_PUBLIC);
         key = get_key_require_public(handle);
@@ -6031,6 +6052,17 @@ get_key_require_public(rnp_key_handle_t handle)
         rnp::KeyIDSearch idsrch(handle->sec->keyid());
         handle->pub = handle->ffi->key_provider.request_key(idsrch);
     }
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* A persistent symmetric key has no public representation
+     * (draft-ietf-openpgp-persistent-symmetric-keys, section 6), so it never
+     * has a public keyring entry: its only representation answers the
+     * key-property queries. A public key export is still refused by the
+     * public-only copy guard. */
+    if (!handle->pub && handle->sec &&
+        (handle->sec->alg() == PGP_PKA_PERSISTENT_SYMMETRIC)) {
+        return handle->sec;
+    }
+#endif
     return handle->pub;
 }
 

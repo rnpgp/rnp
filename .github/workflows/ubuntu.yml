@@ -228,6 +228,7 @@ jobs:
           cmake -B build   -DBUILD_SHARED_LIBS=${{ matrix.shared_libs}}   \
                            -DCRYPTO_BACKEND=${{ matrix.backend_name }}    \
                            -DENABLE_CRYPTO_REFRESH=${{ matrix.backend_name == 'botan' && 'OFF' || 'ON' }} \
+                           -DENABLE_PERSISTENT_SYMMETRIC_KEYS=${{ matrix.backend_name == 'botan' && 'OFF' || 'ON' }} \
                            -DDOWNLOAD_GTEST=ON                            \
                            "${extra_flags[@]}" .
 
@@ -330,6 +331,7 @@ jobs:
           cmake -B build   -DBUILD_SHARED_LIBS=on                     \
                            -DCRYPTO_BACKEND=${{ matrix.backend.name }} \
                            -DENABLE_CRYPTO_REFRESH=${{ matrix.backend.name == 'botan' && 'OFF' || 'ON' }} \
+                           -DENABLE_PERSISTENT_SYMMETRIC_KEYS=${{ matrix.backend.name == 'botan' && 'OFF' || 'ON' }} \
                            -DDOWNLOAD_GTEST=ON                         \
                            -DCMAKE_BUILD_TYPE=Release -DENABLE_DOC=Off .
 
@@ -384,6 +386,7 @@ jobs:
           cmake -B build -DBUILD_SHARED_LIBS=ON              \
                 -DCRYPTO_BACKEND=${{ matrix.backend.name }} \
                 -DENABLE_CRYPTO_REFRESH=${{ matrix.backend.name == 'botan' && 'OFF' || 'ON' }} \
+                -DENABLE_PERSISTENT_SYMMETRIC_KEYS=${{ matrix.backend.name == 'botan' && 'OFF' || 'ON' }} \
                 -DDOWNLOAD_GTEST=OFF                        \
                 -DGTEST_SOURCES=/usr/src/googletest         \
                 -DCMAKE_BUILD_TYPE=Release -DENABLE_DOC=Off .

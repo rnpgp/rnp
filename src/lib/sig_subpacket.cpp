@@ -858,6 +858,9 @@ ReplacementKey::write_data()
             data_.insert(data_.end(), target.fingerprint.begin(), target.fingerprint.end());
             data_.insert(data_.end(), target.imprint.begin(), target.imprint.end());
         } else {
+            if (target.raw.size() > UINT8_MAX) {
+                throw std::invalid_argument("replacement-key target record too long");
+            }
             data_.push_back(static_cast<uint8_t>(target.raw.size()));
             data_.insert(data_.end(), target.raw.begin(), target.raw.end());
         }
