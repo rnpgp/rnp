@@ -110,16 +110,18 @@ jobs:
           echo "HEAD: ${head_so}"
           echo '## librnp ABI diff (last release -> HEAD)' >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
-          # 0 = compatible; non-zero = incompatible changes found (see
-          # abidiff(1): bit 0 removed/changed symbols; added symbols are
-          # compatibility-safe but still reported).
+          # abidiff(1) exits with a bitmask: bit 0 incompatible changes
+          # (removed/changed symbols), bit 1 tool error, bit 2 compatible
+          # additions (added symbols). Added symbols are compatibility-safe
+          # and are reported in the summary, but they must not fail the
+          # job, so bit 2 is masked out and only bits 0 and 1 gate it.
           set +e
           abidiff --redundant \
             "${base_so}" "${head_so}" 2>&1 | tee abi.log
           code=${PIPESTATUS[0]}
           cat abi.log >> "$GITHUB_STEP_SUMMARY" || true
           echo '```' >> "$GITHUB_STEP_SUMMARY"
-          exit "$code"
+          exit $(( code & 3 ))
 
       - name: Upload ABI log
         if: always()
