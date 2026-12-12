@@ -2,6 +2,7 @@
 
 import logging
 import functools
+import json
 import os
 import os.path
 import re
@@ -3901,13 +3902,13 @@ class Misc(unittest.TestCase):
         self.assertEqual(ret, 0, PKT_LIST_FAILED)
         self.assertIn('Decrypted contents:', out)
         self.assertIn('Literal data packet', out)
-        self.assertIn('data bytes: 1000', out)
+        self.assertIn('data bytes: {}'.format(os.path.getsize(src)), out)
         # Option order should not matter: --decrypt given before --list-packets
         ret, out, _ = run_proc(
             RNP, ['--homedir', RNPDIR, '--decrypt', '--password', PASSWORD, '--list-packets', enc])
         self.assertEqual(ret, 0, PKT_LIST_FAILED)
         self.assertIn('Decrypted contents:', out)
-        self.assertIn('data bytes: 1000', out)
+        self.assertIn('data bytes: {}'.format(os.path.getsize(src)), out)
         remove_files(src, enc)
 
     def test_dump_decrypt_key(self):
@@ -3921,7 +3922,7 @@ class Misc(unittest.TestCase):
         self.assertIn('Public-key encrypted session key packet', out)
         self.assertIn('Decrypted contents:', out)
         self.assertIn('Literal data packet', out)
-        self.assertIn('data bytes: 1000', out)
+        self.assertIn('data bytes: {}'.format(os.path.getsize(src)), out)
         # JSON output contains the decrypted packet sequence
         ret, out, _ = run_proc(RNP, params[:4] + ['--json'] + params[4:])
         self.assertEqual(ret, 0, PKT_LIST_FAILED)
@@ -3946,7 +3947,7 @@ class Misc(unittest.TestCase):
         self.assertEqual(ret, 0, PKT_LIST_FAILED)
         self.assertEqual(out.count('Decrypted contents:'), 2, 'both layers must be dumped')
         self.assertIn('Literal data packet', out)
-        self.assertIn('data bytes: 1000', out)
+        self.assertIn('data bytes: {}'.format(os.path.getsize(src)), out)
         # The same with the JSON output
         ret, out, _ = run_proc(RNP, params[:4] + ['--json'] + params[4:])
         self.assertEqual(ret, 0, PKT_LIST_FAILED)
@@ -3966,7 +3967,7 @@ class Misc(unittest.TestCase):
         self.assertEqual(ret, 0, PKT_LIST_FAILED)
         self.assertIn('AEAD-encrypted data packet', out)
         self.assertIn('Decrypted contents:', out)
-        self.assertIn('data bytes: 1000', out)
+        self.assertIn('data bytes: {}'.format(os.path.getsize(src)), out)
         remove_files(src, enc)
 
     def test_dump_decrypt_wrong_password(self):
@@ -6444,7 +6445,7 @@ class RnpSopv(unittest.TestCase):
             lines = self.sopv_verify_lines(out)
             self.assertEqual(len(lines), 1)
             # the cert which signed the message must be listed in "signers"
-            self.assertIn('"{}"'.format(cert), lines[0])
+            self.assertIn(json.dumps(cert), lines[0])
             self.assertIn('mode:binary', lines[0])
             # tampered data must not verify
             tampered = src + '.tampered'
@@ -6575,8 +6576,8 @@ class RnpSopv(unittest.TestCase):
         self.assertEqual(ret, 0)
         lines = self.sopv_verify_lines(out)
         self.assertEqual(len(lines), 1)
-        self.assertIn('"{}"'.format(cert1), lines[0])
-        self.assertNotIn('"{}"'.format(cert2), lines[0])
+        self.assertIn(json.dumps(cert1), lines[0])
+        self.assertNotIn(json.dumps(cert2), lines[0])
         # both certificates as separate CERTS arguments
         ret, out, err = self.sopv_run(['verify', sig2, cert1, cert2], data)
         self.assertEqual(ret, 0)
