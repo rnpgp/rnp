@@ -1239,7 +1239,7 @@ armored_dst_close(pgp_dest_t *dst, bool discard)
 }
 
 rnp_result_t
-init_armored_dst(pgp_dest_t *dst, pgp_dest_t *writedst, pgp_armored_msg_t msgtype)
+init_armored_dst(pgp_dest_t *dst, pgp_dest_t *writedst, pgp_armored_msg_t msgtype, bool crlf)
 {
     try {
         *dst = pgp_dest_t();
@@ -1272,8 +1272,8 @@ init_armored_dst(pgp_dest_t *dst, pgp_dest_t *writedst, pgp_armored_msg_t msgtyp
     }
     /* create crc context */
     param->crc_ctx = rnp::CRC24::create();
-    param->eol[0] = CH_CR;
-    param->eol[1] = CH_LF;
+    param->eol[0] = crlf ? CH_CR : CH_LF;
+    param->eol[1] = crlf ? CH_LF : 0;
     param->llen = 76; /* must be multiple of 4 */
     /* armor header */
     armor_write_message_header(param, false);

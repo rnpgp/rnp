@@ -4036,6 +4036,21 @@ class Misc(unittest.TestCase):
         self.assertEqual(ret, 0)
         self.assertIn('Good signature made', err)
 
+    def test_clearsign_lf(self):
+        # The cleartext signature frame uses LF line endings, like GnuPG
+        [sig] = reg_workfiles('cleartext-lf', '.sig')
+        src = data_path('test_messages/message.4k-long-lines')
+        pubkey = data_path(KEY_ALICE_SUB_PUB)
+        seckey = data_path(KEY_ALICE_SUB_SEC)
+        ret, _, _ = run_proc(
+            RNP, ['--homedir', RNPDIR, '--keyfile', seckey, '--password', PASSWORD,
+                  '--clearsign', src, '--output', sig])
+        self.assertEqual(ret, 0)
+        self.assertNotIn(b'\r', open(sig, 'rb').read())
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--keyfile', pubkey, '-v', sig])
+        self.assertEqual(ret, 0)
+        self.assertIn('Good signature made', err)
+
     def test_eddsa_sig_lead_zero(self):
         # Cover case with lead zeroes in EdDSA signature
         srcs = data_path('test_messages/eddsa-zero-s.txt.sig')
