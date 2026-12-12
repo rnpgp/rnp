@@ -56,7 +56,8 @@ rnp_result_t init_armored_src(pgp_source_t *src,
  **/
 rnp_result_t init_armored_dst(pgp_dest_t *      dst,
                               pgp_dest_t *      writedst,
-                              pgp_armored_msg_t msgtype);
+                              pgp_armored_msg_t msgtype,
+                              bool              crlf = true);
 
 /* @brief Dearmor the source, outputting binary data
  * @param src initialized source with armored data
@@ -135,9 +136,11 @@ class ArmoredDest : public Dest {
     ArmoredDest(const ArmoredDest &) = delete;
     ArmoredDest(ArmoredDest &&) = delete;
 
-    ArmoredDest(pgp_dest_t &writedst, pgp_armored_msg_t msgtype) : Dest(), writedst_(writedst)
+    /* crlf = false selects LF-only line endings; the reader accepts both. */
+    ArmoredDest(pgp_dest_t &writedst, pgp_armored_msg_t msgtype, bool crlf = true)
+        : Dest(), writedst_(writedst)
     {
-        auto ret = init_armored_dst(&dst_, &writedst_, msgtype);
+        auto ret = init_armored_dst(&dst_, &writedst_, msgtype, crlf);
         if (ret) {
             throw rnp::rnp_exception(ret);
         }

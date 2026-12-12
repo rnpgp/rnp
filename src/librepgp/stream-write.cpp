@@ -1585,12 +1585,14 @@ cleartext_dst_finish(pgp_dest_t *dst)
     if (param->clr_buflen > 0) {
         cleartext_dst_writeline(param, param->clr_buf, param->clr_buflen, true);
     }
-    /* trailing \r\n which is not hashed */
-    dst_write(param->writedst, ST_CRLF, 2);
+    /* trailing line ending which is not hashed */
+    dst_write(param->writedst, ST_LF, 1);
 
     /* writing signatures to the armored stream, which outputs to param->writedst */
     try {
-        rnp::ArmoredDest armor(*param->writedst, PGP_ARMORED_SIGNATURE);
+        /* the clearsign frame uses LF line endings, matching the de facto
+         * practice of other implementations on non-Windows platforms */
+        rnp::ArmoredDest armor(*param->writedst, PGP_ARMORED_SIGNATURE, false);
         armor.set_discard(true);
         for (auto &sinfo : param->siginfos) {
             auto ret = signed_write_signature(param, &sinfo, &armor.dst());
@@ -1790,7 +1792,7 @@ init_signed_dst(rnp_ctx_t &ctx, pgp_dest_t &dst, pgp_dest_t &writedst)
     /* Writing headers for cleartext signed document */
     if (param->ctx->clearsign) {
         dst_write(param->writedst, ST_CLEAR_BEGIN, strlen(ST_CLEAR_BEGIN));
-        dst_write(param->writedst, ST_CRLF, strlen(ST_CRLF));
+        dst_write(param->writedst, ST_LF, strlen(ST_LF));
         dst_write(param->writedst, ST_HEADER_HASH, strlen(ST_HEADER_HASH));
 
         auto halg_list = param->hashes.hash_algs();
@@ -1802,7 +1804,8 @@ init_signed_dst(rnp_ctx_t &ctx, pgp_dest_t &dst, pgp_dest_t &writedst)
             }
         }
 
-        dst_write(param->writedst, ST_CRLFCRLF, strlen(ST_CRLFCRLF));
+        dst_write(param->writedst, ST_LF, strlen(ST_LF));
+        dst_write(param->writedst, ST_LF, strlen(ST_LF));
     }
 
     ret = RNP_SUCCESS;
