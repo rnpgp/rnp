@@ -451,7 +451,6 @@ KeyStore::import_key(Key &srckey, bool pubkey, pgp_key_import_status_t *status)
         exkey = add_key(keycp);
         disable_validation = false;
         if (!exkey) {
-            RNP_LOG("failed to add key to the keyring");
             return nullptr;
         }
         bool changed = exkey->rawpkt_count() > expackets;
@@ -467,7 +466,6 @@ KeyStore::import_key(Key &srckey, bool pubkey, pgp_key_import_status_t *status)
         return exkey;
     } catch (const std::exception &e) {
         /* LCOV_EXCL_START */
-        RNP_LOG("%s", e.what());
         disable_validation = false;
         return nullptr;
         /* LCOV_EXCL_END */

@@ -3303,7 +3303,12 @@ TEST_F(rnp_tests, test_ffi_noncritical_packet_import)
     /* Regression test for https://github.com/rnpgp/rnp/issues/2561:
      * RFC 9580, 4.3: packets with type IDs 40-63 are non-critical, so an unknown
      * packet of those types must be ignored wherever it is encountered. Padding
-     * packets (section 5.14) must be ignored as well. */
+     * packets (section 5.14) must be ignored as well.
+     *
+     * The fixtures carry a type-41 packet: type 40 is the persistent symmetric
+     * key packet when ENABLE_PERSISTENT_SYMMETRIC_KEYS is on, so it would be
+     * parsed instead of ignored (see the psk tests). 41 is equally non-critical
+     * and unknown in every build. */
     auto import_noncritical = [](const char *file) {
         rnp_ffi_t   ffi = NULL;
         rnp_input_t input = NULL;

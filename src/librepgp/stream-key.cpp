@@ -360,10 +360,18 @@ process_pgp_keys(pgp_source_t &src, pgp_key_sequence_t &keys, bool skiperrors)
             break;
         }
         /* RFC 9580, 4.3: ignore unknown non-critical and padding packets anywhere
-         * in the sequence */
-        if (!skip_ignorable_packets(armor.src()) && armor.error()) {
-            keys.keys.clear();
-            return RNP_ERROR_READ;
+         * in the sequence. A type-40 packet may be a persistent symmetric key,
+         * so it is not skipped here: process_pgp_key_auto() below attempts to
+         * parse it and falls back to the non-critical skip if it does not
+         * parse (draft-ietf-openpgp-persistent-symmetric-keys). */
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+        if (stream_pkt_type(armor.src()) != PGP_PKT_PERSISTENT_SYMMETRIC_KEY)
+#endif
+        {
+            if (!skip_ignorable_packets(armor.src()) && armor.error()) {
+                keys.keys.clear();
+                return RNP_ERROR_READ;
+            }
         }
         if (armor.eof()) {
             break;
@@ -419,7 +427,24 @@ process_pgp_key(pgp_source_t &src, pgp_transferable_key_t &key, bool skiperrors)
         return RNP_ERROR_BAD_FORMAT;
     }
 
-    rnp_result_t ret = key.key.parse(armor.src());
+    rnp_result_t ret = RNP_ERROR_GENERIC;
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    if (ptag == PGP_PKT_PERSISTENT_SYMMETRIC_KEY) {
+        /* a malformed type-40 packet may throw during parsing; per RFC 9580,
+         * 4.3 it is non-critical, so treat any parse failure as ignorable */
+        try {
+            ret = key.key.parse(armor.src());
+        } catch (const std::exception &e) {
+            RNP_LOG("unparseable persistent symmetric key packet at %" PRIu64 ": %s", keypos,
+                    e.what());
+            key.key = {};
+            return RNP_ERROR_NOT_SUPPORTED;
+        }
+    } else
+#endif
+    {
+        ret = key.key.parse(armor.src());
+    }
     if (ret == RNP_ERROR_NOT_SUPPORTED) {
         /* unknown or unsupported-in-this-build key algorithm: skip the rest of
          * this transferable key (user ids, subkeys) and let the caller continue
