@@ -228,8 +228,11 @@ typedef enum : uint8_t {
      * collides with PGP_PKA_NOTHING. rnp therefore represents it with this
      * internal-only value and maps 0 <-> PGP_PKA_PERSISTENT_SYMMETRIC when
      * parsing/writing the Persistent Symmetric Key Packet (and, later, the
-     * PKESK and signature formats). It MUST NOT appear on the wire. */
-    PGP_PKA_PERSISTENT_SYMMETRIC = 111,
+     * PKESK and signature formats). It MUST NOT appear on the wire. The
+     * value stays outside the 100-110 private/experimental range and the
+     * 105-119 range rnp 0.18.x used for its provisional post-quantum
+     * algorithms, so those identifiers keep their legacy diagnostics. */
+    PGP_PKA_PERSISTENT_SYMMETRIC = 200,
 
 /* PQC(/T) Algorithms */
 #if defined(ENABLE_PQC)

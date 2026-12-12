@@ -539,6 +539,17 @@ ffi_with_draft_key(rnp_ffi_t *ffi, rnp_key_handle_t *key)
                                       key));
 }
 
+TEST_F(rnp_tests, psk_sentinel_does_not_shadow_legacy_algorithms)
+{
+    /* The internal representation of the persistent symmetric algorithm
+     * (wire ID 0) must not shadow the algorithm identifiers rnp 0.18.x
+     * used for its provisional post-quantum algorithms (105-119, see
+     * issue #2370): those keys keep hitting the legacy diagnostics. */
+    assert_null(pgp::KeyMaterial::create((pgp_pubkey_alg_t) 111));
+    assert_null(pgp::KeyMaterial::create((pgp_pubkey_alg_t) 119));
+    assert_non_null(pgp::KeyMaterial::create(PGP_PKA_PERSISTENT_SYMMETRIC));
+}
+
 TEST_F(rnp_tests, psk_encrypt_to_and_decrypt)
 {
     /* end-to-end through the encrypt path: a v6 PKESK is written for the
