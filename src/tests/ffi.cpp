@@ -1097,6 +1097,32 @@ TEST_F(rnp_tests, test_ffi_signatures_detached_memory)
     assert_rnp_success(rnp_ffi_destroy(ffi));
 }
 
+TEST_F(rnp_tests, test_ffi_verify_malformed_detached_signature)
+{
+    /* issue #1045: a malformed detached signature file is a malformed-input
+     * condition and must surface as RNP_ERROR_BAD_FORMAT, not
+     * RNP_ERROR_BAD_PARAMETERS */
+    rnp_ffi_t       ffi = NULL;
+    rnp_input_t     data = NULL;
+    rnp_input_t     sig = NULL;
+    rnp_op_verify_t verify = NULL;
+
+    test_ffi_init(&ffi);
+    const char msg[] = "data\n";
+    assert_rnp_success(rnp_input_from_memory(&data, (const uint8_t *) msg, strlen(msg), true));
+    /* a v4 signature packet which declares 15 octets of hashed subpackets but
+     * ends right after the length field: the signature parse itself fails */
+    static const uint8_t badsig[] = {0xc2, 0x06, 0x04, 0x00, 0x01, 0x08, 0x00, 0x0f};
+    assert_rnp_success(rnp_input_from_memory(&sig, badsig, sizeof(badsig), true));
+    assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, data, sig));
+    assert_int_equal(rnp_op_verify_execute(verify), RNP_ERROR_BAD_FORMAT);
+
+    assert_rnp_success(rnp_op_verify_destroy(verify));
+    assert_rnp_success(rnp_input_destroy(data));
+    assert_rnp_success(rnp_input_destroy(sig));
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}
+
 TEST_F(rnp_tests, test_ffi_signatures_detached)
 {
     rnp_ffi_t       ffi = NULL;
