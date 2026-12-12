@@ -175,6 +175,28 @@ skip_ignorable_packets(pgp_source_t &src)
     return pkt >= 0;
 }
 
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+/* Skips ignorable packets at a transferable-key boundary, stopping at a
+ * persistent symmetric key packet: type 40 is among the non-critical
+ * types but may be a parseable key at the boundary, so it is left for
+ * process_pgp_key() instead of being skipped. */
+static bool
+skip_ignorable_packets_no_psk(pgp_source_t &src)
+{
+    int pkt = stream_pkt_type(src);
+    while (pkt_is_ignorable(pkt) && (pkt != PGP_PKT_PERSISTENT_SYMMETRIC_KEY)) {
+        uint64_t ppos = src.readb;
+        RNP_LOG("skipping non-critical packet %d at %" PRIu64, pkt, ppos);
+        if (stream_skip_packet(&src)) {
+            RNP_LOG("failed to skip packet at %" PRIu64, ppos);
+            return false;
+        }
+        pkt = stream_pkt_type(src);
+    }
+    return pkt >= 0;
+}
+#endif
+
 static rnp_result_t
 process_pgp_key_signatures(pgp_source_t &src, pgp::pkt::Signatures &sigs, bool skiperrors)
 {
@@ -273,17 +295,18 @@ process_pgp_key_auto(pgp_source_t &          src,
     uint64_t srcpos = src.readb;
 #if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
     /* A type-40 packet at a transferable-key boundary may be a persistent
-     * symmetric key (draft-ietf-openpgp-persistent-symmetric-keys), so it must
-     * not be skipped as an unknown non-critical packet: process_pgp_key()
-     * below attempts to read it as a key and falls back to the non-critical
-     * skip if it does not parse. */
-    if (stream_pkt_type(src) != PGP_PKT_PERSISTENT_SYMMETRIC_KEY)
-#endif
-    {
-        if (!skip_ignorable_packets(src) && src.error()) {
-            return RNP_ERROR_READ;
-        }
+     * symmetric key (draft-ietf-openpgp-persistent-symmetric-keys), so it
+     * must not be skipped as an unknown non-critical packet: the boundary
+     * skip stops at it and process_pgp_key() below attempts to read it as
+     * a key, falling back to the non-critical skip if it does not parse. */
+    if (!skip_ignorable_packets_no_psk(src) && src.error()) {
+        return RNP_ERROR_READ;
     }
+#else
+    if (!skip_ignorable_packets(src) && src.error()) {
+        return RNP_ERROR_READ;
+    }
+#endif
     int ptag = stream_pkt_type(src);
     if (ptag <= 0) {
         /* eof or invalid header: only ignorable packets were skipped, if any */
@@ -365,14 +388,16 @@ process_pgp_keys(pgp_source_t &src, pgp_key_sequence_t &keys, bool skiperrors)
          * parse it and falls back to the non-critical skip if it does not
          * parse (draft-ietf-openpgp-persistent-symmetric-keys). */
 #if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
-        if (stream_pkt_type(armor.src()) != PGP_PKT_PERSISTENT_SYMMETRIC_KEY)
-#endif
-        {
-            if (!skip_ignorable_packets(armor.src()) && armor.error()) {
-                keys.keys.clear();
-                return RNP_ERROR_READ;
-            }
+        if (!skip_ignorable_packets_no_psk(armor.src()) && armor.error()) {
+            keys.keys.clear();
+            return RNP_ERROR_READ;
         }
+#else
+        if (!skip_ignorable_packets(armor.src()) && armor.error()) {
+            keys.keys.clear();
+            return RNP_ERROR_READ;
+        }
+#endif
         if (armor.eof()) {
             break;
         }
@@ -478,6 +503,52 @@ process_pgp_key(pgp_source_t &src, pgp_transferable_key_t &key, bool skiperrors)
         key.key = {};
         return ret;
     }
+
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    if (ptag == PGP_PKT_PERSISTENT_SYMMETRIC_KEY) {
+        /* Section 6 of the draft: a persistent symmetric key Transferable
+         * Secret Key consists of exactly one packet. Trust packets,
+         * direct-key signatures, user IDs/attributes and subkeys MUST NOT
+         * follow it, and implementations MUST reject such a key. Per the
+         * non-critical status of the packet type the key is skipped and
+         * the load continues with the next transferable key. */
+        bool forbidden = false;
+        while (true) {
+            int next = stream_pkt_type(armor.src());
+            if ((next <= 0) || is_primary_key_pkt(next)) {
+                break;
+            }
+            if ((next == PGP_PKT_TRUST) || (next == PGP_PKT_SIGNATURE) ||
+                (next == PGP_PKT_USER_ID) || (next == PGP_PKT_USER_ATTR) ||
+                is_subkey_pkt(next)) {
+                forbidden = true;
+                break;
+            }
+            /* padding or an unknown non-critical packet (41-63): skip the
+             * single packet, so a following persistent symmetric key
+             * packet is not consumed with it */
+            if (!skip_pgp_packets(armor.src(), {(pgp_pkt_type_t) next})) {
+                return RNP_ERROR_READ;
+            }
+        }
+        if (forbidden) {
+            RNP_LOG("persistent symmetric key at %" PRIu64
+                    " is followed by packets forbidden by the draft; "
+                    "rejecting the key",
+                    keypos);
+            skip_pgp_packets(armor.src(),
+                             {PGP_PKT_TRUST,
+                              PGP_PKT_SIGNATURE,
+                              PGP_PKT_USER_ID,
+                              PGP_PKT_USER_ATTR,
+                              PGP_PKT_PUBLIC_SUBKEY,
+                              PGP_PKT_SECRET_SUBKEY});
+            key.key = {};
+            return RNP_ERROR_NOT_SUPPORTED;
+        }
+        return RNP_SUCCESS;
+    }
+#endif
 
     if (!skip_pgp_packets(armor.src(), {PGP_PKT_TRUST})) {
         return RNP_ERROR_READ;

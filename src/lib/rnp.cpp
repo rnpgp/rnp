@@ -1739,6 +1739,17 @@ do_load_keys(
             continue;
         }
 
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+        /* Section 6 of the draft: a sequence containing persistent symmetric
+         * keys must yield only the asymmetric keys when public keys are
+         * extracted, so a persistent symmetric key is ignored here instead
+         * of failing the whole load (it has no public representation). */
+        if (key.alg() == PGP_PKA_PERSISTENT_SYMMETRIC) {
+            FFI_LOG(ffi, "Ignoring persistent symmetric key for the public keyring");
+            continue;
+        }
+#endif
+
         rnp::Key keycp;
         try {
             keycp = rnp::Key(key, true);
@@ -4519,6 +4530,14 @@ try {
     if (!exkey) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    if (exkey->alg() == PGP_PKA_PERSISTENT_SYMMETRIC) {
+        /* Section 6.1 of the draft: a persistent symmetric key cannot be
+         * revoked. */
+        FFI_LOG(key->ffi, "A persistent symmetric key cannot be revoked");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+#endif
     auto *revoker = rnp_key_get_revoker(key);
     if (!revoker) {
         FFI_LOG(key->ffi, "Revoker secret key not found");

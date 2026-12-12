@@ -682,6 +682,96 @@ TEST_F(rnp_tests, psk_mixed_key_sequence_import)
     rnp_ffi_destroy(ffi);
 }
 
+TEST_F(rnp_tests, psk_after_padding_imports)
+{
+    /* a persistent symmetric key preceded by a padding packet must still
+     * be parsed: the boundary skip stops at the type-40 packet instead of
+     * consuming it as an unknown non-critical packet */
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+
+    /* the Appendix A.1 key packet, binary */
+    static const uint8_t psk_bin[] = {
+      0xe8, 0x3c, 0x06, 0x69, 0x7b, 0xb8, 0x35, 0x00, 0x00, 0x00, 0x00, 0x21, 0x07,
+      0xbe, 0xfc, 0x1b, 0xaa, 0x25, 0xfb, 0x4c, 0xe0, 0x78, 0xf8, 0x67, 0x0a, 0x61,
+      0x22, 0xe8, 0xf7, 0x4f, 0x66, 0x6f, 0xc1, 0x34, 0xd7, 0xbc, 0x6a, 0x8f, 0xfc,
+      0x33, 0x1b, 0xc4, 0x38, 0xf9, 0xe8, 0x00, 0x4f, 0x86, 0x81, 0xaa, 0x67, 0x8c,
+      0xde, 0x84, 0x65, 0xba, 0x0b, 0x85, 0x25, 0x6a, 0x40, 0xbd};
+    /* a padding packet (tag 21, four zero octets) before the key */
+    std::string seq;
+    seq += (char) 0xd5;
+    seq += (char) 0x04;
+    seq += std::string("\x00\x00\x00\x00", 4);
+    seq += std::string((const char *) psk_bin, sizeof(psk_bin));
+    rnp_input_t input = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) seq.data(), seq.size(), true));
+    rnp_result_t imp = rnp_import_keys(ffi, input, RNP_LOAD_SAVE_SECRET_KEYS, NULL);
+    rnp_input_destroy(input);
+    assert_rnp_success(imp);
+    size_t count = 0;
+    assert_rnp_success(rnp_get_secret_key_count(ffi, &count));
+    EXPECT_EQ(count, 1);
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, psk_with_uid_is_rejected)
+{
+    /* section 6: a persistent symmetric key Transferable Secret Key is a
+     * single packet; user IDs (and the rest) MUST NOT follow it, and such
+     * a key is rejected -- skipped, per the non-critical packet type */
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+
+    /* the Appendix A.1 key packet, binary, followed by a raw user id
+     * packet (tag 13) */
+    static const uint8_t psk_bin[] = {
+      0xe8, 0x3c, 0x06, 0x69, 0x7b, 0xb8, 0x35, 0x00, 0x00, 0x00, 0x00, 0x21, 0x07,
+      0xbe, 0xfc, 0x1b, 0xaa, 0x25, 0xfb, 0x4c, 0xe0, 0x78, 0xf8, 0x67, 0x0a, 0x61,
+      0x22, 0xe8, 0xf7, 0x4f, 0x66, 0x6f, 0xc1, 0x34, 0xd7, 0xbc, 0x6a, 0x8f, 0xfc,
+      0x33, 0x1b, 0xc4, 0x38, 0xf9, 0xe8, 0x00, 0x4f, 0x86, 0x81, 0xaa, 0x67, 0x8c,
+      0xde, 0x84, 0x65, 0xba, 0x0b, 0x85, 0x25, 0x6a, 0x40, 0xbd};
+    std::string seq;
+    seq += std::string((const char *) psk_bin, sizeof(psk_bin));
+    seq += (char) 0xcd;
+    seq += (char) 0x08;
+    seq += "some@uid";
+    rnp_input_t input = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) seq.data(), seq.size(), true));
+    rnp_result_t imp = rnp_import_keys(ffi, input, RNP_LOAD_SAVE_SECRET_KEYS, NULL);
+    rnp_input_destroy(input);
+    assert_rnp_success(imp);
+    size_t count = 0;
+    assert_rnp_success(rnp_get_secret_key_count(ffi, &count));
+    EXPECT_EQ(count, 0);
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, psk_public_load_ignores_psk)
+{
+    /* section 6: loading public keys from a sequence with a persistent
+     * symmetric key ignores the key instead of failing the load */
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+
+    static const std::string armor =
+      "-----BEGIN PGP PRIVATE KEY BLOCK-----\n"
+      "6DwGaXu4NQAAAAAhB778G6ol+0zgePhnCmEi6PdPZm/BNNe8ao/8MxvEOPno\n"
+      "AE+GgapnjN6EZboLhSVqQL0=\n"
+      "-----END PGP PRIVATE KEY BLOCK-----\n";
+    rnp_input_t input = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) armor.data(), armor.size(), true));
+    rnp_result_t res = rnp_load_keys(ffi, "GPG", input, RNP_LOAD_SAVE_PUBLIC_KEYS);
+    rnp_input_destroy(input);
+    assert_rnp_success(res);
+    size_t count = 0;
+    assert_rnp_success(rnp_get_public_key_count(ffi, &count));
+    EXPECT_EQ(count, 0);
+    rnp_ffi_destroy(ffi);
+}
+
 TEST_F(rnp_tests, psk_single_packet_is_transferable_key)
 {
     /* A single Persistent Symmetric Key Packet constitutes a valid
