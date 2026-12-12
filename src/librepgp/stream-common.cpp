@@ -1241,6 +1241,14 @@ dst_write_src(pgp_source_t *src, pgp_dest_t *dst, uint64_t limit)
 bool
 have_pkesk_checksum(pgp_pubkey_alg_t alg)
 {
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* draft-ietf-openpgp-persistent-symmetric-keys, section 7.2: the v3 PKESK
+     * plaintext is the algorithm identifier (if passed) and the session key,
+     * with no OpenPGP checksum. */
+    if (alg == PGP_PKA_PERSISTENT_SYMMETRIC) {
+        return false;
+    }
+#endif
     switch (alg) {
 #if defined(ENABLE_CRYPTO_REFRESH) || defined(ENABLE_PQC)
 #if defined(ENABLE_CRYPTO_REFRESH)
@@ -1267,6 +1275,14 @@ have_pkesk_checksum(pgp_pubkey_alg_t alg)
 bool
 do_encrypt_pkesk_v3_alg_id(pgp_pubkey_alg_t alg)
 {
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* For a persistent symmetric key the v3 algorithm identifier is encrypted
+     * together with the session key (section 7.2), unlike the algorithms below
+     * which have no checksum and no encrypted identifier. */
+    if (alg == PGP_PKA_PERSISTENT_SYMMETRIC) {
+        return true;
+    }
+#endif
     /* matches the same algorithms */
     return have_pkesk_checksum(alg);
 }
@@ -1279,6 +1295,14 @@ bool
 check_enforce_aes_v3_pkesk(pgp_pubkey_alg_t alg, pgp_symm_alg_t salg, pgp_pkesk_version_t ver)
 {
     /* The same algorithms as with pkesk_checksum */
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* The AES-only rule exists for algorithms whose v3 identifier is not
+     * encrypted; a persistent symmetric key encrypts it, so any session key
+     * algorithm is unambiguous. */
+    if (alg == PGP_PKA_PERSISTENT_SYMMETRIC) {
+        return true;
+    }
+#endif
     return (ver != PGP_PKSK_V3) || have_pkesk_checksum(alg) || pgp_is_sa_aes(salg);
 }
 #endif

@@ -2458,10 +2458,12 @@ PersistentSymmetricKeyMaterial::validate_material(rnp::SecurityContext &ctx, boo
 void
 PersistentSymmetricKeyMaterial::grip_update(rnp::Hash &hash) const
 {
+    /* The grip is an identifier derived from public data (as for the other
+     * algorithms): the symmetric algorithm and the 32-octet random seed, which
+     * is the purpose of the seed. The secret key material is never hashed. */
+    uint8_t salg = (uint8_t) symm_alg_;
+    hash.add(salg);
     hash.add(seed_);
-    if (secret_) {
-        hash.add(key_);
-    }
 }
 
 bool
@@ -2591,6 +2593,12 @@ PersistentSymmetricKeyMaterial::encrypt(rnp::SecurityContext &   ctx,
     auto *enc = dynamic_cast<PSKEncMaterial *>(&out);
     if (!enc || !secret_) {
         return RNP_ERROR_BAD_PARAMETERS;
+    }
+    /* The AEAD mode of the key-encryption key is independent of the message
+     * cipher; the packet writer does not select one, so default to OCB (the
+     * mode of the draft's examples) unless the caller did. */
+    if (enc->aead_alg == PGP_AEAD_NONE) {
+        enc->aead_alg = PGP_AEAD_OCB;
     }
     /* a fresh salt binds this PKESK's key-encryption key */
     enc->salt.resize(SEED_LEN);

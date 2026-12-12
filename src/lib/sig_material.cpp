@@ -244,6 +244,9 @@ PSKSigMaterial::parse(pgp_packet_body_t &pkt) noexcept
 void
 PSKSigMaterial::write(pgp_packet_body_t &pkt) const
 {
+    if (salt.size() != SALT_LEN) {
+        throw rnp::rnp_exception(RNP_ERROR_BAD_PARAMETERS);
+    }
     pkt.add_byte((uint8_t) aead_alg);
     pkt.add(salt);
     pkt.add(tag);
