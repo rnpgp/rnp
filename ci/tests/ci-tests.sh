@@ -81,10 +81,9 @@ test_supported_features() {
     brainpool=( brainpoolP256r1 brainpoolP384r1 brainpoolP512r1 )
     sm2=( SM2 SM4 SM3 "SM2 P-256" )
 
-    # SM2
+    # SM2, supported by the Botan backend and by OpenSSL 3 and newer: the feature
+    # is disabled at configure time everywhere else
     if [[ "$ENABLE_SM2" == "Off" ]]; then
-        unsupported+=("${sm2[@]}")
-    elif [[ "${CRYPTO_BACKEND:-}" == "openssl" ]]; then
         unsupported+=("${sm2[@]}")
     else
         supported+=("${sm2[@]}")
