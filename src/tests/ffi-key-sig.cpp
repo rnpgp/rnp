@@ -2913,6 +2913,131 @@ TEST_F(rnp_tests, test_ffi_subkey_sigs_nonprimary_signer)
     rnp_ffi_destroy(ffi);
 }
 
+/* Check validity of all the key's signatures of the specified type, i.e. as an application
+ * listing them would do. The "unknown" type matches signatures with a type value which is
+ * out of the RFC 4880/9580 range, so it has no name.
+ * Returns false if there is no matching signature, or the validity status or the reported
+ * errors differ from the expected ones. */
+static bool
+check_key_sig_type_validity(rnp_key_handle_t             key,
+                            const char *                 type,
+                            rnp_result_t                 expected,
+                            const std::vector<uint32_t> &errors)
+{
+    size_t count = 0;
+    if (rnp_key_get_signature_count(key, &count)) {
+        return false;
+    }
+    bool found = false;
+    for (size_t idx = 0; idx < count; idx++) {
+        rnp_signature_handle_t sig = NULL;
+        if (rnp_key_get_signature_at(key, idx, &sig)) {
+            return false;
+        }
+        char *       stype = NULL;
+        rnp_result_t ret = rnp_signature_get_type(sig, &stype);
+        bool         match = ret ? !strcmp(type, "unknown") : !strcmp(stype, type);
+        if (!ret) {
+            rnp_buffer_destroy(stype);
+        }
+        if (!match) {
+            rnp_signature_handle_destroy(sig);
+            continue;
+        }
+        found = true;
+        bool   res = rnp_signature_is_valid(sig, RNP_SIGNATURE_REVALIDATE) == expected;
+        size_t sigerrs = 255;
+        res = res && !rnp_signature_error_count(sig, &sigerrs);
+        res = res && (sigerrs == errors.size());
+        for (size_t eidx = 0; res && (eidx < errors.size()); eidx++) {
+            uint32_t error = 0;
+            res = !rnp_signature_error_at(sig, eidx, &error) && (error == errors[eidx]);
+        }
+        rnp_signature_handle_destroy(sig);
+        if (!res) {
+            return false;
+        }
+    }
+    return found;
+}
+
+TEST_F(rnp_tests, test_ffi_revocation_wrong_type)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_true(import_all_keys(ffi, KEYSIG_PATH "alice-sub-sec.pgp"));
+    rnp_key_handle_t alice = get_key_by_uid(ffi, "Alice <alice@rnp>");
+    rnp_key_handle_t sub = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "keyid", "DD23CEB7FEBEFF17", &sub));
+    assert_true(check_key_valid(alice, true));
+    assert_true(check_key_valid(sub, true));
+    auto *                  signer = alice->sec;
+    pgp_password_provider_t pprov(string_copy_password_callback, (void *) "password");
+    assert_true(signer->unlock(pprov));
+
+    /* Key revocation signature (type 0x20) hashed over the subkey's packet. While the
+     * signature material is valid, a key revocation cannot revoke a subkey, see #1068. */
+    pgp::pkt::Signature revkey;
+    signer->sign_init(
+      ffi->rng(), revkey, PGP_HASH_SHA256, ffi->context.time(), signer->version());
+    revkey.set_type(PGP_SIG_REV_KEY);
+    revkey.set_revocation_reason(PGP_REVOCATION_COMPROMISED, "wrong type");
+    signer->sign_direct(sub->pub->pkt(), revkey, ffi->context);
+    assert_non_null(ffi->pubring->add_key_sig(sub->pub->fp(), revkey, nullptr, false));
+    assert_true(check_key_sig_type_validity(sub, "key revocation", RNP_SUCCESS, {}));
+    assert_true(check_key_revoked(sub, false));
+    assert_true(check_key_valid(sub, true));
+
+    /* Subkey revocation signature (type 0x28) hashed over the primary key's packet. Valid
+     * signature material again, but a subkey revocation cannot revoke a primary key. */
+    pgp::pkt::Signature revsub;
+    signer->sign_init(
+      ffi->rng(), revsub, PGP_HASH_SHA256, ffi->context.time(), signer->version());
+    revsub.set_type(PGP_SIG_REV_SUBKEY);
+    revsub.set_revocation_reason(PGP_REVOCATION_COMPROMISED, "wrong type");
+    signer->sign_binding(alice->pub->pkt(), revsub, ffi->context);
+    assert_non_null(ffi->pubring->add_key_sig(alice->pub->fp(), revsub, nullptr, false));
+    assert_true(check_key_sig_type_validity(alice, "subkey revocation", RNP_SUCCESS, {}));
+    assert_true(check_key_revoked(alice, false));
+    assert_true(check_key_valid(alice, true));
+
+    /* Signature type out of the supported range, used on a revocation: it is reported as
+     * unsupported and does not revoke anything. */
+    pgp::pkt::Signature revunk;
+    signer->sign_init(
+      ffi->rng(), revunk, PGP_HASH_SHA256, ffi->context.time(), signer->version());
+    revunk.set_type(static_cast<pgp_sig_type_t>(0x60));
+    revunk.set_revocation_reason(PGP_REVOCATION_COMPROMISED, "wrong type");
+    signer->sign_direct(alice->pub->pkt(), revunk, ffi->context);
+    assert_non_null(ffi->pubring->add_key_sig(alice->pub->fp(), revunk, nullptr, false));
+    assert_true(check_key_sig_type_validity(
+      alice, "unknown", RNP_ERROR_SIGNATURE_INVALID, {RNP_ERROR_SIG_UNSUPPORTED}));
+    assert_true(check_key_revoked(alice, false));
+    assert_true(check_key_valid(alice, true));
+    assert_true(check_key_valid(sub, true));
+    signer->lock();
+
+    /* revocations of the wrong type must be ignored after the import as well */
+    auto keydata = export_key(alice);
+    rnp_key_handle_destroy(sub);
+    rnp_key_handle_destroy(alice);
+    rnp_ffi_destroy(ffi);
+
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_true(import_pub_keys(ffi, keydata.data(), keydata.size()));
+    alice = get_key_by_uid(ffi, "Alice <alice@rnp>");
+    assert_rnp_success(rnp_locate_key(ffi, "keyid", "DD23CEB7FEBEFF17", &sub));
+    assert_true(check_key_sig_type_validity(sub, "key revocation", RNP_SUCCESS, {}));
+    assert_true(check_key_sig_type_validity(alice, "subkey revocation", RNP_SUCCESS, {}));
+    assert_true(check_key_revoked(alice, false));
+    assert_true(check_key_revoked(sub, false));
+    assert_true(check_key_valid(alice, true));
+    assert_true(check_key_valid(sub, true));
+    rnp_key_handle_destroy(sub);
+    rnp_key_handle_destroy(alice);
+    rnp_ffi_destroy(ffi);
+}
+
 static void
 check_verify_sig_errors(rnp_op_verify_t verify, const std::vector<uint32_t> &expected)
 {
