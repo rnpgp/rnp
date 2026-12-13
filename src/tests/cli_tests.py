@@ -1515,6 +1515,32 @@ class Keystore(unittest.TestCase):
         self.assertEqual(ret, 0)
         self.assertRegex(out, RE_RNP_ENCRYPTED_KEY, 'wrong encrypted secret key listing')
 
+    def test_generate_protection_stdin(self):
+        '''
+        Generate key with RNP, answering the password prompts on stdin, and make sure key is encrypted
+        '''
+        clear_keyrings()
+        # The password is requested twice for the primary key, then the reuse of the same
+        # password for the subkey(s) is confirmed. --notty keeps the prompts on the
+        # process pipes instead of the controlling terminal, so the test does not
+        # touch the terminal it is run from (#1034).
+        stdin = PASSWORD + '\n' + PASSWORD + '\n' + 'y\n'
+        ret, _, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--userid', KEY_ENC_RNP,
+                                    '--notty', '--generate-key'], stdin)
+        self.assertEqual(ret, 0, KEY_GEN_FAILED)
+        # Check packets using the rnp
+        params = ['--homedir', RNPDIR, '--list-packets', os.path.join(RNPDIR, SECRING)]
+        ret, out, _ = run_proc(RNP, params)
+        self.assertEqual(ret, 0)
+        self.assertRegex(out, RE_RNP_ENCRYPTED_KEY, 'wrong encrypted secret key listing')
+        # The key must be protected with the password passed via stdin: unlock it and sign
+        src, sig, ver = reg_workfiles('cleartext', '.txt', '.sig', '.ver')
+        random_text(src, 1000)
+        rnp_sign_file(src, sig, [KEY_ENC_RNP], [PASSWORD])
+        rnp_verify_file(sig, ver, KEY_ENC_RNP)
+        compare_files(src, ver, 'rnp verified data differs')
+        clear_workfiles()
+
     def test_generate_protection_password(self):
         '''
         Generate key with RNP, using the --password parameter, and make sure key is encrypted
