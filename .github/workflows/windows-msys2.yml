@@ -238,7 +238,7 @@ jobs:
       # artifact instead of the truncated console log.
       - name: Upload test logs on failure
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: test-logs-msys2-${{ matrix.msystem }}-${{ matrix.backend_name }}-${{ matrix.shared_libs }}-${{ matrix.coverage }}
           path: |

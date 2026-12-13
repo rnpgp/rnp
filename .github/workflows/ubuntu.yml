@@ -266,7 +266,7 @@ jobs:
       # artifact instead of the truncated console log.
       - name: Upload test logs on failure
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: test-logs-${{ matrix.os }}-${{ matrix.backend_name }}-${{ matrix.cc }}-${{ matrix.shared_libs }}-${{ github.run_id }}
           path: |
@@ -367,7 +367,7 @@ jobs:
       # root, so the log written by rnpuser above is readable.
       - name: Upload test logs on failure
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: test-logs-jammy-${{ matrix.backend.name }}-${{ github.run_id }}
           path: |
@@ -437,7 +437,7 @@ jobs:
       # Issue #1430: a stack overrun is only visible in the full test log.
       - name: Upload test logs on failure
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: test-logs-limited-stack-${{ matrix.backend.name }}-${{ github.run_id }}
           path: |
@@ -513,7 +513,7 @@ jobs:
       # Issue #1430: keep the full ctest log of a failed LibreSSL leg.
       - name: Upload test logs on failure
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: test-logs-libressl-${{ github.run_id }}
           path: |
