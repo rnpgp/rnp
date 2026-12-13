@@ -6038,6 +6038,44 @@ class Encryption(unittest.TestCase):
         self.assertRegex(err, r'(?s)Good signature made.*using SM2 key 3a143c1695ae14c9.*')
         shutil.rmtree(RNPDIR2, ignore_errors=True)
 
+    def test_sm2_key_generation_operations(self):
+        '''
+        Generate an SM2 key pair via the expert mode and run the encryption and
+        signing operations with the freshly generated key
+        '''
+        if not RNP_SM2:
+            self.skipTest('SM2 is not supported or disabled')
+        clear_keyrings()
+        SM2_UID = 'sm2_generated@rnp'
+        # Generate an SM2 primary key with an SM2 encryption subkey (menu option 99)
+        ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--password', PASSWORD, '--notty',
+                                      '--userid', SM2_UID, '--generate-key', '--expert'], '99\n')
+        self.assertEqual(ret, 0, KEY_GEN_FAILED)
+        # Both the primary key and the subkey must be SM2 ones
+        ret, out, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--list-keys'])
+        self.assertEqual(ret, 0, KEY_LIST_FAILED)
+        self.assertRegex(out, r'(?s)2 keys found.*pub.*256/SM2.*' + SM2_UID +
+                         r'.*sub.*256/SM2.*')
+        # The SM2 key material is signed with the SM3 hash
+        params = ['--homedir', RNPDIR, '--list-packets', os.path.join(RNPDIR, PUBRING)]
+        ret, out, _ = run_proc(RNP, params)
+        self.assertEqual(ret, 0)
+        self.assertRegex(out, r'(?s)^.*public key algorithm: 99 \(SM2\).*')
+        self.assertRegex(out, r'(?s)^.*hash algorithm: 105 \(SM3\).*')
+        # Encrypt to the generated key and decrypt the message back
+        src, enc, dec = reg_workfiles('cleartext', '.txt', '.sm2', '.rnp')
+        random_text(src, 1000)
+        rnp_encrypt_file_ex(src, enc, [SM2_UID], None)
+        rnp_decrypt_file(enc, dec)
+        compare_files(src, dec, RNP_DATA_DIFFERS)
+        remove_files(enc, dec)
+        # Sign with the generated key and verify the signature
+        rnp_sign_file(src, enc, [SM2_UID], [PASSWORD])
+        rnp_verify_file(enc, dec, SM2_UID)
+        compare_files(src, dec, RNP_DATA_DIFFERS)
+        remove_files(src, enc, dec)
+        clear_keyrings()
+
     def test_decrypt_signonly_key(self):
         ret, _, err = run_proc(RNP, ['--keyfile', data_path('test_messages/key-rsas-rsae.asc'), '--decrypt', data_path('test_messages/message-encrypted-rsas.txt.pgp')])
         self.assertNotEqual(ret, 0)
