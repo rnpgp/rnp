@@ -5450,24 +5450,39 @@ class Encryption(unittest.TestCase):
         # 64 bytes and a short message already spans several of them (#2274)
         CHUNK_BITS = 0
         chunk = 1 << (6 + CHUNK_BITS)
-        SIZES = [chunk - 1, chunk, chunk + 1, 2 * chunk, 2 * chunk + 1]
+        # The encrypted payload starts with a literal data packet, whose header
+        # offsets the plaintext by 8 bytes: subtract that to land the final chunk
+        # exactly on, just below and just above a chunk boundary
+        HDR = 8
+        # The length of the AEAD-encrypted data packet, checked below so the
+        # alignment cannot silently drift
+        TAG20_LEN = {
+            chunk - 1 - HDR: 114,
+            chunk - HDR: 115,
+            chunk + 1 - HDR: 132,
+            2 * chunk - 1 - HDR: 194,
+            2 * chunk - HDR: 195,
+            2 * chunk + 1 - HDR: 212,
+        }
         CIPHERS = {'AES128': r'symmetric algorithm: 7 \(AES-128\)'}
         if RNP_BACKEND != 'openssl':
             # the OpenSSL backend supports OCB with AES only
             CIPHERS['CAMELLIA128'] = r'symmetric algorithm: 11 \(Camellia-128\)'
         src, dst, enc = reg_workfiles('cleartext', '.txt', '.rnp', '.enc')
         for cipher, cipher_re in CIPHERS.items():
-            for size in SIZES:
+            for size, tag20len in TAG20_LEN.items():
                 pattern_text(src, size)
                 # Leave the data uncompressed, so the length of the encrypted
                 # payload follows the length of the plaintext
                 rnp_encrypt_file_ex(src, enc, None, [PASSWORD], ['ocb', CHUNK_BITS],
                                     cipher, [None, 0])
-                # Make sure the AEAD v1 format with OCB and the requested chunk
-                # size was actually used, instead of a silently changed default
+                # Make sure the AEAD v1 format with OCB, the requested chunk size
+                # and the requested payload length were actually used, instead of
+                # a silently changed default
                 ret, out, _ = run_proc(RNP, ['--homedir', RNPDIR, '--list-packets', enc])
                 self.assertEqual(ret, 0)
-                self.assertRegex(out, r'(?s)^.*AEAD\-encrypted data packet.*version: 1.*' +
+                self.assertRegex(out, r'(?s)^.*\(tag 20, len ' + str(tag20len) +
+                                 r'\).*AEAD\-encrypted data packet.*version: 1.*' +
                                  cipher_re + r'.*aead algorithm: 2 \(OCB\).*chunk size: ' +
                                  str(CHUNK_BITS) + r'.*$')
                 # Decrypt the message with RNP
@@ -6147,7 +6162,8 @@ class Encryption(unittest.TestCase):
             remove_files(dst, enc)
         # SM4 has a 128-bit block, so it can be used with the AEAD mode as well.
         # GnuPG has no SM4, so the message is decrypted with RNP only.
-        if RNP_AEAD_OCB:
+        # The OpenSSL backend supports OCB with AES only.
+        if RNP_AEAD_OCB and RNP_BACKEND != 'openssl':
             rnp_encrypt_file_ex(src, enc, None, [PASSWORD], ['ocb', 8], 'SM4')
             rnp_decrypt_file(enc, dst)
             compare_files(src, dst, RNP_DATA_DIFFERS)
