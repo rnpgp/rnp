@@ -232,7 +232,7 @@ to maintain a consistent code base.
 
 === Code Formatting
 
-`clang-format` (v11.0.0) can be used to format the code base, utilizing
+`clang-format` (v11.1.0) can be used to format the code base, utilizing
 the `.clang-format` file included in the repository.
 
 ==== clang-format git hook
@@ -246,7 +246,11 @@ cd rnp
 git-hooks/enable.sh
 --
 
-If you do not have clang-format v11.0.0 available, you can use a docker
+The hook looks up `clang-format` in the `PATH`, so make sure the binary is
+reachable there (set `CLANG_FORMAT` in `git-hooks/pre-commit.sh` to pin a
+specific installation instead).
+
+If you do not have clang-format v11.1.0 available, you can use a docker
 container for this purpose by setting `USE_DOCKER="yes"` in
 `git-hooks/pre-commit.sh`.
 

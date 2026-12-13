@@ -1,9 +1,10 @@
 #!/bin/bash
 set -eEu
 
-# Path to clang-format. If it's in your PATH, "clang-format" is fine.
-# If you do not have it (or the version is too old), see USE_DOCKER.
-CLANG_FORMAT="/usr/local/bin/clang-format"
+# clang-format binary to use. It is resolved from the PATH below, so an
+# unqualified name works as long as the binary is reachable via the PATH.
+# Set an absolute path here to pin a specific installation.
+CLANG_FORMAT="clang-format"
 
 # Set to "yes" if you want to create and use a docker container
 # for clang-format.
@@ -17,7 +18,7 @@ INTERACTIVE="yes"
 # Leave this stuff
 STASH_NAME="pre-commit-$(date +%s)"
 CONTAINER_NAME="clang-format-$(date +%s)"
-CLANG_FORMAT_VERSION="11.0.0"
+CLANG_FORMAT_VERSION="11.1.0"
 
 apply_patch() {
   local patchfile=$1
@@ -48,6 +49,17 @@ cleanup() {
   exit $ec
 }
 
+if [ $USE_DOCKER != "yes" ]; then
+  # Resolve the binary via the PATH, so the hook does not depend on a
+  # hardcoded installation prefix.
+  if ! CLANG_FORMAT="$(command -v "$CLANG_FORMAT")"; then
+    echo "clang-format is not found in the PATH."
+    echo "Install clang-format v$CLANG_FORMAT_VERSION, or set CLANG_FORMAT in $0"
+    echo 'to the full path of the binary, or set USE_DOCKER="yes" to use a docker container.'
+    exit 1
+  fi
+fi
+
 if [ $USE_DOCKER == "yes" ]; then
   if [ ! "$(docker images clang-format --format '{{.Repository}}')" ]; then
     echo "Creating docker image for clang-format (one time only)..."
@@ -71,7 +83,11 @@ fi
 
 exec 1>&2
 
-$CLANG_FORMAT -version | grep -Fq "$CLANG_FORMAT_VERSION" || (echo Incorrect version of clang-format.; exit 1)
+if ! $CLANG_FORMAT -version | grep -Fq "$CLANG_FORMAT_VERSION"; then
+  echo "Incorrect version of clang-format, $CLANG_FORMAT_VERSION is expected."
+  $CLANG_FORMAT -version
+  exit 1
+fi
 
 patchfile=$(mktemp -t git-clang-format.XXXXXX.patch)
 stash
