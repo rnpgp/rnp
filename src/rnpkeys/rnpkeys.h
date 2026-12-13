@@ -64,6 +64,7 @@ typedef enum {
     OPT_ADD_SUBKEY,
     OPT_SET_EXPIRE,
     OPT_KEYFILE,
+    OPT_VERBOSE,
 
     /* debug */
     OPT_DEBUG

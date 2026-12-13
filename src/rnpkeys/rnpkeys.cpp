@@ -89,6 +89,7 @@ const char *usage =
   "  --output [file, -]      Write data to the specified file or stdout.\n"
   "  --overwrite             Overwrite output file without a prompt.\n"
   "  --notty                 Do not write anything to the TTY.\n"
+  "  --verbose               Print additional information about the ongoing operation.\n"
   "  --current-time          Override system's time.\n"
   "  --allow-old-ciphers     Allow to use 64-bit ciphers (CAST5, 3DES, IDEA, BLOWFISH).\n"
   "\n"
@@ -154,6 +155,7 @@ struct option options[] = {
   {"allow-weak-hash", no_argument, NULL, OPT_ALLOW_WEAK_HASH},
   {"allow-sha1-key-sigs", no_argument, NULL, OPT_ALLOW_SHA1},
   {"keyfile", required_argument, NULL, OPT_KEYFILE},
+  {"verbose", no_argument, NULL, OPT_VERBOSE},
   {NULL, 0, NULL, 0},
 };
 
@@ -181,6 +183,40 @@ print_keys_info(cli_rnp_t *rnp, FILE *fp, const char *filter)
     return true;
 }
 
+/* Under --verbose, report which key rnpkeys is about to process, so a failure in the
+ * middle of a multi-key import can be traced to the specific key (see issue #1146). */
+static void
+verbose_processing_key(const rnp_cfg &cfg, size_t keynum, const std::string &inname)
+{
+    if (!cfg.get_bool(CFG_VERBOSE)) {
+        return;
+    }
+    ERR_MSG("Processing key %zu from '%s'.", keynum, inname.c_str());
+}
+
+/* Under --verbose, report at which key the import stopped, naming the last key which was
+ * processed successfully. */
+static void
+verbose_stopped_at_key(const rnp_cfg &    cfg,
+                       size_t             keynum,
+                       const std::string &inname,
+                       const std::string &prev_fprint)
+{
+    if (!cfg.get_bool(CFG_VERBOSE)) {
+        return;
+    }
+    if (prev_fprint.empty()) {
+        ERR_MSG("Stopped at key %zu from '%s', no keys were processed before it.",
+                keynum,
+                inname.c_str());
+    } else {
+        ERR_MSG("Stopped at key %zu from '%s', which follows the key with fingerprint %s.",
+                keynum,
+                inname.c_str(),
+                prev_fprint.c_str());
+    }
+}
+
 static bool
 import_keys(cli_rnp_t *rnp, rnp_input_t input, const std::string &inname)
 {
@@ -191,6 +227,10 @@ import_keys(cli_rnp_t *rnp, rnp_input_t input, const std::string &inname)
     bool                  updated = false;
     size_t                unchanged_keys = 0;
     size_t                processed_keys = 0;
+    /* number of the key (i.e. object in the input stream) being processed, starts from 1 */
+    size_t keynum = 0;
+    /* fingerprint of the last successfully processed key */
+    std::string last_fprint;
 
     uint32_t flags = RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SECRET_KEYS |
                      RNP_LOAD_SAVE_SINGLE | RNP_LOAD_SAVE_BASE64;
@@ -202,7 +242,8 @@ import_keys(cli_rnp_t *rnp, rnp_input_t input, const std::string &inname)
 
     do {
         /* load keys one-by-one */
-        char *       results = NULL;
+        char *results = NULL;
+        verbose_processing_key(rnp->cfg(), ++keynum, inname);
         rnp_result_t ret = rnp_import_keys(rnp->ffi, input, flags, &results);
         if (ret == RNP_ERROR_EOF) {
             res = true;
@@ -211,11 +252,13 @@ import_keys(cli_rnp_t *rnp, rnp_input_t input, const std::string &inname)
         if (ret && updated) {
             /* some keys were imported, but then error occurred */
             ERR_MSG("warning: not all data was processed.");
+            verbose_stopped_at_key(rnp->cfg(), keynum, inname, last_fprint);
             res = true;
             break;
         }
         if (ret) {
             ERR_MSG("failed to import key(s) from %s, stopping.", inname.c_str());
+            verbose_stopped_at_key(rnp->cfg(), keynum, inname, last_fprint);
             break;
         }
 
@@ -242,6 +285,9 @@ import_keys(cli_rnp_t *rnp, rnp_input_t input, const std::string &inname)
               keyinfo.contains("fingerprint") && keyinfo["fingerprint"].is_string() ?
                      keyinfo["fingerprint"].get_ptr<const std::string *>()->c_str() :
                      nullptr;
+            if (fphex) {
+                last_fprint = fphex;
+            }
 
             if (pub_status == "new") {
                 new_pub_keys.insert(fphex);
@@ -373,6 +419,12 @@ import(cli_rnp_t *rnp, const std::string &spec, int cmd)
         }
         cmd = (contents && !strcmp(contents, "signature")) ? CMD_IMPORT_SIGS : CMD_IMPORT_KEYS;
         rnp_buffer_destroy(contents);
+    }
+
+    if (rnp->cfg().get_bool(CFG_VERBOSE)) {
+        ERR_MSG("Importing %s from '%s'.",
+                (cmd == CMD_IMPORT_SIGS) ? "signatures" : "keys",
+                spec.c_str());
     }
 
     bool res = false;
@@ -647,6 +699,9 @@ setoption(rnp_cfg &cfg, optdefs_t *cmd, int val, const char *arg)
     case OPT_KEYFILE:
         cfg.set_str(CFG_KEYFILE, arg);
         cfg.set_bool(CFG_KEYSTORE_DISABLED, true);
+        return true;
+    case OPT_VERBOSE:
+        cfg.set_bool(CFG_VERBOSE, true);
         return true;
     default:
         *cmd = CMD_HELP;
