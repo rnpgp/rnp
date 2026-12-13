@@ -445,6 +445,9 @@ KeyStore::import_key(Key &srckey, bool pubkey, pgp_key_import_status_t *status)
     /* add public key */
     auto * exkey = get_key(srckey.fp());
     size_t expackets = exkey ? exkey->rawpkt_count() : 0;
+    /* secret key material may appear without adding any packet, i.e. when the offline
+     * secret key stub is replaced by the key with the material, see issue #1990 */
+    bool exsecret = exkey && exkey->has_secret();
     try {
         Key keycp(srckey, pubkey);
         disable_validation = true;
@@ -453,7 +456,8 @@ KeyStore::import_key(Key &srckey, bool pubkey, pgp_key_import_status_t *status)
         if (!exkey) {
             return nullptr;
         }
-        bool changed = exkey->rawpkt_count() > expackets;
+        bool changed =
+          (exkey->rawpkt_count() > expackets) || (!exsecret && exkey->has_secret());
         if (changed || !exkey->validated()) {
             /* this will revalidate primary key with all of its subkeys */
             exkey->revalidate(*this);

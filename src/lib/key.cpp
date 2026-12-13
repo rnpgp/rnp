@@ -2689,8 +2689,10 @@ Key::merge(const Key &src)
     assert(!is_subkey());
     assert(!src.is_subkey());
 
-    /* if src is secret key then merged key will become secret as well. */
-    if (src.is_secret() && !is_secret()) {
+    /* if src is secret key then merged key will become secret as well. Offline secret key
+     * stub, i.e. the one with the key material cut out or stored on the smartcard, is
+     * replaced by the key with the actual material, see issue #1990. */
+    if (src.is_secret() && (!is_secret() || (!has_secret() && src.has_secret()))) {
         pkt_ = src.pkt();
         rawpkt_ = src.rawpkt();
         /* no subkey processing here - they are separated from the main key */
@@ -2742,8 +2744,10 @@ Key::merge(const Key &src, Key *primary)
     assert(is_subkey());
     assert(src.is_subkey());
 
-    /* if src is secret key then merged key will become secret as well. */
-    if (src.is_secret() && !is_secret()) {
+    /* if src is secret key then merged key will become secret as well. Offline secret key
+     * stub, i.e. the one with the key material cut out or stored on the smartcard, is
+     * replaced by the key with the actual material, see issue #1990. */
+    if (src.is_secret() && (!is_secret() || (!has_secret() && src.has_secret()))) {
         pkt_ = src.pkt();
         rawpkt_ = src.rawpkt();
     }

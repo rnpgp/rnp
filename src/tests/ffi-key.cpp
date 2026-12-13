@@ -4974,6 +4974,85 @@ TEST_F(rnp_tests, test_ffi_key_import_gpg_s2k)
     rnp_ffi_destroy(ffi);
 }
 
+TEST_F(rnp_tests, test_ffi_key_import_replace_offline_stub)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    nlohmann::ordered_json jso;
+    /* GPG key, exported via gpg --export-secret-subkeys: primary key material is offline */
+    assert_true(import_all_keys(ffi, "data/test_key_edge_cases/alice-s2k-101-1-subs.pgp"));
+    rnp_key_handle_t primary = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "keyid", "0451409669FFDE3C", &primary));
+    char *type = NULL;
+    assert_rnp_success(rnp_key_get_protection_type(primary, &type));
+    assert_string_equal(type, "GPG-None");
+    rnp_buffer_destroy(type);
+    /* offline stub has no primary key material, so it cannot be unlocked nor used for the
+     * certification */
+    assert_rnp_failure(rnp_key_unlock(primary, "password"));
+    assert_int_equal(rnp_key_add_uid(primary, "stub-uid", "SHA256", 0, 0x00, false),
+                     RNP_ERROR_NO_SUITABLE_KEY);
+    rnp_key_handle_destroy(primary);
+
+    /* importing the secret key with the actual material must replace the offline stub */
+    assert_true(
+      check_import_keys(ffi, &jso, "data/test_key_validity/alice-sub-sec.pgp", 2, 3, 3));
+    /* no packet is added or removed, but the secret key is updated with the material, so
+     * the keyring is saved with the replaced key packet */
+    assert_true(check_key_status(
+      jso, 0, "unchanged", "updated", "73edcc9119afc8e2dbbdcde50451409669ffde3c"));
+    assert_true(check_key_status(
+      jso, 1, "unchanged", "unchanged", "a4bbb77370217bca2307ad0ddd23ceb7febeff17"));
+    primary = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "keyid", "0451409669FFDE3C", &primary));
+    assert_rnp_success(rnp_key_get_protection_type(primary, &type));
+    assert_string_equal(type, "Encrypted-Hashed");
+    rnp_buffer_destroy(type);
+    assert_rnp_success(rnp_key_unlock(primary, "password"));
+    /* ... so the primary key may be used for the certification now */
+    assert_rnp_success(rnp_key_add_uid(primary, "stub-uid", "SHA256", 0, 0x00, false));
+    rnp_key_handle_destroy(primary);
+
+    /* importing another offline stub must not discard the actual key material */
+    assert_true(check_import_keys(
+      ffi, &jso, "data/test_key_edge_cases/alice-s2k-101-2-card.pgp", 3, 3, 3));
+    assert_true(check_key_status(
+      jso, 0, "unchanged", "unchanged", "73edcc9119afc8e2dbbdcde50451409669ffde3c"));
+    assert_true(check_key_status(
+      jso, 1, "unchanged", "unchanged", "cfe5b014bee43d9d24f3ef3822f3a217c0e439cb"));
+    assert_true(check_key_status(
+      jso, 2, "unchanged", "unchanged", "a4bbb77370217bca2307ad0ddd23ceb7febeff17"));
+    primary = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "keyid", "0451409669FFDE3C", &primary));
+    assert_rnp_success(rnp_key_get_protection_type(primary, &type));
+    assert_string_equal(type, "Encrypted-Hashed");
+    rnp_buffer_destroy(type);
+    assert_rnp_success(rnp_key_unlock(primary, "password"));
+    assert_rnp_success(rnp_key_add_uid(primary, "stub-uid-2", "SHA256", 0, 0x00, false));
+    rnp_key_handle_destroy(primary);
+
+    /* save keyrings and reload: replaced key material must be preserved */
+    reload_keyrings(&ffi);
+    primary = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "keyid", "0451409669FFDE3C", &primary));
+    assert_rnp_success(rnp_key_get_protection_type(primary, &type));
+    assert_string_equal(type, "Encrypted-Hashed");
+    rnp_buffer_destroy(type);
+    assert_rnp_success(rnp_key_unlock(primary, "password"));
+    rnp_key_handle_destroy(primary);
+
+    /* secret subkeys, available from the first import, must not be affected */
+    rnp_key_handle_t sub = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "keyid", "DD23CEB7FEBEFF17", &sub));
+    assert_rnp_success(rnp_key_get_protection_type(sub, &type));
+    assert_string_equal(type, "Encrypted-Hashed");
+    rnp_buffer_destroy(type);
+    assert_rnp_success(rnp_key_unlock(sub, "password"));
+    rnp_key_handle_destroy(sub);
+
+    rnp_ffi_destroy(ffi);
+}
+
 static bool
 check_key_autocrypt(rnp_output_t       memout,
                     const std::string &keyid,
