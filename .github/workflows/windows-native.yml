@@ -362,7 +362,7 @@ jobs:
         shell: bash
         run: |
           export PATH=${VCPKG_DIR_U}/installed/${{ matrix.arch_triplet }}/bin:$PATH
-          cmake --build build --parallel ${CORES} --config Release
+          cmake --build build --parallel "${CORES}" --config Release
 
       - name: Find Visual Studio root via vswhere
         if: matrix.sanitizers == 'on'

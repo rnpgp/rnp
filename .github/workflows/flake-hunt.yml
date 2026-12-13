@@ -201,19 +201,19 @@ jobs:
 
       - name: Build
         if: matrix.leg == 'ubuntu'
-        run: cmake --build build --config Release --parallel ${CORES}
+        run: cmake --build build --config Release --parallel "${CORES}"
 
       - name: Build with the msys2 tools
         if: matrix.leg == 'msys2'
         shell: msys2 {0}
-        run: cmake --build build --config Release --parallel ${CORES}
+        run: cmake --build build --config Release --parallel "${CORES}"
 
       - name: Build with the native tools
         if: matrix.leg == 'native'
         shell: bash
         run: |
           export PATH="${VCPKG_DIR_U}/installed/x64-windows/bin:$PATH"
-          cmake --build build --parallel ${CORES} --config Release
+          cmake --build build --parallel "${CORES}" --config Release
 
       - name: Repeat the test with the native tools
         if: matrix.leg == 'native'
