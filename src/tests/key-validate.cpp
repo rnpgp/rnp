@@ -888,6 +888,96 @@ TEST_F(rnp_tests, test_subkey_revocation_compromised_priority)
     delete secring;
 }
 
+/* Add certification revocation signature for the userid */
+static void
+add_uid_revocation(rnp::Key &            key,
+                   uint32_t              uid,
+                   uint64_t              creation,
+                   pgp_revocation_type_t code,
+                   rnp::SecurityContext &ctx)
+{
+    pgp::pkt::Signature rev;
+    key.sign_init(ctx.rng, rev, PGP_HASH_SHA256, creation, key.version());
+    rev.set_type(PGP_SIG_REV_CERT);
+    rev.set_revocation_reason(code, "");
+    key.sign_cert(key.pkt(), key.get_uid(uid).pkt, rev, ctx);
+    key.add_sig(rev, uid);
+}
+
+/* Add userid self-certification signature, issued at the specified time */
+static void
+add_uid_certification(rnp::Key &            key,
+                      uint32_t              uid,
+                      uint64_t              creation,
+                      uint32_t              expiration,
+                      rnp::SecurityContext &ctx)
+{
+    pgp::pkt::Signature cert;
+    key.sign_init(ctx.rng, cert, PGP_HASH_SHA256, creation, key.version());
+    cert.set_type(PGP_CERT_POSITIVE);
+    cert.set_key_flags(key.flags());
+    cert.set_expiration(expiration);
+    key.sign_cert(key.pkt(), key.get_uid(uid).pkt, cert, ctx);
+    key.add_sig(cert, uid);
+}
+
+TEST_F(rnp_tests, test_uid_revocation_recertified)
+{
+    auto secring = new rnp::KeyStore(KEYSIG_PATH "alice-sub-sec.pgp", global_ctx);
+    assert_true(secring->load());
+    rnp::Key *key = nullptr;
+    assert_non_null(key = rnp_tests_key_search(secring, "Alice <alice@rnp>"));
+    pgp_password_provider_t pprov(string_copy_password_callback, (void *) "password");
+    assert_true(key->unlock(pprov));
+    uint64_t       now = global_ctx.time();
+    const uint32_t uid = 0;
+
+    /* userid, certified after the revocation, is not considered as revoked anymore, see
+     * issue #1499 */
+    add_uid_revocation(*key, uid, now - 100, PGP_REVOCATION_NO_LONGER_VALID, global_ctx);
+    key->revalidate(*secring);
+    assert_true(key->get_uid(uid).revoked);
+    assert_false(key->get_uid(uid).valid);
+
+    add_uid_certification(*key, uid, now - 50, 0, global_ctx);
+    key->revalidate(*secring);
+    assert_false(key->get_uid(uid).revoked);
+    assert_true(key->get_uid(uid).valid);
+    assert_true(key->valid());
+    assert_false(key->expired());
+
+    /* revocation, issued after the certification, revokes userid again */
+    add_uid_revocation(*key, uid, now - 10, PGP_REVOCATION_NO_LONGER_VALID, global_ctx);
+    key->revalidate(*secring);
+    assert_true(key->get_uid(uid).revoked);
+    assert_false(key->get_uid(uid).valid);
+    assert_int_equal(key->get_uid(uid).revocation.code, PGP_REVOCATION_NO_LONGER_VALID);
+
+    /* expired certification does not make userid valid again */
+    add_uid_certification(*key, uid, now - 5, 1, global_ctx);
+    key->revalidate(*secring);
+    assert_true(key->get_uid(uid).revoked);
+    assert_false(key->get_uid(uid).valid);
+
+    /* certification, issued after the revocation, makes userid valid again */
+    add_uid_certification(*key, uid, now, 0, global_ctx);
+    key->revalidate(*secring);
+    assert_false(key->get_uid(uid).revoked);
+    assert_true(key->get_uid(uid).valid);
+
+    /* ... unless the key material was compromised: such a revocation could not be overridden
+     * by the later self-signature since it could be issued by an attacker */
+    add_uid_revocation(*key, uid, now + 1, PGP_REVOCATION_COMPROMISED, global_ctx);
+    add_uid_certification(*key, uid, now + 2, 0, global_ctx);
+    key->revalidate(*secring);
+    assert_true(key->get_uid(uid).revoked);
+    assert_false(key->get_uid(uid).valid);
+    assert_int_equal(key->get_uid(uid).revocation.code, PGP_REVOCATION_COMPROMISED);
+
+    key->lock();
+    delete secring;
+}
+
 static pgp::pkt::sigsub::IssuerFingerprint *
 hashed_issuer_fp(pgp::pkt::Signature &sig)
 {

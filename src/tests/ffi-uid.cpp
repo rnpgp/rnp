@@ -28,6 +28,23 @@
 #include "rnp_tests.h"
 #include "support.h"
 
+/* Remove signature if it was created after the timestamp, passed via the app_ctx */
+static void
+sigremove_created_after(rnp_ffi_t              ffi,
+                        void *                 app_ctx,
+                        rnp_signature_handle_t sig,
+                        uint32_t *             action)
+{
+    uint32_t created = 0;
+    *action = RNP_KEY_SIGNATURE_KEEP;
+    if (rnp_signature_get_creation(sig, &created)) {
+        return;
+    }
+    if (created > *(uint32_t *) app_ctx) {
+        *action = RNP_KEY_SIGNATURE_REMOVE;
+    }
+}
+
 TEST_F(rnp_tests, test_ffi_uid_properties)
 {
     rnp_ffi_t ffi = NULL;
@@ -189,23 +206,59 @@ TEST_F(rnp_tests, test_ffi_uid_validity)
     assert_non_null(newkey);
     rnp_key_handle_destroy(newkey);
 
-    /* Now import key with revoked primary userid */
+    /* Now import key with the revoked userid, which is certified again at 1604064060, i.e.
+     * after the revocation at 1603965497. Such a userid is not considered as revoked anymore,
+     * matching the GnuPG's behaviour, see test_uid_revocation_recertified. Keys are unloaded
+     * so only the signatures from this file are taken into account. */
+    rnp_key_handle_destroy(key);
+    key = NULL;
+    assert_rnp_success(rnp_unload_keys(ffi, RNP_KEY_UNLOAD_PUBLIC | RNP_KEY_UNLOAD_SECRET));
     assert_true(import_pub_keys(ffi, "data/test_uid_validity/key-uids-revoked-valid.pgp"));
+    assert_rnp_success(rnp_locate_key(ffi, "keyid", "F6E741D1DF582D90", &key));
+    assert_non_null(key);
     uids = 0;
     assert_rnp_success(rnp_key_get_uid_count(key, &uids));
     assert_int_equal(uids, 4);
 
-    /* userid 0 : invalid since it is revoked */
+    /* userid 0 : valid, since it is re-certified after the revocation */
+    assert_rnp_success(rnp_key_get_uid_handle_at(key, 0, &uid));
+    assert_rnp_success(rnp_uid_is_valid(uid, &valid));
+    assert_true(valid);
+    bool revoked = true;
+    assert_rnp_success(rnp_uid_is_revoked(uid, &revoked));
+    assert_false(revoked);
+    bool primary = false;
+    assert_rnp_success(rnp_uid_is_primary(uid, &primary));
+    assert_true(primary);
+    rnp_uid_handle_destroy(uid);
+
+    /* Primary userid now should be userid-valid */
+    char *uid_str = NULL;
+    assert_rnp_success(rnp_key_get_primary_uid(key, &uid_str));
+    assert_non_null(uid_str);
+    assert_string_equal(uid_str, "userid-valid");
+    rnp_buffer_destroy(uid_str);
+
+    /* We should be able to find key via userid-valid */
+    assert_rnp_success(rnp_locate_key(ffi, "userid", "userid-valid", &newkey));
+    assert_non_null(newkey);
+    rnp_key_handle_destroy(newkey);
+
+    /* Drop the certifications, issued after the revocation: now userid is revoked, so it is
+     * invalid, is not primary and could not be used to locate the key */
+    uint32_t revocation_time = 1603965497;
+    assert_rnp_success(
+      rnp_key_remove_signatures(key, 0, sigremove_created_after, &revocation_time));
     assert_rnp_success(rnp_key_get_uid_handle_at(key, 0, &uid));
     assert_rnp_success(rnp_uid_is_valid(uid, &valid));
     assert_false(valid);
-    bool primary = true;
+    assert_rnp_success(rnp_uid_is_revoked(uid, &revoked));
+    assert_true(revoked);
     assert_rnp_success(rnp_uid_is_primary(uid, &primary));
     assert_false(primary);
     rnp_uid_handle_destroy(uid);
 
     /* Primary userid now should be userid-expired */
-    char *uid_str = NULL;
     assert_rnp_success(rnp_key_get_primary_uid(key, &uid_str));
     assert_non_null(uid_str);
     assert_string_equal(uid_str, "userid-expired");

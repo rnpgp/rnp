@@ -2521,8 +2521,37 @@ Key::refresh_revokers()
     }
 }
 
+/* Returns true if the userid is re-certified after the revocation signature, i.e. it has a
+ * valid, non-expired self-certification with the later creation time. Such a userid is not
+ * considered as revoked anymore, matching the GnuPG's behaviour, see issue #1499. */
+bool
+Key::is_uid_recertified(const Signature &rev, const SecurityContext &ctx) const
+{
+    /* Revocation because of the key material compromise may not be overridden by the later
+     * self-certification, unlike GnuPG does: as the secret key could be in hands of an
+     * attacker, this would allow to 'unrevoke' the userid. */
+    if (rev.sig.revocation_code() == PGP_REVOCATION_COMPROMISED) {
+        return false;
+    }
+    if (rev.uid >= uid_count()) {
+        return false;
+    }
+    auto &uid = get_uid(rev.uid);
+    for (size_t idx = 0; idx < uid.sig_count(); idx++) {
+        auto &sig = get_sig(uid.get_sig(idx));
+        /* conditions are the same as for the userid validity, see refresh_data() */
+        if (!sig.validity.valid() || !is_self_cert(sig) || sig.expired(ctx.time())) {
+            continue;
+        }
+        if (sig.sig.creation() > rev.sig.creation()) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void
-Key::refresh_revocations()
+Key::refresh_revocations(const SecurityContext &ctx)
 {
     clear_revokes();
 #if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
@@ -2549,6 +2578,11 @@ Key::refresh_revocations()
             }
             auto &uid = get_uid(sig.uid);
             if (uid.revoked) {
+                continue;
+            }
+            /* userid, which was re-certified after the revocation, is not considered as
+             * revoked, see issue #1499 */
+            if (is_uid_recertified(sig, ctx)) {
                 continue;
             }
             uid.revoked = true;
@@ -2597,7 +2631,7 @@ Key::refresh_data(const SecurityContext &ctx)
     /* designated revokers */
     refresh_revokers();
     /* revocation(s) */
-    refresh_revocations();
+    refresh_revocations(ctx);
     /* valid till */
     valid_till_ = valid_till_common(expired());
     /* userid validities */
