@@ -4422,20 +4422,24 @@ try {
     }
 
     /* Check whether base64 is requested */
-    bool res = false;
+    bool         res = false;
+    rnp_result_t fret = RNP_SUCCESS;
     if (base64) {
         rnp::ArmoredDest armor(output->dst, PGP_ARMORED_BASE64);
         res = primary->write_autocrypt(armor.dst(), *sub, uididx, pqc_sub);
         /* the armor tail is written by the finish: its failure must not be lost,
          * see issue #1168 */
-        res = res && !dst_finish(&armor.dst());
+        if (res && dst_finish(&armor.dst())) {
+            fret = RNP_ERROR_WRITE;
+            res = false;
+        }
     } else {
         res = primary->write_autocrypt(output->dst, *sub, uididx, pqc_sub);
     }
     if (res) {
         output->keep = true;
     }
-    return res ? RNP_SUCCESS : RNP_ERROR_BAD_PARAMETERS;
+    return res ? RNP_SUCCESS : (fret ? fret : RNP_ERROR_BAD_PARAMETERS);
 }
 FFI_GUARD
 
@@ -7593,7 +7597,9 @@ try {
     }
     rnp_result_t ret;
     if (need_armor) {
-        rnp::ArmoredDest armor(output->dst, PGP_ARMORED_PUBLIC_KEY);
+        /* an exported signature is armored as a signature, not as a key (RFC 9580,
+         * 6.2.1) */
+        rnp::ArmoredDest armor(output->dst, PGP_ARMORED_SIGNATURE);
         ret = write_signature(sig, armor.dst());
         /* the armor tail is written by the finish: its failure must not be lost,
          * see issue #1168 */
