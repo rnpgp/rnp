@@ -72,7 +72,7 @@ jobs:
                 -DCMAKE_BUILD_TYPE=Release .
 
       - name: Build fuzzers
-        run: cmake --build build --parallel ${CORES} --target fuzz_dump fuzz_keyring fuzz_keyimport fuzz_sigimport fuzz_verify fuzz_verify_detached fuzz_keyring_kbx fuzz_keyring_g10 fuzz_encrypt_roundtrip
+        run: cmake --build build --parallel "${CORES}" --target fuzz_dump fuzz_keyring fuzz_keyimport fuzz_sigimport fuzz_verify fuzz_verify_detached fuzz_keyring_kbx fuzz_keyring_g10 fuzz_encrypt_roundtrip
 
       - name: Prepare corpus
         run: |

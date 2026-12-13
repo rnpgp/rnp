@@ -135,7 +135,7 @@ jobs:
           cmake "${CMAKE_ARGS[@]}"
 
       - name: Build
-        run: cmake --build build --parallel ${CORES}
+        run: cmake --build build --parallel "${CORES}"
 
       - name: Archive build files
         run: tar -czvf build.tar.gz build
