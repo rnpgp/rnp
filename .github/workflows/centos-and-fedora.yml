@@ -276,7 +276,7 @@ jobs:
           set -o errexit -o pipefail -o noclobber -o nounset
 
           cmake_args=(-B build \
-                      "-DBUILD_SHARED_LIBS=${{ env.SHARED_LIBS }}" \
+                      "-DBUILD_SHARED_LIBS=${SHARED_LIBS}" \
                       -DDOWNLOAD_GTEST=ON \
                       -DCMAKE_BUILD_TYPE=Release \
                       "-DCRYPTO_BACKEND=${{ matrix.image.backend }}")
@@ -289,8 +289,8 @@ jobs:
           [ -n "$ENABLE_RIPEMD160" ] && cmake_args+=(-DENABLE_RIPEMD160="$ENABLE_RIPEMD160")
           [ -n "$ENABLE_BRAINPOOL" ] && cmake_args+=(-DENABLE_BRAINPOOL="$ENABLE_BRAINPOOL")
           [ -n "$ENABLE_PQC" ] && cmake_args+=(-DENABLE_PQC="$ENABLE_PQC" -DENABLE_CRYPTO_REFRESH="$ENABLE_PQC")
-          [[ "${{ env.BUILD_MODE }}" = "coverage" ]] && cmake_args+=(-DENABLE_COVERAGE=yes)
-          [[ "${{ env.BUILD_MODE }}" = "sanitize" ]] && cmake_args+=(-DENABLE_SANITIZERS=yes)
+          [[ "${BUILD_MODE}" = "coverage" ]] && cmake_args+=(-DENABLE_COVERAGE=yes)
+          [[ "${BUILD_MODE}" = "sanitize" ]] && cmake_args+=(-DENABLE_SANITIZERS=yes)
 
           cmake "${cmake_args[@]}" .
 

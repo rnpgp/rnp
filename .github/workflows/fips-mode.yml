@@ -75,7 +75,7 @@ jobs:
                 -DCMAKE_BUILD_TYPE=Release .
 
       - name: Build
-        run: cmake --build build --parallel ${{ env.CORES }}
+        run: cmake --build build --parallel ${CORES}
 
       - name: Test
         run: |
@@ -87,4 +87,4 @@ jobs:
           # cannot pass here by design. Gate on the FIPS/security-rule tests
           # (plus the build itself, which covers all FIPS-gated code paths)
           # until the wider suite grows FIPS awareness.
-          ctest --parallel ${{ env.CORES }} --test-dir build --output-on-failure -E '_slow$' -R 'fips|security'
+          ctest --parallel ${CORES} --test-dir build --output-on-failure -E '_slow$' -R 'fips|security'

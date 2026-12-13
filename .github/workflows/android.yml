@@ -128,8 +128,10 @@ jobs:
           key: android-${{ matrix.backend }}-${{ env.ANDROID_NDK_VERSION }}
 
       - name: Locate Android toolchain & sysroot
+        env:
+          NDK_PATH: ${{ steps.setup-ndk.outputs.ndk-path }}
         run: |
-          NDK="${{ steps.setup-ndk.outputs.ndk-path }}"
+          NDK="${NDK_PATH}"
           TOOLCHAIN="${NDK}/build/cmake/android.toolchain.cmake"
           test -f "$TOOLCHAIN"
           {

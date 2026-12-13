@@ -237,7 +237,7 @@ jobs:
       - name: vcpkg parameters
         run: |
           vcpkg version >> vcpkg.version
-          mkdir -p ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          mkdir -p "${VCPKG_DEFAULT_BINARY_CACHE}"
 
       - name: vcpkg cache
         # Structured per-matrix key, os-arch(-toolset)-backend order
@@ -283,9 +283,9 @@ jobs:
         shell: bash
         run: |
           {
-            echo "OPENSSL_ROOT_DIR=${{ env.VCPKG_DIR_U }}/installed/${{ matrix.arch_triplet }}"
-            echo "OPENSSL_MODULES=${{ env.VCPKG_DIR_U }}/installed/${{ matrix.arch_triplet }}/bin"
-            echo "RNP_TESTS_OPENSSL_ROOT=${{ env.VCPKG_DIR_U }}/installed/${{ matrix.arch_triplet }}"
+            echo "OPENSSL_ROOT_DIR=${VCPKG_DIR_U}/installed/${{ matrix.arch_triplet }}"
+            echo "OPENSSL_MODULES=${VCPKG_DIR_U}/installed/${{ matrix.arch_triplet }}/bin"
+            echo "RNP_TESTS_OPENSSL_ROOT=${VCPKG_DIR_U}/installed/${{ matrix.arch_triplet }}"
           } >> "$GITHUB_ENV"
 
       - name: Adjust settings for s2k_iteration_tuning test
@@ -321,7 +321,7 @@ jobs:
         shell: bash
         run: |
           echo "CORES=$(nproc --all)" >> "$GITHUB_ENV"
-          export PATH=${{ env.VCPKG_DIR_U }}/installed/${{ matrix.arch_triplet }}/bin:$PATH
+          export PATH=${VCPKG_DIR_U}/installed/${{ matrix.arch_triplet }}/bin:$PATH
           # Keep the requested toolset for VS2022; VS2026 images may not ship
           # v143, so use their default toolset.
           cmake_args=(-B build -G "$CMAKE_GENERATOR" -A "${{ matrix.arch.name }}")
@@ -341,7 +341,7 @@ jobs:
         shell: bash
         run: |
           echo "CORES=$(nproc --all)" >> "$GITHUB_ENV"
-          export PATH=${{ env.VCPKG_DIR_U }}/installed/${{ matrix.arch_triplet }}/bin:$PATH
+          export PATH=${VCPKG_DIR_U}/installed/${{ matrix.arch_triplet }}/bin:$PATH
           # Keep the requested toolset for VS2022; VS2026 images may not ship
           # v143, so use their default toolset.
           cmake_args=(-B build -G "$CMAKE_GENERATOR" -A "${{ matrix.arch.name }}")
@@ -359,8 +359,8 @@ jobs:
       - name: Build
         shell: bash
         run: |
-          export PATH=${{ env.VCPKG_DIR_U }}/installed/${{ matrix.arch_triplet }}/bin:$PATH
-          cmake --build build --parallel ${{ env.CORES }} --config Release
+          export PATH=${VCPKG_DIR_U}/installed/${{ matrix.arch_triplet }}/bin:$PATH
+          cmake --build build --parallel ${CORES} --config Release
 
       - name: Find Visual Studio root via vswhere
         if: matrix.sanitizers == 'on'
@@ -378,7 +378,7 @@ jobs:
         # ctest --parallel 1 --test-dir build -R rnp_tests -C Debug --output-on-failure
         # ctest --parallel 1 --test-dir build -C Release --output-on-failure
         run: |
-          export PATH=${{ env.VCPKG_DIR_U }}/installed/${{ matrix.arch_triplet }}/bin:$PATH
+          export PATH=${VCPKG_DIR_U}/installed/${{ matrix.arch_triplet }}/bin:$PATH
           if [[ "${{ matrix.sanitizers }}" == "on" ]]; then
             # Since VS 2022 we need to add path to sanitizers libs to PATH to load those.
             # For this we need to detect VS_PATH on the previous step via the vswhere

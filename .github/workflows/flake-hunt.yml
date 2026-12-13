@@ -89,7 +89,7 @@ jobs:
         shell: bash
         run: |
           vcpkg version >> vcpkg.version
-          mkdir -p ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          mkdir -p "${VCPKG_DEFAULT_BINARY_CACHE}"
 
       - name: vcpkg cache
         if: matrix.leg == 'native'
@@ -125,7 +125,7 @@ jobs:
         shell: bash
         run: |
           echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
-          export PATH="${{ env.VCPKG_DIR_U }}/installed/x64-windows/bin:$PATH"
+          export PATH="${VCPKG_DIR_U}/installed/x64-windows/bin:$PATH"
           # The generator is detected via vswhere: the image labels have drifted
           # from the runner-images READMEs, so they cannot be trusted.
           ver=$(cmd //c 'C:\ProgramData\Chocolatey\bin\vswhere.exe -latest -products * -property installationVersion' | tr -d '\r')
@@ -201,30 +201,36 @@ jobs:
 
       - name: Build
         if: matrix.leg == 'ubuntu'
-        run: cmake --build build --config Release --parallel ${{ env.CORES }}
+        run: cmake --build build --config Release --parallel ${CORES}
 
       - name: Build with the msys2 tools
         if: matrix.leg == 'msys2'
         shell: msys2 {0}
-        run: cmake --build build --config Release --parallel ${{ env.CORES }}
+        run: cmake --build build --config Release --parallel ${CORES}
 
       - name: Build with the native tools
         if: matrix.leg == 'native'
         shell: bash
         run: |
-          export PATH="${{ env.VCPKG_DIR_U }}/installed/x64-windows/bin:$PATH"
-          cmake --build build --parallel ${{ env.CORES }} --config Release
+          export PATH="${VCPKG_DIR_U}/installed/x64-windows/bin:$PATH"
+          cmake --build build --parallel ${CORES} --config Release
 
       - name: Repeat the test with the native tools
         if: matrix.leg == 'native'
         shell: bash
+        env:
+          ITERATIONS: ${{ inputs.iterations }}
+          TEST_REGEX: ${{ inputs.test_regex }}
         run: |
-          export PATH="${{ env.VCPKG_DIR_U }}/installed/x64-windows/bin:$PATH"
-          ci/flake-hunt.sh "${{ inputs.iterations }}" "${{ inputs.test_regex }}" -C Release
+          export PATH="${VCPKG_DIR_U}/installed/x64-windows/bin:$PATH"
+          ci/flake-hunt.sh "${ITERATIONS}" "${TEST_REGEX}" -C Release
 
       - name: Repeat the test with the msys2 tools
         if: matrix.leg == 'msys2'
         shell: msys2 {0}
+        env:
+          ITERATIONS: ${{ inputs.iterations }}
+          TEST_REGEX: ${{ inputs.test_regex }}
         run: |
           # Add mt.exe (manifest tool) to the PATH and embed the manifest which
           # forces the UTF-8 encoding, as the windows-msys2 workflow does.
@@ -236,14 +242,17 @@ jobs:
           done
           export PATH="$PWD/build/src/lib:$PATH"
           export RNP_LOG_CONSOLE=1
-          ci/flake-hunt.sh "${{ inputs.iterations }}" "${{ inputs.test_regex }}" -C Debug
+          ci/flake-hunt.sh "${ITERATIONS}" "${TEST_REGEX}" -C Debug
 
       - name: Repeat the test on Linux
         if: matrix.leg == 'ubuntu'
         shell: bash
+        env:
+          ITERATIONS: ${{ inputs.iterations }}
+          TEST_REGEX: ${{ inputs.test_regex }}
         run: |
           export PATH="$PWD/build/src/lib:$PATH"
-          ci/flake-hunt.sh "${{ inputs.iterations }}" "${{ inputs.test_regex }}"
+          ci/flake-hunt.sh "${ITERATIONS}" "${TEST_REGEX}"
 
       - name: Upload the iteration logs
         if: always()
