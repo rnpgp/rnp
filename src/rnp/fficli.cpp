@@ -2760,6 +2760,18 @@ cli_rnp_dearmor_file(cli_rnp_t *rnp)
     return !ret;
 }
 
+/* Get the key's fingerprint, so it can be included in the error messages.
+ * The fingerprint is lowercased to match the rest of the CLI output. */
+static std::string
+cli_rnp_key_fingerprint(rnp_key_handle_t key)
+{
+    rnpffi::String fprint;
+    if (rnp_key_get_fprint(key, fprint.set()) || !fprint.c_str()) {
+        return "unknown fingerprint";
+    }
+    return rnp::lowercase(fprint.c_str());
+}
+
 static bool
 cli_rnp_sign(const rnp_cfg &cfg, cli_rnp_t *rnp, rnp_input_t input, rnp_output_t output)
 {
@@ -2828,8 +2840,10 @@ cli_rnp_sign(const rnp_cfg &cfg, cli_rnp_t *rnp, rnp_input_t input, rnp_output_t
         goto done;
     }
     for (rnp_key_handle_t key : signkeys) {
-        if (rnp_op_sign_add_signature(op, key, NULL)) {
-            ERR_MSG("Failed to add signature");
+        if ((ret = rnp_op_sign_add_signature(op, key, NULL))) {
+            ERR_MSG("Failed to add signature for key %s: %s",
+                    cli_rnp_key_fingerprint(key).c_str(),
+                    rnp_result_to_string(ret));
             goto done;
         }
     }
@@ -2991,8 +3005,10 @@ cli_rnp_encrypt_and_sign(const rnp_cfg &cfg,
             goto done;
         }
         for (rnp_key_handle_t key : signkeys) {
-            if (rnp_op_encrypt_add_signature(op, key, NULL)) {
-                ERR_MSG("Failed to add signature");
+            if ((ret = rnp_op_encrypt_add_signature(op, key, NULL))) {
+                ERR_MSG("Failed to add signature for key %s: %s",
+                        cli_rnp_key_fingerprint(key).c_str(),
+                        rnp_result_to_string(ret));
                 goto done;
             }
         }

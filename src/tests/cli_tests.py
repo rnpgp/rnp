@@ -4441,6 +4441,41 @@ class Misc(unittest.TestCase):
         self.assertEqual(ret, 0)
         self.assertRegex(out, r'(?s)^.*Hello world.*$')
 
+    def test_sign_add_signature_failure_reason(self):
+        """Issue #1841: when a signature cannot be added, the CLI must report the reason
+        and identify the key, instead of the bare 'Failed to add signature'."""
+        gparam = ['--homedir', RNPDIR2, '--notty', '--password', PASSWORD, '--generate-key',
+                  '--numbits', '2048']
+        # key-early is created first, key-late is created a month later
+        ret, _, _ = run_proc(RNPK, gparam + ['--current-time', '2024-01-01', '--userid', 'key-early'])
+        self.assertEqual(ret, 0, 'failed to generate the early key')
+        ret, _, _ = run_proc(RNPK, gparam + ['--current-time', '2024-02-01', '--userid', 'key-late'])
+        self.assertEqual(ret, 0, 'failed to generate the late key')
+        # Pick up the fingerprint of the late key
+        ret, out, _ = run_proc(RNPK, ['--homedir', RNPDIR2, '--notty', '--list-keys', '--userid',
+                                      'key-late'])
+        self.assertEqual(ret, 0, 'failed to list keys')
+        match = re.search(r'([0-9a-f]{40,64})\s*\nuid\s+key-late', out)
+        self.assertTrue(match, 'failed to find the late key fingerprint')
+        late_fpr = match.group(1)
+
+        src, sig, enc = reg_workfiles('addsig', '.txt', '.txt.sig', '.txt.pgp')
+        with open(src, 'w+') as f:
+            f.write('Hello world')
+        # At 2024-01-15 the key-late does not exist yet, so it cannot be used for signing
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR2, '--password', PASSWORD, '-u', 'key-late',
+                                     '--current-time', '2024-01-15', '-s', src, '--output', sig])
+        self.assertEqual(ret, 1, 'signing with the non-existing key must fail')
+        self.assertRegex(err, r'(?s)^.*Failed to add signature for key ' + late_fpr +
+                         r': No suitable key.*$')
+        # The same applies to the encrypt-and-sign operation
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR2, '--password', PASSWORD, '-r', 'key-early',
+                                     '-u', 'key-late', '--current-time', '2024-01-15', '--sign',
+                                     '--encrypt', src, '--output', enc])
+        self.assertEqual(ret, 1, 'encrypting-and-signing with the non-existing key must fail')
+        self.assertRegex(err, r'(?s)^.*Failed to add signature for key ' + late_fpr +
+                         r': No suitable key.*$')
+
     def test_wrong_passfd(self):
         ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--pass-fd', '999', '--userid',
                                       'test_wrong_passfd', '--generate-key', '--expert'], '22\n')
