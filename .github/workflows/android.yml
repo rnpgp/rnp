@@ -99,7 +99,7 @@ jobs:
 
     steps:
       - name: Checkout rnp
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 1
           submodules: true
@@ -113,7 +113,7 @@ jobs:
           sudo apt-get -y install qemu-user-static || sudo apt-get -y install qemu-user-binfmt
 
       - name: Setup Android NDK
-        uses: nttld/setup-ndk@v1
+        uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1
         id: setup-ndk
         with:
           ndk-version: ${{ env.ANDROID_NDK_VERSION }}
@@ -121,7 +121,7 @@ jobs:
 
       - name: Cache cross-built ${{ matrix.backend }}
         id: cache-deps
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/android-deps/${{ matrix.backend }}
           key: android-${{ matrix.backend }}-${{ env.ANDROID_NDK_VERSION }}
@@ -218,7 +218,7 @@ jobs:
           file "$OBJ" | tee /dev/stderr | grep -q 'ELF 64-bit LSB.*aarch64'
 
       - name: Upload librnp artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: librnp-aarch64-linux-android-${{ matrix.backend }}
           path: |

@@ -174,12 +174,12 @@ jobs:
       CXX: ${{ matrix.cxx }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: true
 
       - name: Setup ccache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.ccache
           key: ccache-${{ matrix.container }}-${{ matrix.cc }}-${{ github.run_id }}
@@ -253,7 +253,7 @@ jobs:
           find "build" -type f -name '*.gcno' -exec gcov -p {} +
       - name: Upload coverage artifacts
         if: matrix.coverage == 'On'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: coverage-debian-${{ matrix.container }}-${{ matrix.cc }}-${{ matrix.backend }}
           path: '*.gcov'
