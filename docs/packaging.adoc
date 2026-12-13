@@ -16,7 +16,7 @@ librnp is built against one crypto backend, selected at build time with
 * `botan` (default) — Botan 2.14 or later; use `botan3` to require Botan 3.x.
   Supports all features.
 * `openssl` — OpenSSL 1.1.1 or later. Some features are unsupported with this
-  backend: Twofish, crypto-refresh (v6) support and PQC.
+  backend: SM2 (needs OpenSSL 3.x), Twofish, crypto-refresh (v6) support and PQC.
 
 The backend choice is recorded in the installed CMake and pkg-config files,
 so consumers automatically get the matching dependency (Botan or OpenSSL).

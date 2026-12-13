@@ -29,9 +29,9 @@
 
 * SM2, SM3 and SM4 for the OpenSSL backend (`ENABLE_SM2` is on by default there now,
   as it already was for Botan): SM2 key generation, signatures and encryption work on
-  OpenSSL 1.1.1 and 3.x, with the ciphertext and signature formats staying compatible
-  with the Botan backend. LibreSSL ships none of the three algorithms, so the feature
-  still turns itself off on that backend. (#1877)
+  OpenSSL 3.x, with the ciphertext and signature formats staying compatible with the
+  Botan backend. LibreSSL ships none of the three algorithms, and OpenSSL 1.1.1 cannot
+  combine RSA with SM3, so the feature still turns itself off on both. (#1877)
 
 * GCM (AEAD algorithm ID 3, RFC 9580 section 9.6) for message encryption and
   decryption on the Botan and OpenSSL backends, verified against the RFC 9580

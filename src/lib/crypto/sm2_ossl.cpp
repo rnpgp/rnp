@@ -45,18 +45,21 @@
  *   on another curve is loaded as a plain EC key, and its signatures are
  *   generated and verified by the SM2 arithmetic implemented below on top of
  *   the EC primitives.
+ *
+ * The feature is only enabled for OpenSSL 3 and newer, so everything here uses
+ * the provider API. OpenSSL 1.1.1 has the SM2 primitives as well, but its RSA
+ * methods cannot sign SM3, which an RSA primary key needs to bind an SM2
+ * subkey, so rnp leaves the feature off there.
  */
 
 #include "config.h"
 #include <openssl/bn.h>
+#include <openssl/core_names.h>
 #include <openssl/ec.h>
 #include <openssl/ecdsa.h>
 #include <openssl/evp.h>
 #include <openssl/objects.h>
-#if defined(CRYPTO_BACKEND_OPENSSL3)
-#include <openssl/core_names.h>
 #include <openssl/param_build.h>
-#endif
 #include "crypto/hash.hpp"
 #include "crypto/ossl_utils.hpp"
 #include "ec_ossl.h"
@@ -99,7 +102,6 @@ check_pubkey_format(const ec::Key &key)
     return true;
 }
 
-#if defined(CRYPTO_BACKEND_OPENSSL3)
 /* Loads a key on the SM2 curve as an OpenSSL SM2 key, so the SM2 implementation of
  * OpenSSL itself is used for it. */
 static rnp::ossl::evp::PKey
@@ -132,38 +134,6 @@ load_sm2_pkey(const ec::Key &key, bool secret)
     }
     return rnp::ossl::evp::PKey(raw);
 }
-#else
-static rnp::ossl::evp::PKey
-load_sm2_pkey(const ec::Key &key, bool secret)
-{
-    const size_t     fsz = field_size(key);
-    rnp::ossl::ECKey ec(EC_KEY_new_by_curve_name(NID_sm2));
-    if (!ec) {
-        return nullptr;
-    }
-    rnp::bn px(BN_bin2bn(key.p.data() + 1, fsz, NULL));
-    rnp::bn py(BN_bin2bn(key.p.data() + 1 + fsz, fsz, NULL));
-    if (!px || !py ||
-        !EC_KEY_set_public_key_affine_coordinates(ec.get(), px.get(), py.get())) {
-        return nullptr;
-    }
-    if (secret) {
-        rnp::bn d(key.x);
-        if (!d || !EC_KEY_set_private_key(ec.get(), d.get())) {
-            return nullptr;
-        }
-    }
-    rnp::ossl::evp::PKey pkey(EVP_PKEY_new());
-    /* Older OpenSSL has no SM2 key of its own: an SM2 key is an EC key aliased to the
-     * SM2 type, which is what selects the SM2 operations instead of the ECDSA ones. */
-    if (!pkey || !EVP_PKEY_assign(pkey.get(), EVP_PKEY_EC, ec.get()) ||
-        !EVP_PKEY_set_alias_type(pkey.get(), EVP_PKEY_SM2)) {
-        return nullptr;
-    }
-    (void) ec.release();
-    return pkey;
-}
-#endif
 
 /* Loads an SM2 key: on the SM2 curve it becomes an OpenSSL SM2 key, on any other
  * curve a plain EC key, see the file comment. */
@@ -203,7 +173,6 @@ set_cipher_md(EVP_PKEY_CTX *ctx, pgp_hash_alg_t alg)
         RNP_LOG("SM2: unknown hash algorithm %d", (int) alg);
         return false;
     }
-#if defined(CRYPTO_BACKEND_OPENSSL3)
     rnp::ossl::ParamBld bld(OSSL_PARAM_BLD_new());
     if (!bld ||
         !OSSL_PARAM_BLD_push_utf8_string(bld.get(), OSSL_ASYM_CIPHER_PARAM_DIGEST, name, 0)) {
@@ -215,19 +184,6 @@ set_cipher_md(EVP_PKEY_CTX *ctx, pgp_hash_alg_t alg)
         return false;
     }
     return true;
-#else
-    /* Older OpenSSL selects the digest through the digest control only, and uses SM3
-     * whenever the control is not there, so only SM3 can be handled in that case. */
-    if (EVP_PKEY_CTX_set_signature_md(ctx, sm2_md(alg)) == 1) {
-        return true;
-    }
-    ERR_clear_error();
-    if (alg != PGP_HASH_SM3) {
-        RNP_LOG("SM2: hash %s is not supported for encryption", name);
-        return false;
-    }
-    return true;
-#endif
 }
 
 rnp_result_t
@@ -266,7 +222,6 @@ struct GroupParams {
 static bool
 get_group_params(const rnp::ossl::evp::PKey &pkey, GroupParams &params)
 {
-#if defined(CRYPTO_BACKEND_OPENSSL3)
     int bits = EVP_PKEY_get_bits(pkey.get());
     if (bits <= 0) {
         return false;
@@ -285,26 +240,6 @@ get_group_params(const rnp::ossl::evp::PKey &pkey, GroupParams &params)
     params.gx = rnp::bn(BN_bin2bn(gen + 1, params.field_size, NULL));
     params.gy = rnp::bn(BN_bin2bn(gen + 1 + params.field_size, params.field_size, NULL));
     return params.gx && params.gy;
-#else
-    const EC_KEY *   eckey = EVP_PKEY_get0_EC_KEY(pkey.get());
-    const EC_GROUP * group = eckey ? EC_KEY_get0_group(eckey) : NULL;
-    rnp::ossl::BNCtx bnctx(BN_CTX_new());
-    rnp::bn          p(BN_new());
-    int              degree = group ? EC_GROUP_get_degree(group) : 0;
-    if ((degree <= 0) || !bnctx || !p) {
-        return false;
-    }
-    params.field_size = BITS_TO_BYTES(degree);
-    const EC_POINT *gen = EC_GROUP_get0_generator(group);
-    if ((EC_GROUP_get_curve(group, p.get(), params.a.get(), params.b.get(), bnctx.get()) !=
-         1) ||
-        !gen ||
-        (EC_POINT_get_affine_coordinates(
-           group, gen, params.gx.get(), params.gy.get(), bnctx.get()) != 1)) {
-        return false;
-    }
-    return true;
-#endif
 }
 
 static bool

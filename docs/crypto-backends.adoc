@@ -122,7 +122,7 @@ be turned on. See <<optional-features>> for the switches and their defaults.
 | Blowfish, CAST5, IDEA | yes (legacy) | yes (legacy provider) | yes | yes
 | Twofish | no | no | no | yes
 | RIPEMD-160 | yes | yes (3.0.7+ in default) | yes | yes
-| SM2, SM3, SM4 (`ENABLE_SM2`) | yes | yes | no | yes
+| SM2, SM3, SM4 (`ENABLE_SM2`) | no | yes | no | yes
 | AES-OCB (AEAD-OCB) | yes | yes | no | yes
 | AES-GCM (AEAD-GCM) | yes | yes | yes | yes
 | AEAD-EAX | no | no | no | yes
@@ -182,12 +182,15 @@ functionality, in addition to the per-backend cells above:
   there). OpenSSL 1.1.x, LibreSSL and OpenSSL 3.0 to 3.4 do not get PQC
   at all. Botan 3.10.0 or newer with the required modules is the
   reliable way to get rnp's PQC key types.
-* **SM2 on LibreSSL** — LibreSSL ships none of SM2, SM3 and SM4, so
-  `ENABLE_SM2` turns itself off there. OpenSSL 1.1.1 and 3.x carry all
-  three, and `ENABLE_SM2` is on by default for both; SM2 signatures and
-  key generation work for the whole family, while the SM2 key of OpenSSL
-  itself only covers the sm2p256v1 curve, so rnp does its own SM2
-  arithmetic for a key of that algorithm on another curve.
+* **SM2 on LibreSSL and OpenSSL 1.1** — LibreSSL ships none of SM2, SM3
+  and SM4, so `ENABLE_SM2` turns itself off there. OpenSSL 1.1.1 does have
+  all three, but its RSA methods only accept a fixed list of digests which
+  does not include SM3, so an RSA primary key can neither bind an SM2
+  subkey nor verify such a binding; rnp keeps the feature off on it as
+  well. OpenSSL 3.x carries the algorithms and the digest combinations, and
+  `ENABLE_SM2` is on by default for it. The SM2 key of OpenSSL itself only
+  covers the sm2p256v1 curve, so rnp does its own SM2 arithmetic for a key
+  of that algorithm on another curve.
 * **Twofish** — not supported by any OpenSSL fork
   (https://github.com/openssl/openssl/issues/2046[upstream won't add it]).
 * **AEAD-EAX** — not supported by any OpenSSL fork.
