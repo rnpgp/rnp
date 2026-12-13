@@ -739,9 +739,13 @@ RNP_API rnp_result_t rnp_set_timestamp(rnp_ffi_t ffi, uint64_t time);
 /** load keys
  *
  * Note that for G10, the input must be a directory (which must already exist).
+ * Note that unlike rnp_ffi_create(), this function addresses a single key store, so
+ * the combined RNP_KEYSTORE_GPG21 format is not accepted here: the format of the key
+ * store being loaded must be named instead.
  *
  * @param ffi
  * @param format the key format of the data (GPG, KBX, G10). Must not be NULL.
+ *              RNP_KEYSTORE_GPG21 is not accepted here, see the note above.
  * @param input source to read from.
  * @param flags the flags. See RNP_LOAD_SAVE_*. If RNP_LOAD_SAVE_PERMISSIVE is specified,
  *              then keys/signatures which fail to parse are skipped instead of failing the
@@ -750,8 +754,8 @@ RNP_API rnp_result_t rnp_set_timestamp(rnp_ffi_t ffi, uint64_t time);
  *         RNP_ERROR_BAD_PARAMETERS if the flags or the key store format are invalid,
  *         RNP_ERROR_NOT_SUPPORTED if the build has no support for the key store format,
  *         RNP_ERROR_BAD_FORMAT if the key data could not be loaded and parsed, or
- *         RNP_ERROR_NOT_IMPLEMENTED if a loaded secret key needs an unsupported key format
- *         conversion.
+ *         RNP_ERROR_NOT_IMPLEMENTED if a loaded key (public or secret) needs an
+ *         unsupported key format conversion.
  */
 RNP_API rnp_result_t rnp_load_keys(rnp_ffi_t   ffi,
                                    const char *format,
@@ -869,14 +873,19 @@ RNP_API rnp_result_t rnp_import_signatures(rnp_ffi_t   ffi,
 /** save keys
  *
  * Note that for G10, the output must be a directory (which must already exist).
+ * Note that unlike rnp_ffi_create(), this function addresses a single key store, so
+ * the combined RNP_KEYSTORE_GPG21 format is not accepted here: the format of the key
+ * store being written must be named instead.
  *
  * @param ffi
  * @param format the key format of the data (GPG, KBX, G10). Must not be NULL.
+ *              RNP_KEYSTORE_GPG21 is not accepted here, see the note above.
  * @param output the output destination to write to.
  * @param flags the flags. See RNP_LOAD_SAVE_*.
  * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi, format or output is NULL,
  *         RNP_ERROR_BAD_PARAMETERS if the flags or the key store format are invalid,
  *         RNP_ERROR_NOT_SUPPORTED if the build has no support for the key store format,
+ *         RNP_ERROR_NOT_IMPLEMENTED if the keys cannot be written in the named format,
  *         or RNP_ERROR_WRITE if the output could not be written.
  */
 RNP_API rnp_result_t rnp_save_keys(rnp_ffi_t    ffi,
