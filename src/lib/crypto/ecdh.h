@@ -51,6 +51,25 @@ class Encrypted {
 rnp_result_t validate_key(rnp::RNG &rng, const ec::Key &key, bool secret);
 
 /*
+ * @brief   Checks that the Curve25519 public key corresponds to the secret key, i.e. that
+ *          the public key was calculated from the secret scalar with the tweaked bits.
+ *
+ * Some implementations, e.g. GnuPG backed by libgcrypt, calculate the public key from the
+ * secret scalar as is, without tweaking its bits. rnp's backends tweak the bits during the
+ * calculations, so such a key pair is inconsistent for rnp: the shared secret, calculated
+ * using the secret key, would not match the one of the other side. Also, tweaking the stored
+ * bits of such a secret key would make it unusable. See
+ * https://dev.gnupg.org/T5464 and https://github.com/rnpgp/rnp/issues/1989.
+ *
+ * @param   key         ec key with both public and secret parts filled in
+ *
+ * @return  true if the public key matches the secret key, or the curve is not Curve25519
+ *          so the check is not applicable
+ * @return  false otherwise
+ */
+bool x25519_pubkey_matches_secret(const ec::Key &key);
+
+/*
  * @brief   Sets hash algorithm and key wrapping algo
  *          based on curve_id
  *

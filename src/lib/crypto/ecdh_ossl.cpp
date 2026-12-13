@@ -26,6 +26,7 @@
 
 #include <string>
 #include <cassert>
+#include <algorithm>
 #include "ecdh.h"
 #include "ecdh_utils.h"
 #include "ec_ossl.h"
@@ -62,6 +63,39 @@ rnp_result_t
 validate_key(rnp::RNG &rng, const ec::Key &key, bool secret)
 {
     return ec::validate_key(key, secret);
+}
+
+bool
+x25519_pubkey_matches_secret(const ec::Key &key)
+{
+    if (key.curve != PGP_CURVE_25519) {
+        return true;
+    }
+    if ((key.p.size() != 33) || (key.p[0] != 0x40) || (key.x.size() != 32)) {
+        return false;
+    }
+
+    /* OpenSSL tweaks the secret key bits while calculating the public key, so it would not
+     * match the stored one if the latter was calculated from the non-tweaked scalar. */
+    rnp::secure_bytes prkey(key.x.data(), key.x.data() + key.x.size());
+    /* need to reverse byte order since in mpi we have big-endian */
+    std::reverse(prkey.begin(), prkey.end());
+    rnp::ossl::evp::PKey evpkey(
+      EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519, NULL, prkey.data(), prkey.size()));
+    if (!evpkey) {
+        RNP_LOG("Failed to load 25519 secret key: %lu", ERR_peek_last_error());
+        return false;
+    }
+    /* the public key is returned in the little-endian order, which is the way it is stored
+     * in the mpi after the 0x40 prefix, see ec::Key::generate_x25519() */
+    uint8_t pubkey[32] = {0};
+    size_t  publen = sizeof(pubkey);
+    if (EVP_PKEY_get_raw_public_key(evpkey.get(), pubkey, &publen) <= 0 ||
+        (publen != sizeof(pubkey))) {
+        RNP_LOG("Failed to calculate 25519 public key: %lu", ERR_peek_last_error());
+        return false;
+    }
+    return !memcmp(pubkey, key.p.data() + 1, publen);
 }
 
 static rnp_result_t

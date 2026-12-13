@@ -1247,6 +1247,14 @@ ECDHKeyMaterial::decrypt(rnp::SecurityContext &ctx,
         return RNP_ERROR_BAD_PARAMETERS;
     }
     if ((key_.curve == PGP_CURVE_25519) && !x25519_bits_tweaked()) {
+        /* Some implementations calculate the public key from the non-tweaked secret scalar,
+         * see https://dev.gnupg.org/T5464. Our backends tweak the bits during the
+         * calculations, so such a secret key would produce a wrong shared secret. Reject it
+         * instead of failing with a misleading decryption error, see issue #1989. */
+        if (!ecdh::x25519_pubkey_matches_secret(key_)) {
+            RNP_LOG("Secret key doesn't correspond to the public key.");
+            return RNP_ERROR_GENERIC;
+        }
         RNP_LOG("Warning: bits of 25519 secret key are not tweaked.");
     }
     auto ecdh = dynamic_cast<const ECDHEncMaterial *>(&in);
@@ -1277,7 +1285,20 @@ ECDHKeyMaterial::x25519_bits_tweaked() const noexcept
 bool
 ECDHKeyMaterial::x25519_tweak_bits() noexcept
 {
-    return (key_.curve == PGP_CURVE_25519) && ::x25519_tweak_bits(key_);
+    if ((key_.curve != PGP_CURVE_25519) || !secret_) {
+        return false;
+    }
+    if (x25519_bits_tweaked()) {
+        return true;
+    }
+    /* Tweaking the bits of a secret scalar, which was used as is to calculate the public key,
+     * would make the key pair inconsistent, see https://dev.gnupg.org/T5464 and #1989. */
+    if (!ecdh::x25519_pubkey_matches_secret(key_)) {
+        RNP_LOG("Cannot tweak 25519 secret key bits: public key doesn't correspond to the "
+                "tweaked secret key.");
+        return false;
+    }
+    return ::x25519_tweak_bits(key_);
 }
 
 bool
