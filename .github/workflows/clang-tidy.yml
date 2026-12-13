@@ -65,7 +65,8 @@ jobs:
   run:
     name: clang-tidy (${{ matrix.backend }})
     runs-on: ubuntu-latest
-    container: ghcr.io/rnpgp/ci-rnp-debian-sid-amd64
+    # First-party rnpgp image that tracks the rebuilt toolchains.
+    container: ghcr.io/rnpgp/ci-rnp-debian-sid-amd64 # zizmor: ignore[unpinned-images]
     strategy:
       fail-fast: false
       matrix:

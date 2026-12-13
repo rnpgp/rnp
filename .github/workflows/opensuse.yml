@@ -141,7 +141,8 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.matrix.outputs.legs) }}
 
-    container: ghcr.io/rnpgp/ci-rnp-${{ matrix.container }}
+    # First-party rnpgp image that tracks the rebuilt toolchains.
+    container: ghcr.io/rnpgp/ci-rnp-${{ matrix.container }} # zizmor: ignore[unpinned-images]
 
     env:
       CC: ${{ matrix.cc }}

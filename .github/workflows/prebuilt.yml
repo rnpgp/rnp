@@ -293,7 +293,8 @@ jobs:
       matrix:
         include: ${{ fromJson(needs.config.outputs.rnp_matrix) }}
     runs-on: ${{ matrix.target.runner }}
-    container: ${{ matrix.target.container }}
+    # First-party rnpgp image that tracks the rebuilt toolchains.
+    container: ${{ matrix.target.container }} # zizmor: ignore[unpinned-images]
     # Release-asset upload (softprops/action-gh-release, gh release upload)
     # in production runs needs contents: write; everything else stays read.
     permissions:
@@ -382,6 +383,7 @@ jobs:
       # built; ccache only covers the rnp sources now).
       - name: Restore ccache (Linux/macOS)
         if: runner.os != 'Windows' && !(matrix.target.container != '' && matrix.target.triple == 'aarch64-unknown-linux-musl')
+        # zizmor: ignore[cache-poisoning] ccache/vcpkg state from this repository, kept warm on purpose
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ github.workspace }}/.ccache
@@ -393,6 +395,7 @@ jobs:
       # because the backend dep (botan vs openssl) is different.
       - name: Restore vcpkg cache (Windows)
         if: runner.os == 'Windows'
+        # zizmor: ignore[cache-poisoning] ccache/vcpkg state from this repository, kept warm on purpose
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
@@ -511,6 +514,7 @@ jobs:
         if: >-
           github.event_name != 'pull_request' &&
           !(matrix.target.container != '' && matrix.target.triple == 'aarch64-unknown-linux-musl')
+        # zizmor: ignore[superfluous-actions] the action tolerates unmatched globs per target
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
         with:
           tag_name: ${{ env.RELEASE_TAG }}

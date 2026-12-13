@@ -167,7 +167,8 @@ jobs:
         include: ${{ fromJSON(needs.matrix.outputs.legs) }}
 
 
-    container: ghcr.io/rnpgp/ci-rnp-${{ matrix.container }}
+    # First-party rnpgp image that tracks the rebuilt toolchains.
+    container: ghcr.io/rnpgp/ci-rnp-${{ matrix.container }} # zizmor: ignore[unpinned-images]
 
     env:
       CC: ${{ matrix.cc }}
@@ -180,6 +181,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup ccache
+        # zizmor: ignore[cache-poisoning] only write-access triggers can write these caches
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.ccache

@@ -32,6 +32,10 @@
 name: ci-dispatch
 
 on:
+  # pull_request_target is the point of this workflow: the file always comes
+  # from the default branch and no PR-controlled code runs (see the design
+  # notes above).
+  # zizmor: ignore[dangerous-triggers]
   pull_request_target:
     types: [labeled]
 
