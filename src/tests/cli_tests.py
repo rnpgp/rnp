@@ -5506,41 +5506,55 @@ class Encryption(unittest.TestCase):
         # 64 bytes and a short message already spans several of them (#2274)
         CHUNK_BITS = 0
         chunk = 1 << (6 + CHUNK_BITS)
-        # The encrypted payload starts with a literal data packet, whose header
-        # offsets the plaintext by 8 bytes: subtract that to land the final chunk
-        # exactly on, just below and just above a chunk boundary
-        HDR = 8
-        # The length of the AEAD-encrypted data packet, checked below so the
-        # alignment cannot silently drift
-        TAG20_LEN = {
-            chunk - 1 - HDR: 114,
-            chunk - HDR: 115,
-            chunk + 1 - HDR: 132,
-            2 * chunk - 1 - HDR: 194,
-            2 * chunk - HDR: 195,
-            2 * chunk + 1 - HDR: 212,
-        }
+        # The AEAD-encrypted data packet: 19 octets of the header (the version, the
+        # cipher, the mode, the chunk size and the 15-octet IV), then the encrypted
+        # chunks with an authentication tag each, then the tag of the final chunk
+        PKT_HDR = 19
+        TAG = 16
         CIPHERS = {'AES128': r'symmetric algorithm: 7 \(AES-128\)'}
         if RNP_BACKEND != 'openssl':
             # the OpenSSL backend supports OCB with AES only
             CIPHERS['CAMELLIA128'] = r'symmetric algorithm: 11 \(Camellia-128\)'
         src, dst, enc = reg_workfiles('cleartext', '.txt', '.rnp', '.enc')
-        for cipher, cipher_re in CIPHERS.items():
-            for size, tag20len in TAG20_LEN.items():
+
+        def tag20_len(cipher):
+            # Make sure the AEAD v1 format with OCB and the requested chunk size was
+            # actually used, instead of a silently changed default, and return the
+            # length of the AEAD-encrypted data packet
+            ret, out, _ = run_proc(RNP, ['--homedir', RNPDIR, '--list-packets', enc])
+            self.assertEqual(ret, 0)
+            self.assertRegex(out, r'(?s)^.*AEAD\-encrypted data packet.*version: 1.*' +
+                             CIPHERS[cipher] + r'.*aead algorithm: 2 \(OCB\).*chunk size: ' +
+                             str(CHUNK_BITS) + r'.*$')
+            m = re.search(r'\(tag 20, len (\d+)\)', out)
+            self.assertIsNotNone(m, out)
+            return int(m.group(1))
+
+        # The encrypted payload starts with a literal data packet, whose header size
+        # depends on the build (the file name is left out with the crypto refresh
+        # only), so it is measured instead of being assumed
+        pattern_text(src, 1)
+        rnp_encrypt_file_ex(src, enc, None, [PASSWORD], ['ocb', CHUNK_BITS], 'AES128',
+                            [None, 0])
+        # a single byte is a single chunk
+        lit_hdr = tag20_len('AES128') - PKT_HDR - 1 - 2 * TAG
+        remove_files(enc)
+        self.assertGreaterEqual(lit_hdr, 6)
+
+        # Land the final chunk exactly on, just below and just above a chunk boundary
+        for cipher in CIPHERS:
+            for payload in (chunk - 1, chunk, chunk + 1, 2 * chunk - 1, 2 * chunk,
+                            2 * chunk + 1):
+                size = payload - lit_hdr
+                chunks = (payload + chunk - 1) // chunk
+                # the length is asserted, so the alignment cannot silently drift
+                expected_len = PKT_HDR + payload + TAG * (chunks + 1)
                 pattern_text(src, size)
                 # Leave the data uncompressed, so the length of the encrypted
                 # payload follows the length of the plaintext
                 rnp_encrypt_file_ex(src, enc, None, [PASSWORD], ['ocb', CHUNK_BITS],
                                     cipher, [None, 0])
-                # Make sure the AEAD v1 format with OCB, the requested chunk size
-                # and the requested payload length were actually used, instead of
-                # a silently changed default
-                ret, out, _ = run_proc(RNP, ['--homedir', RNPDIR, '--list-packets', enc])
-                self.assertEqual(ret, 0)
-                self.assertRegex(out, r'(?s)^.*\(tag 20, len ' + str(tag20len) +
-                                 r'\).*AEAD\-encrypted data packet.*version: 1.*' +
-                                 cipher_re + r'.*aead algorithm: 2 \(OCB\).*chunk size: ' +
-                                 str(CHUNK_BITS) + r'.*$')
+                self.assertEqual(tag20_len(cipher), expected_len)
                 # Decrypt the message with RNP
                 rnp_decrypt_file(enc, dst)
                 compare_files(src, dst, RNP_DATA_DIFFERS)
