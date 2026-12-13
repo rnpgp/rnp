@@ -473,12 +473,15 @@ sign(rnp::RNG &               rng,
     if (hash.size() != rnp::Hash::size(hash_alg)) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
+    /* OpenSSL signs an SM2 key over an SM3-sized digest only, while the SM2
+     * algorithm itself accepts any digest, as the Botan backend does: use the
+     * generic arithmetic for the other digests. */
+    if (!on_sm2_curve(key) || (hash.size() != rnp::Hash::size(PGP_HASH_SM3))) {
+        return sig_sign_generic(rng, sig, hash, key);
+    }
     auto pkey = load_pkey(key, true);
     if (!pkey) {
         return RNP_ERROR_BAD_PARAMETERS;
-    }
-    if (!on_sm2_curve(key)) {
-        return sig_sign_generic(rng, sig, hash, key);
     }
     rnp::ossl::evp::PKeyCtx ctx(EVP_PKEY_CTX_new(pkey.get(), NULL));
     if (!ctx) {
@@ -520,12 +523,15 @@ verify(const ec::Signature &    sig,
     if (hash.size() != rnp::Hash::size(hash_alg)) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
+    /* OpenSSL verifies an SM2 key over an SM3-sized digest only, while signatures over
+     * the other digests are valid: use the generic arithmetic for them, as the Botan
+     * backend does. */
+    if (!on_sm2_curve(key) || (hash.size() != rnp::Hash::size(PGP_HASH_SM3))) {
+        return sig_verify_generic(sig, hash, key);
+    }
     auto pkey = load_pkey(key, false);
     if (!pkey) {
         return RNP_ERROR_SIGNATURE_INVALID;
-    }
-    if (!on_sm2_curve(key)) {
-        return sig_verify_generic(sig, hash, key);
     }
     rnp::ossl::evp::PKeyCtx ctx(EVP_PKEY_CTX_new(pkey.get(), NULL));
     rnp::bn                 r(sig.r), s(sig.s);
@@ -533,8 +539,9 @@ verify(const ec::Signature &    sig,
     if (!ctx || !r || !s || !esig) {
         return RNP_ERROR_SIGNATURE_INVALID;
     }
-    /* ECDSA_SIG_set0 takes ownership of the BIGNUMs */
-    ECDSA_SIG_set0(esig.get(), r.own(), s.own());
+    if (ECDSA_SIG_set0(esig.get(), r.own(), s.own()) != 1) {
+        return RNP_ERROR_SIGNATURE_INVALID;
+    }
     int derlen = i2d_ECDSA_SIG(esig.get(), NULL);
     if (derlen <= 0) {
         return RNP_ERROR_SIGNATURE_INVALID;
@@ -569,6 +576,12 @@ encrypt(rnp::RNG &               rng,
     auto pkey = load_pkey(key, false);
     if (!pkey) {
         return RNP_ERROR_BAD_PARAMETERS;
+    }
+    /* the encrypted data is carried in an mpi: the plaintext must leave room for the
+     * point, the hash and the ciphertext itself */
+    if (2 * field_size(key) + in.size() + 33 > PGP_MPINT_SIZE) {
+        RNP_LOG("too large input for SM2 encryption");
+        return RNP_ERROR_GENERIC;
     }
     rnp::ossl::evp::PKeyCtx ctx(EVP_PKEY_CTX_new(pkey.get(), NULL));
     if (!ctx) {
@@ -613,8 +626,14 @@ decrypt(rnp::secure_bytes &out, const Encrypted &in, const ec::Key &key)
         EVP_PKEY_decrypt(ctx.get(), NULL, &ptext_len, in.m.data(), in_len - 1) != 1) {
         return RNP_ERROR_DECRYPT_FAILED;
     }
+    /* a zero size would make the next call a size query again */
+    if (!ptext_len) {
+        return RNP_ERROR_DECRYPT_FAILED;
+    }
     out.resize(ptext_len);
     if (EVP_PKEY_decrypt(ctx.get(), out.data(), &ptext_len, in.m.data(), in_len - 1) != 1) {
+        /* the failure may leave the partially decrypted data behind */
+        out.resize(0);
         return RNP_ERROR_DECRYPT_FAILED;
     }
     out.resize(ptext_len);

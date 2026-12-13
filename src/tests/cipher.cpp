@@ -839,6 +839,33 @@ TEST_F(rnp_tests, sm2_ciphertext_kat)
         assert_rnp_failure(pgp::sm2::decrypt(dec, enc, key));
     }
 }
+
+/* OpenSSL signs and verifies an SM2 key over an SM3-sized digest only, while the
+ * signature algorithm is digest-agnostic and Botan produces valid signatures over the
+ * larger digests: make sure they pass the generic arithmetic path, see the review of
+ * the OpenSSL implementation. */
+TEST_F(rnp_tests, sm2_large_digest_signature_test)
+{
+    const char * msg = "no backdoors here";
+    pgp::ec::Key key;
+    sm2_kat_key(key);
+
+    for (pgp_hash_alg_t hash_alg : {PGP_HASH_SHA384, PGP_HASH_SHA512}) {
+        const size_t hash_len = rnp::Hash::size(hash_alg);
+        auto         hash = rnp::Hash::create(hash_alg);
+        assert_rnp_success(pgp::sm2::compute_za(key, *hash, "sm2test@example.com"));
+        hash->add(msg, strlen(msg));
+        rnp::secure_bytes digest = hash->sec_finish();
+        assert_int_equal(digest.size(), hash_len);
+
+        pgp::ec::Signature sig;
+        assert_rnp_success(pgp::sm2::sign(global_ctx.rng, sig, hash_alg, digest, key));
+        assert_rnp_success(pgp::sm2::verify(sig, hash_alg, digest, key));
+
+        digest[0] ^= 1;
+        assert_rnp_failure(pgp::sm2::verify(sig, hash_alg, digest, key));
+    }
+}
 #endif
 
 TEST_F(rnp_tests, test_dsa_roundtrip)
