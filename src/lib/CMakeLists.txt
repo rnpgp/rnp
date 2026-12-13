@@ -433,7 +433,15 @@ if(CRYPTO_BACKEND_OPENSSL)
     set(ENABLE_AEAD_GCM Off CACHE STRING "Auto -> Off as no support" FORCE)
     set(ENABLE_AEAD_OCB Off)
   endif()
-  resolve_feature_state(ENABLE_SM2 "SM2;SM3;SM4-ECB")
+  if(CRYPTO_BACKEND_OPENSSL3)
+    resolve_feature_state(ENABLE_SM2 "SM2;SM3;SM4-ECB")
+  else()
+    # OpenSSL 1.1.1 has the SM2/SM3/SM4 primitives, but its RSA methods only accept a
+    # fixed list of digests which does not include SM3, so an RSA primary key can
+    # neither bind an SM2 subkey nor verify such a binding. Keep the feature off there,
+    # see https://github.com/rnpgp/rnp/issues/1877.
+    openssl_nope(ENABLE_SM2 "OpenSSL 1.1.1 cannot combine RSA with SM3, see https://github.com/rnpgp/rnp/issues/1877")
+  endif()
   openssl_nope(ENABLE_TWOFISH "Twofish isn't and won't be supported by OpenSSL, see https://github.com/openssl/openssl/issues/2046")
   if(CRYPTO_BACKEND_OPENSSL3)
     # Argon2 KDFs are available since OpenSSL 3.2
