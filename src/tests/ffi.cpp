@@ -1249,6 +1249,8 @@ TEST_F(rnp_tests, test_ffi_verify_malformed_detached_signature_types)
     assert_rnp_success(rnp_op_verify_destroy(verify));
     assert_rnp_success(rnp_input_destroy(sig));
     sig = NULL;
+    assert_rnp_success(rnp_input_destroy(data));
+    data = NULL;
 
     /* the packets which may appear anywhere in the sequence (RFC 9580, 10 and 10.4)
      * do not prevent the signature from being verified: the padding, the marker and an
@@ -1261,6 +1263,7 @@ TEST_F(rnp_tests, test_ffi_verify_malformed_detached_signature_types)
     padded.insert(padded.end(), padding, padding + sizeof(padding));
     padded.insert(padded.end(), marker, marker + sizeof(marker));
     padded.insert(padded.end(), unknown, unknown + sizeof(unknown));
+    test_ffi_init_sign_memory_input(&data, NULL);
     assert_rnp_success(rnp_input_from_memory(&sig, padded.data(), padded.size(), true));
     assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, data, sig));
     assert_rnp_success(rnp_op_verify_execute(verify));
