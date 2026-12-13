@@ -5493,6 +5493,54 @@ class Encryption(unittest.TestCase):
             usegpg = GPG_AEAD and (aead != 'gcm') and (aead is not None or RNP_AEAD_OCB)
             rnp_sym_encryption_rnp_aead(size, cipher, z, [aead, bits], usegpg)
 
+    def test_derive_ealg_deprecated_prefs(self):
+        ''' The encryption cipher derivation used to rank the candidates by key
+            size alone, so a recipient whose preferences list a deprecated cipher
+            next to AES-128 got the deprecated one while the security rules were
+            not in effect yet (the ranking fix keeps AES-128 in front). '''
+        keydir = data_path('test_key_deprecated_prefs')
+        ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--notty', '--import',
+                                      os.path.join(keydir, 'dep-prefs-sec.asc')])
+        self.assertEqual(ret, 0, 'failed to import the fixture key: ' + err)
+        # the fixture secret key is not protected with a password
+        gpg_import_secring(os.path.join(keydir, 'dep-prefs-sec.asc'))
+
+        src, enc, dec = reg_workfiles('cleartext', '.txt', '.pgp', '.dec')
+        pattern_text(src, 100)
+
+        def session_key_cipher():
+            # The cipher of a public-key encrypted message is not visible in the
+            # packet dump, since it is inside the encrypted session key: GnuPG
+            # prints it with the session key instead. 7 is AES-128, 2 is
+            # TripleDES.
+            ret, out, err = run_proc(GPG, ['--batch', '--pinentry-mode', 'loopback',
+                                           '--homedir', GPGHOME, '--show-session-key',
+                                           '--decrypt', '--output', dec, enc])
+            self.assertEqual(ret, 0, 'GnuPG failed to decrypt the message: ' + err)
+            self.assertRegex(err, r"gpg: session key: '7:")
+            self.assertNotRegex(err, r"gpg: session key: '2:")
+            compare_files(src, dec, GPG_DATA_DIFFERS)
+            remove_files(dec)
+
+        # The fixture key prefers [TripleDES, AES-128]. While the deprecated
+        # ciphers are not yet insecure, TripleDES has the longer key, so only the
+        # ranking keeps AES-128 in front.
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--current-time', '2024-09-01',
+                                     '--encrypt', '--recipient', 'deprecated-prefs@rnp',
+                                     '--output', enc, src])
+        self.assertEqual(ret, 0, 'failed to encrypt: ' + err)
+        session_key_cipher()
+
+        # with the security rules in effect the deprecated ciphers are dropped
+        # before the ranking, so AES-128 is the answer as well
+        remove_files(enc)
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--encrypt', '--recipient',
+                                     'deprecated-prefs@rnp', '--output', enc, src])
+        self.assertEqual(ret, 0, 'failed to encrypt: ' + err)
+        session_key_cipher()
+        remove_files(enc)
+        clear_workfiles()
+
     def test_sym_encryption_aead_chunk_boundaries(self):
         '''
         Deterministic rnp -> GnuPG interop test for the AEAD chunk boundaries:
