@@ -232,6 +232,21 @@ jobs:
           chown -R rnpuser:rnpuser "$PWD"
           exec su rnpuser -c "ctest --parallel 1 --test-dir build --output-on-failure -E '_slow$'"
 
+      # Issue #1430: keep the full ctest log of a failed leg, so rarely
+      # reproducible rnp/GnuPG interop failures can be investigated from the
+      # artifact instead of the truncated console log. The step runs as root,
+      # so the log written by rnpuser above is readable.
+      - name: Upload test logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-logs-debian-${{ matrix.container }}-${{ matrix.cc }}-${{ matrix.backend }}
+          path: |
+            build/Testing/Temporary/LastTest.log
+            build/Testing/Temporary/LastTestsFailed.log
+          retention-days: 5
+          if-no-files-found: ignore
+
       - name: Coverage
         if: matrix.coverage == 'On'
         run: |
