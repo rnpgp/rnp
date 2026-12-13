@@ -4037,9 +4037,15 @@ class Misc(unittest.TestCase):
         self.assertIn('Good signature made', err)
 
     def test_clearsign_lf(self):
-        # The cleartext signature frame uses LF line endings, like GnuPG
-        [sig] = reg_workfiles('cleartext-lf', '.sig')
-        src = data_path('test_messages/message.4k-long-lines')
+        # The cleartext signature frame uses LF line endings, like GnuPG. The
+        # signed text is written out as-is, so sign a copy of the fixture which
+        # has LF line endings: a Windows checkout has CRLF ones, and those would
+        # be legitimately passed through to the output.
+        sig, src = reg_workfiles('cleartext-lf', '.sig', '.txt')
+        with open(data_path('test_messages/message.4k-long-lines'), 'rb') as f:
+            text = f.read().replace(b'\r\n', b'\n')
+        with open(src, 'wb') as f:
+            f.write(text)
         pubkey = data_path(KEY_ALICE_SUB_PUB)
         seckey = data_path(KEY_ALICE_SUB_SEC)
         ret, _, _ = run_proc(
