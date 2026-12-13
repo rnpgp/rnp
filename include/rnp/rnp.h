@@ -811,7 +811,8 @@ RNP_API rnp_result_t rnp_unload_keys(rnp_ffi_t ffi, uint32_t flags);
  *         RNP_ERROR_BAD_PARAMETERS if the flags are invalid or a key could not be imported
  *         RNP_ERROR_BAD_FORMAT if the key data is malformed (unless
  *         RNP_LOAD_SAVE_PERMISSIVE is specified)
- *         RNP_ERROR_BAD_STATE if a parsed key could not be added to the keyring
+ *         RNP_ERROR_BAD_STATE if no key packet was processed (e.g. the input contains
+ *         only ignorable packets or ends unexpectedly)
  *         RNP_ERROR_READ if the input could not be read
  */
 RNP_API rnp_result_t rnp_import_keys(rnp_ffi_t   ffi,
