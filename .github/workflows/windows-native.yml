@@ -236,6 +236,7 @@ jobs:
       - name: sccache environment
         run: echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
       - name: vcpkg parameters
+        shell: bash
         run: |
           vcpkg version >> vcpkg.version
           mkdir -p "${VCPKG_DEFAULT_BINARY_CACHE}"
