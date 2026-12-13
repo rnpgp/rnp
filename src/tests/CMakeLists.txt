@@ -146,6 +146,7 @@ set(RNP_TEST_SOURCES
   exdsa_ecdhkem.cpp
   issues/1030.cpp
   issues/1115.cpp
+  issues/1168.cpp
   issues/1171.cpp
   issues/2204.cpp
   issues/2468.cpp
