@@ -3951,10 +3951,10 @@ test_generate_v6_recipient(rnp_ffi_t                        ffi,
 /* encrypt to the given recipients, optionally setting the cipher explicitly, then
  * decrypt and store the symmetric algorithm the message was encrypted with */
 static void
-test_encrypt_get_cipher(rnp_ffi_t                           ffi,
+test_encrypt_get_cipher(rnp_ffi_t                            ffi,
                         const std::vector<rnp_key_handle_t> &recipients,
-                        const char *                        cipher,
-                        std::string &                       result)
+                        const char *                         cipher,
+                        std::string &                        result)
 {
     const char *     plaintext = "recipient-driven symmetric algorithm test";
     rnp_input_t      input = NULL;
@@ -4047,7 +4047,10 @@ TEST_F(rnp_tests, test_ffi_encrypt_recipient_symm_alg)
 /* generate a v6 ECDSA signing-capable certificate with an ECDH/Curve25519 encryption
  * subkey and, optionally, a ML-DSA-65+ED25519 signing subkey */
 static void
-test_generate_pqc_signer(rnp_ffi_t ffi, const char *uid, bool with_pqc_sub, rnp_key_handle_t *result)
+test_generate_pqc_signer(rnp_ffi_t         ffi,
+                         const char *      uid,
+                         bool              with_pqc_sub,
+                         rnp_key_handle_t *result)
 {
     rnp_op_generate_t op = NULL;
     assert_rnp_success(rnp_op_generate_create(&op, ffi, "ECDSA"));
@@ -4058,7 +4061,8 @@ test_generate_pqc_signer(rnp_ffi_t ffi, const char *uid, bool with_pqc_sub, rnp_
     assert_rnp_success(rnp_op_generate_get_key(op, result));
     rnp_op_generate_destroy(op);
     if (with_pqc_sub) {
-        assert_rnp_success(rnp_op_generate_subkey_create(&op, ffi, *result, "ML-DSA-65+ED25519"));
+        assert_rnp_success(
+          rnp_op_generate_subkey_create(&op, ffi, *result, "ML-DSA-65+ED25519"));
         assert_rnp_success(rnp_op_generate_add_usage(op, "sign"));
         assert_rnp_success(rnp_op_generate_execute(op));
         rnp_op_generate_destroy(op);
@@ -4104,10 +4108,10 @@ test_encrypt_sign_get_sig_alg(rnp_ffi_t        ffi,
     assert_rnp_success(rnp_op_verify_create(&verify, ffi, input, output));
     assert_rnp_success(rnp_op_verify_execute(verify));
     assert_string_equal(file_to_str("decrypted").c_str(), plaintext);
-    size_t                     sigcount = 0;
-    rnp_op_verify_signature_t  sig = NULL;
-    rnp_key_handle_t           sigkey = NULL;
-    char *                     sigalg = NULL;
+    size_t                    sigcount = 0;
+    rnp_op_verify_signature_t sig = NULL;
+    rnp_key_handle_t          sigkey = NULL;
+    char *                    sigalg = NULL;
     assert_rnp_success(rnp_op_verify_get_signature_count(verify, &sigcount));
     assert_int_equal(sigcount, 1);
     assert_rnp_success(rnp_op_verify_get_signature_at(verify, 0, &sig));
