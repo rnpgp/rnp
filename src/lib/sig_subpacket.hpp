@@ -1031,6 +1031,14 @@ class ReplacementKey : public Raw {
     RawPtr clone() const override;
 };
 
+/* The library is built as C++14 when the crypto refresh is off, and a static
+ * constexpr member which is bound to a reference has no definition there unless it is
+ * declared outside of the class as well. */
+constexpr uint8_t ReplacementKey::FLAG_BACKWARD_REFERENCES;
+constexpr size_t ReplacementKey::IMPRINT_LEN;
+constexpr size_t ReplacementKey::V4_FINGERPRINT_LEN;
+constexpr size_t ReplacementKey::V6_FINGERPRINT_LEN;
+
 class List {
   public:
     std::vector<RawPtr> items;
