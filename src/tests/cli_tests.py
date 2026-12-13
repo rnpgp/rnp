@@ -4159,6 +4159,62 @@ class Misc(unittest.TestCase):
         self.assertEqual(ret, 0)
         self.assertIn('Good signature made', err)
 
+    def test_clearsign_crlf(self):
+        # Issue #1298: with a CRLF input the frame is still LF-only, while the signed
+        # text keeps the CRLF line endings of the input, so the line endings are mixed
+        src, sig, sig2 = reg_workfiles('cleartext-crlf', '.txt', '.sig', '.sig2')
+        pubkey = data_path(KEY_ALICE_SUB_PUB)
+        seckey = data_path(KEY_ALICE_SUB_SEC)
+        text = b'Line one of the message.\r\nLine two of the message.\r\n'
+        with open(src, 'wb') as f:
+            f.write(text)
+        # Sign with RNP
+        ret, _, _ = run_proc(
+            RNP, ['--homedir', RNPDIR, '--keyfile', seckey, '--password', PASSWORD,
+                  '--clearsign', src, '--output', sig])
+        self.assertEqual(ret, 0)
+        with open(sig, 'rb') as f:
+            lines = f.read().splitlines(keepends=True)
+        # The frame around the signed text uses LF line endings only
+        self.assertEqual(lines[0], b'-----BEGIN PGP SIGNED MESSAGE-----\n')
+        self.assertRegex(lines[1], rb'^Hash: [A-Z0-9]+\n$')
+        self.assertEqual(lines[2], b'\n')
+        # The signed text keeps the CRLF line endings of the input
+        self.assertEqual(b''.join(lines[3:5]), text)
+        # The frame between the text and the armor uses LF line endings as well
+        self.assertEqual(lines[5], b'\n')
+        self.assertEqual(lines[6], b'-----BEGIN PGP SIGNATURE-----\n')
+        self.assertEqual(lines[-1], b'-----END PGP SIGNATURE-----\n')
+        self.assertNotIn(b'\r', b''.join(lines[5:]))
+        # Verify with RNP
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--keyfile', pubkey, '-v', sig])
+        self.assertEqual(ret, 0)
+        self.assertIn('Good signature made', err)
+        # Verify with GnuPG
+        if GPG_BRAINPOOL:
+            ret, _, _ = run_proc(GPG, ['--batch', '--homedir', GPGHOME, '--import', pubkey])
+            self.assertEqual(ret, 0, GPG_IMPORT_FAILED)
+            gpg_verify_cleartext(sig, KEY_ALICE)
+        # Round-trip: clearsign the produced file, which has the Hash header and the
+        # CRLF signed text itself, and verify the result
+        ret, _, _ = run_proc(
+            RNP, ['--homedir', RNPDIR, '--keyfile', seckey, '--password', PASSWORD,
+                  '--clearsign', sig, '--output', sig2])
+        self.assertEqual(ret, 0)
+        with open(sig2, 'rb') as f:
+            nested = f.read()
+        # The nested text is dash-escaped, and its line endings are kept as they were
+        self.assertEqual(nested.splitlines(keepends=True)[0],
+                         b'-----BEGIN PGP SIGNED MESSAGE-----\n')
+        self.assertIn(b'- -----BEGIN PGP SIGNED MESSAGE-----\n', nested)
+        self.assertIn(b'- -----END PGP SIGNATURE-----\n', nested)
+        self.assertIn(text, nested)
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--keyfile', pubkey, '-v', sig2])
+        self.assertEqual(ret, 0)
+        self.assertIn('Good signature made', err)
+        if GPG_BRAINPOOL:
+            gpg_verify_cleartext(sig2, KEY_ALICE)
+
     def test_eddsa_sig_lead_zero(self):
         # Cover case with lead zeroes in EdDSA signature
         srcs = data_path('test_messages/eddsa-zero-s.txt.sig')
