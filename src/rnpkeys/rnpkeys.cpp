@@ -227,7 +227,7 @@ import_keys(cli_rnp_t *rnp, rnp_input_t input, const std::string &inname)
     bool                  updated = false;
     size_t                unchanged_keys = 0;
     size_t                processed_keys = 0;
-    /* number of the key (i.e. object in the input stream) being processed, starts from 1 */
+    /* number of the last successfully processed key, starts from 1 */
     size_t keynum = 0;
     /* fingerprint of the last successfully processed key */
     std::string last_fprint;
@@ -243,7 +243,6 @@ import_keys(cli_rnp_t *rnp, rnp_input_t input, const std::string &inname)
     do {
         /* load keys one-by-one */
         char *results = NULL;
-        verbose_processing_key(rnp->cfg(), ++keynum, inname);
         rnp_result_t ret = rnp_import_keys(rnp->ffi, input, flags, &results);
         if (ret == RNP_ERROR_EOF) {
             res = true;
@@ -252,15 +251,18 @@ import_keys(cli_rnp_t *rnp, rnp_input_t input, const std::string &inname)
         if (ret && updated) {
             /* some keys were imported, but then error occurred */
             ERR_MSG("warning: not all data was processed.");
-            verbose_stopped_at_key(rnp->cfg(), keynum, inname, last_fprint);
+            verbose_stopped_at_key(rnp->cfg(), keynum + 1, inname, last_fprint);
             res = true;
             break;
         }
         if (ret) {
             ERR_MSG("failed to import key(s) from %s, stopping.", inname.c_str());
-            verbose_stopped_at_key(rnp->cfg(), keynum, inname, last_fprint);
+            verbose_stopped_at_key(rnp->cfg(), keynum + 1, inname, last_fprint);
             break;
         }
+        /* the key is announced only once it is imported: the attempt which hits the end
+         * of the input does not correspond to a key */
+        verbose_processing_key(rnp->cfg(), ++keynum, inname);
 
         // print information about imported key(s)
         nlohmann::ordered_json jso;
