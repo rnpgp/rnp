@@ -166,6 +166,42 @@ validate_key(rnp::RNG &rng, const ec::Key &key, bool secret)
     return RNP_SUCCESS;
 }
 
+bool
+x25519_pubkey_matches_secret(const ec::Key &key)
+{
+    if (key.curve != PGP_CURVE_25519) {
+        return true;
+    }
+    if ((key.p.size() != 33) || (key.p[0] != 0x40) || (key.x.size() != 32)) {
+        return false;
+    }
+
+    /* Botan tweaks the secret key bits while calculating the public key, so it would not
+     * match the stored one if the latter was calculated from the non-tweaked scalar. */
+    rnp::botan::Privkey prkey;
+    if (!load_secret_key(prkey, key)) {
+        return false;
+    }
+    rnp::botan::Pubkey pukey;
+    if (botan_privkey_export_pubkey(&pukey.get(), prkey.get())) {
+        return false;
+    }
+    /* Botan returns the public key in the little-endian order, which is the way it is stored
+     * in the mpi after the 0x40 prefix, see Key::generate_x25519() */
+    rnp::secure_array<uint8_t, 32> pubkey;
+#if BOTAN_VERSION_CODE >= BOTAN_VERSION_CODE_FOR(3, 6, 0)
+    rnp_botan_view_buf pubkey_vb{pubkey.data(), pubkey.size()};
+    if (botan_pubkey_view_raw(pukey.get(), &pubkey_vb, rnp_botan_view_bin)) {
+        return false;
+    }
+#else
+    if (botan_pubkey_x25519_get_pubkey(pukey.get(), pubkey.data())) {
+        return false;
+    }
+#endif
+    return !memcmp(pubkey.data(), key.p.data() + 1, pubkey.size());
+}
+
 rnp_result_t
 encrypt_pkcs5(rnp::RNG &rng, Encrypted &out, const rnp::secure_bytes &in, const ec::Key &key)
 {

@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <crypto/common.h>
+#include "crypto/ecdh.h"
 #include "crypto/ecdh_utils.h"
 #include "rnp.h"
 #include <librepgp/stream-packet.h>
@@ -558,6 +559,77 @@ TEST_F(rnp_tests, ecdh_decryptionNegativeCases)
       dynamic_cast<pgp::ECDHKeyMaterial &>(*ecdh_key1.material));
     key1_mod.set_key_wrap_alg(PGP_SA_IDEA);
     assert_int_equal(key1_mod.decrypt(global_ctx, res, enc), RNP_ERROR_NOT_SUPPORTED);
+}
+
+/* Build a Curve25519 ECDH key from the raw secret scalar (big-endian, as stored in the mpi)
+ * and public key (native little-endian order, stored after the 0x40 prefix). */
+static void
+x25519_key(pgp::ECDHKeyMaterial &key, const uint8_t *scalar, const uint8_t *pubkey)
+{
+    pgp::ec::Key eckey;
+    eckey.curve = PGP_CURVE_25519;
+    eckey.x.assign(scalar, 32);
+    eckey.p.resize(33, 0);
+    eckey.p[0] = 0x40;
+    memcpy(eckey.p.data() + 1, pubkey, 32);
+    assert_true(pgp::ecdh::set_params(eckey, PGP_CURVE_25519));
+    key = pgp::ECDHKeyMaterial(eckey, true);
+}
+
+TEST_F(rnp_tests, ecdh_25519_untweaked_secret_key)
+{
+    /* Secret scalar with the bits, which are not tweaked: the 3 low bits are set, the high bit
+     * is set and the bit 254 is not. */
+    static const uint8_t scalar[] = {0x80, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42,
+                                     0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42,
+                                     0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42,
+                                     0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x07};
+    /* Public key, calculated from the tweaked scalar: this is what an X25519 implementation,
+     * including rnp's backends, produces for the scalar above. */
+    static const uint8_t pubkey_tweaked[] = {0xdb, 0x8e, 0x09, 0xf9, 0xce, 0x1d, 0xc2, 0xbe,
+                                             0x2d, 0x72, 0x1a, 0x4e, 0x96, 0x37, 0x7a, 0xcf,
+                                             0x92, 0x45, 0x98, 0xa8, 0x6f, 0xfe, 0xeb, 0xf6,
+                                             0xf7, 0x4a, 0xde, 0x42, 0x13, 0xd9, 0xfd, 0x0c};
+    /* Public key, calculated from the non-tweaked scalar as is: some implementations, e.g.
+     * GnuPG backed by libgcrypt, do that, see https://dev.gnupg.org/T5464 */
+    static const uint8_t pubkey_untweaked[] = {0x1b, 0x6f, 0xff, 0xb6, 0x85, 0xf5, 0xf3, 0xab,
+                                               0xe2, 0xc0, 0x14, 0xe2, 0x00, 0x6f, 0xac, 0x21,
+                                               0x5e, 0xfd, 0xad, 0x1a, 0xb2, 0x65, 0x2e, 0xa1,
+                                               0xd2, 0xe1, 0xe6, 0x0a, 0xc4, 0x81, 0x1e, 0x61};
+
+    rnp::secure_bytes in({1, 2, 3, 4});
+    in.insert(in.end(), 32 - in.size(), 0);
+    rnp::secure_bytes res;
+
+    /* The secret scalar is equivalent to the tweaked one, so the key is usable and its bits
+     * may be fixed. */
+    pgp::ECDHKeyMaterial key;
+    x25519_key(key, scalar, pubkey_tweaked);
+    assert_false(key.x25519_bits_tweaked());
+    pgp::ECDHEncMaterial enc;
+    enc.enc.fp = std::vector<uint8_t>(32, 0x33);
+    assert_rnp_success(key.encrypt(global_ctx, enc, in));
+    assert_rnp_success(key.decrypt(global_ctx, res, enc));
+    assert_true(in == res);
+    assert_true(key.x25519_tweak_bits());
+    assert_true(key.x25519_bits_tweaked());
+    /* the tweaked secret key is equivalent to the non-tweaked one */
+    assert_rnp_success(key.decrypt(global_ctx, res, enc));
+    assert_true(in == res);
+
+    /* The public key doesn't correspond to the tweaked secret key, so such a key pair cannot
+     * be used: tweaking the bits would make the secret key unusable, and decryption would
+     * produce a wrong shared secret. Both must be rejected, see issue #1989. */
+    pgp::ECDHKeyMaterial badkey;
+    x25519_key(badkey, scalar, pubkey_untweaked);
+    assert_false(badkey.x25519_bits_tweaked());
+    assert_false(badkey.x25519_tweak_bits());
+    /* the secret key must be left intact */
+    assert_false(badkey.x25519_bits_tweaked());
+    pgp::ECDHEncMaterial badenc;
+    badenc.enc.fp = std::vector<uint8_t>(32, 0x33);
+    assert_rnp_success(badkey.encrypt(global_ctx, badenc, in));
+    assert_int_equal(badkey.decrypt(global_ctx, res, badenc), RNP_ERROR_GENERIC);
 }
 
 TEST_F(rnp_tests, ecdh_unpad_pkcs7_invalid_length)
