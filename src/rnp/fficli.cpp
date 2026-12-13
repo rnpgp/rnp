@@ -1564,7 +1564,9 @@ cli_rnp_save_keyrings(cli_rnp_t *rnp)
         rnp_output_destroy(output);
     }
     if (pub_ret) {
-        ERR_MSG("failed to write pubring to path '%s'", ppath.c_str());
+        ERR_MSG("failed to write pubring to path '%s': %s",
+                ppath.c_str(),
+                rnp_result_to_string(pub_ret));
     }
 
     // secret keyring
@@ -1574,7 +1576,9 @@ cli_rnp_save_keyrings(cli_rnp_t *rnp)
         rnp_output_destroy(output);
     }
     if (sec_ret) {
-        ERR_MSG("failed to write secring to path '%s'", spath.c_str());
+        ERR_MSG("failed to write secring to path '%s': %s",
+                spath.c_str(),
+                rnp_result_to_string(sec_ret));
     }
 
     return !pub_ret && !sec_ret;
@@ -2063,9 +2067,13 @@ rnp_cfg_set_ks_info(rnp_cfg &cfg)
          * report a meaningful error if it needs the keystore. */
         ERR_MSG("Home directory '%s' does not exist or is not writable!", homedir.c_str());
     } else if (!rnp_dir_writable(homedir.c_str())) {
-        /* Directory exists but is not writable */
-        ERR_MSG("Home directory '%s' does not exist or is not writable!", homedir.c_str());
-        return false;
+        /* Directory exists but is not writable: do not fail here, since read-only
+         * operations (listing keys, verifying signatures, etc.) do not need to update
+         * the keystore. Operations which write to the keystore will report the failure
+         * themselves, see cli_rnp_save_keyrings(). */
+        ERR_MSG("Warning: home directory '%s' is not writable, so the keystore cannot be "
+                "modified.",
+                homedir.c_str());
     }
 
     /* creating home dir if needed */

@@ -336,6 +336,8 @@ import_keys(cli_rnp_t *rnp, rnp_input_t input, const std::string &inname)
         // save public and secret keyrings
         if (!cli_rnp_save_keyrings(rnp)) {
             ERR_MSG("failed to save keyrings");
+            /* keys were imported to the memory only, so the operation is failed */
+            res = false;
         }
     }
     return res;

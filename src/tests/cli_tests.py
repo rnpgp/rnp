@@ -3478,14 +3478,16 @@ class Misc(unittest.TestCase):
             self.assertIn(WORKDIR, err, 'No workdir in secret key import output')
             self.assertRegex(out, SEC_IMPORT, 'wrong secret key import output')
             if not is_windows():
-                # Attempt ro run with non-writable HOME
+                # Attempt to import with non-writable HOME: the keystore cannot be
+                # updated, so the import must fail (issue #2213)
                 newhome = os.path.join(WORKDIR, 'new')
                 os.mkdir(newhome, 0o400)
                 os.environ['HOME'] = newhome
                 ret, out, err = run_proc(RNPK, ['--import', data_path(KEY_ALICE_PUB)])
                 self.assertEqual(ret, 1)
-                self.assertRegex(err, r'(?s)^.*Home directory \'.*new\' does not exist or is not writable!')
-                self.assertRegex(err, RE_KEYSTORE_INFO)
+                self.assertRegex(err, r'(?s)^.*Warning: home directory \'.*new\' is not writable.*')
+                self.assertRegex(err, r'(?s)^.*failed to write pubring to path .*pubring\.gpg.*')
+                self.assertNotRegex(err, RE_KEYSTORE_INFO)
                 self.assertIn(WORKDIR, err)
                 os.environ['HOME'] = WORKDIR
                 shutil.rmtree(newhome, ignore_errors=True)
@@ -4656,6 +4658,52 @@ class Misc(unittest.TestCase):
         self.assertEqual(ret, 1, 'encrypting-and-signing with the non-existing key must fail')
         self.assertRegex(err, r'(?s)^.*Failed to add signature for key ' + late_fpr +
                          r': No suitable key.*$')
+
+    def test_homedir_not_writable(self):
+        """Issue #2213: read-only operations must work with the non-writable home
+        directory, while the keystore-writing ones must fail cleanly."""
+        if hasattr(os, 'geteuid') and os.geteuid() == 0:
+            self.skipTest('directory permissions are not enforced for root')
+        rodir = os.path.join(RNPDIR2, 'read-only')
+        os.mkdir(rodir, 0o700)
+        ret, _, err = run_proc(RNPK, ['--homedir', rodir, '--notty', '--password', PASSWORD,
+                                      '--generate-key', '--numbits', '2048', '--userid', 'ro-key'])
+        self.assertEqual(ret, 0, 'failed to generate key in the temporary homedir: ' + err)
+        src, sig = reg_workfiles('rohome', '.txt', '.txt.sig')
+        with open(src, 'w+') as f:
+            f.write('Hello world')
+        ret, _, err = run_proc(RNP, ['--homedir', rodir, '--password', PASSWORD, '-u', 'ro-key',
+                                     '-s', src, '--output', sig])
+        self.assertEqual(ret, 0, 'failed to sign with the writable homedir: ' + err)
+        try:
+            os.chmod(rodir, 0o500)
+            NOT_WRITABLE = r'(?s)^.*Warning: home directory .* is not writable.*$'
+            # Read-only operations must succeed
+            ret, out, err = run_proc(RNPK, ['--homedir', rodir, '--notty', '--list-keys'])
+            self.assertEqual(ret, 0, 'key listing must work with the non-writable homedir')
+            self.assertRegex(out, r'(?s)^.*uid\s+ro-key.*$')
+            self.assertRegex(err, NOT_WRITABLE)
+            self.assertNotRegex(err, RE_KEYSTORE_INFO)
+            ret, out, err = run_proc(RNP, ['--homedir', rodir, '-v', sig])
+            self.assertEqual(ret, 0, 'verification must work with the non-writable homedir')
+            self.assertRegex(err, r'(?s)^.*Good signature made.*$')
+            self.assertRegex(err, NOT_WRITABLE)
+            # Keystore modification must fail cleanly
+            os.chmod(os.path.join(rodir, PUBRING), 0o400)
+            os.chmod(os.path.join(rodir, SECRING), 0o400)
+            ret, _, err = run_proc(RNPK, ['--homedir', rodir, '--notty', '--import',
+                                          data_path(KEY_ALICE_PUB)])
+            self.assertEqual(ret, 1, 'key import must fail with the non-writable homedir')
+            self.assertRegex(err, NOT_WRITABLE)
+            self.assertRegex(err, r'(?s)^.*failed to write pubring to path .*' + PUBRING +
+                             r'.*: Error writing file.*$')
+            self.assertNotRegex(err, RE_KEYSTORE_INFO)
+        finally:
+            # Restore permissions, so the cleanup can remove the directory
+            for fname in os.listdir(rodir):
+                os.chmod(os.path.join(rodir, fname), 0o600)
+            os.chmod(rodir, 0o700)
+        remove_files(src, sig)
 
     def test_wrong_passfd(self):
         ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--pass-fd', '999', '--userid',
