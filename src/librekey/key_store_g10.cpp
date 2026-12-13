@@ -574,13 +574,37 @@ parse_seckey(pgp_key_pkt_t &seckey, const sexp_list_t *s_exp)
     }
 }
 
+/* Build the associated data (AD) for the AEAD protection modes: it is not included in the
+ * ciphertext but is authenticated. gnupg builds AD as follows (file 'protect.c',
+ * do_encryption/do_decryption functions)
+ *  -- "protected-private-key" section content
+ *  -- less "protected" subsection
+ *  -- serialized in canonical format
+ * @param list           algorithm-level s-expression, containing the key fields
+ * @param protected_key  the (protected ...) sub-expression to skip, may be NULL if it is not
+ *                       added to the list yet
+ */
+static std::string
+protection_associated_data(const sexp_list_t &list, const sexp_list_t *protected_key)
+{
+    std::ostringstream   oss(std::ios_base::binary);
+    sexp_output_stream_t os(&oss);
+    os.var_put_char('(');
+    for_each(list.begin(), list.end(), [&](const std::shared_ptr<sexp_object_t> &obj) {
+        if (!protected_key || (obj->sexp_list_view() != protected_key)) {
+            obj->print_canonical(&os);
+        }
+    });
+    os.var_put_char(')');
+    return oss.str();
+}
+
 static bool
 decrypt_protected_section(const sexp_simple_string_t &encrypted_data,
                           const pgp_key_pkt_t &       seckey,
                           const std::string &         password,
-                          gnupg_sexp_t &              r_s_exp,
-                          uint8_t *                   associated_data,
-                          size_t                      associated_data_len)
+                          const std::string &         associated_data,
+                          gnupg_sexp_t &              r_s_exp)
 {
     const format_info *                          info = NULL;
     unsigned                                     keysize = 0;
@@ -630,14 +654,19 @@ decrypt_protected_section(const sexp_simple_string_t &encrypted_data,
     if (!dec || !dec->set_key(derived_key.data(), keysize)) {
         goto done;
     }
-    if (associated_data != nullptr && associated_data_len != 0) {
-        if (!dec->set_ad(associated_data, associated_data_len)) {
-            goto done;
-        }
-    }
-    // Nonce shall be the last chunk of associated data
     if (!dec->set_iv(prot.iv, info->iv_size)) {
         goto done;
+    }
+    if (info->with_associated_data) {
+        /* The associated data authenticates the unprotected parts of the key, so it must
+         * always be set for the AEAD protection modes: decrypting without it would accept
+         * a key with the tampered public key material, see issue #408. The nonce is set
+         * first, since the OpenSSL backend feeds the associated data to the cipher at once. */
+        if (associated_data.empty() ||
+            !dec->set_ad((const uint8_t *) associated_data.data(), associated_data.size())) {
+            RNP_LOG("Failed to set associated data for the protected key decryption.");
+            goto done;
+        }
     }
     if (!dec->finish(decrypted_data.data(),
                      encrypted_data.size(),
@@ -766,32 +795,13 @@ parse_protected_seckey(pgp_key_pkt_t &seckey, const sexp_list_t *list, const cha
     auto &       enc_bt = protected_key->sexp_string_at(3)->get_string();
     gnupg_sexp_t decrypted_s_exp;
 
-    // Build associated data (AD) that is not included in the ciphertext but that should be
-    // authenticated. gnupg builds AD as follows  (file 'protect.c' do_encryption/do_decryption
-    // functions)
-    //  -- "protected-private-key" section content
-    //  -- less "protected" subsection
-    //  -- serialized in canonical format
     std::string associated_data;
     if (format->with_associated_data) {
-        std::ostringstream   oss(std::ios_base::binary);
-        sexp_output_stream_t os(&oss);
-        os.var_put_char('(');
-        for_each(list->begin(), list->end(), [&](const std::shared_ptr<sexp_object_t> &obj) {
-            if (obj->sexp_list_view() != protected_key)
-                obj->print_canonical(&os);
-        });
-        os.var_put_char(')');
-        associated_data = oss.str();
+        associated_data = protection_associated_data(*list, protected_key);
     }
 
     if (!decrypt_protected_section(
-          enc_bt,
-          seckey,
-          password,
-          decrypted_s_exp,
-          format->with_associated_data ? (uint8_t *) associated_data.data() : nullptr,
-          format->with_associated_data ? associated_data.length() : 0)) {
+          enc_bt, seckey, password, associated_data, decrypted_s_exp)) {
         return false;
     }
     // see if we have a protected-at section
@@ -1254,16 +1264,40 @@ gnupg_sexp_t::add_protected_seckey(pgp_key_pkt_t &       seckey,
         throw rnp::rnp_exception(RNP_ERROR_BAD_STATE);
     }
 
+    /* the (protected-at ...) element is added before the encryption: it is a part of the
+     * associated data for the AEAD modes, see below */
+    psub_s_exp = add_sub();
+    psub_s_exp->add("protected-at");
+    psub_s_exp->add((uint8_t *) protected_at, G10_PROTECTED_AT_SIZE);
+
+    /* AEAD modes authenticate the unprotected parts of the key, so the associated data must be
+     * set, otherwise the protection would not detect a tampered key material and the result
+     * would not be compatible with gnupg, see issue #408. */
+    std::string associated_data;
+    if (format->with_associated_data) {
+        /* the (protected ...) element is not added to the list yet, so nothing is skipped */
+        associated_data = protection_associated_data(*this, nullptr);
+    }
+
     /* encrypt raw key */
-    std::unique_ptr<Cipher> enc(
-      Cipher::encryption(format->cipher, format->cipher_mode, 0, true));
+    std::unique_ptr<Cipher> enc(Cipher::encryption(
+      format->cipher, format->cipher_mode, format->tag_length, format->disable_padding));
     if (!enc || !enc->set_key(derived_key.data(), keysize) ||
         !enc->set_iv(prot.iv, format->iv_size)) {
         throw rnp::rnp_exception(RNP_ERROR_BAD_STATE);
     }
+    /* the nonce must be set before the associated data: the OpenSSL backend feeds the latter
+     * to the cipher immediately */
+    if (format->with_associated_data &&
+        (associated_data.empty() ||
+         !enc->set_ad((const uint8_t *) associated_data.data(), associated_data.size()))) {
+        RNP_LOG("Failed to set associated data for the protected key encryption.");
+        throw rnp::rnp_exception(RNP_ERROR_BAD_STATE);
+    }
 
-    size_t               output_written, input_consumed;
-    std::vector<uint8_t> enckey(rawkey.size());
+    size_t output_written, input_consumed;
+    /* for the AEAD modes the authentication tag is appended to the ciphertext */
+    std::vector<uint8_t> enckey(rawkey.size() + format->tag_length);
 
     if (!enc->finish(enckey.data(),
                      enckey.size(),
@@ -1274,9 +1308,12 @@ gnupg_sexp_t::add_protected_seckey(pgp_key_pkt_t &       seckey,
         RNP_LOG("Encryption failed");
         throw rnp::rnp_exception(RNP_ERROR_BAD_STATE);
     }
+    enckey.resize(output_written);
 
-    /* build s_exp with encrypted key */
-    psub_s_exp = add_sub();
+    /* build s_exp with encrypted key, inserting it before the (protected-at ...) element to
+     * keep the element order used by gnupg */
+    auto protected_el = insert(end() - 1, std::make_shared<gnupg_sexp_t>());
+    psub_s_exp = std::static_pointer_cast<gnupg_sexp_t>(*protected_el);
     psub_s_exp->add("protected");
     psub_s_exp->add(format->g10_type);
     /* protection params: s2k, iv */
@@ -1289,10 +1326,6 @@ gnupg_sexp_t::add_protected_seckey(pgp_key_pkt_t &       seckey,
     psub_sub_s_exp->add(prot.iv, format->iv_size);
     /* encrypted key data itself */
     psub_s_exp->add(enckey.data(), enckey.size());
-    /* protected-at */
-    psub_s_exp = add_sub();
-    psub_s_exp->add("protected-at");
-    psub_s_exp->add((uint8_t *) protected_at, G10_PROTECTED_AT_SIZE);
 }
 
 bool
