@@ -4426,6 +4426,9 @@ try {
     if (base64) {
         rnp::ArmoredDest armor(output->dst, PGP_ARMORED_BASE64);
         res = primary->write_autocrypt(armor.dst(), *sub, uididx, pqc_sub);
+        /* the armor tail is written by the finish: its failure must not be lost,
+         * see issue #1168 */
+        res = res && !dst_finish(&armor.dst());
     } else {
         res = primary->write_autocrypt(output->dst, *sub, uididx, pqc_sub);
     }
@@ -4544,6 +4547,11 @@ try {
         rnp::ArmoredDest armor(output->dst, PGP_ARMORED_PUBLIC_KEY);
         sig.write(armor.dst());
         ret = armor.werr();
+        /* the armor tail is written by the finish: its failure must not be lost,
+         * see issue #1168 */
+        if (dst_finish(&armor.dst())) {
+            ret = RNP_ERROR_WRITE;
+        }
         dst_flush(&armor.dst());
     } else {
         sig.write(output->dst);
@@ -7587,6 +7595,11 @@ try {
     if (need_armor) {
         rnp::ArmoredDest armor(output->dst, PGP_ARMORED_PUBLIC_KEY);
         ret = write_signature(sig, armor.dst());
+        /* the armor tail is written by the finish: its failure must not be lost,
+         * see issue #1168 */
+        if (!ret && dst_finish(&armor.dst())) {
+            ret = RNP_ERROR_WRITE;
+        }
     } else {
         ret = write_signature(sig, output->dst);
     }
