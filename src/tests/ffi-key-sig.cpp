@@ -155,10 +155,11 @@ TEST_F(rnp_tests, test_ffi_key_signatures)
     buf = NULL;
     len = 0;
     assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
-    assert_int_equal(len, 297);
+    /* an exported signature is armored as a signature (RFC 9580, 6.2.1) */
+    assert_int_equal(len, 283);
     std::string data((const char *) buf, len);
-    assert_true(starts_with(data, "-----BEGIN PGP PUBLIC KEY BLOCK-----"));
-    assert_true(ends_with(strip_eol(data), "-----END PGP PUBLIC KEY BLOCK-----"));
+    assert_true(starts_with(data, "-----BEGIN PGP SIGNATURE-----"));
+    assert_true(ends_with(strip_eol(data), "-----END PGP SIGNATURE-----"));
 
     assert_rnp_success(rnp_input_from_memory(&input, buf, len, false));
     assert_rnp_success(rnp_import_signatures(ffi, input, 0, NULL));

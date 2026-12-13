@@ -64,6 +64,26 @@ TEST_F(rnp_tests, test_1168_key_export_armor_flush_failure)
     assert_true(armor.find("-----END PGP PUBLIC KEY BLOCK-----") != std::string::npos);
 
     assert_rnp_success(rnp_output_destroy(output));
+
+    /* the armored export of a signature fails the same way */
+    rnp_uid_handle_t       uid = NULL;
+    rnp_signature_handle_t sig = NULL;
+    assert_rnp_success(rnp_key_get_uid_handle_at(key, 0, &uid));
+    assert_rnp_success(rnp_uid_get_signature_at(uid, 0, &sig));
+    assert_rnp_success(rnp_output_to_memory(&output, 16));
+    assert_int_equal(rnp_signature_export(sig, output, RNP_KEY_EXPORT_ARMORED),
+                     RNP_ERROR_WRITE);
+    assert_rnp_success(rnp_output_destroy(output));
+    /* control: it succeeds when the destination is not limited */
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_signature_export(sig, output, RNP_KEY_EXPORT_ARMORED));
+    assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+    const std::string sigarmor(reinterpret_cast<const char *>(buf), len);
+    assert_true(sigarmor.find("-----BEGIN PGP SIGNATURE-----") != std::string::npos);
+    assert_rnp_success(rnp_output_destroy(output));
+    assert_rnp_success(rnp_signature_handle_destroy(sig));
+    assert_rnp_success(rnp_uid_handle_destroy(uid));
+
     assert_rnp_success(rnp_key_handle_destroy(key));
     rnp_ffi_destroy(ffi);
 }
