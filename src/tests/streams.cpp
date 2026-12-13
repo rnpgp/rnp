@@ -1545,6 +1545,249 @@ TEST_F(rnp_tests, test_stream_dumper_raw_len)
     assert_true(dump.find("00000 | 01 02 03 04 ") != std::string::npos);
 }
 
+/* Dump the packets, returning the dump result. The text is filled in even when the dump
+ * fails, so the failure reporting can be checked as well. */
+static rnp_result_t
+dump_mem_pkt(const std::vector<uint8_t> &pkt, std::string &out, bool raw = false)
+{
+    rnp::Source  src;
+    rnp::Dest    dst;
+    rnp_result_t res = init_mem_src(&src.src(), pkt.data(), pkt.size(), false);
+    if (res) {
+        return res;
+    }
+    if ((res = init_mem_dest(&dst.dst(), NULL, 0))) {
+        return res;
+    }
+    rnp::DumpContextDst ctx(src.src(), dst.dst());
+    ctx.set_dump_mpi(true);
+    ctx.set_dump_packets(raw);
+    res = ctx.dump();
+    auto written = (const char *) mem_dest_get_memory(&dst.dst());
+    out.assign(written, written + dst.writeb());
+    return res;
+}
+
+/* Dump the file contents to text */
+static bool
+dump_file_text(const char *file, std::string &out)
+{
+    rnp::Source src;
+    rnp::Dest   dst;
+    if (init_file_src(&src.src(), file) || init_mem_dest(&dst.dst(), NULL, 0)) {
+        return false;
+    }
+    rnp::DumpContextDst ctx(src.src(), dst.dst());
+    ctx.set_dump_mpi(true);
+    if (ctx.dump()) {
+        return false;
+    }
+    auto written = (const char *) mem_dest_get_memory(&dst.dst());
+    out.assign(written, written + dst.writeb());
+    return true;
+}
+
+#define DUMP_HAS(dump, str) \
+    ASSERT_TRUE((dump).find(str) != std::string::npos) << "missing: " << (str) << "\n" << dump
+
+TEST_F(rnp_tests, test_stream_dumper_skipped_packets)
+{
+    std::string dump;
+
+    /* Marker packet with the correct and with a corrupted body, see RFC 9580, section 5.9 */
+    assert_rnp_success(dump_mem_pkt({0xCA, 0x03, 'P', 'G', 'P'}, dump));
+    DUMP_HAS(dump, "Marker packet");
+    DUMP_HAS(dump, "contents: PGP");
+    /* the marker contents are not consumed, so the dump continues past the failure */
+    assert_rnp_success(dump_mem_pkt({0xCA, 0x03, 'P', 'G', 'X'}, dump));
+    DUMP_HAS(dump, "Marker packet");
+    DUMP_HAS(dump, "contents: invalid");
+
+    /* Trust and Modification Detection Code packets have no contents to dump */
+    assert_rnp_success(dump_mem_pkt({0xCC, 0x01, 0x00}, dump));
+    DUMP_HAS(dump, "packet header 0xcc01 (tag 12, len 1)");
+    DUMP_HAS(dump, "Skipping unhandled pkt: 12");
+
+    std::vector<uint8_t> mdc = {0xD3, 0x14};
+    mdc.insert(mdc.end(), 20, 0x00);
+    assert_rnp_success(dump_mem_pkt(mdc, dump));
+    DUMP_HAS(dump, "packet header 0xd314 (tag 19, len 20)");
+    DUMP_HAS(dump, "Skipping unhandled pkt: 19");
+
+    /* Padding packet: reported as an unknown one, the contents are skipped */
+    assert_rnp_success(dump_mem_pkt({0xD5, 0x04, 0x00, 0x00, 0x00, 0x00}, dump));
+    DUMP_HAS(dump, "packet header 0xd504 (tag 21, len 4)");
+    DUMP_HAS(dump, "Skipping Unknown pkt: 21");
+
+    /* an unassigned packet tag */
+    assert_rnp_success(dump_mem_pkt({0xDE, 0x02, 0x00, 0x00}, dump));
+    DUMP_HAS(dump, "packet header 0xde02 (tag 30, len 2)");
+    DUMP_HAS(dump, "Skipping Unknown pkt: 30");
+
+    /* raw dump of a packet: the contents are hexdumped on top of the parse attempt */
+    assert_rnp_success(dump_mem_pkt({0xCA, 0x03, 'P', 'G', 'P'}, dump, true));
+    DUMP_HAS(dump, "packet contents (3 bytes)");
+    DUMP_HAS(dump, "50 47 50");
+}
+
+#if defined(ENABLE_CRYPTO_REFRESH)
+TEST_F(rnp_tests, test_stream_dumper_subpackets)
+{
+    /* Build a v6 signature carrying the subpackets which the ordinary keys and messages
+     * do not have, so the corresponding dump paths are covered. */
+    pgp::pkt::Signature sig;
+    sig.version = PGP_V6;
+    sig.set_type(PGP_SIG_REV_KEY);
+    sig.halg = PGP_HASH_SHA256;
+    sig.palg = PGP_PKA_ED25519;
+    size_t saltlen = 0;
+    assert_true(pgp::pkt::Signature::v6_salt_size(sig.halg, &saltlen));
+    sig.salt.assign(saltlen, 0x5a);
+    sig.set_creation(1600000000);
+    const uint8_t    fpbytes[32] = {};
+    pgp::Fingerprint fp(fpbytes, sizeof(fpbytes));
+    sig.set_keyfp(fp);
+    /* the whole set of the key features, including the SEIPD v2 one */
+    sig.set_key_features(PGP_KEY_FEATURE_MDC | PGP_KEY_FEATURE_AEAD | PGP_KEY_FEATURE_V5 |
+                         PGP_KEY_FEATURE_SEIPDV2);
+    sig.set_revocation_reason(PGP_REVOCATION_SUPERSEDED, "replaced by a newer key");
+    sig.set_trust(2, 60);
+    sig.set_revocable(false);
+    sig.set_key_flags(PGP_KF_CERTIFY | PGP_KF_SIGN);
+    sig.set_key_expiration(0x100000);
+    sig.set_expiration(0x10000);
+    sig.set_primary_uid(true);
+    sig.set_signer_uid("signer@rnp");
+    sig.set_key_server_prefs(0x80);
+    sig.set_key_server("ldap://keys.example.com");
+    sig.set_preferred_symm_algs({PGP_SA_AES_256, PGP_SA_CAMELLIA_256});
+    sig.set_preferred_hash_algs({PGP_HASH_SHA256, PGP_HASH_SHA3_512});
+    sig.set_preferred_z_algs({PGP_C_ZIP, PGP_C_ZLIB, PGP_C_BZIP2});
+    /* in a v6 signature the AEAD preferences are cipher/mode pairs, so an even count */
+    sig.set_preferred_aead_algs({PGP_SA_AES_128, PGP_AEAD_EAX, PGP_SA_AES_256, PGP_AEAD_OCB});
+    sig.set_intended_recipient_fp(fp, PGP_V6, false);
+    /* both the human-readable and the binary notation */
+    sig.add_notation("note@rnp", "value");
+    sig.add_notation("raw@rnp", std::vector<uint8_t>({0xde, 0xad, 0xbe, 0xef}), false);
+    /* the policy URI has no dedicated setter, so build it from the raw subpacket body */
+    const std::string    policy = "https://example.com/policy";
+    std::vector<uint8_t> policybody = {uint8_t(PGP_SIG_SUBPKT_POLICY_URI)};
+    policybody.insert(policybody.end(), policy.begin(), policy.end());
+    auto policysub = pgp::pkt::sigsub::Raw::create(policybody.data(), policybody.size(), true);
+    assert_non_null(policysub);
+    sig.add_subpkt(std::move(policysub));
+    /* the pre-RFC 9580 preferred AEAD algorithms subpacket (type 34), which is still
+     * dumped via the algorithm names */
+    const uint8_t legacyaead[] = {
+      uint8_t(PGP_SIG_SUBPKT_PREFERRED_AEAD), PGP_AEAD_EAX, PGP_AEAD_OCB, PGP_AEAD_GCM};
+    auto legacyaeadsub = pgp::pkt::sigsub::Raw::create(legacyaead, sizeof(legacyaead), false);
+    assert_non_null(legacyaeadsub);
+    sig.add_subpkt(std::move(legacyaeadsub), false);
+    /* a subpacket type rnp does not parse, dumped as hex */
+    const uint8_t unknown[] = {0x5f, 0x01, 0x02, 0x03};
+    auto          unknownsub = pgp::pkt::sigsub::Raw::create(unknown, sizeof(unknown), false);
+    assert_non_null(unknownsub);
+    sig.add_subpkt(std::move(unknownsub), false);
+    /* Ed25519 signature material is 64 octets, no MPI encoding */
+    sig.material_buf.assign(64, 0x11);
+    sig.fill_hashed_data();
+    auto bytes = sig.write();
+
+    std::string dump;
+    assert_rnp_success(dump_mem_pkt(bytes, dump));
+    DUMP_HAS(dump, "Signature packet");
+    DUMP_HAS(dump, "version: 6");
+    DUMP_HAS(dump, "type: 32 (Key revocation signature)");
+    DUMP_HAS(dump, "public key algorithm: 27 (Ed25519)");
+    DUMP_HAS(dump, "hash algorithm: 8 (SHA256)");
+    DUMP_HAS(dump, "features: 0x0f ( mdc aead v5 keys SEIPD v2 )");
+    DUMP_HAS(dump, "reason for revocation: 1 (Superseded)");
+    DUMP_HAS(dump, "message: replaced by a newer key");
+    DUMP_HAS(dump, "policy URI: https://example.com/policy");
+    DUMP_HAS(dump, "trust signature: amount 60, level 2");
+    DUMP_HAS(dump, "revocable: 0");
+    DUMP_HAS(dump, "key flags: 0x03 ( certify sign )");
+    DUMP_HAS(dump, "key expiration time: 1048576 seconds");
+    DUMP_HAS(dump, "signature expiration time: 65536 seconds");
+    DUMP_HAS(dump, "primary user ID: 1");
+    DUMP_HAS(dump, "signer's user ID: signer@rnp");
+    DUMP_HAS(dump, "key server preferences");
+    DUMP_HAS(dump, "no-modify: 1");
+    DUMP_HAS(dump, "preferred key server: ldap://keys.example.com");
+    DUMP_HAS(dump, "preferred symmetric algorithms: AES-256, Camellia-256");
+    DUMP_HAS(dump, "preferred hash algorithms: SHA256, SHA3-512");
+    DUMP_HAS(dump, "preferred compression algorithms: ZIP, ZLib, BZip2");
+    DUMP_HAS(dump, "preferred aead algorithms: EAX, OCB, GCM");
+    /* the RFC 9580 AEAD ciphersuite preferences (type 39) have no named dump, so they are
+     * dumped as hex */
+    DUMP_HAS(dump, ":type 39, len 4");
+    DUMP_HAS(dump, "intended recipient fingerprint: ");
+    DUMP_HAS(dump, "notation data: note@rnp = value");
+    DUMP_HAS(dump, "notation data: raw@rnp = 0xdeadbeef (4 bytes)");
+    /* the unparseable subpacket type is dumped as hex */
+    DUMP_HAS(dump, "issuer fingerprint: ");
+    DUMP_HAS(dump, "ed25519 sig, ");
+    /* the signature type specific material */
+    DUMP_HAS(dump, "signature material:");
+}
+
+TEST_F(rnp_tests, test_stream_dumper_v6_and_aead_v2)
+{
+    std::string dump;
+    /* v6 public key, its direct-key signature and the v6 subkey material */
+    assert_true(dump_file_text("data/RFC9580/A.3.transferable-pubkey-v6.asc", dump));
+    DUMP_HAS(dump, "version: 6");
+    DUMP_HAS(dump, "public key algorithm: 27 (Ed25519)");
+    DUMP_HAS(dump, "ed25519, ");
+    DUMP_HAS(dump, "type: 31 (Direct-key signature)");
+    DUMP_HAS(dump, "features: 0x09 ( mdc SEIPD v2 )");
+    /* the RFC 9580 AEAD ciphersuite preferences subpacket has no named dump */
+    DUMP_HAS(dump, ":type 39, len 4");
+    /* v6 secret key with the AEAD-protected secret material */
+    assert_true(dump_file_text("data/RFC9580/A.4.transferable-seckey-v6.asc", dump));
+    DUMP_HAS(dump, "Secret key packet");
+    DUMP_HAS(dump, "version: 6");
+    DUMP_HAS(dump, "secret key material:");
+    /* v6 PKESK followed by the v2 SEIPD packet: without a session key the dumper reports
+     * the packet and skips its contents */
+    assert_true(dump_file_text("data/RFC9580/A.8.5-v6pkesk-v2seipd", dump));
+    DUMP_HAS(dump, "packet header 0xc15d (tag 1, len 93)");
+    DUMP_HAS(dump, "Public-key encrypted session key packet");
+    DUMP_HAS(dump, "version: 6");
+    DUMP_HAS(dump, "fingerprint: ");
+    DUMP_HAS(dump, "public key algorithm: 25 (X25519)");
+    DUMP_HAS(dump, "x25519 ephemeral public key, ");
+    DUMP_HAS(dump, "x25519 encrypted session key, ");
+    DUMP_HAS(dump, "packet header 0xd269 (tag 18, len 105)");
+    DUMP_HAS(dump, "Symmetrically-encrypted integrity protected data packet");
+    /* the v6 SKESK */
+    assert_true(dump_file_text("data/RFC9580/A.9.5.v6_skesk_eax.asc", dump));
+    DUMP_HAS(dump, "packet header 0xc340 (tag 3, len 64)");
+    DUMP_HAS(dump, "Symmetric-key encrypted session key packet");
+    DUMP_HAS(dump, "version: 6");
+    DUMP_HAS(dump, "symmetric algorithm: 7 (AES-128)");
+    DUMP_HAS(dump, "s2k hash algorithm: 8 (SHA256)");
+    DUMP_HAS(dump, "encrypted key: ");
+    /* the pre-RFC 9580 AEAD-encrypted data packet: its header is dumped in full */
+    assert_true(dump_file_text("data/test_messages/message.txt.enc-aead-eax", dump));
+    /* the v5 SKESK of the same message carries the AEAD algorithm and iv */
+    DUMP_HAS(dump, "packet header 0xc34e (tag 3, len 78)");
+    DUMP_HAS(dump, "version: 5");
+    DUMP_HAS(dump, "aead algorithm: 1 (EAX)");
+    DUMP_HAS(dump, "aead iv: 0x162d468e9fafb99afb5fe5e3737ed8be (16 bytes)");
+    DUMP_HAS(dump, "packet header 0xd4c033 (tag 20, len 243)");
+    DUMP_HAS(dump, "AEAD-encrypted data packet");
+    DUMP_HAS(dump, "version: 1");
+    DUMP_HAS(dump, "symmetric algorithm: 9 (AES-256)");
+    DUMP_HAS(dump, "aead algorithm: 1 (EAX)");
+    DUMP_HAS(dump, "chunk size: 0");
+    DUMP_HAS(dump, "initialization vector: 0x3410043fdcc0b4b6c27dffb2e0f2d558 (16 bytes)");
+    /* the padding packet at the end of a v6 key, see RFC 9580, section 5.10 */
+    assert_true(dump_file_text("data/test_stream_key_load/key-v6-trailing-padding.asc", dump));
+    DUMP_HAS(dump, "Skipping Unknown pkt: 21");
+}
+#endif
+
 TEST_F(rnp_tests, test_stream_dumper)
 {
     assert_true(check_dump_file("data/keyrings/1/pubring.gpg", false, false));
