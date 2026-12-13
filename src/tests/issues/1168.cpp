@@ -33,7 +33,7 @@
 /* Issue #1168: the armored export flushed the armor tail to the underlying
  * destination during the finish, but dropped the result, so a failed write was
  * reported as a successful export of truncated data. */
-TEST_F(rnp_tests, test_ffi_key_export_armor_flush_failure)
+TEST_F(rnp_tests, test_1168_key_export_armor_flush_failure)
 {
     rnp_ffi_t ffi = NULL;
     assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
