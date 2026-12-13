@@ -4325,7 +4325,13 @@ try {
         }
     }
     if (armored) {
-        dst_finish(&armordst);
+        /* the armor tail is flushed to the underlying destination here, so a
+         * write failure must be reported instead of silently turning into a
+         * successful export of truncated data (issue #1168) */
+        if (dst_finish(&armordst)) {
+            dst_close(&armordst, true);
+            return RNP_ERROR_WRITE;
+        }
         dst_close(&armordst, false);
     }
     output->keep = true;
