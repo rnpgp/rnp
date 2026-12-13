@@ -138,8 +138,9 @@ symm_alg_rank(pgp_symm_alg_t alg)
 }
 
 static void
-key_preferred_symm_algs(
-  rnp::Key *key, rnp::KeyProvider *key_provider, std::vector<pgp_symm_alg_t> &algs)
+key_preferred_symm_algs(rnp::Key *                   key,
+                        rnp::KeyProvider *           key_provider,
+                        std::vector<pgp_symm_alg_t> &algs)
 {
     /* preferences are stored in the primary key's self-signatures, so resolve
      * the primary key for the recipient's (sub)key */
@@ -231,8 +232,8 @@ rnp_ctx_t::derive_ealg()
             continue;
         }
         if (sec_ctx.profile.has_rule(rnp::FeatureType::Cipher, alg, sec_ctx.time())) {
-            if (sec_ctx.profile.get_rule(rnp::FeatureType::Cipher, alg, sec_ctx.time()).level !=
-                rnp::SecurityLevel::Default) {
+            if (sec_ctx.profile.get_rule(rnp::FeatureType::Cipher, alg, sec_ctx.time())
+                  .level != rnp::SecurityLevel::Default) {
                 continue;
             }
         }
