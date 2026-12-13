@@ -305,13 +305,24 @@ struct rnp_identifier_iterator_st {
     }
 };
 
+/* Total number of secret keys which may be tried against the hidden (or anonymous)
+ * recipients of a message during a single decryption operation. Every try costs an S2K
+ * derivation to unlock the key, so the limit spans all PKESKs: bounding it per packet
+ * multiplies the cost of a single key ring sweep by the number of hidden recipients. */
+#define MAX_HIDDEN_TOTAL_TRIES 64
+
 struct rnp_decryption_kp_param_t {
     rnp_op_verify_t op;
     bool            has_hidden; /* key provider had hidden keyid request */
     rnp::Key *      last;       /* last key, returned in hidden keyid request */
+    /* secret keys returned so far for the hidden recipient requests */
+    size_t hidden_tries;
+    /* hidden_tries reached MAX_HIDDEN_TOTAL_TRIES and that was reported to the log */
+    bool hidden_out_of_tries;
 
     rnp_decryption_kp_param_t(rnp_op_verify_t opobj)
-        : op(opobj), has_hidden(false), last(NULL){};
+        : op(opobj), has_hidden(false), last(NULL), hidden_tries(0),
+          hidden_out_of_tries(false){};
 };
 
 /* This is just for readability at the call site and will hopefully reduce mistakes.
