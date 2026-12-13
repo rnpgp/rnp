@@ -4297,6 +4297,135 @@ class Misc(unittest.TestCase):
         self.assertEqual(ret, 0)
         self.assertRegex(out, r'(?s)^\s*Hello world\s*$')
 
+    def test_out_filename_matrix(self):
+        # Output filename selection for the input names which are not a plain
+        # "name.ext", see #933: only the last extension is appended or stripped.
+        seckey = data_path('test_stream_key_load/ecc-p256-sec.asc')
+        pubkey = data_path('test_stream_key_load/ecc-p256-pub.asc')
+        # (input name, name rnp must write the encrypted output to, name rnp must write
+        #  the decrypted output to)
+        cases = [
+            ('file.ext.ext.ext', 'file.ext.ext.ext.pgp', 'file.ext.ext.ext'),
+            ('file.tar.gz', 'file.tar.gz.pgp', 'file.tar.gz'),
+            # extensionless input: the extension is added, and stripped back off
+            ('filename', 'filename.pgp', 'filename'),
+            # dotfiles: the leading dot is not an extension, so it is preserved
+            ('.config', '.config.pgp', '.config'),
+            ('.config.txt', '.config.txt.pgp', '.config.txt'),
+        ]
+        for src, enc, dec in cases:
+            src = os.path.join(WORKDIR, src)
+            enc = os.path.join(WORKDIR, enc)
+            self.assertEqual(os.path.basename(enc), os.path.basename(src) + '.pgp')
+            self.assertEqual(dec, os.path.basename(src))
+            with open(src, 'w+') as f:
+                f.write('Hello world')
+
+            # encryption appends the extension to the whole input name
+            ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--keyfile', pubkey, '-e', src])
+            self.assertEqual(ret, 0, 'rnp encryption failed for ' + src)
+            self.assertTrue(os.path.isfile(enc), 'no encrypted output for ' + src)
+            # decryption strips the last extension back off
+            os.remove(src)
+            ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--keyfile', seckey,
+                                         '--password', PASSWORD, '-d', enc])
+            self.assertEqual(ret, 0, 'rnp decryption failed for ' + enc)
+            self.assertTrue(os.path.isfile(src), 'no decrypted output for ' + enc)
+            compare_file(src, 'Hello world', DEC_DIFFERS)
+            remove_files(enc)
+
+            # the same with the armored output: .asc is stripped off as well
+            ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--keyfile', pubkey, '-e', src,
+                                         '--armor'])
+            self.assertEqual(ret, 0, 'rnp armored encryption failed for ' + src)
+            asc = os.path.join(WORKDIR, os.path.basename(src) + '.asc')
+            self.assertTrue(os.path.isfile(asc), 'no armored output for ' + src)
+            os.remove(src)
+            ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--keyfile', seckey,
+                                         '--password', PASSWORD, '-d', asc])
+            self.assertEqual(ret, 0, 'rnp armored decryption failed for ' + asc)
+            self.assertTrue(os.path.isfile(src), 'no decrypted output for ' + asc)
+            remove_files(asc)
+
+            # .gpg is stripped off like .pgp and .asc
+            gpg = os.path.join(WORKDIR, os.path.basename(src) + '.gpg')
+            ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--keyfile', pubkey, '-e', src,
+                                         '--output', gpg])
+            self.assertEqual(ret, 0, 'rnp encryption failed for ' + src)
+            os.remove(src)
+            ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--keyfile', seckey,
+                                         '--password', PASSWORD, '-d', gpg])
+            self.assertEqual(ret, 0, 'rnp decryption failed for ' + gpg)
+            self.assertTrue(os.path.isfile(src), 'no decrypted output for ' + gpg)
+            remove_files(gpg)
+
+            # an output name which is not recognized goes to stdout instead
+            some = os.path.join(WORKDIR, os.path.basename(src) + '.some')
+            ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--keyfile', pubkey, '-e', src,
+                                         '--output', some])
+            self.assertEqual(ret, 0, 'rnp encryption failed for ' + src)
+            os.remove(src)
+            ret, out, _ = run_proc(RNP, ['--homedir', RNPDIR, '--keyfile', seckey,
+                                         '--password', PASSWORD, '-d', some])
+            self.assertEqual(ret, 0, 'rnp decryption failed for ' + some)
+            self.assertFalse(os.path.isfile(src), 'unexpected output file for ' + some)
+            remove_files(some, src)
+
+        # enarmor/dearmor follow the same rules, including for the dotfiles
+        for src, asc, dec in [('.config', '.config.asc', '.config'),
+                              ('.config.txt', '.config.txt.asc', '.config.txt')]:
+            src = os.path.join(WORKDIR, src)
+            asc = os.path.join(WORKDIR, asc)
+            with open(src, 'w+') as f:
+                f.write('Hello world')
+            ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--enarmor=msg', src])
+            self.assertEqual(ret, 0, 'rnp enarmor failed for ' + src)
+            self.assertTrue(os.path.isfile(asc), 'no armored output for ' + src)
+            os.remove(src)
+            ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--dearmor', asc])
+            self.assertEqual(ret, 0, 'rnp dearmor failed for ' + asc)
+            self.assertTrue(os.path.isfile(src), 'no dearmored output for ' + asc)
+            compare_file(src, 'Hello world', DEC_DIFFERS)
+            remove_files(asc)
+
+        # detached signatures: .sig for the binary and .asc for the armored output, and
+        # the signed source is looked up by stripping that extension back off
+        for sigext in ['.sig', '.asc']:
+            src = os.path.join(WORKDIR, 'file.txt')
+            sig = src + sigext
+            with open(src, 'w+') as f:
+                f.write('Hello world')
+            params = ['--homedir', RNPDIR, '--keyfile', seckey, '--password', PASSWORD,
+                      '--sign', src, '--detached']
+            if sigext == '.asc':
+                params += ['--armor']
+            ret, _, err = run_proc(RNP, params)
+            self.assertEqual(ret, 0, 'rnp detached signing failed for ' + sigext)
+            self.assertTrue(os.path.isfile(sig), 'no detached signature for ' + sigext)
+            ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--keyfile', seckey,
+                                         '--verify', sig])
+            self.assertEqual(ret, 0, 'rnp detached verification failed for ' + sigext)
+            self.assertRegex(err, r'(?s)^.*Good signature made.*$')
+            remove_files(sig)
+
+        # a detached signature with an unrecognized extension cannot be matched to its
+        # source, unless --source is given
+        src = os.path.join(WORKDIR, 'file.txt')
+        sig = os.path.join(WORKDIR, 'file.txt.some')
+        with open(src, 'w+') as f:
+            f.write('Hello world')
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--keyfile', seckey,
+                                     '--password', PASSWORD, '--sign', src, '--detached',
+                                     '--output', sig])
+        self.assertEqual(ret, 0, 'rnp detached signing failed')
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--keyfile', seckey, '--verify', sig])
+        self.assertEqual(ret, 1, 'detached signature with a wrong extension was accepted')
+        self.assertRegex(err, r'(?s)^.*Unsupported detached signature extension\..*$')
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--keyfile', seckey, '--verify', sig,
+                                     '--source', src])
+        self.assertEqual(ret, 0, 'rnp detached verification with --source failed')
+        self.assertRegex(err, r'(?s)^.*Good signature made.*$')
+        remove_files(sig, src)
 
     def test_interactive_password(self):
         # Reuse password for subkey, say "yes"
