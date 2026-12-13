@@ -189,7 +189,7 @@ jobs:
         shell: bash
         # rnpuser is only needed for rnpkeys_generatekey_verifykeyHomeDirNoPermission test
         run: |
-          echo "ENABLE_PQC=${{ matrix.image.pqc }}" >> "$GITHUB_ENV"
+          echo "ENABLE_PQC=${{ matrix.pqc }}" >> "$GITHUB_ENV"
 
           # Use ccache if available (container-agnostic: falls back gracefully)
           if command -v ccache >/dev/null 2>&1; then
@@ -218,7 +218,7 @@ jobs:
                       "-DCMAKE_C_FLAGS_RELEASE=-UNDEBUG")
           if [ -n "${RNP_CCACHE_LAUNCHER:-}" ]; then cmake_args+=("$RNP_CCACHE_LAUNCHER"); fi
           [ -n "$ENABLE_PQC" ] && cmake_args+=(-DENABLE_PQC="$ENABLE_PQC" -DENABLE_CRYPTO_REFRESH="$ENABLE_PQC")
-          [ -n "${{ matrix.image.coverage }}" ] && cmake_args+=(-DENABLE_COVERAGE=yes)
+          [ -n "${{ matrix.coverage }}" ] && cmake_args+=(-DENABLE_COVERAGE=yes)
           cmake "${cmake_args[@]}"
 
       - name: Build
@@ -240,7 +240,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: test-logs-debian-${{ matrix.container }}-${{ matrix.cc }}-${{ matrix.backend }}-${{ matrix.coverage }}
+          name: test-logs-debian-${{ matrix.container }}-${{ matrix.cc }}-${{ matrix.backend }}-${{ matrix.coverage }}-${{ matrix.pqc }}
           path: |
             build/Testing/Temporary/LastTest.log
             build/Testing/Temporary/LastTestsFailed.log
