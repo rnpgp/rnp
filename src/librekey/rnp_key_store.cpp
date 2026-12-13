@@ -413,7 +413,10 @@ KeyStore::add_key_sig(const pgp::Fingerprint &   keyfp,
         desig_rev = signer && (signer->fp() != key->fp());
         break;
     case PGP_SIG_REV_SUBKEY:
-        desig_rev = signer && (signer->fp() != key->primary_fp());
+        /* a subkey revocation may be issued by a designated revoker, i.e. by anyone
+         * except the subkey's primary key. A primary key (or an orphan subkey) has no
+         * primary fingerprint, and a subkey revocation does not apply to it anyway. */
+        desig_rev = signer && key->has_primary_fp() && (signer->fp() != key->primary_fp());
         break;
     default:
         break;
