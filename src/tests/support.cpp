@@ -33,6 +33,7 @@
 #include "key.hpp"
 #include "librepgp/stream-armor.h"
 #include "ffi-priv-types.h"
+#include <crypto/cipher.hpp>
 
 #ifdef _MSC_VER
 #include "uniwin.h"
@@ -394,6 +395,16 @@ bool
 cmp_keyfp(const pgp::Fingerprint &fp, const std::string &val)
 {
     return bin_eq_hex(fp.data(), fp.size(), val.c_str());
+}
+
+bool
+ocb_mode_supported(void)
+{
+    /* the OCB mode, used by the G10/G23 key protection, is not implemented by every backend,
+     * LibreSSL does not have it for example */
+    static bool supported =
+      Cipher::encryption(PGP_SA_AES_128, PGP_CIPHER_MODE_OCB, 16) != NULL;
+    return supported;
 }
 
 void

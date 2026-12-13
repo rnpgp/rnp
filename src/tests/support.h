@@ -132,6 +132,9 @@ bool cmp_keyid(const pgp::KeyID &id, const std::string &val);
 /* check whether key fp is equal to hex string */
 bool cmp_keyfp(const pgp::Fingerprint &fp, const std::string &val);
 
+/* check whether the OCB mode, used by the G10/G23 key protection, is supported */
+bool ocb_mode_supported(void);
+
 void test_ffi_init(rnp_ffi_t *ffi);
 
 bool mpi_empty(const pgp::mpi &val);
