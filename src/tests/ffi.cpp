@@ -1299,6 +1299,100 @@ TEST_F(rnp_tests, test_ffi_signatures_detached)
     assert_rnp_success(rnp_ffi_destroy(ffi));
 }
 
+/* Verify the attached signed message and check that exactly `count` signatures are
+ * reported, all of them valid. */
+static void
+test_ffi_verify_signatures_count(rnp_ffi_t      ffi,
+                                 const uint8_t *msg,
+                                 size_t         msglen,
+                                 size_t         count)
+{
+    rnp_input_t     input = NULL;
+    rnp_output_t    output = NULL;
+    rnp_op_verify_t verify = NULL;
+    size_t          sigcount = 0;
+
+    assert_rnp_success(rnp_input_from_memory(&input, msg, msglen, false));
+    assert_rnp_success(rnp_output_to_null(&output));
+    assert_rnp_success(rnp_op_verify_create(&verify, ffi, input, output));
+    assert_rnp_success(rnp_op_verify_execute(verify));
+    assert_rnp_success(rnp_op_verify_get_signature_count(verify, &sigcount));
+    assert_int_equal(sigcount, count);
+    for (size_t i = 0; i < sigcount; i++) {
+        rnp_op_verify_signature_t sig = NULL;
+        assert_rnp_success(rnp_op_verify_get_signature_at(verify, i, &sig));
+        assert_rnp_success(rnp_op_verify_signature_get_status(sig));
+    }
+
+    assert_rnp_success(rnp_op_verify_destroy(verify));
+    assert_rnp_success(rnp_input_destroy(input));
+    assert_rnp_success(rnp_output_destroy(output));
+}
+
+TEST_F(rnp_tests, test_ffi_signatures_onepass_nested)
+{
+    /* issue #1806: despite its name, a non-zero nested flag of a one-pass signature
+     * packet marks the last one-pass of a message (RFC 9580, 5.4). Some producers set it
+     * on every one-pass packet of a multi-signature message, and GnuPG reads those as
+     * well, so all of the signatures must be read and verified. */
+    const char *  userids[] = {"key0-uid2", "key1-uid1", "key1-uid2"};
+    const size_t  sigcount = 3;
+    rnp_ffi_t     ffi = NULL;
+    rnp_input_t   input = NULL;
+    rnp_output_t  output = NULL;
+    rnp_op_sign_t op = NULL;
+    uint8_t *     msgbuf = NULL;
+    size_t        msglen = 0;
+
+    /* sign with three signers, without armor and compression so the one-pass signature
+     * packets lay out at the beginning of the message */
+    test_ffi_init(&ffi);
+    test_ffi_init_sign_memory_input(&input, &output);
+    assert_rnp_success(rnp_op_sign_create(&op, ffi, input, output));
+    assert_rnp_success(rnp_op_sign_set_armor(op, false));
+    assert_rnp_success(rnp_op_sign_set_compression(op, "zip", 0));
+    assert_rnp_success(rnp_op_sign_set_hash(op, "SHA256"));
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password"));
+    for (size_t i = 0; i < sigcount; i++) {
+        rnp_key_handle_t key = NULL;
+        assert_rnp_success(rnp_locate_key(ffi, "userid", userids[i], &key));
+        assert_rnp_success(rnp_op_sign_add_signature(op, key, NULL));
+        assert_rnp_success(rnp_key_handle_destroy(key));
+    }
+    assert_rnp_success(rnp_op_sign_execute(op));
+    assert_rnp_success(rnp_output_memory_get_buf(output, &msgbuf, &msglen, true));
+    assert_non_null(msgbuf);
+    assert_true(msglen > 0);
+
+    assert_rnp_success(rnp_input_destroy(input));
+    assert_rnp_success(rnp_output_destroy(output));
+    assert_rnp_success(rnp_op_sign_destroy(op));
+
+    /* the compliant message: only the last one-pass signature has the flag set */
+    std::vector<uint8_t> msg(msgbuf, msgbuf + msglen);
+    rnp_buffer_destroy(msgbuf);
+    test_ffi_verify_signatures_count(ffi, msg.data(), msg.size(), sigcount);
+
+    /* mark every one-pass signature as the last one */
+    size_t off = 0;
+    for (size_t i = 0; i < sigcount; i++) {
+        /* v3 one-pass signature packet: 13 octets of the body, i.e. version, signature
+         * type, hash and public key algorithms, 8 octets of the key id and the flag */
+        assert_int_equal(msg[off], 0xc4);
+        assert_int_equal(msg[off + 1], 13);
+        /* rnp writes the one-pass signatures in reverse order, so only the last of them
+         * has the flag set */
+        assert_int_equal(msg[off + 2 + 12], (i == sigcount - 1) ? 1 : 0);
+        msg[off + 2 + 12] = 1;
+        off += 2 + 13;
+    }
+    /* all three signatures are read and verified anyway */
+    test_ffi_verify_signatures_count(ffi, msg.data(), msg.size(), sigcount);
+
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}
+
 TEST_F(rnp_tests, test_ffi_signatures_dump)
 {
     rnp_ffi_t       ffi = NULL;
