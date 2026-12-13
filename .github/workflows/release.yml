@@ -109,7 +109,7 @@ jobs:
   prebuilt:
     name: Build prebuilt static-library tarballs
     needs: release
-    uses: ./.github/workflows/prebuilt.yml
+    uses: $/.github/workflows/prebuilt.yml
     # job-level with: of a reusable workflow caller cannot use the env
     # context (only github/needs/vars/inputs), which made GitHub reject the
     # whole workflow file on every run

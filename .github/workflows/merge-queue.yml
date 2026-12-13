@@ -52,13 +52,13 @@ concurrency:
 jobs:
   ubuntu:
     name: ubuntu (full matrix, integrated state)
-    uses: ./.github/workflows/ubuntu.yml
+    uses: $/.github/workflows/ubuntu.yml
   macos:
     name: macos (full matrix, integrated state)
-    uses: ./.github/workflows/macos.yml
+    uses: $/.github/workflows/macos.yml
   windows:
     name: windows-native (full matrix, integrated state)
-    uses: ./.github/workflows/windows-native.yml
+    uses: $/.github/workflows/windows-native.yml
   abidiff:
     name: abidiff (librnp ABI vs last release)
-    uses: ./.github/workflows/abidiff.yml
+    uses: $/.github/workflows/abidiff.yml
