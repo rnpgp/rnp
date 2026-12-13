@@ -2495,6 +2495,9 @@ encrypted_read_packet_data(pgp_source_encrypted_param_t *param)
     return RNP_SUCCESS;
 }
 
+/* Number of secret keys which may be tried against the hidden recipient of a single
+ * PKESK. The FFI decryption key provider additionally bounds the number of keys tried for
+ * all the hidden recipients of the operation, as every try costs an S2K derivation. */
 #define MAX_HIDDEN_TRIES 64
 /* Number of password attempts before giving up on a wrong password during
  * symmetric (password-only) decryption. A password provider that returns

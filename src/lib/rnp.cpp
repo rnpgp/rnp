@@ -3696,7 +3696,29 @@ ffi_decrypt_key_provider(const pgp_key_request_ctx_t *ctx, void *userdata)
         call_key_callback(ffi, ctx->search, ctx->secret);
     }
     kparam->has_hidden = true;
+    /* Each key returned here may be unlocked by the caller, i.e. costs an S2K derivation. As
+     * the same keys are offered again for each hidden PKESK, the number of tries is limited
+     * for the whole operation instead of a single PKESK: otherwise a message with several
+     * hidden recipients repeats the complete key ring sweep, taking seconds on a reasonably
+     * sized key ring (see #2675). The first PKESK still gets the full sweep, and the next
+     * ones restart it while the budget lasts. */
+    if (kparam->hidden_out_of_tries) {
+        return NULL;
+    }
+    if (kparam->hidden_tries >= MAX_HIDDEN_TOTAL_TRIES) {
+        RNP_LOG("Limit of %d tries for the hidden recipients is reached, skipping the rest",
+                (int) MAX_HIDDEN_TOTAL_TRIES);
+        kparam->hidden_out_of_tries = true;
+        /* Report the search as exhausted, so the caller stops asking for this PKESK and
+         * the last tried key is not reported as the one used for decryption. */
+        kparam->last = NULL;
+        return NULL;
+    }
     kparam->last = find_key(ffi, ctx->search, true, true, kparam->last);
+    /* only the keys which are really returned cost a try */
+    if (kparam->last) {
+        kparam->hidden_tries++;
+    }
     return kparam->last;
 }
 
