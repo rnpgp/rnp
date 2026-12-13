@@ -154,7 +154,10 @@ load_sm2_pkey(const ec::Key &key, bool secret)
         }
     }
     rnp::ossl::evp::PKey pkey(EVP_PKEY_new());
-    if (!pkey || !EVP_PKEY_assign(pkey.get(), EVP_PKEY_SM2, ec.get())) {
+    /* Older OpenSSL has no SM2 key of its own: an SM2 key is an EC key aliased to the
+     * SM2 type, which is what selects the SM2 operations instead of the ECDSA ones. */
+    if (!pkey || !EVP_PKEY_assign(pkey.get(), EVP_PKEY_EC, ec.get()) ||
+        !EVP_PKEY_set_alias_type(pkey.get(), EVP_PKEY_SM2)) {
         return nullptr;
     }
     (void) ec.release();
@@ -239,10 +242,9 @@ validate_key(rnp::RNG &rng, const ec::Key &key, bool secret)
     if (!ctx) {
         return RNP_ERROR_GENERIC;
     }
-    int rc = EVP_PKEY_public_check(ctx.get());
-    if ((rc == 1) && secret) {
-        rc = EVP_PKEY_private_check(ctx.get());
-    }
+    /* EVP_PKEY_check() covers the public key as well, and verifies that the secret
+     * scalar matches it. */
+    int rc = secret ? EVP_PKEY_check(ctx.get()) : EVP_PKEY_public_check(ctx.get());
     return rc == 1 ? RNP_SUCCESS : RNP_ERROR_BAD_PARAMETERS;
 }
 
