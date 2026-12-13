@@ -1116,7 +1116,135 @@ TEST_F(rnp_tests, test_ffi_verify_malformed_detached_signature)
     assert_rnp_success(rnp_input_from_memory(&sig, badsig, sizeof(badsig), true));
     assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, data, sig));
     assert_int_equal(rnp_op_verify_execute(verify), RNP_ERROR_BAD_FORMAT);
+    /* the malformed signature is still reported to the caller */
+    size_t                    count = 0;
+    rnp_op_verify_signature_t sinfo = NULL;
+    assert_rnp_success(rnp_op_verify_get_signature_count(verify, &count));
+    assert_int_equal(count, 1);
+    assert_rnp_success(rnp_op_verify_get_signature_at(verify, 0, &sinfo));
+    assert_int_equal(rnp_op_verify_signature_get_status(sinfo), RNP_ERROR_SIGNATURE_UNKNOWN);
 
+    assert_rnp_success(rnp_op_verify_destroy(verify));
+    assert_rnp_success(rnp_input_destroy(data));
+    assert_rnp_success(rnp_input_destroy(sig));
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}
+
+/* Verify the detached signature `sig` of the data "data\n", checking the operation
+ * result and that exactly `sigcount` unparsed signature infos are reported. */
+static void
+test_ffi_verify_detached_input(const uint8_t *sig,
+                               size_t         siglen,
+                               rnp_result_t   status,
+                               size_t         sigcount)
+{
+    rnp_ffi_t       ffi = NULL;
+    rnp_input_t     data = NULL;
+    rnp_input_t     sigsrc = NULL;
+    rnp_op_verify_t verify = NULL;
+    const char      msg[] = "data\n";
+
+    test_ffi_init(&ffi);
+    assert_rnp_success(rnp_input_from_memory(&data, (const uint8_t *) msg, strlen(msg), true));
+    assert_rnp_success(rnp_input_from_memory(&sigsrc, sig, siglen, true));
+    assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, data, sigsrc));
+    assert_int_equal(rnp_op_verify_execute(verify), status);
+    /* whatever was read from the signature file is reported to the caller */
+    size_t                    count = 0;
+    rnp_op_verify_signature_t sinfo = NULL;
+    assert_rnp_success(rnp_op_verify_get_signature_count(verify, &count));
+    assert_int_equal(count, sigcount);
+    for (size_t i = 0; i < count; i++) {
+        assert_rnp_success(rnp_op_verify_get_signature_at(verify, i, &sinfo));
+        assert_int_equal(rnp_op_verify_signature_get_status(sinfo),
+                         RNP_ERROR_SIGNATURE_UNKNOWN);
+    }
+
+    assert_rnp_success(rnp_op_verify_destroy(verify));
+    assert_rnp_success(rnp_input_destroy(data));
+    assert_rnp_success(rnp_input_destroy(sigsrc));
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}
+
+TEST_F(rnp_tests, test_ffi_verify_malformed_detached_signature_types)
+{
+    /* issue #1045: a detached signature file may be damaged in many ways, and each of
+     * them is a malformed-input condition, i.e. must surface as RNP_ERROR_BAD_FORMAT
+     * and not as a read, state or missing-parameter error */
+    /* an empty file */
+    const uint8_t *empty = (const uint8_t *) "";
+    /* an armored signature without a single packet inside the armor */
+    static const char empty_armor[] =
+      "-----BEGIN PGP SIGNATURE-----\n\n-----END PGP SIGNATURE-----\n";
+    /* a literal data packet instead of the signature, i.e. not a signature file */
+    static const uint8_t literal_first[] = {
+      0xcb, 0x0b, 't', 0x00, 0x00, 0x00, 0x00, 0x00, 'd', 'a', 't', 'a', '\n'};
+    /* the malformed signature packet of the test above, followed by an unrelated
+     * packet, so the signature file does not end with its signature list */
+    static const uint8_t badsig_junk[] = {0xc2, 0x06, 0x04, 0x00, 0x01, 0x08, 0x00,
+                                          0x0f, 0xcb, 0x0b, 't',  0x00, 0x00, 0x00,
+                                          0x00, 0x00, 'd',  'a',  't',  'a',  '\n'};
+    /* a v3 one-pass signature packet which declares 13 octets of the body but is cut
+     * after the third one */
+    static const uint8_t cut_onepass[] = {0xc4, 0x0d, 0x03, 0x00, 0x01};
+    /* a well-formed v3 one-pass signature packet, but not a single signature after it */
+    static const uint8_t onepass_only[] = {0xc4,
+                                           0x0d,
+                                           0x03,
+                                           0x00,
+                                           0x08,
+                                           0x01,
+                                           0x00,
+                                           0x01,
+                                           0x02,
+                                           0x03,
+                                           0x04,
+                                           0x05,
+                                           0x06,
+                                           0x07,
+                                           0x01};
+
+    test_ffi_verify_detached_input(empty, 0, RNP_ERROR_BAD_FORMAT, 0);
+    test_ffi_verify_detached_input(
+      (const uint8_t *) empty_armor, sizeof(empty_armor) - 1, RNP_ERROR_BAD_FORMAT, 0);
+    test_ffi_verify_detached_input(
+      literal_first, sizeof(literal_first), RNP_ERROR_BAD_FORMAT, 0);
+    test_ffi_verify_detached_input(cut_onepass, sizeof(cut_onepass), RNP_ERROR_BAD_FORMAT, 0);
+    test_ffi_verify_detached_input(
+      onepass_only, sizeof(onepass_only), RNP_ERROR_BAD_FORMAT, 0);
+    /* the malformed signature is reported, together with its parse failure */
+    test_ffi_verify_detached_input(badsig_junk, sizeof(badsig_junk), RNP_ERROR_BAD_FORMAT, 1);
+
+    /* control: an undamaged detached signature is still verified */
+    rnp_ffi_t       ffi = NULL;
+    rnp_input_t     data = NULL;
+    rnp_input_t     sig = NULL;
+    rnp_output_t    output = NULL;
+    rnp_op_sign_t   op = NULL;
+    rnp_op_verify_t verify = NULL;
+    uint8_t *       signed_buf = NULL;
+    size_t          signed_len = 0;
+
+    test_ffi_init(&ffi);
+    test_ffi_init_sign_memory_input(&data, &output);
+    assert_rnp_success(rnp_op_sign_detached_create(&op, ffi, data, output));
+    test_ffi_setup_signatures(&ffi, &op);
+    assert_rnp_success(rnp_op_sign_execute(op));
+    assert_rnp_success(rnp_output_memory_get_buf(output, &signed_buf, &signed_len, true));
+    assert_non_null(signed_buf);
+    assert_true(signed_len > 0);
+    assert_rnp_success(rnp_input_destroy(data));
+    data = NULL;
+    assert_rnp_success(rnp_output_destroy(output));
+    assert_rnp_success(rnp_op_sign_destroy(op));
+
+    test_ffi_init_sign_memory_input(&data, NULL);
+    assert_rnp_success(rnp_input_from_memory(&sig, signed_buf, signed_len, true));
+    assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, data, sig));
+    assert_rnp_success(rnp_op_verify_execute(verify));
+    test_ffi_check_signatures(&verify);
+
+    rnp_buffer_destroy(signed_buf);
     assert_rnp_success(rnp_op_verify_destroy(verify));
     assert_rnp_success(rnp_input_destroy(data));
     assert_rnp_success(rnp_input_destroy(sig));
