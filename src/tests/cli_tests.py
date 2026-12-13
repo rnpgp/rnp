@@ -905,6 +905,13 @@ def rnp_sym_encryption_rnp_to_gpg(filesize, cipher = None, z = None, s2k_iter = 
         remove_files(enc, dst)
     clear_workfiles()
 
+def pattern_text(path, size):
+    # Write a deterministic repeating pattern, so a test hits the same data on
+    # every run, unlike random_text()
+    pattern = '0123456789abcdefghijklmnopqrstuvwxyz'
+    with open(path, 'w+') as f:
+        f.write((pattern * (size // len(pattern) + 1))[:size])
+
 def rnp_sym_encryption_rnp_aead(filesize, cipher = None, z = None, aead = None, usegpg = False):
     src, dst, enc = reg_workfiles('cleartext', '.txt', '.rnp', '.enc')
     # Generate random file of required size
@@ -5424,6 +5431,50 @@ class Encryption(unittest.TestCase):
             # GnuPG has no GCM, and the bare --aead default is OCB only when available
             usegpg = GPG_AEAD and (aead != 'gcm') and (aead is not None or RNP_AEAD_OCB)
             rnp_sym_encryption_rnp_aead(size, cipher, z, [aead, bits], usegpg)
+
+    def test_sym_encryption_aead_chunk_boundaries(self):
+        '''
+        Deterministic rnp -> GnuPG interop test for the AEAD chunk boundaries:
+        encrypt with RNP using the AEAD v1 format with OCB and a small chunk
+        size, then decrypt each message with GnuPG and compare the plaintext
+        '''
+        if not RNP_AEAD_OCB:
+            self.skipTest('AEAD-OCB is not available for RNP - skipping.')
+        if not GPG_AEAD_OCB:
+            self.skipTest('AEAD-OCB is not available for GnuPG - skipping.')
+        # The AEAD chunk size is 2^(6 + bits) bytes, so the smallest chunk is
+        # 64 bytes and a short message already spans several of them (#2274)
+        CHUNK_BITS = 0
+        chunk = 1 << (6 + CHUNK_BITS)
+        SIZES = [chunk - 1, chunk, chunk + 1, 2 * chunk, 2 * chunk + 1]
+        CIPHERS = {'AES128': r'symmetric algorithm: 7 \(AES-128\)'}
+        if RNP_BACKEND != 'openssl':
+            # the OpenSSL backend supports OCB with AES only
+            CIPHERS['CAMELLIA128'] = r'symmetric algorithm: 11 \(Camellia-128\)'
+        src, dst, enc = reg_workfiles('cleartext', '.txt', '.rnp', '.enc')
+        for cipher, cipher_re in CIPHERS.items():
+            for size in SIZES:
+                pattern_text(src, size)
+                # Leave the data uncompressed, so the length of the encrypted
+                # payload follows the length of the plaintext
+                rnp_encrypt_file_ex(src, enc, None, [PASSWORD], ['ocb', CHUNK_BITS],
+                                    cipher, [None, 0])
+                # Make sure the AEAD v1 format with OCB and the requested chunk
+                # size was actually used, instead of a silently changed default
+                ret, out, _ = run_proc(RNP, ['--homedir', RNPDIR, '--list-packets', enc])
+                self.assertEqual(ret, 0)
+                self.assertRegex(out, r'(?s)^.*AEAD\-encrypted data packet.*version: 1.*' +
+                                 cipher_re + r'.*aead algorithm: 2 \(OCB\).*chunk size: ' +
+                                 str(CHUNK_BITS) + r'.*$')
+                # Decrypt the message with RNP
+                rnp_decrypt_file(enc, dst)
+                compare_files(src, dst, RNP_DATA_DIFFERS)
+                remove_files(dst)
+                # Decrypt the message with GnuPG
+                gpg_decrypt_file(enc, dst, PASSWORD)
+                compare_files(src, dst, GPG_DATA_DIFFERS)
+                remove_files(dst, enc)
+        clear_workfiles()
 
     def test_sym_encryption_aead_def_mode(self):
         if not RNP_AEAD:
