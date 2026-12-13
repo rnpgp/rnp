@@ -1784,6 +1784,55 @@ class Keystore(unittest.TestCase):
         self.assertRegex(err, r'(?s)^.*Import finished: 2 keys processed, 1 new public keys, 0 new secret keys, 1 updated, 0 unchanged\..*')
         clear_keyrings()
 
+    def test_import_keys_verbose(self):
+        """Issue #1146: with --verbose rnpkeys must tell which key it is processing, so a
+        failure in the middle of a multi-key import can be traced to the specific key."""
+        # --verbose must be listed in the usage
+        ret, out, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--help'])
+        self.assertEqual(ret, 0)
+        self.assertRegex(out, r'(?s)^.*--verbose\s+Print additional information.*$')
+
+        # Build a file with a valid key followed by a malformed one
+        with open(data_path(KEY_ALICE_PUB), 'rb') as f:
+            alice = f.read().decode('utf-8')
+        lines = alice.splitlines(True)
+        malformed = ''.join(lines[:3] + lines[-2:])
+        keyfile = reg_workfiles('key-malformed', '.asc')[0]
+        with open(keyfile, 'w+') as f:
+            f.write(alice + malformed)
+
+        clear_keyrings()
+        # Without --verbose there must be no per-key information
+        ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--import-key', keyfile])
+        self.assertEqual(ret, 0, 'import of the partially valid file failed: ' + err)
+        self.assertRegex(err, r'(?s)^.*warning: not all data was processed.*$')
+        self.assertNotRegex(err, r'(?s)^.*Processing key.*$')
+        self.assertNotRegex(err, r'(?s)^.*Stopped at key.*$')
+
+        clear_keyrings()
+        qfile = r"'" + re.escape(keyfile) + r"'"
+        ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--verbose', '--import-key', keyfile])
+        self.assertEqual(ret, 0, 'verbose import of the partially valid file failed: ' + err)
+        self.assertRegex(err, r'(?s)^.*Importing keys from ' + qfile + r'.*$')
+        self.assertRegex(err, r'(?s)^.*Processing key 1 from ' + qfile + r'.*$')
+        self.assertRegex(err, r'(?s)^.*Processing key 2 from ' + qfile + r'.*$')
+        self.assertRegex(err, r'(?s)^.*warning: not all data was processed.*' +
+                         r'Stopped at key 2 from ' + qfile +
+                         r', which follows the key with fingerprint [0-9a-f]{40}\..*$')
+
+        # When the very first key cannot be imported, there is no preceding key to name
+        malf = data_path('test_key_validity/alice-sigs-malf.pgp')
+        qmalf = r"'" + re.escape(malf) + r"'"
+        clear_keyrings()
+        ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--verbose', '--import-key', malf])
+        self.assertEqual(ret, 1)
+        self.assertRegex(err, r'(?s)^.*Processing key 1 from ' + qmalf + r'.*$')
+        self.assertRegex(err, r'(?s)^.*failed to import key\(s\) from ' + re.escape(malf) +
+                         r', stopping..*$')
+        self.assertRegex(err, r'(?s)^.*Stopped at key 1 from ' + qmalf +
+                         r', no keys were processed before it..*$')
+        clear_keyrings()
+
     def test_export_keys(self):
         PUB_KEY = r'(?s)^.*' \
         r'-----BEGIN PGP PUBLIC KEY BLOCK-----.*' \
