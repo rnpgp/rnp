@@ -29,6 +29,7 @@
  */
 
 #include <stdio.h>
+#include <cmath>
 #include "config.h"
 #ifndef _MSC_VER
 #include <sys/time.h>
@@ -44,7 +45,6 @@
 #ifdef CRYPTO_BACKEND_BOTAN
 #if defined(ENABLE_CRYPTO_REFRESH)
 #include "botan/bigint.h"
-#include <cmath>
 #endif
 #include <botan/ffi.h>
 #include "hash_botan.hpp"
