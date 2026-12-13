@@ -4319,11 +4319,10 @@ class Misc(unittest.TestCase):
             ('.config', '.config.pgp', '.config'),
             ('.config.txt', '.config.txt.pgp', '.config.txt'),
         ]
-        for src, enc, dec in cases:
-            src = os.path.join(WORKDIR, src)
-            enc = os.path.join(WORKDIR, enc)
-            self.assertEqual(os.path.basename(enc), os.path.basename(src) + '.pgp')
-            self.assertEqual(dec, os.path.basename(src))
+        for name, encname, decname in cases:
+            src, enc, asc, gpg, some = reg_workfiles(name, '', '.pgp', '.asc', '.gpg', '.some')
+            self.assertEqual(os.path.basename(enc), encname)
+            self.assertEqual(os.path.basename(src), decname)
             with open(src, 'w+') as f:
                 f.write('Hello world')
 
@@ -4344,7 +4343,6 @@ class Misc(unittest.TestCase):
             ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--keyfile', pubkey, '-e', src,
                                          '--armor'])
             self.assertEqual(ret, 0, 'rnp armored encryption failed for ' + src)
-            asc = os.path.join(WORKDIR, os.path.basename(src) + '.asc')
             self.assertTrue(os.path.isfile(asc), 'no armored output for ' + src)
             os.remove(src)
             ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--keyfile', seckey,
@@ -4354,7 +4352,6 @@ class Misc(unittest.TestCase):
             remove_files(asc)
 
             # .gpg is stripped off like .pgp and .asc
-            gpg = os.path.join(WORKDIR, os.path.basename(src) + '.gpg')
             ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--keyfile', pubkey, '-e', src,
                                          '--output', gpg])
             self.assertEqual(ret, 0, 'rnp encryption failed for ' + src)
@@ -4366,7 +4363,6 @@ class Misc(unittest.TestCase):
             remove_files(gpg)
 
             # an output name which is not recognized goes to stdout instead
-            some = os.path.join(WORKDIR, os.path.basename(src) + '.some')
             ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--keyfile', pubkey, '-e', src,
                                          '--output', some])
             self.assertEqual(ret, 0, 'rnp encryption failed for ' + src)
@@ -4378,10 +4374,10 @@ class Misc(unittest.TestCase):
             remove_files(some, src)
 
         # enarmor/dearmor follow the same rules, including for the dotfiles
-        for src, asc, dec in [('.config', '.config.asc', '.config'),
-                              ('.config.txt', '.config.txt.asc', '.config.txt')]:
-            src = os.path.join(WORKDIR, src)
-            asc = os.path.join(WORKDIR, asc)
+        # the .config and .config.txt paths are already registered by the loop above
+        for name in ['.config', '.config.txt']:
+            src = os.path.join(WORKDIR, name)
+            asc = os.path.join(WORKDIR, name + '.asc')
             with open(src, 'w+') as f:
                 f.write('Hello world')
             ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--enarmor=msg', src])
@@ -4392,13 +4388,12 @@ class Misc(unittest.TestCase):
             self.assertEqual(ret, 0, 'rnp dearmor failed for ' + asc)
             self.assertTrue(os.path.isfile(src), 'no dearmored output for ' + asc)
             compare_file(src, 'Hello world', DEC_DIFFERS)
-            remove_files(asc)
+            remove_files(asc, src)
 
         # detached signatures: .sig for the binary and .asc for the armored output, and
         # the signed source is looked up by stripping that extension back off
-        for sigext in ['.sig', '.asc']:
-            src = os.path.join(WORKDIR, 'file.txt')
-            sig = src + sigext
+        src, sig, ascsig = reg_workfiles('file', '.txt', '.txt.sig', '.txt.asc')
+        for sig, sigext in [(sig, '.sig'), (ascsig, '.asc')]:
             with open(src, 'w+') as f:
                 f.write('Hello world')
             params = ['--homedir', RNPDIR, '--keyfile', seckey, '--password', PASSWORD,
@@ -4416,7 +4411,6 @@ class Misc(unittest.TestCase):
 
         # a detached signature with an unrecognized extension cannot be matched to its
         # source, unless --source is given
-        src = os.path.join(WORKDIR, 'file.txt')
         sig = os.path.join(WORKDIR, 'file.txt.some')
         with open(src, 'w+') as f:
             f.write('Hello world')
