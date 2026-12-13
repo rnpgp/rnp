@@ -238,7 +238,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: test-logs-msys2-${{ matrix.msystem }}-${{ matrix.backend_name }}-${{ matrix.shared_libs }}
+          name: test-logs-msys2-${{ matrix.msystem }}-${{ matrix.backend_name }}-${{ matrix.shared_libs }}-${{ matrix.coverage }}
           path: |
             build/Testing/Temporary/LastTest.log
             build/Testing/Temporary/LastTestsFailed.log
