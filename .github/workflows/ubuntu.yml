@@ -259,6 +259,20 @@ jobs:
           retention-days: 5
           if-no-files-found: ignore
 
+      # Issue #1430: keep the full ctest log of a failed leg, so rarely
+      # reproducible rnp/GnuPG interop failures can be investigated from the
+      # artifact instead of the truncated console log.
+      - name: Upload test logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-logs-${{ matrix.os }}-${{ matrix.backend_name }}-${{ matrix.cc }}-${{ matrix.shared_libs }}-${{ github.run_id }}
+          path: |
+            build/Testing/Temporary/LastTest.log
+            build/Testing/Temporary/LastTestsFailed.log
+          retention-days: 5
+          if-no-files-found: ignore
+
       # Draft: per-build CBOM and capability-matrix generation (issues
       # #2645 / #2646), off by default pending an owner decision. The
       # capability-generators ctest above already exercises both generators
@@ -346,6 +360,19 @@ jobs:
           chown -R rnpuser:rnpuser "$PWD" "build/Testing/Temporary"
           exec su rnpuser -c "ctest --parallel 1 --test-dir build --output-on-failure -E '_slow$'"
 
+      # Issue #1430: keep the full ctest log of a failed leg. The step runs as
+      # root, so the log written by rnpuser above is readable.
+      - name: Upload test logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-logs-jammy-${{ matrix.backend.name }}-${{ github.run_id }}
+          path: |
+            build/Testing/Temporary/LastTest.log
+            build/Testing/Temporary/LastTestsFailed.log
+          retention-days: 5
+          if-no-files-found: ignore
+
   # Issue #2347: some code paths can overrun the default stack size.
   # This leg runs the unit tests under a 256 KiB stack so overruns fail
   # loudly in CI rather than only on constrained deployments. Both crypto
@@ -402,6 +429,18 @@ jobs:
           # ulimit -s takes kilobytes; 256 KiB is the budget from issue #2347.
           ulimit -s 256
           ctest --parallel 1 --test-dir build --output-on-failure -E '_slow$'
+
+      # Issue #1430: a stack overrun is only visible in the full test log.
+      - name: Upload test logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-logs-limited-stack-${{ matrix.backend.name }}-${{ github.run_id }}
+          path: |
+            build/Testing/Temporary/LastTest.log
+            build/Testing/Temporary/LastTestsFailed.log
+          retention-days: 5
+          if-no-files-found: ignore
 
   # LibreSSL leg of the OpenSSL backend. No runner image packages LibreSSL,
   # so it is built from its release tarball (digest pinned) and rnp is
@@ -465,6 +504,18 @@ jobs:
           cp "cmake/CTestCostData.txt" "build/Testing/Temporary"
           export PATH="$PWD/build/src/lib:$PATH"
           ctest --parallel 1 --test-dir build --output-on-failure -E '_slow$'
+
+      # Issue #1430: keep the full ctest log of a failed LibreSSL leg.
+      - name: Upload test logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-logs-libressl-${{ github.run_id }}
+          path: |
+            build/Testing/Temporary/LastTest.log
+            build/Testing/Temporary/LastTestsFailed.log
+          retention-days: 5
+          if-no-files-found: ignore
 
   cmake-offline-googletest-src:
     # pinned: ubuntu-latest migrated to 26.04, whose apt dropped botan2

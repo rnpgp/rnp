@@ -231,6 +231,20 @@ jobs:
           export RNP_LOG_CONSOLE=1
           ctest --parallel 1 --test-dir build -C Debug --output-on-failure -E '_slow$'
 
+      # Issue #1430: keep the full ctest log of a failed leg, so rarely
+      # reproducible rnp/GnuPG interop failures can be investigated from the
+      # artifact instead of the truncated console log.
+      - name: Upload test logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-logs-msys2-${{ matrix.msystem }}-${{ matrix.backend_name }}-${{ matrix.shared_libs }}
+          path: |
+            build/Testing/Temporary/LastTest.log
+            build/Testing/Temporary/LastTestsFailed.log
+          retention-days: 5
+          if-no-files-found: ignore
+
       - name: Coverage
         if: matrix.coverage == 'On'
         shell: msys2 {0}
