@@ -115,6 +115,311 @@ TEST_F(rnp_tests, cipher_test_success)
     assert_int_equal(0, pgp_cipher_cfb_finish(&crypt));
 }
 
+/* OpenPGP CFB mode uses the full block of the cipher as the feedback register, see RFC 9580,
+ * section 5.7. The reference ciphertexts below are for the 53-octet plaintext
+ * 00 01 02 .. 34 (so the trailing partial block is covered as well), encrypted with the key
+ * 00 01 02 .. of the algorithm's key length and the initialization vector of 0x42 octets.
+ * They were produced with an independent implementation of the same mode. */
+struct cfb_vector {
+    pgp_symm_alg_t alg;
+    const char *   key;
+    const char *   iv;
+    const char *   ct;
+};
+
+static const cfb_vector cfb_vectors[] = {
+  {PGP_SA_AES_128,
+   "000102030405060708090A0B0C0D0E0F",
+   "42424242424242424242424242424242",
+   "87F917AE0A543541E8A6E39318BCAB0B92FEE8F9C4C2D78519EDB58C4838C12E"
+   "DC81433603BE56FB5BF23CBC7F9B74158CA17581FA"},
+  {PGP_SA_AES_192,
+   "000102030405060708090A0B0C0D0E0F1011121314151617",
+   "42424242424242424242424242424242",
+   "4B2B0B49CF47039BEAFAF31D8F3A7B44373824003BF2E46599E36709FC6B1ACF"
+   "2793CCF7C31637F27714F8141ADBA5C99A3C3ACF77"},
+  {PGP_SA_AES_256,
+   "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
+   "42424242424242424242424242424242",
+   "9B08B04CE1ECEB481A9A4E449508DDA10158A9C51BEB1A463DEC2CC2DDCA59F9"
+   "DD7C05F070583A168EBC29B2993E1C8AF32ED854F9"},
+  {PGP_SA_CAST5,
+   "000102030405060708090A0B0C0D0E0F",
+   "4242424242424242",
+   "0AD9312BD6722B311E5586F8CDFB7DF3990BC7FB03F9B4FB2D26CA9AF840CB447A"
+   "343F7E2A87E159BCAC3D0C03FFAD812118AF124D"},
+  {PGP_SA_CAMELLIA_128,
+   "000102030405060708090A0B0C0D0E0F",
+   "42424242424242424242424242424242",
+   "3E0E30B4CE4CC77B9098209A689067FC602E239C358D1A3915B9FD2A7342627641"
+   "96687A22F48F7AB13AF70FDEFA0804FD2BF624F0"},
+  {PGP_SA_CAMELLIA_192,
+   "000102030405060708090A0B0C0D0E0F1011121314151617",
+   "42424242424242424242424242424242",
+   "5C1633531D3D25CD3BD0282E4101A5C9BADE6B842AFC7A48AA8E368B04F8385BBD"
+   "D74552BB0D69BF1E502E5207204E581A37B8ACF4"},
+  {PGP_SA_CAMELLIA_256,
+   "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
+   "42424242424242424242424242424242",
+   "485FFFE246D084B2AAD9ACE52125815CAF8E2B3001BA9813948C33F07C3ABC6EA2A"
+   "614408A96C6EA8183607FDA4505AAE4A475FBF9"},
+  {PGP_SA_TWOFISH,
+   "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
+   "42424242424242424242424242424242",
+   "BB5E99969A8FA514A75D7ACB84558DAC661957EA79A0C9B3162474EE2809792F7A"
+   "0CEEC30C64ED5DAECA9564D8661DA3DDF875524B"},
+  {PGP_SA_TRIPLEDES,
+   "000102030405060708090A0B0C0D0E0F1011121314151617",
+   "4242424242424242",
+   "9744637486EFD788AAFA0499E12EF4E1A33312F9E06068B54738EB7851EB35FF3320"
+   "95B199D8C190C3E3B5E055E14C78796A63E97F"},
+  {PGP_SA_UNKNOWN, NULL, NULL, NULL},
+};
+
+/* 53-octet plaintext: 00 01 02 .. 34 */
+static const char CFB_PT_HEX[] =
+  "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B"
+  "2C2D2E2F3031323334";
+
+static std::vector<uint8_t>
+cfb_plain()
+{
+    return rnp::hex_to_bin(CFB_PT_HEX);
+}
+
+TEST_F(rnp_tests, test_cipher_cfb_vectors)
+{
+    auto plain = cfb_plain();
+    for (auto &vec : cfb_vectors) {
+        if (vec.alg == PGP_SA_UNKNOWN) {
+            break;
+        }
+        if (!pgp_is_sa_supported(vec.alg, true)) {
+            RNP_LOG("Skipping unsupported symmetric algorithm %d", (int) vec.alg);
+            continue;
+        }
+        SCOPED_TRACE("symmetric algorithm " + std::to_string((int) vec.alg));
+        auto key = rnp::hex_to_bin(vec.key);
+        auto iv = rnp::hex_to_bin(vec.iv);
+        auto ct = rnp::hex_to_bin(vec.ct);
+        assert_int_equal(key.size(), pgp_key_size(vec.alg));
+        assert_int_equal(iv.size(), pgp_block_size(vec.alg));
+        assert_int_equal(ct.size(), plain.size());
+
+        /* single-call encryption, in place */
+        std::vector<uint8_t> buf(plain);
+        pgp_crypt_t          crypt;
+        assert_true(pgp_cipher_cfb_start(&crypt, vec.alg, key.data(), iv.data()));
+        assert_int_equal(crypt.blocksize, iv.size());
+        assert_int_equal(0,
+                         pgp_cipher_cfb_encrypt(&crypt, buf.data(), buf.data(), buf.size()));
+        assert_true(!memcmp(buf.data(), ct.data(), buf.size()));
+        assert_int_equal(0, pgp_cipher_cfb_finish(&crypt));
+
+        /* single-call decryption back */
+        assert_true(pgp_cipher_cfb_start(&crypt, vec.alg, key.data(), iv.data()));
+        assert_int_equal(0,
+                         pgp_cipher_cfb_decrypt(&crypt, buf.data(), buf.data(), buf.size()));
+        assert_true(!memcmp(buf.data(), plain.data(), buf.size()));
+        assert_int_equal(0, pgp_cipher_cfb_finish(&crypt));
+
+        /* decryption must not depend on the output buffer contents */
+        std::vector<uint8_t> out(buf.size(), 0xa5);
+        assert_true(pgp_cipher_cfb_start(&crypt, vec.alg, key.data(), iv.data()));
+        assert_int_equal(0, pgp_cipher_cfb_decrypt(&crypt, out.data(), ct.data(), out.size()));
+        assert_true(!memcmp(out.data(), plain.data(), out.size()));
+        assert_int_equal(0, pgp_cipher_cfb_finish(&crypt));
+    }
+}
+
+/* Feed the data through the CFB stream in the chunks of the specified sizes, wrapping around
+ * the chunk list. Encryption and decryption must produce the same result as a single call. */
+static bool
+cfb_stream_chunks(pgp_symm_alg_t              alg,
+                  const std::vector<uint8_t> &key,
+                  const std::vector<uint8_t> &iv,
+                  const std::vector<uint8_t> &in,
+                  const std::vector<size_t> & chunks,
+                  bool                        decrypt,
+                  std::vector<uint8_t> &      out)
+{
+    pgp_crypt_t crypt;
+    if (!pgp_cipher_cfb_start(&crypt, alg, key.data(), iv.data())) {
+        return false;
+    }
+    out.assign(in.size(), 0);
+    size_t inoff = 0;
+    size_t idx = 0;
+    while (inoff < in.size()) {
+        size_t chunk = std::min(chunks[idx % chunks.size()], in.size() - inoff);
+        idx++;
+        int ret =
+          decrypt ?
+            pgp_cipher_cfb_decrypt(&crypt, out.data() + inoff, in.data() + inoff, chunk) :
+            pgp_cipher_cfb_encrypt(&crypt, out.data() + inoff, in.data() + inoff, chunk);
+        if (ret) {
+            pgp_cipher_cfb_finish(&crypt);
+            return false;
+        }
+        inoff += chunk;
+    }
+    return !pgp_cipher_cfb_finish(&crypt);
+}
+
+TEST_F(rnp_tests, test_cipher_cfb_streaming)
+{
+    auto plain = cfb_plain();
+    /* a larger input to cover the page-sized buffer of the bulk processing loop, with a
+     * trailing partial block as well */
+    std::vector<uint8_t> large(8195);
+    for (size_t i = 0; i < large.size(); i++) {
+        large[i] = (uint8_t)(i * 7 + 3);
+    }
+    const std::vector<std::vector<size_t>> chunkings = {
+      {1}, {2}, {3}, {7}, {8}, {15}, {16}, {17}, {31}, {64}, {4096}, {1, 5, 16, 3}};
+
+    for (auto &vec : cfb_vectors) {
+        if (vec.alg == PGP_SA_UNKNOWN) {
+            break;
+        }
+        if (!pgp_is_sa_supported(vec.alg, true)) {
+            continue;
+        }
+        SCOPED_TRACE("symmetric algorithm " + std::to_string((int) vec.alg));
+        auto key = rnp::hex_to_bin(vec.key);
+        auto iv = rnp::hex_to_bin(vec.iv);
+        for (auto *input : {&plain, &large}) {
+            std::vector<uint8_t> bulk;
+            assert_true(
+              cfb_stream_chunks(vec.alg, key, iv, *input, {input->size()}, false, bulk));
+            if (input == &plain) {
+                /* bulk result matches the reference ciphertext */
+                auto ct = rnp::hex_to_bin(vec.ct);
+                assert_true(!memcmp(bulk.data(), ct.data(), ct.size()));
+            }
+            /* chunked encryption and decryption must match the single-call result */
+            for (auto &chunks : chunkings) {
+                SCOPED_TRACE("chunk size " + std::to_string(chunks[0]));
+                std::vector<uint8_t> res;
+                assert_true(cfb_stream_chunks(vec.alg, key, iv, *input, chunks, false, res));
+                assert_true(!memcmp(res.data(), bulk.data(), bulk.size()));
+                assert_true(cfb_stream_chunks(vec.alg, key, iv, bulk, chunks, true, res));
+                assert_true(!memcmp(res.data(), input->data(), input->size()));
+            }
+        }
+    }
+}
+
+TEST_F(rnp_tests, test_cipher_cfb_resync)
+{
+    auto plain = cfb_plain();
+    for (auto &vec : cfb_vectors) {
+        if (vec.alg == PGP_SA_UNKNOWN) {
+            break;
+        }
+        if (!pgp_is_sa_supported(vec.alg, true)) {
+            continue;
+        }
+        SCOPED_TRACE("symmetric algorithm " + std::to_string((int) vec.alg));
+        auto   key = rnp::hex_to_bin(vec.key);
+        auto   iv = rnp::hex_to_bin(vec.iv);
+        size_t blsize = iv.size();
+
+        /* OpenPGP resyncs the CFB state after the prefix, i.e. the next ciphertext block
+         * becomes the new initialization vector: this must be the same as restarting the
+         * stream with that block as an iv. */
+        std::vector<uint8_t> first = plain;
+        first.resize(blsize + 2);
+        std::vector<uint8_t> tail(plain.begin() + blsize + 2, plain.end());
+        std::vector<uint8_t> headct;
+        assert_true(cfb_stream_chunks(vec.alg, key, iv, first, {first.size()}, false, headct));
+        std::vector<uint8_t> resynciv(headct.end() - blsize, headct.end());
+        std::vector<uint8_t> resynctail;
+        assert_true(
+          cfb_stream_chunks(vec.alg, key, resynciv, tail, {tail.size()}, false, resynctail));
+
+        /* now do the same via the resync call, feeding the data in one stream */
+        pgp_crypt_t          crypt;
+        std::vector<uint8_t> out(plain.size());
+        assert_true(pgp_cipher_cfb_start(&crypt, vec.alg, key.data(), iv.data()));
+        assert_int_equal(0,
+                         pgp_cipher_cfb_encrypt(&crypt, out.data(), plain.data(), blsize + 2));
+        assert_true(!memcmp(out.data(), headct.data(), headct.size()));
+        pgp_cipher_cfb_resync(&crypt, out.data() + 2);
+        assert_int_equal(0,
+                         pgp_cipher_cfb_encrypt(&crypt,
+                                                out.data() + blsize + 2,
+                                                plain.data() + blsize + 2,
+                                                plain.size() - blsize - 2));
+        assert_int_equal(0, pgp_cipher_cfb_finish(&crypt));
+        assert_true(!memcmp(out.data() + blsize + 2, resynctail.data(), resynctail.size()));
+
+        /* resync in the middle of a partially consumed keystream block must discard the
+         * rest of the block instead of using it up */
+        std::vector<uint8_t> part = plain;
+        part.resize(5);
+        std::vector<uint8_t> partct;
+        assert_true(cfb_stream_chunks(vec.alg, key, iv, part, {part.size()}, false, partct));
+        std::vector<uint8_t> midiv(blsize, 0x5a);
+        std::vector<uint8_t> midtail;
+        assert_true(
+          cfb_stream_chunks(vec.alg, key, midiv, tail, {tail.size()}, false, midtail));
+        assert_true(pgp_cipher_cfb_start(&crypt, vec.alg, key.data(), iv.data()));
+        std::vector<uint8_t> midout(5 + tail.size());
+        assert_int_equal(0, pgp_cipher_cfb_encrypt(&crypt, midout.data(), plain.data(), 5));
+        assert_true(!memcmp(midout.data(), partct.data(), partct.size()));
+        pgp_cipher_cfb_resync(&crypt, midiv.data());
+        assert_int_equal(0,
+                         pgp_cipher_cfb_encrypt(
+                           &crypt, midout.data() + 5, plain.data() + blsize + 2, tail.size()));
+        assert_int_equal(0, pgp_cipher_cfb_finish(&crypt));
+        assert_true(!memcmp(midout.data() + 5, midtail.data(), midtail.size()));
+    }
+}
+
+TEST_F(rnp_tests, test_cipher_cfb_start_errors)
+{
+    uint8_t     key[MAX_SYMM_KEY_SIZE] = {0};
+    uint8_t     iv[PGP_MAX_BLOCK_SIZE] = {0};
+    pgp_crypt_t crypt;
+
+    /* unsupported algorithm */
+    assert_false(pgp_cipher_cfb_start(&crypt, PGP_SA_PLAINTEXT, key, iv));
+    assert_false(pgp_cipher_cfb_start(&crypt, PGP_SA_UNKNOWN, key, iv));
+    /* NULL iv means an all-zero one */
+    const uint8_t zerov[PGP_MAX_BLOCK_SIZE] = {0};
+    memset(iv, 0x42, sizeof(iv));
+    std::vector<uint8_t> ct1(32, 0);
+    std::vector<uint8_t> ct2(32, 0);
+    assert_true(pgp_cipher_cfb_start(&crypt, PGP_SA_AES_128, key, NULL));
+    assert_int_equal(0, pgp_cipher_cfb_encrypt(&crypt, ct1.data(), ct1.data(), ct1.size()));
+    assert_int_equal(0, pgp_cipher_cfb_finish(&crypt));
+    assert_true(pgp_cipher_cfb_start(&crypt, PGP_SA_AES_128, key, zerov));
+    assert_int_equal(0, pgp_cipher_cfb_encrypt(&crypt, ct2.data(), ct2.data(), ct2.size()));
+    assert_int_equal(0, pgp_cipher_cfb_finish(&crypt));
+    assert_memory_equal(ct1.data(), ct2.data(), ct1.size());
+
+    /* zero-length input is a no-op and does not advance the keystream */
+    std::vector<uint8_t> bulk(32, 0);
+    std::vector<uint8_t> chunked(32, 0);
+    assert_true(pgp_cipher_cfb_start(&crypt, PGP_SA_AES_128, key, iv));
+    assert_int_equal(0, pgp_cipher_cfb_encrypt(&crypt, bulk.data(), bulk.data(), bulk.size()));
+    assert_int_equal(0, pgp_cipher_cfb_finish(&crypt));
+    assert_true(pgp_cipher_cfb_start(&crypt, PGP_SA_AES_128, key, iv));
+    assert_int_equal(0, pgp_cipher_cfb_encrypt(&crypt, chunked.data(), chunked.data(), 0));
+    assert_int_equal(0, pgp_cipher_cfb_decrypt(&crypt, chunked.data(), chunked.data(), 0));
+    assert_int_equal(0, pgp_cipher_cfb_encrypt(&crypt, chunked.data(), chunked.data(), 8));
+    assert_int_equal(0,
+                     pgp_cipher_cfb_encrypt(
+                       &crypt, chunked.data() + 8, chunked.data() + 8, chunked.size() - 8));
+    assert_int_equal(0, pgp_cipher_cfb_finish(&crypt));
+    /* the non-zero iv must actually differ from the all-zero one */
+    assert_memory_not_equal(bulk.data(), ct1.data(), bulk.size());
+    assert_memory_equal(bulk.data(), chunked.data(), bulk.size());
+    /* finish on an already finished context is harmless */
+    assert_int_equal(0, pgp_cipher_cfb_finish(&crypt));
+}
+
 TEST_F(rnp_tests, pkcs1_rsa_test_success)
 {
     rnp::secure_bytes ptext({'a', 'b', 'c'});
