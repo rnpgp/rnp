@@ -2349,6 +2349,274 @@ TEST_F(rnp_tests, test_ffi_encrypt_pk_subkey_selection)
     rnp_ffi_destroy(ffi);
 }
 
+/* Generate a primary key, optionally with an encryption-capable subkey. The primary key
+ * usages are limited to sign+certify unless allow_encrypt is set, so a non-encrypting
+ * primary can be built from an algorithm which is capable of encryption (i.e. RSA). */
+static rnp_key_handle_t
+generate_key_with_usage(rnp_ffi_t   ffi,
+                        const char *alg,
+                        const char *curve,
+                        uint32_t    bits,
+                        const char *subalg,
+                        const char *subcurve,
+                        const char *userid,
+                        bool        allow_encrypt)
+{
+    rnp_op_generate_t op = NULL;
+    rnp_key_handle_t  key = NULL;
+    if (rnp_op_generate_create(&op, ffi, alg)) {
+        return NULL;
+    }
+    bool done = false;
+    do {
+        if (bits && rnp_op_generate_set_bits(op, bits)) {
+            break;
+        }
+        if (curve && rnp_op_generate_set_curve(op, curve)) {
+            break;
+        }
+        if (rnp_op_generate_set_userid(op, userid)) {
+            break;
+        }
+        if (rnp_op_generate_clear_usage(op) || rnp_op_generate_add_usage(op, "sign") ||
+            rnp_op_generate_add_usage(op, "certify")) {
+            break;
+        }
+        if (allow_encrypt && rnp_op_generate_add_usage(op, "encrypt")) {
+            break;
+        }
+        if (rnp_op_generate_execute(op)) {
+            break;
+        }
+        if (rnp_op_generate_get_key(op, &key)) {
+            break;
+        }
+        done = true;
+    } while (false);
+    rnp_op_generate_destroy(op);
+    if (!done) {
+        rnp_key_handle_destroy(key);
+        return NULL;
+    }
+    if (!subalg) {
+        return key;
+    }
+    /* add an encryption-capable subkey */
+    rnp_op_generate_t subop = NULL;
+    if (rnp_op_generate_subkey_create(&subop, ffi, key, subalg)) {
+        rnp_key_handle_destroy(key);
+        return NULL;
+    }
+    done = false;
+    do {
+        if (curve && subcurve && rnp_op_generate_set_curve(subop, subcurve)) {
+            break;
+        }
+        if (rnp_op_generate_add_usage(subop, "encrypt")) {
+            break;
+        }
+        if (rnp_op_generate_execute(subop)) {
+            break;
+        }
+        done = true;
+    } while (false);
+    rnp_op_generate_destroy(subop);
+    if (!done) {
+        rnp_key_handle_destroy(key);
+        return NULL;
+    }
+    return key;
+}
+
+/* Report the keyid of the key which would be used to encrypt to the recipient, i.e. either
+ * the primary key or one of its subkeys. */
+static bool
+get_encrypt_keyid(rnp_key_handle_t key, std::string &keyid)
+{
+    rnp_key_handle_t defkey = NULL;
+    if (rnp_key_get_default_key(key, "encrypt", 0, &defkey)) {
+        return false;
+    }
+    char *id = NULL;
+    bool  res = !rnp_key_get_keyid(defkey, &id);
+    if (res) {
+        keyid = id;
+        rnp_buffer_destroy(id);
+    }
+    rnp_key_handle_destroy(defkey);
+    return res;
+}
+
+/* Encrypt to the recipient and check which key was actually used, via the recipient list of
+ * the verified message. */
+static bool
+encrypt_to_keyid(rnp_ffi_t        ffi,
+                 rnp_key_handle_t recipient,
+                 const char *     plaintext,
+                 std::string &    keyid)
+{
+    rnp_input_t      input = NULL;
+    rnp_output_t     output = NULL;
+    rnp_op_encrypt_t op = NULL;
+    rnp_op_verify_t  verify = NULL;
+    bool             res = false;
+    do {
+        if (rnp_input_from_memory(&input, (uint8_t *) plaintext, strlen(plaintext), false) ||
+            rnp_output_to_memory(&output, 0) ||
+            rnp_op_encrypt_create(&op, ffi, input, output) ||
+            rnp_op_encrypt_add_recipient(op, recipient) || rnp_op_encrypt_execute(op)) {
+            break;
+        }
+        uint8_t *buf = NULL;
+        size_t   len = 0;
+        if (rnp_output_memory_get_buf(output, &buf, &len, true) || !len) {
+            break;
+        }
+        rnp_input_destroy(input);
+        rnp_output_destroy(output);
+        rnp_op_encrypt_destroy(op);
+        input = NULL;
+        output = NULL;
+        op = NULL;
+        if (rnp_input_from_memory(&input, buf, len, true)) {
+            rnp_buffer_destroy(buf);
+            break;
+        }
+        rnp_buffer_destroy(buf);
+        if (rnp_output_to_memory(&output, 0) ||
+            rnp_op_verify_create(&verify, ffi, input, output) ||
+            rnp_op_verify_execute(verify)) {
+            break;
+        }
+        size_t count = 0;
+        if (rnp_op_verify_get_recipient_count(verify, &count) || (count != 1)) {
+            break;
+        }
+        rnp_recipient_handle_t rcpt = NULL;
+        if (rnp_op_verify_get_recipient_at(verify, 0, &rcpt)) {
+            break;
+        }
+        char *id = NULL;
+        res = !rnp_recipient_get_keyid(rcpt, &id);
+        if (res) {
+            keyid = id;
+            rnp_buffer_destroy(id);
+        }
+    } while (false);
+    rnp_op_verify_destroy(verify);
+    rnp_op_encrypt_destroy(op);
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+    return res;
+}
+
+TEST_F(rnp_tests, test_ffi_encrypt_primary_vs_subkey_flags)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    const char *plaintext = "primary key vs subkey encryption flags";
+
+    /* case 1: a primary key which cannot encrypt and has no subkey - encryption must fail */
+    rnp_key_handle_t signonly = generate_key_with_usage(
+      ffi, "ECDSA", "NIST P-256", 0, NULL, NULL, "sign-only@rnp", false);
+    assert_non_null(signonly);
+    std::string keyid;
+    {
+        rnp_key_handle_t defkey = (rnp_key_handle_t) 0x1;
+        assert_int_equal(rnp_key_get_default_key(signonly, "encrypt", 0, &defkey),
+                         RNP_ERROR_NO_SUITABLE_KEY);
+        assert_null(defkey);
+    }
+    assert_false(get_encrypt_keyid(signonly, keyid));
+    {
+        rnp_input_t      input = NULL;
+        rnp_output_t     output = NULL;
+        rnp_op_encrypt_t op = NULL;
+        assert_rnp_success(
+          rnp_input_from_memory(&input, (uint8_t *) plaintext, strlen(plaintext), false));
+        assert_rnp_success(rnp_output_to_memory(&output, 0));
+        assert_rnp_success(rnp_op_encrypt_create(&op, ffi, input, output));
+        assert_int_equal(rnp_op_encrypt_add_recipient(op, signonly),
+                         RNP_ERROR_NO_SUITABLE_KEY);
+        rnp_op_encrypt_destroy(op);
+        rnp_input_destroy(input);
+        rnp_output_destroy(output);
+    }
+    rnp_key_handle_destroy(signonly);
+
+    /* case 2: same primary key with an encryption-capable subkey - the subkey is used */
+    rnp_key_handle_t signsub = generate_key_with_usage(
+      ffi, "ECDSA", "NIST P-256", 0, "ECDH", "NIST P-256", "sign-sub@rnp", false);
+    assert_non_null(signsub);
+    assert_true(get_encrypt_keyid(signsub, keyid));
+    rnp_key_handle_t sub = NULL;
+    assert_rnp_success(rnp_key_get_subkey_at(signsub, 0, &sub));
+    char *subid = NULL;
+    assert_rnp_success(rnp_key_get_keyid(sub, &subid));
+    assert_string_equal(keyid.c_str(), subid);
+    assert_true(encrypt_to_keyid(ffi, signsub, plaintext, keyid));
+    assert_string_equal(keyid.c_str(), subid);
+    rnp_buffer_destroy(subid);
+    rnp_key_handle_destroy(sub);
+    rnp_key_handle_destroy(signsub);
+
+    /* case 3: RSA primary key which may encrypt plus an RSA encryption subkey - the
+     * primary key has priority, see find_suitable_key() */
+    rnp_key_handle_t rsaboth =
+      generate_key_with_usage(ffi, "RSA", NULL, 2048, "RSA", NULL, "rsa-both@rnp", true);
+    assert_non_null(rsaboth);
+    assert_true(get_encrypt_keyid(rsaboth, keyid));
+    char *primid = NULL;
+    assert_rnp_success(rnp_key_get_keyid(rsaboth, &primid));
+    assert_string_equal(keyid.c_str(), primid);
+    /* the subkey is used when the primary key is explicitly excluded */
+    rnp_key_handle_t defsub = NULL;
+    assert_rnp_success(
+      rnp_key_get_default_key(rsaboth, "encrypt", RNP_KEY_SUBKEYS_ONLY, &defsub));
+    char *defsubid = NULL;
+    assert_rnp_success(rnp_key_get_keyid(defsub, &defsubid));
+    assert_true(keyid != defsubid);
+    rnp_buffer_destroy(defsubid);
+    rnp_key_handle_destroy(defsub);
+    assert_true(encrypt_to_keyid(ffi, rsaboth, plaintext, keyid));
+    assert_string_equal(keyid.c_str(), primid);
+
+    /* case 4: drop the encrypt usage from the primary key's self-certification - now the
+     * subkey must be used even though the primary key is still capable of encryption */
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password"));
+    rnp_uid_handle_t uid = NULL;
+    assert_rnp_success(rnp_key_get_uid_handle_at(rsaboth, 0, &uid));
+    rnp_signature_handle_t newsig = NULL;
+    assert_rnp_success(rnp_key_certification_create(rsaboth, uid, NULL, &newsig));
+    assert_rnp_success(
+      rnp_key_signature_set_key_flags(newsig, RNP_KEY_USAGE_CERTIFY | RNP_KEY_USAGE_SIGN));
+    assert_rnp_success(rnp_key_signature_sign(newsig));
+    rnp_signature_handle_destroy(newsig);
+    rnp_uid_handle_destroy(uid);
+    assert_true(get_encrypt_keyid(rsaboth, keyid));
+    assert_true(encrypt_to_keyid(ffi, rsaboth, plaintext, keyid));
+    assert_true(keyid != primid);
+    rnp_buffer_destroy(primid);
+    rnp_key_handle_destroy(rsaboth);
+
+    /* case 5: the same, but the primary key is generated without the encrypt usage in the
+     * first place */
+    rnp_key_handle_t rsasub =
+      generate_key_with_usage(ffi, "RSA", NULL, 2048, "RSA", NULL, "rsa-sub@rnp", false);
+    assert_non_null(rsasub);
+    assert_true(get_encrypt_keyid(rsasub, keyid));
+    char *rsasubid = NULL;
+    assert_rnp_success(rnp_key_get_keyid(rsasub, &rsasubid));
+    assert_true(keyid != rsasubid);
+    assert_true(encrypt_to_keyid(ffi, rsasub, plaintext, keyid));
+    assert_true(keyid != rsasubid);
+    rnp_buffer_destroy(rsasubid);
+    rnp_key_handle_destroy(rsasub);
+
+    rnp_ffi_destroy(ffi);
+}
+
 TEST_F(rnp_tests, test_ffi_decrypt_small_rsa)
 {
     rnp_ffi_t   ffi = NULL;
