@@ -587,7 +587,8 @@ encrypt(rnp::RNG &               rng,
         return RNP_ERROR_ENCRYPT_FAILED;
     }
     /* the hash algorithm octet is appended to the ciphertext and the result is carried
-     * in an mpi, so it must fit into it */
+     * in an mpi, so it must fit into it. The size reported by the library is an upper
+     * bound of the encoded length, so the check is never too loose. */
     if (ctlen + 1 > PGP_MPINT_SIZE) {
         RNP_LOG("too large input for SM2 encryption");
         return RNP_ERROR_GENERIC;
@@ -632,7 +633,9 @@ decrypt(rnp::secure_bytes &out, const Encrypted &in, const ec::Key &key)
     }
     out.resize(ptext_len);
     if (EVP_PKEY_decrypt(ctx.get(), out.data(), &ptext_len, in.m.data(), in_len - 1) != 1) {
-        /* the failure may leave the partially decrypted data behind */
+        /* the failure may leave the partially decrypted data behind, and shrinking the
+         * buffer does not wipe it */
+        rnp::secure_wipe(out.data(), out.size());
         out.resize(0);
         return RNP_ERROR_DECRYPT_FAILED;
     }
