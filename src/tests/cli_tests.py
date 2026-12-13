@@ -1143,8 +1143,11 @@ def setup(loglvl):
     os.mkdir(GPGDIR, 0o700)
 
 def data_path(subpath):
-    ''' Constructs path to the tests data file/dir'''
-    return os.path.join(os.path.dirname(os.path.realpath(__file__)), 'data', subpath)
+    ''' Constructs path to the tests data file/dir.
+        The subpath is relative to the data directory and is written with '/'
+        separators, so it is turned into a native path here (#2150).'''
+    return os.path.join(os.path.dirname(os.path.realpath(__file__)), 'data',
+                        *subpath.split('/'))
 
 def key_path(file_base_name, secret):
     ''' Constructs path to the .gpg file'''
