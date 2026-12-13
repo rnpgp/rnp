@@ -2806,6 +2806,13 @@ init_signed_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *r
 
         size_t readb = readsrc->readb;
         if (!readsrc->peek_eq(&ptag, 1)) {
+            /* The end of the source is the normal end of the signature sequence: it
+             * is reached here when the eof check below was skipped, e.g. after the
+             * skipped packets. */
+            if (readsrc->eof()) {
+                param->detached = true;
+                break;
+            }
             RNP_LOG("failed to read packet header");
             /* A detached signature file without a single packet is a malformed-input
              * condition rather than an unreadable data (issue #1045). */
@@ -2907,11 +2914,30 @@ init_signed_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *r
             }
         } else {
             /* A detached signature file consists of the signature and one-pass signature
-             * packets only, so anything else is a malformed-input condition (issue #1045).
+             * packets. The marker and the padding packets, as well as the unknown
+             * non-critical ones, may appear anywhere (RFC 9580, 10 and 10.4), so they
+             * are skipped; anything else is a malformed-input condition (issue #1045).
              * The signatures read so far are reported below, before the error. */
             if (param->detached) {
+                if (ptype == PGP_PKT_MARKER) {
+                    if (stream_parse_marker(*readsrc)) {
+                        RNP_LOG("invalid marker packet");
+                        malformed = true;
+                        break;
+                    }
+                    continue;
+                }
+                if ((ptype == PGP_PKT_PADDING) || (ptype >= 40)) {
+                    if (stream_skip_packet(readsrc)) {
+                        RNP_LOG("failed to skip packet %d", ptype);
+                        malformed = true;
+                        break;
+                    }
+                    continue;
+                }
                 RNP_LOG("unexpected packet %d in the detached signature file", ptype);
                 malformed = true;
+                break;
             }
             break;
         }

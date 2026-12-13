@@ -740,8 +740,8 @@ RNP_API rnp_result_t rnp_set_timestamp(rnp_ffi_t ffi, uint64_t time);
  *
  * Note that for G10, the input must be a directory (which must already exist).
  * Note that unlike rnp_ffi_create(), this function addresses a single key store, so
- * the combined RNP_KEYSTORE_GPG21 format is not accepted here: the format of the key
- * store being loaded must be named instead.
+ * the combined RNP_KEYSTORE_GPG21 format is not accepted here: the format of the data
+ * being loaded must be named instead.
  *
  * @param ffi
  * @param format the key format of the data (GPG, KBX, G10). Must not be NULL.

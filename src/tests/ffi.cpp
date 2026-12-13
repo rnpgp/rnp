@@ -1229,6 +1229,9 @@ TEST_F(rnp_tests, test_ffi_verify_malformed_detached_signature_types)
     test_ffi_init_sign_memory_input(&data, &output);
     assert_rnp_success(rnp_op_sign_detached_create(&op, ffi, data, output));
     test_ffi_setup_signatures(&ffi, &op);
+    /* the signature is binary, so the packets appended below reach the parser: the
+     * armored source drops everything which follows the armor tail */
+    assert_rnp_success(rnp_op_sign_set_armor(op, false));
     assert_rnp_success(rnp_op_sign_execute(op));
     assert_rnp_success(rnp_output_memory_get_buf(output, &signed_buf, &signed_len, true));
     assert_non_null(signed_buf);
@@ -1243,11 +1246,60 @@ TEST_F(rnp_tests, test_ffi_verify_malformed_detached_signature_types)
     assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, data, sig));
     assert_rnp_success(rnp_op_verify_execute(verify));
     test_ffi_check_signatures(&verify);
+    assert_rnp_success(rnp_op_verify_destroy(verify));
+    assert_rnp_success(rnp_input_destroy(sig));
+    sig = NULL;
+
+    /* the packets which may appear anywhere in the sequence (RFC 9580, 10 and 10.4)
+     * do not prevent the signature from being verified: the padding, the marker and an
+     * unknown non-critical one are skipped. Each verification runs with the fresh
+     * inputs, since the previous operation has consumed its ones. */
+    static const uint8_t padding[] = {0xd5, 0x02, 0x01, 0x02};
+    static const uint8_t marker[] = {0xca, 0x03, 'P', 'G', 'P'};
+    static const uint8_t unknown[] = {0xe8, 0x02, 0x01, 0x02};
+    std::vector<uint8_t> padded(signed_buf, signed_buf + signed_len);
+    padded.insert(padded.end(), padding, padding + sizeof(padding));
+    padded.insert(padded.end(), marker, marker + sizeof(marker));
+    padded.insert(padded.end(), unknown, unknown + sizeof(unknown));
+    test_ffi_init_sign_memory_input(&data, NULL);
+    /* each verification is run with the fresh inputs */
+    test_ffi_init_sign_memory_input(&data, NULL);
+    assert_rnp_success(rnp_input_from_memory(&sig, padded.data(), padded.size(), true));
+    assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, data, sig));
+    assert_rnp_success(rnp_op_verify_execute(verify));
+    test_ffi_check_signatures(&verify);
+    assert_rnp_success(rnp_op_verify_destroy(verify));
+    assert_rnp_success(rnp_input_destroy(sig));
+    sig = NULL;
+    assert_rnp_success(rnp_input_destroy(data));
+    data = NULL;
+
+    /* a packet which may not appear in the detached signature sequence, like the
+     * compressed data one, makes the file a format error, with the signature still
+     * reported to the caller */
+    static const uint8_t compressed[] = {0xc8, 0x02, 0x00, 0x41};
+    std::vector<uint8_t> withcomp(signed_buf, signed_buf + signed_len);
+    withcomp.insert(withcomp.end(), compressed, compressed + sizeof(compressed));
+    test_ffi_init_sign_memory_input(&data, NULL);
+    assert_rnp_success(rnp_input_from_memory(&sig, withcomp.data(), withcomp.size(), true));
+    assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, data, sig));
+    assert_int_equal(rnp_op_verify_execute(verify), RNP_ERROR_BAD_FORMAT);
+    size_t                    count = 0;
+    rnp_op_verify_signature_t sinfo = NULL;
+    assert_rnp_success(rnp_op_verify_get_signature_count(verify, &count));
+    /* both signatures of the file are reported: they parsed fine, but the file was
+     * rejected before the verification, so they are unverified */
+    assert_int_equal(count, 2);
+    for (size_t i = 0; i < count; i++) {
+        assert_rnp_success(rnp_op_verify_get_signature_at(verify, i, &sinfo));
+        assert_int_equal(rnp_op_verify_signature_get_status(sinfo),
+                         RNP_ERROR_SIGNATURE_INVALID);
+    }
+    assert_rnp_success(rnp_op_verify_destroy(verify));
+    assert_rnp_success(rnp_input_destroy(sig));
+    assert_rnp_success(rnp_input_destroy(data));
 
     rnp_buffer_destroy(signed_buf);
-    assert_rnp_success(rnp_op_verify_destroy(verify));
-    assert_rnp_success(rnp_input_destroy(data));
-    assert_rnp_success(rnp_input_destroy(sig));
     assert_rnp_success(rnp_ffi_destroy(ffi));
 }
 
