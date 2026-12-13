@@ -2860,10 +2860,10 @@ init_signed_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *r
                 goto finish;
             }
 
-            if (onepass.nested) {
-                /* despite the name non-zero value means that it is the last one-pass */
-                break;
-            }
+            /* Despite the name, a non-zero nested flag marks the last one-pass
+             * signature (RFC 9580, 5.4). Some producers set it on every one-pass
+             * packet of a multi-signature message, and GnuPG reads those as well,
+             * so reading continues here (issue #1806). */
         } else if (ptype == PGP_PKT_SIGNATURE) {
             /* no need to check the error here - we already know tag */
             if (signed_read_single_signature(param, readsrc, &sig)) {
