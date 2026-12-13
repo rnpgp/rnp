@@ -27,6 +27,7 @@
 #ifndef RNP_G23_SEXP_HPP
 #define RNP_G23_SEXP_HPP
 
+#include "crypto/rng.h"
 #include "sexpp/sexp.h"
 #include "sexpp/ext-key-format.h"
 
@@ -37,7 +38,7 @@ typedef std::shared_ptr<gnupg_sexp_t> p_gnupg_sexp;
 
 class gnupg_sexp_t : public sexp::sexp_list_t {
     /* write gnupg_sexp_t contents, adding padding, for the further encryption */
-    rnp::secure_bytes write_padded(size_t padblock) const;
+    rnp::secure_bytes write_padded(size_t padblock, rnp::RNG &rng) const;
 
   public:
     /* The tree may hold the secret key fields, so all of its strings are wiped before the tree
