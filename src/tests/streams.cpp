@@ -1724,7 +1724,7 @@ TEST_F(rnp_tests, test_stream_dumper_subpackets)
     DUMP_HAS(dump, "intended recipient fingerprint: ");
     DUMP_HAS(dump, "notation data: note@rnp = value");
     DUMP_HAS(dump, "notation data: raw@rnp = 0xdeadbeef (4 bytes)");
-    /* the unparseable subpacket type is dumped as hex */
+    /* the unparsable subpacket type is dumped as hex */
     DUMP_HAS(dump, "issuer fingerprint: ");
     DUMP_HAS(dump, "ed25519 sig, ");
     /* the signature type specific material */
