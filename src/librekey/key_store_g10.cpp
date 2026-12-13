@@ -1166,7 +1166,7 @@ gnupg_sexp_t::add_seckey(const pgp_key_pkt_t &key)
 }
 
 rnp::secure_bytes
-gnupg_sexp_t::write_padded(size_t padblock) const
+gnupg_sexp_t::write_padded(size_t padblock, rnp::RNG &rng) const
 {
     rnp::MemoryDest raw;
     raw.set_secure(true);
@@ -1178,9 +1178,12 @@ gnupg_sexp_t::write_padded(size_t padblock) const
 
     // add padding!
     size_t padding = padblock - raw.writeb() % padblock;
-    for (size_t i = 0; i < padding; i++) {
-        raw.write("X", 1);
-    }
+    /* Random padding, as GnuPG's agent does: a fixed filler would hand the
+     * attacker known plaintext inside the protected key material
+     * (issue #407). */
+    rnp::secure_bytes padbytes(padding);
+    rng.get(padbytes.data(), padding);
+    raw.write(padbytes.data(), padding);
     if (raw.werr()) {
         RNP_LOG("failed to write padding");
         throw rnp::rnp_exception(RNP_ERROR_BAD_STATE);
@@ -1232,7 +1235,7 @@ gnupg_sexp_t::add_protected_seckey(pgp_key_pkt_t &       seckey,
     psub_s_exp->add(checksum, sizeof(checksum));
 
     /* write raw secret key to the memory */
-    rnp::secure_bytes rawkey = raw_s_exp.write_padded(format->cipher_block_size);
+    rnp::secure_bytes rawkey = raw_s_exp.write_padded(format->cipher_block_size, ctx.rng);
 
     /* derive encrypting key */
     unsigned keysize = pgp_key_size(prot.symm_alg);
