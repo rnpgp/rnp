@@ -242,7 +242,7 @@ import_keys(cli_rnp_t *rnp, rnp_input_t input, const std::string &inname)
 
     do {
         /* load keys one-by-one */
-        char *results = NULL;
+        char *       results = NULL;
         rnp_result_t ret = rnp_import_keys(rnp->ffi, input, flags, &results);
         if (ret == RNP_ERROR_EOF) {
             res = true;
