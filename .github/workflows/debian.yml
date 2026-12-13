@@ -212,9 +212,9 @@ jobs:
         run: |
           set -eux
           cmake_args=(-B build \
-                      "-DENABLE_CRYPTO_REFRESH=${{ matrix.image.backend == 'botan' && 'OFF' || 'ON' }}" \
+                      "-DENABLE_CRYPTO_REFRESH=${{ matrix.backend == 'botan' && 'OFF' || 'ON' }}" \
                       -DBUILD_SHARED_LIBS=ON \
-                      "-DCRYPTO_BACKEND=${{ matrix.image.backend }}" \
+                      "-DCRYPTO_BACKEND=${{ matrix.backend }}" \
                       -DDOWNLOAD_GTEST=ON \
                       -DCMAKE_BUILD_TYPE=Release \
                       "-DCMAKE_CXX_FLAGS_RELEASE=-UNDEBUG" \
