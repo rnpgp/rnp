@@ -2617,6 +2617,133 @@ TEST_F(rnp_tests, test_ffi_encrypt_primary_vs_subkey_flags)
     rnp_ffi_destroy(ffi);
 }
 
+/* Sign the data with the key using the specified hash algorithm and verify the detached
+ * signature back, reporting the hash algorithm of the verified signature. */
+static bool
+sign_verify_detached_hash(rnp_ffi_t        ffi,
+                          rnp_key_handle_t key,
+                          const char *     hash,
+                          std::string &    used)
+{
+    const char *              plaintext = "SHA3 signature test data";
+    rnp_input_t               input = NULL;
+    rnp_input_t               sigin = NULL;
+    rnp_output_t              output = NULL;
+    rnp_op_sign_t             op = NULL;
+    rnp_op_sign_signature_t   newsig = NULL;
+    rnp_op_verify_t           verify = NULL;
+    rnp_op_verify_signature_t vsig = NULL;
+    rnp_signature_handle_t    sig = NULL;
+    bool                      res = false;
+    uint8_t *                 buf = NULL;
+    size_t                    len = 0;
+    do {
+        if (rnp_input_from_memory(
+              &input, (const uint8_t *) plaintext, strlen(plaintext), false) ||
+            rnp_output_to_memory(&output, 0) ||
+            rnp_op_sign_detached_create(&op, ffi, input, output) ||
+            rnp_op_sign_add_signature(op, key, &newsig) ||
+            rnp_op_sign_signature_set_hash(newsig, hash) || rnp_op_sign_execute(op) ||
+            rnp_output_memory_get_buf(output, &buf, &len, true) || !len) {
+            break;
+        }
+        rnp_input_destroy(input);
+        input = NULL;
+        if (rnp_input_from_memory(
+              &input, (const uint8_t *) plaintext, strlen(plaintext), false) ||
+            rnp_input_from_memory(&sigin, buf, len, false)) {
+            break;
+        }
+        if (rnp_op_verify_detached_create(&verify, ffi, input, sigin) ||
+            rnp_op_verify_execute(verify)) {
+            break;
+        }
+        size_t sigcount = 0;
+        if (rnp_op_verify_get_signature_count(verify, &sigcount) || (sigcount != 1) ||
+            rnp_op_verify_get_signature_at(verify, 0, &vsig) ||
+            rnp_op_verify_signature_get_status(vsig) ||
+            rnp_op_verify_signature_get_handle(vsig, &sig)) {
+            break;
+        }
+        char *valg = NULL;
+        res = !rnp_signature_get_hash_alg(sig, &valg);
+        if (res) {
+            used = valg;
+            rnp_buffer_destroy(valg);
+        }
+    } while (false);
+    rnp_signature_handle_destroy(sig);
+    rnp_op_verify_destroy(verify);
+    rnp_op_sign_destroy(op);
+    rnp_input_destroy(sigin);
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+    rnp_buffer_destroy(buf);
+    return res;
+}
+
+TEST_F(rnp_tests, test_ffi_sign_verify_sha3)
+{
+    /* SHA3 is not limited to the post-quantum algorithms: a classical key must sign and
+     * verify with SHA3-256 and SHA3-512 as well, see #853. */
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password"));
+
+    struct hash_case {
+        const char *requested;
+        const char *expected;
+    };
+    /* RFC 6637, section 3.1: an ECDSA hash must be at least as large as the curve order,
+     * so SHA3-256 is upgraded to SHA384 for the P-384 curve. */
+    static const hash_case sha3_hashes[] = {
+      {"SHA3-256", "SHA3-256"}, {"SHA3-512", "SHA3-512"}, {NULL, NULL}};
+    static const hash_case sha3_hashes_p384[] = {
+      {"SHA3-256", "SHA384"}, {"SHA3-512", "SHA3-512"}, {NULL, NULL}};
+
+    struct key_alg {
+        const char *     alg;
+        const char *     curve;
+        uint32_t         bits;
+        const char *     userid;
+        const hash_case *hashes;
+    };
+    static const key_alg algs[] = {
+      {"RSA", NULL, 2048, "rsa-sha3@rnp", sha3_hashes},
+      {"ECDSA", "NIST P-256", 0, "ecdsa-sha3@rnp", sha3_hashes},
+      {"ECDSA", "NIST P-384", 0, "ecdsa-p384-sha3@rnp", sha3_hashes_p384},
+      {NULL, NULL, 0, NULL, NULL},
+    };
+
+    for (auto *alg = algs; alg->alg; alg++) {
+        SCOPED_TRACE(alg->userid);
+        rnp_op_generate_t op = NULL;
+        rnp_key_handle_t  key = NULL;
+        assert_rnp_success(rnp_op_generate_create(&op, ffi, alg->alg));
+        if (alg->bits) {
+            assert_rnp_success(rnp_op_generate_set_bits(op, alg->bits));
+        }
+        if (alg->curve) {
+            assert_rnp_success(rnp_op_generate_set_curve(op, alg->curve));
+        }
+        assert_rnp_success(rnp_op_generate_set_userid(op, alg->userid));
+        assert_rnp_success(rnp_op_generate_execute(op));
+        assert_rnp_success(rnp_op_generate_get_key(op, &key));
+        assert_non_null(key);
+        rnp_op_generate_destroy(op);
+
+        for (auto *hash = alg->hashes; hash->requested; hash++) {
+            SCOPED_TRACE(hash->requested);
+            std::string used;
+            assert_true(sign_verify_detached_hash(ffi, key, hash->requested, used));
+            assert_string_equal(used.c_str(), hash->expected);
+        }
+        rnp_key_handle_destroy(key);
+    }
+    rnp_ffi_destroy(ffi);
+}
+
 TEST_F(rnp_tests, test_ffi_decrypt_small_rsa)
 {
     rnp_ffi_t   ffi = NULL;

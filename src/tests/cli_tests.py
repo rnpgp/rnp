@@ -61,6 +61,7 @@ RNP_IDEA = True
 RNP_BLOWFISH = True
 RNP_CAST5 = True
 RNP_RIPEMD160 = True
+RNP_SHA3 = True
 RNP_SM2 = True
 RNP_BZIP2 = True
 # Botan may cause AV during OCB decryption in certain cases, see https://github.com/randombit/botan/issues/3812
@@ -1054,7 +1055,7 @@ def gpg_check_features():
     print('GPG_BRAINPOOL: ' + str(GPG_BRAINPOOL))
 
 def rnp_check_features():
-    global RNP_TWOFISH, RNP_BRAINPOOL, RNP_AEAD, RNP_AEAD_EAX, RNP_AEAD_OCB, RNP_AEAD_GCM, RNP_IDEA, RNP_BLOWFISH, RNP_CAST5, RNP_RIPEMD160, RNP_PQC, RNP_SM2, RNP_CRYPTO_REFRESH, RNP_BZIP2
+    global RNP_TWOFISH, RNP_BRAINPOOL, RNP_AEAD, RNP_AEAD_EAX, RNP_AEAD_OCB, RNP_AEAD_GCM, RNP_IDEA, RNP_BLOWFISH, RNP_CAST5, RNP_RIPEMD160, RNP_SHA3, RNP_PQC, RNP_SM2, RNP_CRYPTO_REFRESH, RNP_BZIP2
     global RNP_BOTAN_OCB_AV
     global RNP_BACKEND
     ret, out, _ = run_proc(RNP, ['--version'])
@@ -1090,6 +1091,7 @@ def rnp_check_features():
     RNP_BLOWFISH = re.match(r'(?s)^.*Encryption:.*BLOWFISH.*', out) is not None
     RNP_CAST5 = re.match(r'(?s)^.*Encryption:.*CAST5.*', out) is not None
     RNP_RIPEMD160 = re.match(r'(?s)^.*Hash:.*RIPEMD160.*', out) is not None
+    RNP_SHA3 = re.match(r'(?s)^.*Hash:.*SHA3-256.*SHA3-512.*', out) is not None
     # BZip2 compression
     RNP_BZIP2 = re.match(r'(?s)^.*Compression:.*BZip2.*', out) is not None
     # SM2
@@ -1104,6 +1106,7 @@ def rnp_check_features():
     print('RNP_IDEA: ' + str(RNP_IDEA))
     print('RNP_CAST5: ' + str(RNP_CAST5))
     print('RNP_RIPEMD160: ' + str(RNP_RIPEMD160))
+    print('RNP_SHA3: ' + str(RNP_SHA3))
     print('RNP_BZIP2: ' + str(RNP_BZIP2))
     print('RNP_BRAINPOOL: ' + str(RNP_BRAINPOOL))
     print('RNP_AEAD_EAX: ' + str(RNP_AEAD_EAX))
@@ -4698,6 +4701,45 @@ class Misc(unittest.TestCase):
         self.assertRegex(err, H_MSG2)
         self.assertRegex(out, r'(?s)^.*Enter password for key 0x8A05B89FAD5ADED1.*0x54505A936A4A970E.*0x326EF111425D14A5.*')
         self.assertNotRegex(out, r'(?s)^.*Enter password.*Enter password.*Enter password.*Enter password.*')
+
+    def test_hash_algorithms(self):
+        # Sign and encrypt with every supported hash algorithm via --hash, checking that the
+        # requested one is the one actually used. SHA3-256 and SHA3-512 must work for the
+        # classical keys as well, not only for the post-quantum ones, see #853.
+        src, sig, enc, dec = reg_workfiles('cleartext', '.txt', '.sig', EXT_PGP, '.dec')
+        random_text(src, 120)
+        # hash algorithm name as rnp reports it, and its id from the RFC 9580 registry
+        hashes = [('SHA256', 8), ('SHA384', 9), ('SHA512', 10), ('SHA224', 11),
+                  ('SHA3-256', 12), ('SHA3-512', 14)]
+        if not RNP_SHA3:
+            hashes = list(filter(lambda h: not h[0].startswith('SHA3'), hashes))
+        self.assertTrue(len(hashes) > 0, 'no hash algorithm to test')
+
+        for halg, hid in hashes:
+            hash_alg = r'hash algorithm: ' + str(hid) + r' \(' + re.escape(halg) + r'\)'
+            # detached signature: the hash algorithm of the signature itself
+            ret, _, err = run_proc(RNP, ['--keyfile', data_path(SECRING_1), '--password', PASSWORD,
+                                         '--sign', src, '--output', sig, '--detached', '--hash', halg])
+            self.assertEqual(ret, 0, 'rnp sign failed for hash ' + halg)
+            ret, out, _ = run_proc(RNP, ['--list-packets', sig])
+            self.assertEqual(ret, 0, 'packet listing failed for hash ' + halg)
+            self.assertRegex(out, r'(?s)^.*' + hash_alg + r'.*$')
+            ret, _, err = run_proc(RNP, ['--keyfile', data_path(PUBRING_1), '--verify', sig,
+                                         '--source', src])
+            self.assertEqual(ret, 0, 'rnp verify failed for hash ' + halg)
+            self.assertRegex(err, r'(?s)^.*Good signature made.*$')
+            remove_files(sig)
+
+            # symmetric encryption: the hash algorithm of the s2k specifier
+            ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '-c', src, '--output', enc,
+                                         '--password', PASSWORD, '--hash', halg])
+            self.assertEqual(ret, 0, 'rnp encryption failed for hash ' + halg)
+            ret, out, _ = run_proc(RNP, ['--list-packets', enc])
+            self.assertEqual(ret, 0, 'packet listing failed for hash ' + halg)
+            self.assertRegex(out, r'(?s)^.*s2k ' + hash_alg + r'.*$')
+            rnp_decrypt_file(enc, dec)
+            compare_files(src, dec, RNP_DATA_DIFFERS)
+            remove_files(enc, dec)
 
     def test_allow_weak_hash(self):
         # rnpkeys, force weak hashes for key generation
