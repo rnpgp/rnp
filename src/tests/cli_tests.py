@@ -4659,6 +4659,44 @@ class Misc(unittest.TestCase):
         self.assertRegex(err, r'(?s)^.*Failed to add signature for key ' + late_fpr +
                          r': No suitable key.*$')
 
+    def test_sign_expiration_date(self):
+        """Issue #1421: `rnp --sign --expiration yyyy-mm-dd` must turn the date into a
+        signature expiration time relative to the signature creation time, and not add up
+        the date's timestamp to it."""
+        ret, _, _ = run_proc(RNPK, ['--homedir', RNPDIR2, '--notty', '--password', PASSWORD,
+                                    '--generate-key', '--numbits', '2048', '--current-time',
+                                    '2024-01-01', '--userid', 'exp-sign'])
+        self.assertEqual(ret, 0, 'failed to generate the signing key')
+        src, sig, ver = reg_workfiles('sigexp', '.txt', '.txt.sig', '.txt.ver')
+        with open(src, 'w+') as f:
+            f.write('Hello world')
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR2, '--password', PASSWORD, '-u', 'exp-sign',
+                                     '--current-time', '2024-01-01', '--expiration', '2024-01-31',
+                                     '-s', src, '--output', sig])
+        self.assertEqual(ret, 0, 'signing with the expiration date failed: ' + err)
+        # Check the signature's creation and expiration times
+        ret, out, _ = run_proc(RNP, ['--homedir', RNPDIR2, '--list-packets', sig])
+        self.assertEqual(ret, 0, 'failed to list signature packets')
+        match = re.search(r'signature creation time: (\d+).*signature expiration time: (\d+)',
+                          out,
+                          re.S)
+        self.assertTrue(match, 'failed to find signature creation/expiration time')
+        create = int(match.group(1))
+        expire = int(match.group(2))
+        # Both dates are in the local time zone, as parsed by the CLI
+        expected_create = int(time.mktime((2024, 1, 1, 0, 0, 0, 0, 0, -1)))
+        expected_expire = int(time.mktime((2024, 1, 31, 0, 0, 0, 0, 0, -1))) - expected_create
+        self.assertEqual(create, expected_create, 'wrong signature creation time')
+        self.assertEqual(expire, expected_expire, 'wrong signature expiration time')
+        # The signature is valid before the expiration and expired after it
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR2, '--current-time', '2024-01-15', '-v', sig])
+        self.assertEqual(ret, 0, 'signature must be valid before the expiration: ' + err)
+        self.assertRegex(err, r'(?s)^.*Good signature made.*Valid until .*Jan 31.*2024.*$')
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR2, '--current-time', '2024-02-15', '-v', sig])
+        self.assertEqual(ret, 1, 'signature must be expired after the expiration')
+        self.assertRegex(err, r'(?s)^.*EXPIRED signature made.*Valid until .*Jan 31.*2024.*$')
+        remove_files(src, sig, ver)
+
     def test_homedir_not_writable(self):
         """Issue #2213: read-only operations must work with the non-writable home
         directory, while the keystore-writing ones must fail cleanly."""
