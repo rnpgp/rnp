@@ -63,6 +63,7 @@ RNP_CAST5 = True
 RNP_RIPEMD160 = True
 RNP_SHA3 = True
 RNP_SM2 = True
+RNP_SM4 = True
 RNP_BZIP2 = True
 # Botan may cause AV during OCB decryption in certain cases, see https://github.com/randombit/botan/issues/3812
 RNP_BOTAN_OCB_AV = False
@@ -1062,7 +1063,7 @@ def gpg_check_features():
     print('GPG_BRAINPOOL: ' + str(GPG_BRAINPOOL))
 
 def rnp_check_features():
-    global RNP_TWOFISH, RNP_BRAINPOOL, RNP_AEAD, RNP_AEAD_EAX, RNP_AEAD_OCB, RNP_AEAD_GCM, RNP_IDEA, RNP_BLOWFISH, RNP_CAST5, RNP_RIPEMD160, RNP_SHA3, RNP_PQC, RNP_SM2, RNP_CRYPTO_REFRESH, RNP_BZIP2
+    global RNP_TWOFISH, RNP_BRAINPOOL, RNP_AEAD, RNP_AEAD_EAX, RNP_AEAD_OCB, RNP_AEAD_GCM, RNP_IDEA, RNP_BLOWFISH, RNP_CAST5, RNP_RIPEMD160, RNP_SHA3, RNP_PQC, RNP_SM2, RNP_SM4, RNP_CRYPTO_REFRESH, RNP_BZIP2
     global RNP_BOTAN_OCB_AV
     global RNP_BACKEND
     ret, out, _ = run_proc(RNP, ['--version'])
@@ -1103,6 +1104,8 @@ def rnp_check_features():
     RNP_BZIP2 = re.match(r'(?s)^.*Compression:.*BZip2.*', out) is not None
     # SM2
     RNP_SM2 = re.match(r'(?s)^.*Public key:.*SM2.*', out) is not None
+    # SM4, the symmetric cipher of the SM2 suite
+    RNP_SM4 = re.match(r'(?s)^.*Encryption:.*SM4.*', out) is not None
     # Determine PQC support.
     pqc_strs = ['ML-KEM', 'ML-DSA']
     RNP_PQC = any([re.match('(?s)^.*Public key:.*' + scheme + '.*', out) is not None for scheme in pqc_strs])
@@ -1120,6 +1123,7 @@ def rnp_check_features():
     print('RNP_AEAD_OCB: ' + str(RNP_AEAD_OCB))
     print('RNP_AEAD_GCM: ' + str(RNP_AEAD_GCM))
     print('RNP_BOTAN_OCB_AV: ' + str(RNP_BOTAN_OCB_AV))
+    print('RNP_SM4: ' + str(RNP_SM4))
     print('RNP_PQC: ' + str(RNP_PQC))
 
 def setup(loglvl):
@@ -6126,6 +6130,29 @@ class Encryption(unittest.TestCase):
         compare_files(src, dec, RNP_DATA_DIFFERS)
         remove_files(src, enc, dec)
         clear_keyrings()
+
+    def test_sm4_encryption(self):
+        '''
+        Encrypt and decrypt the data with SM4, the symmetric cipher of the SM2 suite
+        '''
+        if not RNP_SM4:
+            self.skipTest('SM4 is not supported or disabled')
+        src, dst, enc = reg_workfiles('cleartext', '.txt', '.rnp', '.enc')
+        pattern_text(src, 5000)
+        # SM4 with the classic CFB mode, in the binary and armored envelopes
+        for armor in [False, True]:
+            rnp_encrypt_file_ex(src, enc, None, [PASSWORD], None, 'SM4', None, armor)
+            rnp_decrypt_file(enc, dst)
+            compare_files(src, dst, RNP_DATA_DIFFERS)
+            remove_files(dst, enc)
+        # SM4 has a 128-bit block, so it can be used with the AEAD mode as well.
+        # GnuPG has no SM4, so the message is decrypted with RNP only.
+        if RNP_AEAD_OCB:
+            rnp_encrypt_file_ex(src, enc, None, [PASSWORD], ['ocb', 8], 'SM4')
+            rnp_decrypt_file(enc, dst)
+            compare_files(src, dst, RNP_DATA_DIFFERS)
+            remove_files(dst, enc)
+        clear_workfiles()
 
     def test_decrypt_signonly_key(self):
         ret, _, err = run_proc(RNP, ['--keyfile', data_path('test_messages/key-rsas-rsae.asc'), '--decrypt', data_path('test_messages/message-encrypted-rsas.txt.pgp')])
