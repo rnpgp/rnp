@@ -2919,6 +2919,11 @@ init_signed_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *r
         }
         if (all_unparsed) {
             RNP_LOG("no signature of the detached signature file could be parsed");
+            /* still report the malformed signature(s) to the caller, so the
+             * signature count and the per-signature status stay available */
+            if (param->handler->on_signatures) {
+                param->handler->on_signatures(param->siginfos, param->handler->param);
+            }
             errcode = RNP_ERROR_BAD_FORMAT;
             goto finish;
         }
