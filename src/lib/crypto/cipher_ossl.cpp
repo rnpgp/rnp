@@ -163,6 +163,7 @@ Cipher_OpenSSL::set_iv(const uint8_t *iv, size_t iv_length)
     }
     if (EVP_CipherInit_ex(m_ctx, NULL, NULL, NULL, iv, -1) != 1) {
         RNP_LOG("Failed to set IV: %lu", ERR_peek_last_error());
+        return false;
     }
     return true;
 }

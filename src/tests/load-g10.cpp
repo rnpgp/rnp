@@ -300,7 +300,7 @@ TEST_F(rnp_tests, test_g10_ocb_protected_seckey)
 
     if (!ocb_mode_supported()) {
         /* the backend cannot decrypt the key this test writes, e.g. LibreSSL has no OCB */
-        return;
+        GTEST_SKIP() << "OCB mode is not supported by the backend";
     }
 
     rnp::KeygenParams keygen(PGP_PKA_RSA, global_ctx);
