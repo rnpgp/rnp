@@ -840,6 +840,26 @@ TEST_F(rnp_tests, sm2_ciphertext_kat)
     }
 }
 
+/* The ciphertext with the appended hash algorithm octet is carried in an mpi, so a
+ * plaintext which does not leave room for the encoding must be refused. */
+TEST_F(rnp_tests, sm2_encrypt_size_limit)
+{
+    pgp::ec::Key key;
+    sm2_kat_key(key);
+
+    /* leaves room for the point, the hash, the encoding and the algorithm octet */
+    rnp::secure_bytes   in(PGP_MPINT_SIZE - 200, 0x11);
+    pgp::sm2::Encrypted enc;
+    assert_rnp_success(pgp::sm2::encrypt(global_ctx.rng, enc, in, PGP_HASH_SM3, key));
+    assert_true(enc.m.size() <= PGP_MPINT_SIZE);
+
+    /* fits together with the point and the hash, but not with the whole encoding */
+    in.resize(PGP_MPINT_SIZE - 100);
+    pgp::sm2::Encrypted enc2;
+    assert_rnp_failure(pgp::sm2::encrypt(global_ctx.rng, enc2, in, PGP_HASH_SM3, key));
+    assert_int_equal(enc2.m.size(), 0);
+}
+
 /* OpenSSL signs and verifies an SM2 key over an SM3-sized digest only, while the
  * signature algorithm is digest-agnostic and Botan produces valid signatures over the
  * larger digests: make sure they pass the generic arithmetic path, see the review of

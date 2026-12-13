@@ -577,12 +577,6 @@ encrypt(rnp::RNG &               rng,
     if (!pkey) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    /* the encrypted data is carried in an mpi: the plaintext must leave room for the
-     * point, the hash and the ciphertext itself */
-    if (2 * field_size(key) + in.size() + 33 > PGP_MPINT_SIZE) {
-        RNP_LOG("too large input for SM2 encryption");
-        return RNP_ERROR_GENERIC;
-    }
     rnp::ossl::evp::PKeyCtx ctx(EVP_PKEY_CTX_new(pkey.get(), NULL));
     if (!ctx) {
         return RNP_ERROR_GENERIC;
@@ -591,6 +585,12 @@ encrypt(rnp::RNG &               rng,
     if (EVP_PKEY_encrypt_init(ctx.get()) != 1 || !set_cipher_md(ctx.get(), hash_algo) ||
         EVP_PKEY_encrypt(ctx.get(), NULL, &ctlen, in.data(), in.size()) != 1) {
         return RNP_ERROR_ENCRYPT_FAILED;
+    }
+    /* the hash algorithm octet is appended to the ciphertext and the result is carried
+     * in an mpi, so it must fit into it */
+    if (ctlen + 1 > PGP_MPINT_SIZE) {
+        RNP_LOG("too large input for SM2 encryption");
+        return RNP_ERROR_GENERIC;
     }
     out.m.resize(ctlen + 1);
     if (EVP_PKEY_encrypt(ctx.get(), out.m.data(), &ctlen, in.data(), in.size()) != 1) {
