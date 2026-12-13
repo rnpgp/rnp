@@ -120,8 +120,8 @@ typedef struct rnp_ctx_t {
     bool           allow_unprotected{}; /* allow SED packets without integrity protection */
     bool           ealg_explicit{}; /* symmetric algorithm was explicitly set by the caller,
                                      * so it must not be derived from the recipients */
-    uint64_t       max_decompressed{MAXIMUM_DECOMPRESSED_SIZE}; /* decompressed data limit per
-                                                                     message, 0 = unlimited */
+    uint64_t max_decompressed{MAXIMUM_DECOMPRESSED_SIZE}; /* decompressed data limit per
+                                                               message, 0 = unlimited */
 #if defined(ENABLE_CRYPTO_REFRESH)
     bool enable_pkesk_v6{}; /* allows pkesk v6 if list of recipients is suitable */
     bool enable_skesk_v6{}; /* allows skesk v6 if chosen cipher is suitable */

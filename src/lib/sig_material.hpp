@@ -137,7 +137,7 @@ class PSKSigMaterial : public SigMaterial {
   public:
     static constexpr size_t SALT_LEN = 32;
 
-    pgp_aead_alg_t      aead_alg = PGP_AEAD_NONE;
+    pgp_aead_alg_t       aead_alg = PGP_AEAD_NONE;
     std::vector<uint8_t> salt;
     std::vector<uint8_t> tag;
 

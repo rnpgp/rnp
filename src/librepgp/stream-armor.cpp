@@ -796,7 +796,7 @@ rnp_armored_guess_type_by_readahead(pgp_source_t *src)
          * this speculative parse must not report a missing CRC line or a
          * wrong trailer: the real parse that follows logs real problems
          * (issue #1801). */
-        rnp::LogStop  logstop;
+        rnp::LogStop logstop;
         rnp_result_t res = init_armored_src(&armorsrc, &memsrc);
         if (res) {
             memsrc.close();
