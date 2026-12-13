@@ -54,6 +54,7 @@ jobs:
           fetch-depth: 0
           submodules: true
           path: head
+          persist-credentials: false
 
       - name: Determine last release tag
         id: tag
@@ -75,6 +76,7 @@ jobs:
           fetch-depth: 1
           submodules: true
           path: base
+          persist-credentials: false
 
       - name: Build and install (base)
         working-directory: base

@@ -212,6 +212,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: true
+          persist-credentials: false
 
       - name: Setup ccache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -346,6 +347,7 @@ jobs:
         with:
           repository: kward/shunit2
           path: ci/tests/shunit2
+          persist-credentials: false
 
       - name: Run additional ci tests
         if: env.BUILD_MODE != 'coverage' && env.SHARED_LIBS == 'on'
@@ -374,6 +376,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: true
+          persist-credentials: false
 
       - name: Configure
         run: cmake -B build -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF
@@ -488,6 +491,7 @@ jobs:
         with:
           repository: kward/shunit2
           path: ci/tests/shunit2
+          persist-credentials: false
 
       - name: Unstash tests
         if: matrix.image.container != 'centos:7'

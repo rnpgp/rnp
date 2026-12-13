@@ -223,6 +223,7 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.event.pull_request.head.sha || github.ref }}
           submodules: recursive
+          persist-credentials: false
 
       # Dep cache keyed by target only (not target+backend) so both
       # backends' rnp jobs benefit from the same dep build. The cache
@@ -375,6 +376,7 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.event.pull_request.head.sha || github.ref }}
           submodules: recursive
+          persist-credentials: false
 
       # Restore the ccache dir for the rnp build (the deps are already
       # built; ccache only covers the rnp sources now).
@@ -559,5 +561,6 @@ jobs:
         with:
           ref: ${{ github.ref }}
           submodules: recursive
+          persist-credentials: false
       - run: brew install cmake pkg-config python@3.12 xz
       - run: bash ci/check_reproducibility.sh openssl "${RELEASE_TAG}" aarch64-apple-darwin

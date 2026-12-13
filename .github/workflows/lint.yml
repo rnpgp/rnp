@@ -28,6 +28,7 @@ jobs:
         with:
           fetch-depth: 1
           submodules: true
+          persist-credentials: false
       - uses: DoozyX/clang-format-lint-action@bcb4eb2cb0d707ee4f3e5cc3b456eb075f12cf73 # v0.20
         with:
           clangFormatVersion: 11.1.0
@@ -39,6 +40,7 @@ jobs:
         with:
           fetch-depth: 1
           submodules: true
+          persist-credentials: false
       - uses: ludeeus/action-shellcheck@00b27aa7cb85167568cb48a3838b75f4265f2bca # master
         with:
           scandir: './ci'
@@ -52,6 +54,7 @@ jobs:
       with:
         fetch-depth: 1
         submodules: true
+        persist-credentials: false
     - uses: crate-ci/typos@b41eb62e9a8096c9ba6636e2365d3f56018a203c # master
 
   version-cmake-up-to-date:
@@ -63,12 +66,14 @@ jobs:
         with:
           fetch-depth: 1
           path: rnp
+          persist-credentials: false
       - name: Download latest version.cmake
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: rnpgp/cmake-versioning
           fetch-depth: 1
           path: cmake-versioning
+          persist-credentials: false
       - name: Compare
         run: |
           set -x
@@ -83,6 +88,7 @@ jobs:
           fetch-depth: 1
           path: rnp
           sparse-checkout: version.txt
+          persist-credentials: false
       - name: Check version.txt contents
         run: |
           set -eux
@@ -94,6 +100,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
+          persist-credentials: false
       - uses: fernandrone/linelint@7907a5dca0c28ea7dd05c6d8d8cacded713aca11 # 0.0.6
 
   # Workflow-definition lint: syntax + expression correctness gate. The
@@ -109,6 +116,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
+          persist-credentials: false
       - name: Fetch base branch for -diff mode
         if: github.event_name == 'pull_request'
         run: git fetch --no-tags --depth=1 origin "$GITHUB_BASE_REF"
