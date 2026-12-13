@@ -1159,9 +1159,10 @@ def setup(loglvl):
 def data_path(subpath):
     ''' Constructs path to the tests data file/dir.
         The subpath is relative to the data directory and is written with '/'
-        separators, so it is turned into a native path here (#2150).'''
-    return os.path.join(os.path.dirname(os.path.realpath(__file__)), 'data',
-                        *subpath.split('/'))
+        separators. They are left as they are: the file system of Windows accepts
+        them as well, while the tests compare these paths with the output of the
+        tools, which prints them as they are given (#2150).'''
+    return os.path.join(os.path.dirname(os.path.realpath(__file__)), 'data', subpath)
 
 def key_path(file_base_name, secret):
     ''' Constructs path to the .gpg file'''
@@ -5492,6 +5493,54 @@ class Encryption(unittest.TestCase):
             usegpg = GPG_AEAD and (aead != 'gcm') and (aead is not None or RNP_AEAD_OCB)
             rnp_sym_encryption_rnp_aead(size, cipher, z, [aead, bits], usegpg)
 
+    def test_derive_ealg_deprecated_prefs(self):
+        ''' The encryption cipher derivation used to rank the candidates by key
+            size alone, so a recipient whose preferences list a deprecated cipher
+            next to AES-128 got the deprecated one while the security rules were
+            not in effect yet (the ranking fix keeps AES-128 in front). '''
+        keydir = data_path('test_key_deprecated_prefs')
+        ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--notty', '--import',
+                                      os.path.join(keydir, 'dep-prefs-sec.asc')])
+        self.assertEqual(ret, 0, 'failed to import the fixture key: ' + err)
+        # the fixture secret key is not protected with a password
+        gpg_import_secring(os.path.join(keydir, 'dep-prefs-sec.asc'))
+
+        src, enc, dec = reg_workfiles('cleartext', '.txt', '.pgp', '.dec')
+        pattern_text(src, 100)
+
+        def session_key_cipher():
+            # The cipher of a public-key encrypted message is not visible in the
+            # packet dump, since it is inside the encrypted session key: GnuPG
+            # prints it with the session key instead. 7 is AES-128, 2 is
+            # TripleDES.
+            ret, out, err = run_proc(GPG, ['--batch', '--pinentry-mode', 'loopback',
+                                           '--homedir', GPGHOME, '--show-session-key',
+                                           '--decrypt', '--output', dec, enc])
+            self.assertEqual(ret, 0, 'GnuPG failed to decrypt the message: ' + err)
+            self.assertRegex(err, r"gpg: session key: '7:")
+            self.assertNotRegex(err, r"gpg: session key: '2:")
+            compare_files(src, dec, GPG_DATA_DIFFERS)
+            remove_files(dec)
+
+        # The fixture key prefers [TripleDES, AES-128]. While the deprecated
+        # ciphers are not yet insecure, TripleDES has the longer key, so only the
+        # ranking keeps AES-128 in front.
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--current-time', '2024-09-01',
+                                     '--encrypt', '--recipient', 'deprecated-prefs@rnp',
+                                     '--output', enc, src])
+        self.assertEqual(ret, 0, 'failed to encrypt: ' + err)
+        session_key_cipher()
+
+        # with the security rules in effect the deprecated ciphers are dropped
+        # before the ranking, so AES-128 is the answer as well
+        remove_files(enc)
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--encrypt', '--recipient',
+                                     'deprecated-prefs@rnp', '--output', enc, src])
+        self.assertEqual(ret, 0, 'failed to encrypt: ' + err)
+        session_key_cipher()
+        remove_files(enc)
+        clear_workfiles()
+
     def test_sym_encryption_aead_chunk_boundaries(self):
         '''
         Deterministic rnp -> GnuPG interop test for the AEAD chunk boundaries:
@@ -5506,41 +5555,55 @@ class Encryption(unittest.TestCase):
         # 64 bytes and a short message already spans several of them (#2274)
         CHUNK_BITS = 0
         chunk = 1 << (6 + CHUNK_BITS)
-        # The encrypted payload starts with a literal data packet, whose header
-        # offsets the plaintext by 8 bytes: subtract that to land the final chunk
-        # exactly on, just below and just above a chunk boundary
-        HDR = 8
-        # The length of the AEAD-encrypted data packet, checked below so the
-        # alignment cannot silently drift
-        TAG20_LEN = {
-            chunk - 1 - HDR: 114,
-            chunk - HDR: 115,
-            chunk + 1 - HDR: 132,
-            2 * chunk - 1 - HDR: 194,
-            2 * chunk - HDR: 195,
-            2 * chunk + 1 - HDR: 212,
-        }
+        # The AEAD-encrypted data packet: 19 octets of the header (the version, the
+        # cipher, the mode, the chunk size and the 15-octet IV), then the encrypted
+        # chunks with an authentication tag each, then the tag of the final chunk
+        PKT_HDR = 19
+        TAG = 16
         CIPHERS = {'AES128': r'symmetric algorithm: 7 \(AES-128\)'}
         if RNP_BACKEND != 'openssl':
             # the OpenSSL backend supports OCB with AES only
             CIPHERS['CAMELLIA128'] = r'symmetric algorithm: 11 \(Camellia-128\)'
         src, dst, enc = reg_workfiles('cleartext', '.txt', '.rnp', '.enc')
-        for cipher, cipher_re in CIPHERS.items():
-            for size, tag20len in TAG20_LEN.items():
+
+        def tag20_len(cipher):
+            # Make sure the AEAD v1 format with OCB and the requested chunk size was
+            # actually used, instead of a silently changed default, and return the
+            # length of the AEAD-encrypted data packet
+            ret, out, _ = run_proc(RNP, ['--homedir', RNPDIR, '--list-packets', enc])
+            self.assertEqual(ret, 0)
+            self.assertRegex(out, r'(?s)^.*AEAD\-encrypted data packet.*version: 1.*' +
+                             CIPHERS[cipher] + r'.*aead algorithm: 2 \(OCB\).*chunk size: ' +
+                             str(CHUNK_BITS) + r'.*$')
+            m = re.search(r'\(tag 20, len (\d+)\)', out)
+            self.assertIsNotNone(m, out)
+            return int(m.group(1))
+
+        # The encrypted payload starts with a literal data packet, whose header size
+        # depends on the build (the file name is left out with the crypto refresh
+        # only), so it is measured instead of being assumed
+        pattern_text(src, 1)
+        rnp_encrypt_file_ex(src, enc, None, [PASSWORD], ['ocb', CHUNK_BITS], 'AES128',
+                            [None, 0])
+        # a single byte is a single chunk
+        lit_hdr = tag20_len('AES128') - PKT_HDR - 1 - 2 * TAG
+        remove_files(enc)
+        self.assertGreaterEqual(lit_hdr, 6)
+
+        # Land the final chunk exactly on, just below and just above a chunk boundary
+        for cipher in CIPHERS:
+            for payload in (chunk - 1, chunk, chunk + 1, 2 * chunk - 1, 2 * chunk,
+                            2 * chunk + 1):
+                size = payload - lit_hdr
+                chunks = (payload + chunk - 1) // chunk
+                # the length is asserted, so the alignment cannot silently drift
+                expected_len = PKT_HDR + payload + TAG * (chunks + 1)
                 pattern_text(src, size)
                 # Leave the data uncompressed, so the length of the encrypted
                 # payload follows the length of the plaintext
                 rnp_encrypt_file_ex(src, enc, None, [PASSWORD], ['ocb', CHUNK_BITS],
                                     cipher, [None, 0])
-                # Make sure the AEAD v1 format with OCB, the requested chunk size
-                # and the requested payload length were actually used, instead of
-                # a silently changed default
-                ret, out, _ = run_proc(RNP, ['--homedir', RNPDIR, '--list-packets', enc])
-                self.assertEqual(ret, 0)
-                self.assertRegex(out, r'(?s)^.*\(tag 20, len ' + str(tag20len) +
-                                 r'\).*AEAD\-encrypted data packet.*version: 1.*' +
-                                 cipher_re + r'.*aead algorithm: 2 \(OCB\).*chunk size: ' +
-                                 str(CHUNK_BITS) + r'.*$')
+                self.assertEqual(tag20_len(cipher), expected_len)
                 # Decrypt the message with RNP
                 rnp_decrypt_file(enc, dst)
                 compare_files(src, dst, RNP_DATA_DIFFERS)
