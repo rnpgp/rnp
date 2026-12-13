@@ -226,6 +226,7 @@ jobs:
           submodules: true
           lfs: true
           fetch-depth: 1
+          persist-credentials: false
 
       - name: sccache
         # Uniform compile cache across the gcc/clang/MSVC/msys2 legs; the

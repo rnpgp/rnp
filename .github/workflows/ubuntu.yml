@@ -209,6 +209,7 @@ jobs:
         with:
           fetch-depth: 1
           submodules: true
+          persist-credentials: false
 
       - name: sccache
         # Uniform compile cache across the gcc/clang/MSVC/msys2 legs; the
@@ -332,6 +333,7 @@ jobs:
         with:
           fetch-depth: 1
           submodules: true
+          persist-credentials: false
 
       - name: Setup environment
         run: |
@@ -401,6 +403,7 @@ jobs:
         with:
           fetch-depth: 1
           submodules: true
+          persist-credentials: false
 
       - name: Install dependencies
         run: |
@@ -467,6 +470,7 @@ jobs:
         with:
           fetch-depth: 1
           submodules: true
+          persist-credentials: false
 
       - name: Install dependencies
         run: |
@@ -533,6 +537,7 @@ jobs:
         with:
           fetch-depth: 1
           submodules: true
+          persist-credentials: false
 
       - name: Install dependencies
         run: |
@@ -581,6 +586,7 @@ jobs:
         with:
           fetch-depth: 1
           submodules: true
+          persist-credentials: false
 
       - name: Install dependencies
         run: |
@@ -646,6 +652,7 @@ jobs:
         with:
           repository: rnpgp/sexpp
           path: sexpp
+          persist-credentials: false
 
       - name: Configure sexpp
         run: |
@@ -670,6 +677,7 @@ jobs:
         with:
           fetch-depth: 1
           submodules: false
+          persist-credentials: false
 
       - name: Configure
         run: |
@@ -704,6 +712,7 @@ jobs:
         with:
           fetch-depth: 1
           submodules: false
+          persist-credentials: false
 
       - name: Install dependencies
         run: |
@@ -753,6 +762,7 @@ jobs:
         with:
           fetch-depth: 1
           submodules: true
+          persist-credentials: false
 
       - name: Install dependencies
         run: |
@@ -857,6 +867,7 @@ jobs:
         with:
           repository: kward/shunit2
           path: ci/tests/shunit2
+          persist-credentials: false
 
       - name: Unstash tests
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8

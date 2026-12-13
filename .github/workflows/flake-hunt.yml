@@ -79,6 +79,7 @@ jobs:
         with:
           fetch-depth: 1
           submodules: true
+          persist-credentials: false
 
       # Windows with the native tools, following the windows-native workflow:
       # dependencies from vcpkg, static libraries, and the Visual Studio

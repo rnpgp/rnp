@@ -181,6 +181,7 @@ jobs:
         with:
           fetch-depth: 1
           submodules: true
+          persist-credentials: false
 
       - name: sccache
         # Uniform compile cache across the gcc/clang/MSVC/msys2 legs; the
@@ -303,6 +304,7 @@ jobs:
         with:
           repository: kward/shunit2
           path: ci/tests/shunit2
+          persist-credentials: false
 
       - name: Run additional ci tests
         if: matrix.shared_libs == 'on'

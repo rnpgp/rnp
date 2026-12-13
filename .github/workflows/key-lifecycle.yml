@@ -38,6 +38,7 @@ jobs:
         with:
           fetch-depth: 1
           submodules: true
+          persist-credentials: false
 
       - name: Install build dependencies
         run: |
