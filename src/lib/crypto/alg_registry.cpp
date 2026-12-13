@@ -70,6 +70,7 @@ static const uint32_t G_PQC_REFRESH = GatePQC | GateCryptoRefresh;
 /* Backend-set shorthands. */
 static const uint32_t B_ALL = BackendBotan | BackendOpenSSL | BackendLibreSSL;
 static const uint32_t B_NO_PQC = BackendBotan | BackendOpenSSL; /* no LibreSSL */
+static const uint32_t B_SM = BackendBotan | BackendOpenSSL;     /* no LibreSSL */
 static const uint32_t B_BOTAN = BackendBotan;
 
 /*
@@ -171,7 +172,7 @@ static const AlgInfo REGISTRY[] = {
    AlgType::SymmetricCipher,
    {{105, SPEC_SM_EXT}, {0, NULL}},
    G_SM2,
-   B_BOTAN,
+   B_SM,
    Policy::Default,
    true,
    0},
@@ -252,7 +253,7 @@ static const AlgInfo REGISTRY[] = {
    AlgType::Hash,
    {{105, SPEC_SM_EXT}, {0, NULL}},
    G_SM2,
-   B_BOTAN,
+   B_SM,
    Policy::Default,
    true,
    0},
@@ -309,7 +310,7 @@ static const AlgInfo REGISTRY[] = {
    AlgType::PublicKey,
    {{99, SPEC_SM_EXT}, {0, NULL}},
    G_SM2,
-   B_BOTAN,
+   B_SM,
    Policy::Default,
    true,
    0},
