@@ -1812,10 +1812,10 @@ class Keystore(unittest.TestCase):
         self.assertEqual(ret, 0, 'verbose import of the partially valid file failed: ' + err)
         self.assertRegex(err, r'(?s)^.*Importing keys from ' + qfile + r'.*$')
         self.assertRegex(err, r'(?s)^.*Processing key 1 from ' + qfile + r'.*$')
-        self.assertRegex(err, r'(?s)^.*Processing key 2 from ' + qfile + r'.*$')
         self.assertRegex(err, r'(?s)^.*warning: not all data was processed.*' +
                          r'Stopped at key 2 from ' + qfile +
                          r', which follows the key with fingerprint [0-9a-f]{40}\..*$')
+        self.assertNotRegex(err, r'(?s)^.*Processing key 2 from.*$')
 
         # When the very first key cannot be imported, there is no preceding key to name
         malf = data_path('test_key_validity/alice-sigs-malf.pgp')
@@ -1823,11 +1823,19 @@ class Keystore(unittest.TestCase):
         clear_keyrings()
         ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--verbose', '--import-key', malf])
         self.assertEqual(ret, 1)
-        self.assertRegex(err, r'(?s)^.*Processing key 1 from ' + qmalf + r'.*$')
         self.assertRegex(err, r'(?s)^.*failed to import key\(s\) from ' + re.escape(malf) +
                          r', stopping..*$')
         self.assertRegex(err, r'(?s)^.*Stopped at key 1 from ' + qmalf +
                          r', no keys were processed before it..*$')
+        self.assertNotRegex(err, r'(?s)^.*Processing key.*$')
+
+        # A clean import must not announce a key which does not exist in the input
+        clear_keyrings()
+        ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--verbose', '--import-key',
+                                      data_path(KEY_ALICE_PUB)])
+        self.assertEqual(ret, 0, 'verbose import of the valid key failed: ' + err)
+        self.assertRegex(err, r'(?s)^.*Processing key 1 from.*$')
+        self.assertNotRegex(err, r'(?s)^.*Processing key 2 from.*$')
         clear_keyrings()
 
     def test_export_keys(self):
@@ -4570,6 +4578,8 @@ class Misc(unittest.TestCase):
         directory, while the keystore-writing ones must fail cleanly."""
         if hasattr(os, 'geteuid') and os.geteuid() == 0:
             self.skipTest('directory permissions are not enforced for root')
+        if is_windows():
+            self.skipTest('directory permissions are not enforced on Windows')
         rodir = os.path.join(RNPDIR2, 'read-only')
         os.mkdir(rodir, 0o700)
         ret, _, err = run_proc(RNPK, ['--homedir', rodir, '--notty', '--password', PASSWORD,
