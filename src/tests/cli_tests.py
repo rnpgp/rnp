@@ -1159,9 +1159,10 @@ def setup(loglvl):
 def data_path(subpath):
     ''' Constructs path to the tests data file/dir.
         The subpath is relative to the data directory and is written with '/'
-        separators, so it is turned into a native path here (#2150).'''
-    return os.path.join(os.path.dirname(os.path.realpath(__file__)), 'data',
-                        *subpath.split('/'))
+        separators. They are left as they are: the file system of Windows accepts
+        them as well, while the tests compare these paths with the output of the
+        tools, which prints them as they are given (#2150).'''
+    return os.path.join(os.path.dirname(os.path.realpath(__file__)), 'data', subpath)
 
 def key_path(file_base_name, secret):
     ''' Constructs path to the .gpg file'''
