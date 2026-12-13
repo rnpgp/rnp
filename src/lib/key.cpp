@@ -2726,8 +2726,9 @@ Key::merge(const Key &src)
     /* if src is secret key then merged key will become secret as well. Offline secret key
      * stub, i.e. the one with the key material cut out or stored on the smartcard, is
      * replaced by the key with the actual material, see issue #1990. Only a key of the
-     * same storage format is taken, as the raw packet is written back in the key's own
-     * format. */
+     * same storage format is taken: the raw packet is written back verbatim, so a packet
+     * of a key imported from a GPG file must not end up in a key of the GnuPG (G10)
+     * format home directory. */
     if ((src.format == format) && src.is_secret() &&
         (!is_secret() || (!has_secret() && src.has_secret()))) {
         pkt_ = src.pkt();
