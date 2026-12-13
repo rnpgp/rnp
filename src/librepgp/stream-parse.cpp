@@ -2751,6 +2751,7 @@ init_signed_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *r
     int                        ptype;
     pgp::pkt::Signature *      sig = nullptr;
     bool                       cleartext;
+    bool                       malformed = false;
     size_t                     sigerrors = 0;
 
     if (!init_src_common(src, 0)) {
@@ -2770,6 +2771,10 @@ init_signed_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *r
     param->readsrc = readsrc;
     param->handler = handler;
     param->cleartext = cleartext;
+    /* The caller knows in advance whether a detached signature is expected. Seed the
+     * flag, so a signature file which does not end together with its signature list
+     * is still recognized as the detached one (issue #1045). */
+    param->detached = handler->ctx && handler->ctx->detached;
     param->stripped_crs = 0;
     src->raw_read = cleartext ? cleartext_src_read : signed_src_read;
     src->raw_close = signed_src_close;
@@ -2802,7 +2807,9 @@ init_signed_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *r
         size_t readb = readsrc->readb;
         if (!readsrc->peek_eq(&ptag, 1)) {
             RNP_LOG("failed to read packet header");
-            errcode = RNP_ERROR_READ;
+            /* A detached signature file without a single packet is a malformed-input
+             * condition rather than an unreadable data (issue #1045). */
+            errcode = param->detached ? RNP_ERROR_BAD_FORMAT : RNP_ERROR_READ;
             goto finish;
         }
 
@@ -2822,7 +2829,13 @@ init_signed_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *r
             }
             if (errcode) {
                 if (errcode == RNP_ERROR_READ) {
-                    goto finish;
+                    if (!param->detached) {
+                        goto finish;
+                    }
+                    /* A one-pass signature packet which is cut in the middle means a
+                     * damaged detached signature file (issue #1045). */
+                    malformed = true;
+                    break;
                 }
                 if (readb == readsrc->readb) {
                     errcode = RNP_ERROR_BAD_FORMAT;
@@ -2893,6 +2906,13 @@ init_signed_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *r
                 }
             }
         } else {
+            /* A detached signature file consists of the signature and one-pass signature
+             * packets only, so anything else is a malformed-input condition (issue #1045).
+             * The signatures read so far are reported below, before the error. */
+            if (param->detached) {
+                RNP_LOG("unexpected packet %d in the detached signature file", ptype);
+                malformed = true;
+            }
             break;
         }
 
@@ -2908,28 +2928,19 @@ init_signed_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *r
         }
     }
 
-    /* A detached verification where not a single signature of the file could
-     * be parsed is a malformed-input condition: report it as a format error
-     * instead of a signature-validation failure (issue #1045). */
-    if (param->detached && param->sigs.empty() && param->onepasses.empty() &&
-        !param->siginfos.empty()) {
-        bool all_unparsed = true;
-        for (const auto &siginfo : param->siginfos) {
-            if (siginfo.sig) {
-                all_unparsed = false;
-                break;
-            }
+    /* A detached signature file which has no signature at all, which is cut in the middle
+     * or which does not consist of the signature packets only, is a malformed-input
+     * condition: report it as a format error instead of a signature-validation failure
+     * (issue #1045). */
+    if (param->detached && (malformed || param->sigs.empty())) {
+        RNP_LOG("malformed detached signature file");
+        /* still report the collected signature info(s) to the caller, so the signature
+         * count and the per-signature status stay available */
+        if (!param->siginfos.empty() && param->handler->on_signatures) {
+            param->handler->on_signatures(param->siginfos, param->handler->param);
         }
-        if (all_unparsed) {
-            RNP_LOG("no signature of the detached signature file could be parsed");
-            /* still report the malformed signature(s) to the caller, so the
-             * signature count and the per-signature status stay available */
-            if (param->handler->on_signatures) {
-                param->handler->on_signatures(param->siginfos, param->handler->param);
-            }
-            errcode = RNP_ERROR_BAD_FORMAT;
-            goto finish;
-        }
+        errcode = RNP_ERROR_BAD_FORMAT;
+        goto finish;
     }
 
     /* checking what we have now */
@@ -2974,6 +2985,11 @@ init_packet_sequence(pgp_processing_ctx_t &ctx, pgp_source_t &src)
         uint8_t ptag = 0;
         if (!lsrc->peek_eq(&ptag, 1)) {
             RNP_LOG("cannot read packet tag");
+            /* The input of a detached verification is the signature file itself, so an
+             * input without a single packet is a malformed signature file (issue #1045). */
+            if (ctx.handler.ctx && ctx.handler.ctx->detached) {
+                return RNP_ERROR_BAD_FORMAT;
+            }
             return RNP_ERROR_READ;
         }
 
@@ -3192,8 +3208,10 @@ process_pgp_source(pgp_parse_handler_t *handler, pgp_source_t &src)
         datasrc.close();
     } else {
         if (handler->ctx->detached) {
-            RNP_LOG("Attached signature expected.");
-            res = RNP_ERROR_BAD_STATE;
+            /* The input of a detached verification must be a detached signature file.
+             * Whatever else it is, it is a malformed-input condition (issue #1045). */
+            RNP_LOG("no detached signature in the input.");
+            res = RNP_ERROR_BAD_FORMAT;
             goto finish;
         }
         /* file processing case */
