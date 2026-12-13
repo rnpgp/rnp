@@ -80,7 +80,8 @@ jobs:
           - { name: 'Fedora 40', container: 'fedora-40-amd64', backend: 'Botan'   }
           - { name: 'Fedora 40', container: 'fedora-40-amd64', backend: 'OpenSSL' }
 
-    container: ghcr.io/rnpgp/ci-rnp-${{ matrix.image.container }}
+    # First-party rnpgp image that tracks the rebuilt toolchains.
+    container: ghcr.io/rnpgp/ci-rnp-${{ matrix.image.container }} # zizmor: ignore[unpinned-images]
 
     env: ${{ matrix.env }}
     steps:
@@ -91,6 +92,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup ccache
+        # zizmor: ignore[cache-poisoning] only write-access triggers can write these caches
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.ccache
@@ -166,7 +168,8 @@ jobs:
           - '+1y'
           - '+5y'
 
-    container: ghcr.io/rnpgp/ci-rnp-${{ matrix.image.container }}
+    # First-party rnpgp image that tracks the rebuilt toolchains.
+    container: ghcr.io/rnpgp/ci-rnp-${{ matrix.image.container }} # zizmor: ignore[unpinned-images]
 
     env: ${{ matrix.env }}
     steps:

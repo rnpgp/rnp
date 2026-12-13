@@ -173,6 +173,7 @@ jobs:
 
       - name: sccache
         # Uniform compile cache across the gcc/clang/MSVC/msys2 legs.
+        # zizmor: ignore[cache-poisoning] only write-access triggers can write these caches
         uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
       - name: sccache environment
         shell: bash

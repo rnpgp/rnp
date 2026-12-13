@@ -231,6 +231,7 @@ jobs:
       - name: sccache
         # Uniform compile cache across the gcc/clang/MSVC/msys2 legs; the
         # action persists the cache through the GitHub cache service.
+        # zizmor: ignore[cache-poisoning] only write-access triggers can write these caches
         uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
       - name: sccache environment
         run: echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
@@ -244,6 +245,7 @@ jobs:
         # (Botan-style), with restore prefixes so an integration run
         # reuses dependency binaries primed by any earlier build of the
         # same family.
+        # zizmor: ignore[cache-poisoning] only write-access triggers can write these caches
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
@@ -364,7 +366,8 @@ jobs:
 
       - name: Find Visual Studio root via vswhere
         if: matrix.sanitizers == 'on'
-        shell: cmd
+        # The fixed vswhere command needs cmd, and no input reaches this step.
+        shell: cmd # zizmor: ignore[misfeature]
         # Not sure why but vswhere.exe cannot be run via bash, so using cmd instead.
         run: |
           FOR /F "delims=" %%i in ('C:\ProgramData\Chocolatey\bin\vswhere.exe -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath') DO SET "VS_PATH=%%i"

@@ -26,7 +26,8 @@ jobs:
   tarball:
     name: Build source tarball
     runs-on: ubuntu-latest
-    container: ghcr.io/rnpgp/ci-rnp-fedora-40-amd64
+    # First-party rnpgp image that tracks the rebuilt toolchains.
+    container: ghcr.io/rnpgp/ci-rnp-fedora-40-amd64 # zizmor: ignore[unpinned-images]
     permissions:
       contents: read
     steps:
@@ -115,7 +116,9 @@ jobs:
     # whole workflow file on every run
     with:
       tag: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
-    secrets: inherit
+    # prebuilt.yml reads only the automatic GITHUB_TOKEN, so there is no
+    # other secret to forward explicitly.
+    secrets: inherit # zizmor: ignore[secrets-inherit]
     permissions:
       contents: write
 

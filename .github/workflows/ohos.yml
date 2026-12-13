@@ -132,6 +132,7 @@ jobs:
 
       - name: Cache cross-built Botan
         id: cache-botan
+        # zizmor: ignore[cache-poisoning] only write-access triggers can write these caches
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/ohos-deps/botan
