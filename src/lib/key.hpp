@@ -79,10 +79,20 @@ class Key {
     uint64_t   valid_till_common(bool expiry) const;
     void       refresh_revokers();
     void       update_revocation(Signature &sig);
-    bool       write_sec_pgp(pgp_dest_t &       dst,
-                             pgp_key_pkt_t &    seckey,
-                             const std::string &password,
-                             RNG &              rng);
+    /**
+     * @brief Check whether userid was re-certified after the revocation signature, i.e. it
+     *        has a valid, non-expired self-certification with the later creation time.
+     *        Such a userid is not considered as revoked, see issue #1499.
+     *
+     * @param rev userid revocation signature.
+     * @param ctx security context.
+     * @return true if userid is re-certified or false otherwise.
+     */
+    bool is_uid_recertified(const Signature &rev, const SecurityContext &ctx) const;
+    bool write_sec_pgp(pgp_dest_t &       dst,
+                       pgp_key_pkt_t &    seckey,
+                       const std::string &password,
+                       RNG &              rng);
 
   public:
     KeyFormat format = KeyFormat::Unknown; /* the format of the key in packets[0] */
@@ -551,7 +561,7 @@ class Key {
     /** @brief Refresh internal fields after subkey is updated */
     bool refresh_data(Key *primary, const SecurityContext &ctx);
     /** @brief Refresh revocation status. */
-    void refresh_revocations();
+    void refresh_revocations(const SecurityContext &ctx);
     /** @brief Merge primary key with the src, i.e. add all new userids/signatures/subkeys */
     bool merge(const Key &src);
     /** @brief Merge subkey with the source, i.e. add all new signatures */
