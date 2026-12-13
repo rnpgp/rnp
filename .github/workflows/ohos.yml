@@ -97,7 +97,7 @@ jobs:
       BOTAN_VERSION: "3.9.0"
     steps:
       - name: Checkout rnp
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 1
           submodules: true
@@ -112,7 +112,7 @@ jobs:
       # the released SDKs as GitHub release assets and ships an installer
       # action with caching; the Rust-for-OHOS ecosystem uses this in CI.
       - name: Set up OHOS SDK (native NDK component)
-        uses: openharmony-rs/setup-ohos-sdk@v1.0.0
+        uses: openharmony-rs/setup-ohos-sdk@eb82b94ef522b07269679195c2512f22e922ef3b # v1.0.0
         with:
           version: ${{ env.OHOS_SDK_VERSION }}
           components: 'native'
@@ -131,7 +131,7 @@ jobs:
 
       - name: Cache cross-built Botan
         id: cache-botan
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/ohos-deps/botan
           key: ohos-botan-${{ env.BOTAN_VERSION }}-${{ env.OHOS_SDK_VERSION }}
@@ -198,7 +198,7 @@ jobs:
           file "$OBJ" | tee /dev/stderr | grep -q 'ELF 64-bit LSB.*aarch64'
 
       - name: Upload librnp artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: librnp-aarch64-linux-ohos
           path: |

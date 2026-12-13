@@ -135,7 +135,7 @@ jobs:
 
     steps:
       - name: Checkout rnp
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 1
           submodules: true
@@ -172,7 +172,7 @@ jobs:
 
       - name: Cache cross-built dependencies
         id: cache-deps
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ env.DEP_PREFIX }}/${{ matrix.arch }}
           key: crossarch-deps-${{ matrix.arch }}-${{ env.BOTAN_VERSION }}-zlib131-bz108

@@ -165,20 +165,20 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
           submodules: true
 
       - name: sccache
         # Uniform compile cache across the gcc/clang/MSVC/msys2 legs.
-        uses: mozilla-actions/sccache-action@v0.0.9
+        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
       - name: sccache environment
         shell: bash
         run: echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
 
       - name: Install MSys
-        uses: msys2/setup-msys2@v2
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
         with:
           msystem: ${{ matrix.msystem }}
           update: true
@@ -252,7 +252,7 @@ jobs:
           find "build" -type f -name '*.gcno' -exec gcov -p -b {} +
       - name: Upload coverage artifacts
         if: matrix.coverage == 'On'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: coverage-msys2-${{ matrix.msystem }}-${{ matrix.backend_name }}
           path: '*.gcov'
@@ -262,7 +262,7 @@ jobs:
         run: cmake --install build
 
       - name: Checkout shell test framework
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: kward/shunit2
           path: ci/tests/shunit2
