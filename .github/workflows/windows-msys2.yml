@@ -214,7 +214,7 @@ jobs:
                            -DCMAKE_BUILD_TYPE=Debug "${cache_opt[@]}" $cov_opt .
 
       - name: Build
-        run: cmake --build build --config "Release" --parallel ${{ env.CORES }}
+        run: cmake --build build --config "Release" --parallel ${CORES}
 
       - name: Test
         run: |
