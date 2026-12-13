@@ -172,8 +172,10 @@ TEST_F(rnp_tests, test_pqc_seckey_sec_data)
     };
     for (size_t i = 0; i < ARRAY_SIZE(algs); i++) {
         rnp::KeygenParams keygen(algs[i], global_ctx);
+#if defined(ENABLE_CRYPTO_REFRESH)
         /* the post-quantum algorithms require a v6 key packet */
         keygen.set_version(PGP_V6);
+#endif
         pgp_key_pkt_t seckey;
         assert_true(keygen.generate(seckey, true));
         const std::vector<uint8_t> cleartext = seckey.sec_data;
