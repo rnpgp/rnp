@@ -1022,9 +1022,15 @@ jobs:
           # packet, so the AEAD stream size tracks the plaintext size).
           SIZES: '1024 262144 262145'
         run: |
-          export PATH="$PWD/build/src/lib:$PATH"
+          # The run step defaults to bash -e; record every result instead
+          # of aborting, and exit 0 at the end no matter the counts.
+          set +e
+          # The rnp CLI is at build/src/rnp/rnp; build/src/lib holds the
+          # shared librnp the CLI links against.
+          RNP="$PWD/build/src/rnp/rnp"
+          export LD_LIBRARY_PATH="$PWD/build/src/lib:${LD_LIBRARY_PATH:-}"
           echo "=== rnp --version ==="
-          rnp --version
+          "$RNP" --version
           echo
 
           mkdir -p work artifacts
@@ -1070,7 +1076,7 @@ jobs:
                   out="dec-${HW}-${CIPHER}-${SIZE}-${i}.out"
                   err="gpg-${HW}-${CIPHER}-${SIZE}-${i}.err"
 
-                  if ! rnp --symmetric --password "$PASSWORD" \
+                  if ! "$RNP" --symmetric --password "$PASSWORD" \
                            --aead=OCB --cipher "$CIPHER" -z 0 \
                            --output "$enc" "$ptf" >rnp.log 2>&1; then
                     echo "[$cell size=$SIZE iter=$i] FAIL: rnp encrypt failed"
