@@ -3095,6 +3095,45 @@ class Misc(unittest.TestCase):
         self.assertEqual(ret, 0)
         self.assertRegex(out, r'(?s)^.*"primary":true.*$')
 
+    def test_rnp_list_packets_trailing_data(self):
+        '''Issue #2675: trailing data after the armor END line (e.g. a blank
+        line or a mail signature) made --list-packets fail with no output.
+        Trailing non-armored data must end the dump instead of failing it,
+        while two concatenated armored messages must still both be listed
+        (issue #2036).'''
+        MSG = data_path('test_messages/message.txt.asc')
+        # Baseline listing of a single armored signature
+        ret, out1, _ = run_proc(RNP, ['--list-packets', MSG])
+        self.assertEqual(ret, 0, PKT_LIST_FAILED)
+        self.assertIn(':armored input', out1)
+        self.assertIn('Signature packet', out1)
+        with open(MSG, 'rb') as f:
+            armored = f.read().decode('utf-8')
+
+        # The same message followed by trailing text: the listing must not change
+        [trailfile] = reg_workfiles('list-packets-trailing', '.asc')
+        with open(trailfile, 'w+') as f:
+            f.write(armored + '\n-- \nTrailing mail signature.\n')
+        ret, out2, _ = run_proc(RNP, ['--list-packets', trailfile])
+        self.assertEqual(ret, 0, 'packet listing failed on trailing data')
+        self.assertEqual(out1, out2, 'trailing text must not change the packet listing')
+        # JSON output of the trailing-data message must work as well
+        ret, js2, _ = run_proc(RNP, ['--json', '--list-packets', trailfile])
+        self.assertEqual(ret, 0, 'json packet listing failed on trailing data')
+        self.assertIn('"tag":2,', js2)
+
+        # Two armored messages in one file must both be dumped
+        [twofile] = reg_workfiles('list-packets-two', '.asc')
+        with open(twofile, 'w+') as f:
+            f.write(armored + armored)
+        ret, out3, _ = run_proc(RNP, ['--list-packets', twofile])
+        self.assertEqual(ret, 0, 'packet listing of two armored messages failed')
+        self.assertEqual(out3.count('Signature packet'), 2,
+                         'both armored messages must be listed')
+        ret, js3, _ = run_proc(RNP, ['--json', '--list-packets', twofile])
+        self.assertEqual(ret, 0, 'json listing of two armored messages failed')
+        self.assertEqual(js3.count('"tag":2,'), 2, 'both armored messages must be json-listed')
+
     def test_rnp_list_packets_edge_cases(self):
         KEY_EMPTY_UID = data_path('test_key_edge_cases/key-empty-uid.pgp')
         # List empty key packets

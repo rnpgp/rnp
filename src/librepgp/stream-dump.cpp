@@ -2004,7 +2004,15 @@ DumpContextDst::dump(bool raw_only)
         bool         first = true;
         while (true) {
             if (armor.eof() && armor.multiple()) {
-                armor.restart();
+                try {
+                    armor.restart();
+                } catch (const rnp::rnp_exception &) {
+                    /* Anything after the armor trailer which is not another armor
+                     * header is trailing data (e.g. a blank line or a mail
+                     * signature). End the dump there instead of failing the whole
+                     * operation, as issue #2675 shows. */
+                    break;
+                }
             }
             if (armor.eof()) {
                 break;
@@ -3229,7 +3237,13 @@ DumpContextJson::dump(bool raw_only)
         nlohmann::ordered_json res = nlohmann::ordered_json::array();
         while (true) {
             if (armor.eof() && armor.multiple()) {
-                armor.restart();
+                try {
+                    armor.restart();
+                } catch (const rnp::rnp_exception &) {
+                    /* Trailing data after the armor trailer is not another armored
+                     * message; stop here instead of failing (issue #2675). */
+                    break;
+                }
             }
             if (armor.eof()) {
                 break;
