@@ -4165,9 +4165,12 @@ TEST_F(rnp_tests, test_ffi_pqc_sign_subkey_recipient_selection)
     /* all recipients signal PQ support: the PQC signing subkey is used */
     test_encrypt_sign_get_sig_alg(ffi, pq_recipient, pqc_signer, false, sigalg);
     assert_string_equal(sigalg.c_str(), "ML-DSA-65+ED25519");
-    /* a v6 recipient without PQC subkeys still signals PQ support */
+    /* a merely v6 recipient with classical subkeys does not signal PQ support:
+     * version 6 only indicates support of RFC 9580, not of RFC 9980 (PQC), so the
+     * signature must be made with the classical primary key, staying verifiable
+     * for the recipient (RFC 9980, 8.2) */
     test_encrypt_sign_get_sig_alg(ffi, v6_recipient, pqc_signer, false, sigalg);
-    assert_string_equal(sigalg.c_str(), "ML-DSA-65+ED25519");
+    assert_string_equal(sigalg.c_str(), "ECDSA");
     /* opt-out: the classical primary key is used for signing */
     test_encrypt_sign_get_sig_alg(ffi, pq_recipient, pqc_signer, true, sigalg);
     assert_string_equal(sigalg.c_str(), "ECDSA");
@@ -4226,6 +4229,95 @@ TEST_F(rnp_tests, test_ffi_pqc_sign_subkey_recipient_selection)
     rnp_key_handle_destroy(pq_recipient);
     rnp_key_handle_destroy(v4_recipient);
     rnp_key_handle_destroy(v6_recipient);
+    rnp_ffi_destroy(ffi);
+}
+
+/* RFC 9980, table 2: ML-DSA-65+Ed25519 is the only MUST algorithm for signing, while
+ * ML-DSA-87+Ed448 is a SHOULD and SLH-DSA is a MAY. A recipient with any RFC 9980 key
+ * only guarantees support of the MUST algorithm, so only an ML-DSA-65+Ed25519 signing
+ * subkey is automatically preferred over the classical primary key. */
+TEST_F(rnp_tests, test_ffi_pqc_sign_subkey_must_alg_preference)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+
+    /* PQ recipient: v6 certificate with ML-KEM encryption subkey */
+    rnp_key_handle_t pq_recipient = NULL;
+    assert_rnp_success(rnp_generate_key_ex(ffi,
+                                           "ML-DSA-65+ED25519",
+                                           "ML-KEM-768+X25519",
+                                           0,
+                                           0,
+                                           NULL,
+                                           NULL,
+                                           "pq_recipient",
+                                           NULL,
+                                           &pq_recipient));
+
+    /* signer: v6 ECDSA primary + ML-DSA-87+ED448 (SHOULD) signing subkey + ECDH subkey */
+    rnp_key_handle_t should_signer = NULL;
+    {
+        rnp_op_generate_t op = NULL;
+        assert_rnp_success(rnp_op_generate_create(&op, ffi, "ECDSA"));
+        assert_rnp_success(rnp_op_generate_set_curve(op, "NIST P-256"));
+        assert_rnp_success(rnp_op_generate_set_v6_key(op));
+        assert_rnp_success(rnp_op_generate_set_userid(op, "should_signer"));
+        assert_rnp_success(rnp_op_generate_execute(op));
+        assert_rnp_success(rnp_op_generate_get_key(op, &should_signer));
+        rnp_op_generate_destroy(op);
+        assert_rnp_success(
+          rnp_op_generate_subkey_create(&op, ffi, should_signer, "ML-DSA-87+ED448"));
+        assert_rnp_success(rnp_op_generate_add_usage(op, "sign"));
+        assert_rnp_success(rnp_op_generate_execute(op));
+        rnp_op_generate_destroy(op);
+        assert_rnp_success(rnp_op_generate_subkey_create(&op, ffi, should_signer, "ECDH"));
+        assert_rnp_success(rnp_op_generate_set_curve(op, "Curve25519"));
+        assert_rnp_success(rnp_op_generate_add_usage(op, "encrypt"));
+        assert_rnp_success(rnp_op_generate_execute(op));
+        rnp_op_generate_destroy(op);
+    }
+
+    /* signer: v6 ECDSA primary + ML-DSA-65+ED25519 (MUST) signing subkey, followed by a
+     * newer ML-DSA-87+ED448 (SHOULD) signing subkey + ECDH subkey */
+    rnp_key_handle_t must_signer = NULL;
+    {
+        rnp_op_generate_t op = NULL;
+        assert_rnp_success(rnp_op_generate_create(&op, ffi, "ECDSA"));
+        assert_rnp_success(rnp_op_generate_set_curve(op, "NIST P-256"));
+        assert_rnp_success(rnp_op_generate_set_v6_key(op));
+        assert_rnp_success(rnp_op_generate_set_userid(op, "must_signer"));
+        assert_rnp_success(rnp_op_generate_execute(op));
+        assert_rnp_success(rnp_op_generate_get_key(op, &must_signer));
+        rnp_op_generate_destroy(op);
+        assert_rnp_success(
+          rnp_op_generate_subkey_create(&op, ffi, must_signer, "ML-DSA-65+ED25519"));
+        assert_rnp_success(rnp_op_generate_add_usage(op, "sign"));
+        assert_rnp_success(rnp_op_generate_execute(op));
+        rnp_op_generate_destroy(op);
+        /* the SHOULD subkey is created later, so it is the newest one */
+        assert_rnp_success(
+          rnp_op_generate_subkey_create(&op, ffi, must_signer, "ML-DSA-87+ED448"));
+        assert_rnp_success(rnp_op_generate_add_usage(op, "sign"));
+        assert_rnp_success(rnp_op_generate_execute(op));
+        rnp_op_generate_destroy(op);
+        assert_rnp_success(rnp_op_generate_subkey_create(&op, ffi, must_signer, "ECDH"));
+        assert_rnp_success(rnp_op_generate_set_curve(op, "Curve25519"));
+        assert_rnp_success(rnp_op_generate_add_usage(op, "encrypt"));
+        assert_rnp_success(rnp_op_generate_execute(op));
+        rnp_op_generate_destroy(op);
+    }
+
+    std::string sigalg;
+    /* a SHOULD-only signing subkey is not preferred over the classical primary key */
+    test_encrypt_sign_get_sig_alg(ffi, pq_recipient, should_signer, false, sigalg);
+    assert_string_equal(sigalg.c_str(), "ECDSA");
+    /* the MUST algorithm is preferred, even when the SHOULD subkey is newer */
+    test_encrypt_sign_get_sig_alg(ffi, pq_recipient, must_signer, false, sigalg);
+    assert_string_equal(sigalg.c_str(), "ML-DSA-65+ED25519");
+
+    rnp_key_handle_destroy(should_signer);
+    rnp_key_handle_destroy(must_signer);
+    rnp_key_handle_destroy(pq_recipient);
     rnp_ffi_destroy(ffi);
 }
 #endif

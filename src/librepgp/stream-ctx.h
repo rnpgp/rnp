@@ -79,8 +79,9 @@ typedef struct rnp_symmetric_pass_info_t {
  *  - pref_pqc_enc_subkey (Only if defined: ENABLE_PQC): if true, prefers PQC subkey over
  * non-PQC subkey for encryption.
  *  - pref_pqc_sign_subkey (Only if defined: ENABLE_PQC): if true (default), prefers the
- * signer's PQC signing subkey over the classical one for encrypt-and-sign, provided that
- * all recipients signal support of post-quantum algorithms. See recipients_signal_pqc().
+ * signer's ML-DSA-65+Ed25519 signing subkey over the classical one for encrypt-and-sign,
+ * provided that all recipients signal support of post-quantum algorithms, i.e. have PQC
+ * key material. See recipients_signal_pqc().
  *  - passwords : list of passwords used for password-based encryption
  *  - filename, filemtime, zalg, zlevel : see previous
  *  - pkeskv6_capable() : returns true if all keys support PKESKv6+SEIPDv2, false otherwise
@@ -128,8 +129,10 @@ typedef struct rnp_ctx_t {
 #endif
 #if defined(ENABLE_PQC)
     bool pref_pqc_enc_subkey{}; /* prefer to encrypt to PQC subkey */
-    /* When all recipients signal support of post-quantum algorithms, prefer the signer's
-     * PQC (composite) signing subkey over the classical one. Set to false to opt out. */
+    /* When all recipients signal support of post-quantum algorithms (i.e. have PQC key
+     * material), prefer the signer's ML-DSA-65+Ed25519 signing subkey over the classical
+     * one. It is the only MUST signing algorithm of RFC 9980, so this is guaranteed to
+     * stay verifiable for an RFC 9980-conformant recipient. Set to false to opt out. */
     bool pref_pqc_sign_subkey{true};
 #endif
     std::list<rnp::Key *>                recipients; /* recipients of the encrypted message */
@@ -166,9 +169,9 @@ typedef struct rnp_ctx_t {
     void derive_ealg();
 #endif
 #if defined(ENABLE_PQC)
-    /* Check whether every recipient signals support of post-quantum algorithms:
-     * either its encryption subkey is a PQC one, or the key (subkey) is of
-     * version 6 as per RFC 9580. */
+    /* Check whether every recipient signals support of post-quantum algorithms,
+     * i.e. whether its key (subkey) is a PQC one. A merely version 6 key only
+     * indicates support of RFC 9580, not of RFC 9980 (PQC). */
     bool recipients_signal_pqc() const;
 #endif
 } rnp_ctx_t;

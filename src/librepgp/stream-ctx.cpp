@@ -258,15 +258,10 @@ rnp_ctx_t::recipients_signal_pqc() const
         return false;
     }
     for (auto *key : recipients) {
-        /* a subkey always matches the version of its primary key (RFC 9580,
-         * 10.1.1), so checking the subkey version is enough */
-#if defined(ENABLE_CRYPTO_REFRESH)
-        if (!key->is_pqc() && (key->version() < PGP_V6)) {
-#else
-        /* PGP_V6 does not exist without the crypto refresh: no key can carry that
-         * version, so only the algorithm decides */
+        /* a key signals support of post-quantum algorithms only by actually having
+         * PQC key material: a merely version 6 key indicates support of RFC 9580,
+         * but not of RFC 9980 (PQC), so the version does not matter here */
         if (!key->is_pqc()) {
-#endif
             return false;
         }
     }

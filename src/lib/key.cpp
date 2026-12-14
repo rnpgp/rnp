@@ -380,7 +380,12 @@ find_suitable_key(
         if (pref_pqc_sub && (op == PGP_OP_SIGN) && !key->is_pqc()) {
             /* prefer the signer's PQC (composite) signing subkey over the classical
              * primary key. Assume the classical key is only there for backwards
-             * compatibility. */
+             * compatibility. Only ML-DSA-65+Ed25519 (alg ID 30) is a MUST for signing
+             * in RFC 9980, so only a subkey of this algorithm guarantees that an
+             * RFC 9980-conformant recipient is able to verify the signature, and only
+             * such a subkey is automatically preferred. Other PQC signing subkeys (ML-
+             * DSA-87+Ed448 is a SHOULD, SLH-DSA is a MAY) are still usable, but are
+             * only selected when they are the only signing-capable key. */
             Key *pqcsub = NULL;
             for (auto &fp : key->subkey_fps()) {
                 KeyFingerprintSearch search(fp);
@@ -388,6 +393,11 @@ find_suitable_key(
                 if (!cur || !cur->usable_for(op) || !cur->is_pqc()) {
                     continue;
                 }
+#if defined(ENABLE_CRYPTO_REFRESH)
+                if (cur->alg() != PGP_PKA_DILITHIUM3_ED25519) {
+                    continue;
+                }
+#endif
                 if (!pqcsub || (cur->creation() > pqcsub->creation())) {
                     pqcsub = cur;
                 }
