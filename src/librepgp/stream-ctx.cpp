@@ -122,6 +122,7 @@ rnp_ctx_t::pkeskv6_capable(rnp::KeyProvider *key_provider)
     }
     return true;
 }
+#endif
 
 /* Strength ranking of a candidate symmetric algorithm, in descending order of
  * preference: a cipher which is not deprecated always wins, then the one with the
@@ -167,8 +168,10 @@ key_preferred_symm_algs(rnp::Key *                   key,
         return;
     }
 
+#if defined(ENABLE_CRYPTO_REFRESH)
     /* v6 Preferred AEAD Ciphersuites subpacket (RFC 9580, 5.2.3.26): pairs of
-     * (symmetric, AEAD) algorithm octets */
+     * (symmetric, AEAD) algorithm octets. It does not exist without the crypto
+     * refresh, where the subpacket below is the only source of preferences. */
     auto aead_prefs = sig->sig.preferred_aead_algs();
     for (size_t i = 0; (i + 1) < aead_prefs.size(); i += 2) {
         pgp_symm_alg_t alg = static_cast<pgp_symm_alg_t>(aead_prefs[i]);
@@ -179,6 +182,7 @@ key_preferred_symm_algs(rnp::Key *                   key,
     if (!aead_prefs.empty()) {
         return;
     }
+#endif
     /* fall back to the pre-v6 Preferred Symmetric Algorithms subpacket */
     for (auto val : sig->sig.preferred_symm_algs()) {
         pgp_symm_alg_t alg = static_cast<pgp_symm_alg_t>(val);
@@ -248,7 +252,6 @@ rnp_ctx_t::derive_ealg()
         ealg = best;
     }
 }
-#endif
 
 #if defined(ENABLE_PQC)
 bool

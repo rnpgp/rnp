@@ -164,12 +164,12 @@ typedef struct rnp_ctx_t {
 
 #if defined(ENABLE_CRYPTO_REFRESH)
     bool pkeskv6_capable(rnp::KeyProvider *key_provider);
+#endif
     /* Derive the symmetric algorithm from the recipients' preferred algorithms
      * (RFC 9580 Preferred AEAD Ciphersuites / Preferred Symmetric Algorithms
      * subpackets), keeping the strongest common preference which is not below
      * the current security floor. Does nothing if the resulting list is empty. */
     void derive_ealg();
-#endif
 #if defined(ENABLE_PQC)
     /* Check whether every recipient signals support of post-quantum algorithms,
      * i.e. whether its key (subkey) is a PQC one. A merely version 6 key only
