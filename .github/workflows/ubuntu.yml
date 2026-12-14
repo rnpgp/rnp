@@ -1005,7 +1005,7 @@ jobs:
                 -DCRYPTO_BACKEND=botan                           \
                 -DENABLE_CRYPTO_REFRESH=OFF                      \
                 -DENABLE_PERSISTENT_SYMMETRIC_KEYS=OFF           \
-                -DDOWNLOAD_GTEST=OFF                             \
+                -DBUILD_TESTING=OFF                              \
                 -DCMAKE_BUILD_TYPE=Release                       \
                 -DENABLE_DOC=Off                                 .
 
