@@ -20,7 +20,7 @@ jobs:
         run: |
           apt-get -y update
           apt-get -y install git bash build-essential autoconf automake clang cmake \
-                     zlib1g-dev libbz2-dev libbotan-3-dev asciidoctor curl
+                     zlib1g-dev libbz2-dev libbotan-3-dev asciidoctor curl file
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
