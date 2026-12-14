@@ -137,12 +137,14 @@ jobs:
         run: |
           set -o pipefail
           # Verbose output puts the text of every report into the log for the
-          # scan below. test_validate_key_material and test_dsa_roundtrip are
-          # excluded: both ran clean under MSan but take 30-50 minutes each
-          # with origin tracking, which does not fit the scheduled budget.
+          # scan below. test_validate_key_material, test_dsa_roundtrip and
+          # test_ffi_keygen_json_pair_dsa_elg are excluded: they ran clean
+          # under MSan, but DSA/Elgamal key generation takes over half an
+          # hour each with origin tracking, which does not fit the
+          # scheduled budget.
           ctest_status=0
           ctest --test-dir build -R 'rnp_tests.test_' \
-            -E '_slow|timeout|validate_key_material|dsa_roundtrip' \
+            -E '_slow|timeout|validate_key_material|dsa_roundtrip|keygen_json_pair_dsa_elg' \
             -V --output-on-failure | tee msan-tests.log || ctest_status=$?
           python3 - <<'EOF'
           import re
