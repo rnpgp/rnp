@@ -960,14 +960,21 @@ class IntendedRecipientFingerprint : public Raw {
  * with the private/experimental range until a permanent one is assigned. */
 class ReplacementKey : public Raw {
   public:
+    /* The constants below are enumerators instead of static constexpr members: an
+     * enumerator is not an object, so it needs no out-of-class definition in any C++
+     * standard. A constexpr member would need one where the library is built as C++11,
+     * and that definition collides with the implicitly inline one a C++17 translation
+     * unit emits (the test executable is built as C++17). */
     /* 0x01 of the class octet: the targets are the deprecated primary key(s)
      * this key replaces; otherwise the single target is this key's replacement. */
-    static constexpr uint8_t FLAG_BACKWARD_REFERENCES = 0x01;
+    enum : uint8_t { FLAG_BACKWARD_REFERENCES = 0x01 };
     /* Imprint digest per draft section 4.1.1: SHA3-256 for all target key
      * versions, guarding the reference against weaker fingerprint digests. */
-    static constexpr size_t IMPRINT_LEN = 32;
-    static constexpr size_t V4_FINGERPRINT_LEN = 20;
-    static constexpr size_t V6_FINGERPRINT_LEN = 32;
+    enum : size_t {
+        IMPRINT_LEN = 32,
+        V4_FINGERPRINT_LEN = 20, /* v4 fingerprint length of a target key */
+        V6_FINGERPRINT_LEN = 32  /* v6 fingerprint length of a target key */
+    };
 
     struct Target {
         uint8_t              version{};

@@ -39,15 +39,6 @@ namespace pkt {
 
 namespace sigsub {
 
-/* The library is built as C++11 when the crypto refresh is off, and a static constexpr
- * member which is bound to a reference, as the tests do, has no definition there unless
- * it is declared outside of the class. The definitions live in this single source file:
- * in a header they would be emitted by every file which includes it. */
-constexpr uint8_t ReplacementKey::FLAG_BACKWARD_REFERENCES;
-constexpr size_t  ReplacementKey::IMPRINT_LEN;
-constexpr size_t  ReplacementKey::V4_FINGERPRINT_LEN;
-constexpr size_t  ReplacementKey::V6_FINGERPRINT_LEN;
-
 /* Raw unparsed subpacket */
 Raw::Raw(uint8_t rawtype, bool hashed, bool critical)
     : hashed_(hashed), raw_type_(rawtype), critical_(critical), type_(Type::Unknown)
