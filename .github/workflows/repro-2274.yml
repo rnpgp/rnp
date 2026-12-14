@@ -1,0 +1,182 @@
+# Reproduction run for issue #2274: GnuPG (libgcrypt 1.11) intermittently
+# rejects the final AEAD-OCB authentication tag of rnp symmetric
+# (password-based) encryption. Hammers rnp -> gpg decrypts on a shared
+# GitHub runner, captures CPU acceleration flags and gpg/libgcrypt
+# versions, and compares default libgcrypt dispatch against
+# GCRYPT_NO_HW_ACCELERATION=1. Records failure counts; exits 0 unless the
+# run infrastructure itself fails.
+name: repro-2274
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+env:
+  PASSWORD: repro-password
+  LOOPS: '50'
+  # rnp's default AEAD chunk size is 2^(DEFAULT_AEAD_CHUNK_BITS + 6) =
+  # 2^18 = 262144 bytes, so 262144 lands on a chunk boundary and 262145
+  # one byte past it (with -z 0 there is no compressed packet, so the
+  # AEAD stream size tracks the plaintext size).
+  SIZES: '1024 262144 262145'
+
+jobs:
+  repro:
+    name: rnp symmetric AEAD-OCB -> gpg decrypt hammer (Botan backend)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 1
+          submodules: true
+          persist-credentials: false
+
+      # Same dependency set as the ubuntu.yml tests legs (botan backend).
+      - name: Install dependencies
+        run: |
+          sudo apt-get -y update
+          sudo apt-get -y install cmake libbz2-dev libbotan-2-dev
+
+      - name: Environment report (gpg, libgcrypt, CPU acceleration flags)
+        run: |
+          echo "=== gpg --version ==="
+          gpg --version
+          echo
+          echo "=== libgcrypt package ==="
+          dpkg -l 'libgcrypt*' 2>/dev/null | grep '^ii' || true
+          echo
+          echo "=== CPU model and flags ==="
+          lscpu | grep -iE 'model name' || true
+          flags="$(lscpu | grep -i '^flags')"
+          echo "$flags"
+          echo
+          for f in gfni vaes avx2 avx512f; do
+            if echo "$flags" | grep -qiw "$f"; then
+              echo "cpu flag $f: PRESENT"
+            else
+              echo "cpu flag $f: absent"
+            fi
+          done
+
+      - name: Configure rnp
+        run: |
+          echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
+          cmake -B build -DBUILD_SHARED_LIBS=ON                  \
+                -DCRYPTO_BACKEND=botan                           \
+                -DENABLE_CRYPTO_REFRESH=OFF                      \
+                -DENABLE_PERSISTENT_SYMMETRIC_KEYS=OFF           \
+                -DDOWNLOAD_GTEST=OFF                             \
+                -DCMAKE_BUILD_TYPE=Release                       \
+                -DENABLE_DOC=Off                                 .
+
+      - name: Build rnp
+        run: cmake --build build --parallel "${CORES}" --target rnp
+
+      - name: Hammer rnp -> gpg symmetric AEAD-OCB decrypts
+        run: |
+          export PATH="$PWD/build/src/lib:$PATH"
+          echo "=== rnp --version ==="
+          rnp --version
+          echo
+
+          mkdir -p work artifacts
+          cd work
+          head -c 1024 /dev/urandom > pt-small.bin
+          head -c 262144 /dev/urandom > pt-boundary.bin
+          head -c 262145 /dev/urandom > pt-boundary1.bin
+
+          failures=0
+          total=0
+          mkdir -p ../artifacts
+
+          summary="$RUNNER_TEMP/cell-summary.txt"
+          : > "$summary"
+
+          for CIPHER in AES128 Camellia128; do
+            for HW in default nohw; do
+              cell="${CIPHER}/${HW}"
+              cellfail=0
+              for SIZE in $SIZES; do
+                case "$SIZE" in
+                  1024)    ptf=pt-small.bin ;;
+                  262144)  ptf=pt-boundary.bin ;;
+                  262145)  ptf=pt-boundary1.bin ;;
+                esac
+                for i in $(seq 1 "$LOOPS"); do
+                  total=$((total + 1))
+                  enc="enc-${CIPHER}-${SIZE}-${i}.pgp"
+                  out="dec-${CIPHER}-${SIZE}-${i}.out"
+                  err="gpg-${CIPHER}-${SIZE}-${i}.err"
+
+                  if ! rnp --symmetric --password "$PASSWORD" \
+                           --aead=OCB --cipher "$CIPHER" -z 0 \
+                           --output "$enc" "$ptf" >rnp.log 2>&1; then
+                    echo "[$cell size=$SIZE iter=$i] FAIL: rnp encrypt failed"
+                    cat rnp.log
+                    cellfail=$((cellfail + 1))
+                    continue
+                  fi
+
+                  if [ "$HW" = nohw ]; then
+                    GCRYPT_NO_HW_ACCELERATION=1 \
+                      gpg --batch --pinentry-mode loopback \
+                          --passphrase "$PASSWORD" \
+                          --decrypt --output "$out" "$enc" 2>"$err"
+                  else
+                    gpg --batch --pinentry-mode loopback \
+                        --passphrase "$PASSWORD" \
+                        --decrypt --output "$out" "$enc" 2>"$err"
+                  fi
+                  rc=$?
+
+                  if [ $rc -eq 0 ] && cmp -s "$ptf" "$out"; then
+                    echo "[$cell size=$SIZE iter=$i] OK"
+                  else
+                    cellfail=$((cellfail + 1))
+                    echo "[$cell size=$SIZE iter=$i] FAIL: gpg rc=$rc"
+                    cat "$err"
+                    # keep the first 5 failing specimens per cell for
+                    # post-mortem, with the matching ciphertext
+                    if [ "$(ls ../artifacts | grep -c "^${CIPHER}-${HW}-${SIZE}" || true)" -lt 5 ]; then
+                      cp "$enc" "../artifacts/${CIPHER}-${HW}-${SIZE}-iter${i}.pgp"
+                      cp "$err" "../artifacts/${CIPHER}-${HW}-${SIZE}-iter${i}.gpg-err.txt"
+                    fi
+                  fi
+                  rm -f "$enc" "$out" "$err"
+                done
+              done
+              echo "$cell failures: $cellfail" >> "$summary"
+              echo "$cell failures: $cellfail"
+              failures=$((failures + cellfail))
+            done
+          done
+
+          echo
+          echo "=== Summary ==="
+          echo "iterations: $total, failures: $failures"
+          echo
+          echo "| cipher | hw | failures |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| --- | --- | --- |" >> "$GITHUB_STEP_SUMMARY"
+          while IFS= read -r line; do
+            cell="${line%% failures*}"
+            cnt="${line##*failures: }"
+            c="${cell%%/*}"
+            h="${cell##*/}"
+            echo "| $c | $h | $cnt |" >> "$GITHUB_STEP_SUMMARY"
+          done < "$summary"
+          echo "Done: $failures failures across $total decrypts."
+          # Record counts, do not crash: exit 0 unless infrastructure failed.
+          exit 0
+
+      - name: Upload failing specimens
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: repro-2274-failures-${{ github.run_id }}
+          path: artifacts/
+          retention-days: 10
+          if-no-files-found: ignore
