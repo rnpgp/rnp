@@ -3238,13 +3238,11 @@ try {
     if (!op->rnpctx.halg) {
         op->rnpctx.halg = DEFAULT_PGP_HASH_ALG;
     }
-#if defined(ENABLE_CRYPTO_REFRESH)
     /* derive the symmetric algorithm from the recipients' preferred algorithms,
      * unless it was explicitly set by the caller */
     if (!op->rnpctx.ealg_explicit) {
         op->rnpctx.derive_ealg();
     }
-#endif
 
     rnp_result_t ret = RNP_ERROR_GENERIC;
     if (!op->signatures.empty() && (ret = rnp_op_add_signatures(op->signatures, op->rnpctx))) {
