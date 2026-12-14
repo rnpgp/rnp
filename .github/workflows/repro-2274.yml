@@ -2,9 +2,9 @@
 # rejects the final AEAD-OCB authentication tag of rnp symmetric
 # (password-based) encryption. Hammers rnp -> gpg decrypts on a shared
 # GitHub runner, captures CPU acceleration flags and gpg/libgcrypt
-# versions, and compares default libgcrypt dispatch against
-# GCRYPT_NO_HW_ACCELERATION=1. Records failure counts; exits 0 unless the
-# run infrastructure itself fails.
+# versions, and compares default libgcrypt dispatch against full hardware
+# acceleration disabled (libgcrypt hwf.deny "all"). Records failure
+# counts; exits 0 unless the run infrastructure itself fails.
 name: repro-2274
 
 on:
@@ -96,8 +96,22 @@ jobs:
           summary="$RUNNER_TEMP/cell-summary.txt"
           : > "$summary"
 
-          for CIPHER in AES128 Camellia128; do
-            for HW in default nohw; do
+          # Two passes over the whole matrix. libgcrypt has no
+          # GCRYPT_NO_HW_ACCELERATION environment variable (checked in
+          # 1.10.3 and 1.11.0 sources); hardware features are disabled
+          # via the sysconfdir deny file /etc/gcrypt/hwf.deny, whose
+          # special name "all" turns off every acceleration feature for
+          # every process using libgcrypt (gpg included).
+          for HW in default nohw; do
+            if [ "$HW" = nohw ]; then
+              sudo mkdir -p /etc/gcrypt
+              echo 'all' | sudo tee /etc/gcrypt/hwf.deny > /dev/null
+              echo "=== pass nohw: /etc/gcrypt/hwf.deny = all (acceleration disabled) ==="
+            else
+              sudo rm -f /etc/gcrypt/hwf.deny
+              echo "=== pass default: no hwf.deny (acceleration per CPU detection) ==="
+            fi
+            for CIPHER in AES128 Camellia128; do
               cell="${CIPHER}/${HW}"
               cellfail=0
               for SIZE in $SIZES; do
@@ -108,9 +122,9 @@ jobs:
                 esac
                 for i in $(seq 1 "$LOOPS"); do
                   total=$((total + 1))
-                  enc="enc-${CIPHER}-${SIZE}-${i}.pgp"
-                  out="dec-${CIPHER}-${SIZE}-${i}.out"
-                  err="gpg-${CIPHER}-${SIZE}-${i}.err"
+                  enc="enc-${HW}-${CIPHER}-${SIZE}-${i}.pgp"
+                  out="dec-${HW}-${CIPHER}-${SIZE}-${i}.out"
+                  err="gpg-${HW}-${CIPHER}-${SIZE}-${i}.err"
 
                   if ! rnp --symmetric --password "$PASSWORD" \
                            --aead=OCB --cipher "$CIPHER" -z 0 \
@@ -121,16 +135,9 @@ jobs:
                     continue
                   fi
 
-                  if [ "$HW" = nohw ]; then
-                    GCRYPT_NO_HW_ACCELERATION=1 \
-                      gpg --batch --pinentry-mode loopback \
-                          --passphrase "$PASSWORD" \
-                          --decrypt --output "$out" "$enc" 2>"$err"
-                  else
-                    gpg --batch --pinentry-mode loopback \
-                        --passphrase "$PASSWORD" \
-                        --decrypt --output "$out" "$enc" 2>"$err"
-                  fi
+                  gpg --batch --pinentry-mode loopback \
+                      --passphrase "$PASSWORD" \
+                      --decrypt --output "$out" "$enc" 2>"$err"
                   rc=$?
 
                   if [ $rc -eq 0 ] && cmp -s "$ptf" "$out"; then
