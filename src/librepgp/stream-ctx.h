@@ -123,6 +123,8 @@ typedef struct rnp_ctx_t {
                                      * so it must not be derived from the recipients */
     uint64_t max_decompressed{MAXIMUM_DECOMPRESSED_SIZE}; /* decompressed data limit per
                                                                message, 0 = unlimited */
+    size_t s2k_tries{}; /* S2K derivations spent on the symmetric session keys of the
+                         * operation so far, see MAX_S2K_TRIES */
 #if defined(ENABLE_CRYPTO_REFRESH)
     bool enable_pkesk_v6{}; /* allows pkesk v6 if list of recipients is suitable */
     bool enable_skesk_v6{}; /* allows skesk v6 if chosen cipher is suitable */

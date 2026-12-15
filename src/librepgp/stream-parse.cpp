@@ -1884,18 +1884,32 @@ encrypted_try_key(pgp_source_encrypted_param_t *param,
     return res;
 }
 
+/* Total number of S2K derivations which may be spent on the symmetric (password-based)
+ * session keys of one decryption operation. Every tried SKESK costs one derivation whose
+ * cost is attacker-chosen (the iterated count or the Argon2 parameters), and the number
+ * of SKESKs is bounded only by MAX_RECIPIENTS, so the two would multiply into a work
+ * factor far beyond what either bound alone suggests. The limit spans all password
+ * attempts and, being kept in the operation context, all the nested encrypted layers. */
+#define MAX_S2K_TRIES 64
 static int
 encrypted_try_password(pgp_source_encrypted_param_t *param, const char *password)
 {
     bool keyavail = false; /* tried password at least once */
 
     for (auto &skey : param->symencs) {
+        if (param->handler->ctx->s2k_tries >= MAX_S2K_TRIES) {
+            RNP_LOG("Limit of %d S2K derivations for the operation is reached, "
+                    "skipping the rest of the SKESK packets",
+                    (int) MAX_S2K_TRIES);
+            break;
+        }
         rnp::secure_array<uint8_t, PGP_MAX_KEY_SIZE + 1> keybuf;
         /* deriving symmetric key from password */
         size_t keysize = pgp_key_size(skey.alg);
         if (!keysize || !pgp_s2k_derive_key(&skey.s2k, password, keybuf.data(), keysize)) {
             continue;
         }
+        param->handler->ctx->s2k_tries++;
         pgp_crypt_t    crypt;
         pgp_symm_alg_t alg;
 
