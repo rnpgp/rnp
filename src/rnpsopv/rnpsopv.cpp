@@ -72,6 +72,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "str-utils.h"
+
 namespace rnpsopv {
 
 /* SOP failure modes, see section 8 of the Stateless OpenPGP CLI draft. */
@@ -1385,8 +1387,8 @@ cmd_extract_certificates(int argc, char **argv)
 
 } // namespace rnpsopv
 
-int
-main(int argc, char **argv)
+static int
+rnpsopv_main(int argc, char **argv)
 {
 #ifdef _WIN32
     _setmode(_fileno(stdout), _O_BINARY);
@@ -1422,3 +1424,37 @@ main(int argc, char **argv)
     }
     return res;
 }
+
+#ifndef _WIN32
+int
+main(int argc, char **argv)
+{
+    return rnpsopv_main(argc, argv);
+}
+#else
+/* Issue #2288: enter through wmain so the process receives UTF-16
+ * arguments from the OS, then convert them to UTF-8 for the rest of
+ * the CLI. MinGW builds also link with -municode (see CMakeLists). */
+int
+wmain(int argc, wchar_t *wargv[])
+{
+    win_console_utf8 console;
+    try {
+        std::vector<std::string> storage;
+        storage.reserve(static_cast<size_t>(argc));
+        for (int i = 0; i < argc; i++) {
+            storage.push_back(wstr_to_utf8(wargv[i]));
+        }
+        std::vector<char *> argv_vec;
+        argv_vec.reserve(static_cast<size_t>(argc) + 1);
+        for (auto &s : storage) {
+            argv_vec.push_back(&s[0]);
+        }
+        argv_vec.push_back(nullptr);
+        return rnpsopv_main(argc, argv_vec.data());
+    } catch (std::exception &ex) {
+        fprintf(stderr, "Error converting arguments ('%s')\n", ex.what());
+        return rnpsopv::SOP_UNSPECIFIED_FAILURE;
+    }
+}
+#endif
