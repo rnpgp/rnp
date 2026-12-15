@@ -256,6 +256,12 @@ jobs:
           printf "\nrnpuser\tALL=(ALL)\tNOPASSWD:\tALL" > /etc/sudoers.d/rnpuser
           printf "\nrnpuser\tsoft\tnproc\tunlimited\n" > /etc/security/limits.d/30-rnpuser.conf
 
+      # The minimal images ship without the GCC sanitizer runtime libraries
+      # (clang bundles its own). Install them for the GCC sanitize legs.
+      - name: Install GCC sanitizer runtimes
+        if: matrix.build_mode == 'sanitize' && matrix.cc == 'gcc'
+        run: dnf -y install libasan libubsan liblsan
+
       # Need to build HEAD version since it is always different
       - name: Build gpg head
         if:   matrix.gpg_ver == 'head'
