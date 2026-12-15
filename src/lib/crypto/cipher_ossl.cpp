@@ -31,19 +31,6 @@
 #include "types.h"
 #include <openssl/err.h>
 
-static const id_str_pair cipher_mode_map[] = {
-  {PGP_CIPHER_MODE_CBC, "CBC"},
-  {PGP_CIPHER_MODE_OCB, "OCB"},
-  {0, NULL},
-};
-
-static const id_str_pair cipher_map[] = {
-  {PGP_SA_AES_128, "AES-128"},
-  {PGP_SA_AES_256, "AES-256"},
-  {PGP_SA_IDEA, "IDEA"},
-  {0, NULL},
-};
-
 EVP_CIPHER_CTX *
 Cipher_OpenSSL::create(pgp_symm_alg_t     alg,
                        const std::string &name,

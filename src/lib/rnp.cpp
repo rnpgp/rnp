@@ -58,6 +58,8 @@
 #include <sys/stat.h>
 #include <stdexcept>
 #include "utils.h"
+#include "types.h"
+#include "alg_names.h"
 #include "str-utils.h"
 #include "json-utils.h"
 #include "version.h"
@@ -208,12 +210,6 @@ static const id_str_pair symm_alg_map[] = {{PGP_SA_IDEA, RNP_ALGNAME_IDEA},
                                            {PGP_SA_SM4, RNP_ALGNAME_SM4},
                                            {0, NULL}};
 
-static const id_str_pair aead_alg_map[] = {{PGP_AEAD_NONE, "None"},
-                                           {PGP_AEAD_EAX, "EAX"},
-                                           {PGP_AEAD_OCB, "OCB"},
-                                           {PGP_AEAD_GCM, "GCM"},
-                                           {0, NULL}};
-
 static const id_str_pair cipher_mode_map[] = {{PGP_CIPHER_MODE_CFB, "CFB"},
                                               {PGP_CIPHER_MODE_CBC, "CBC"},
                                               {PGP_CIPHER_MODE_OCB, "OCB"},
@@ -224,18 +220,6 @@ static const id_str_pair compress_alg_map[] = {{PGP_C_NONE, "Uncompressed"},
                                                {PGP_C_ZLIB, "ZLIB"},
                                                {PGP_C_BZIP2, "BZip2"},
                                                {0, NULL}};
-
-static const id_str_pair hash_alg_map[] = {{PGP_HASH_MD5, RNP_ALGNAME_MD5},
-                                           {PGP_HASH_SHA1, RNP_ALGNAME_SHA1},
-                                           {PGP_HASH_RIPEMD, RNP_ALGNAME_RIPEMD160},
-                                           {PGP_HASH_SHA256, RNP_ALGNAME_SHA256},
-                                           {PGP_HASH_SHA384, RNP_ALGNAME_SHA384},
-                                           {PGP_HASH_SHA512, RNP_ALGNAME_SHA512},
-                                           {PGP_HASH_SHA224, RNP_ALGNAME_SHA224},
-                                           {PGP_HASH_SHA3_256, RNP_ALGNAME_SHA3_256},
-                                           {PGP_HASH_SHA3_512, RNP_ALGNAME_SHA3_512},
-                                           {PGP_HASH_SM3, RNP_ALGNAME_SM3},
-                                           {0, NULL}};
 
 static const id_str_pair s2k_type_map[] = {
   {PGP_S2KS_SIMPLE, "Simple"},
@@ -3208,6 +3192,8 @@ FFI_GUARD
 static rnp_result_t
 rnp_op_add_signatures(rnp_op_sign_signatures_t &opsigs, rnp_ctx_t &ctx)
 {
+    std::vector<rnp_signer_info_t> signers;
+    signers.reserve(opsigs.size());
     for (auto &sig : opsigs) {
         if (!sig.signer.key) {
             return RNP_ERROR_NO_SUITABLE_KEY;
@@ -3223,6 +3209,18 @@ rnp_op_add_signatures(rnp_op_sign_signatures_t &opsigs, rnp_ctx_t &ctx)
         if (!sig.create_set) {
             sinfo.sigcreate = ctx.sigcreate;
         }
+        /* Refuse weak hash algorithms unless enabled by the security profile. */
+        if (ctx.sec_ctx.profile.hash_level(
+              sinfo.halg, ctx.sec_ctx.time(), rnp::SecurityAction::Any) <
+            rnp::SecurityLevel::Default) {
+            FFI_LOG(sig.ffi,
+                    "Refusing to sign with weak hash algorithm '%s'",
+                    id_str_pair::lookup(hash_alg_map, sinfo.halg, "unknown"));
+            return RNP_ERROR_SIG_WEAK_HASH;
+        }
+        signers.push_back(sinfo);
+    }
+    for (auto &sinfo : signers) {
         ctx.signers.push_back(sinfo);
     }
     return RNP_SUCCESS;

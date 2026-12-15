@@ -19,7 +19,7 @@ from platform import architecture
 from cli_common import (CLIError, file_text, find_utility, is_windows, list_upto,
                         path_for_gpg, pswd_pipe, raise_err, random_text,
                         run_proc, decode_string_escape, CONSOLE_ENCODING,
-                        set_workdir)
+                        set_gpg_path_style, set_workdir)
 from gnupg import GnuPG as GnuPG
 from rnp import Rnp as Rnp
 
@@ -537,6 +537,7 @@ def rnp_verify_cleartext(src, signer=None):
 def gpg_import_pubring(kpath=None):
     if not kpath:
         kpath = os.path.join(RNPDIR, PUBRING)
+    kpath = path_for_gpg(kpath)
     ret, _, err = run_proc(
         GPG, ['--display-charset', CONSOLE_ENCODING, '--batch', '--homedir', GPGHOME, '--import', kpath])
     if ret != 0:
@@ -546,6 +547,7 @@ def gpg_import_pubring(kpath=None):
 def gpg_import_secring(kpath=None, password = PASSWORD):
     if not kpath:
         kpath = os.path.join(RNPDIR, SECRING)
+    kpath = path_for_gpg(kpath)
     ret, _, err = run_proc(
         GPG, ['--display-charset', CONSOLE_ENCODING, '--batch', '--passphrase', password, '--homedir', GPGHOME, '--import', kpath])
     if ret != 0:
@@ -1148,26 +1150,50 @@ def setup(loglvl):
     os.environ["RNP_LOG_CONSOLE"] = "1"
 
     GPGDIR = os.path.join(WORKDIR, '.gpg')
-    GPGHOME = path_for_gpg(GPGDIR) if is_windows() else GPGDIR
     GPG = os.getenv('RNP_TESTS_GPG_PATH') or find_utility('gpg')
     GPGCONF = os.getenv('RNP_TESTS_GPGCONF_PATH') or find_utility('gpgconf')
+    if is_windows():
+        detect_gpg_path_style()
+    GPGHOME = path_for_gpg(GPGDIR) if is_windows() else GPGDIR
     gpg_check_features()
     rnp_check_features()
     shutil.rmtree(GPGDIR, ignore_errors=True)
     os.mkdir(GPGDIR, 0o700)
 
+def detect_gpg_path_style():
+    ''' Detect whether the gpg executable on Windows expects native Windows
+        paths or MSYS-style (/c/...) paths (#2150). '''
+    if sys.platform.startswith('msys'):
+        set_gpg_path_style('msys')
+        return
+    probehome = os.path.join(WORKDIR, '.gpgprobe')
+    os.mkdir(probehome, 0o700)
+    try:
+        ret, _, _ = run_proc(GPG, ['--batch', '--homedir', probehome,
+                                   '--list-packets', data_path(PUBRING_1)])
+    finally:
+        shutil.rmtree(probehome, ignore_errors=True)
+    set_gpg_path_style('native' if ret == 0 else 'msys')
+
 def data_path(subpath):
-    ''' Constructs path to the tests data file/dir.
+    ''' Constructs a native path to the tests data file/dir (#1893, #2150).
         The subpath is relative to the data directory and is written with '/'
-        separators. They are left as they are: the file system of Windows accepts
-        them as well, while the tests compare these paths with the output of the
-        tools, which prints them as they are given (#2150).'''
-    return os.path.join(os.path.dirname(os.path.realpath(__file__)), 'data', subpath)
+        separators; RNP_TEST_DATA points at the copied data directory when
+        the suite runs under CTest.'''
+    base = os.getenv('RNP_TEST_DATA')
+    if not base:
+        base = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'data')
+    return os.path.normpath(os.path.join(base, *subpath.split('/')))
+
+def path_regex(path):
+    ''' Returns a regular expression matching path with either path
+        separator, for comparisons against tool output (#2150). '''
+    parts = re.split(r'[\\/]+', os.path.normpath(path))
+    return r'[\\/]'.join(re.escape(part) for part in parts)
 
 def key_path(file_base_name, secret):
     ''' Constructs path to the .gpg file'''
-    path=os.path.join(os.path.dirname(os.path.realpath(__file__)), 'data/cli_EncryptSign',
-                      file_base_name)
+    path = os.path.join(data_path('cli_EncryptSign'), file_base_name)
     return ''.join([path, '-sec' if secret else '', '.gpg'])
 
 def rnp_supported_ciphers(aead = False):
@@ -1788,7 +1814,9 @@ class Keystore(unittest.TestCase):
         # try malformed file
         ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--import-key', data_path('test_key_validity/alice-sigs-malf.pgp')])
         self.assertEqual(ret, 1)
-        self.assertRegex(err, r'(?s)^.*failed to import key\(s\) from .*test_key_validity/alice-sigs-malf.pgp, stopping\..*')
+        self.assertRegex(err, r'(?s)^.*failed to import key\(s\) from .*' +
+                         path_regex(data_path('test_key_validity/alice-sigs-malf.pgp')) +
+                         r', stopping\..*')
         self.assertRegex(err, r'(?s)^.*Import finished: 0 keys processed, 0 new public keys, 0 new secret keys, 0 updated, 0 unchanged\..*')
         # try --import
         ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--import', data_path(KEY_ALICE_SUB_PUB)])
@@ -1851,7 +1879,7 @@ class Keystore(unittest.TestCase):
         self.assertNotRegex(err, r'(?s)^.*Stopped at key.*$')
 
         clear_keyrings()
-        qfile = r"'" + re.escape(keyfile) + r"'"
+        qfile = r"'" + path_regex(keyfile) + r"'"
         ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--verbose', '--import-key', keyfile])
         self.assertEqual(ret, 0, 'verbose import of the partially valid file failed: ' + err)
         self.assertRegex(err, r'(?s)^.*Importing keys from ' + qfile + r'.*$')
@@ -1863,11 +1891,11 @@ class Keystore(unittest.TestCase):
 
         # When the very first key cannot be imported, there is no preceding key to name
         malf = data_path('test_key_validity/alice-sigs-malf.pgp')
-        qmalf = r"'" + re.escape(malf) + r"'"
+        qmalf = r"'" + path_regex(malf) + r"'"
         clear_keyrings()
         ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--verbose', '--import-key', malf])
         self.assertEqual(ret, 1)
-        self.assertRegex(err, r'(?s)^.*failed to import key\(s\) from ' + re.escape(malf) +
+        self.assertRegex(err, r'(?s)^.*failed to import key\(s\) from ' + path_regex(malf) +
                          r', stopping..*$')
         self.assertRegex(err, r'(?s)^.*Stopped at key 1 from ' + qmalf +
                          r', no keys were processed before it..*$')
@@ -2700,7 +2728,7 @@ class Misc(unittest.TestCase):
         KEYRING_2 = data_path(KEYRING_DIR_2)
         KEYRING_3 = data_path(KEYRING_DIR_3)
         KEYRING_5 = data_path('keyrings/5')
-        path = data_path('test_cli_rnpkeys') + '/'
+        path = data_path('test_cli_rnpkeys') + os.sep
 
         _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_2, '--list-keys'])
         compare_file(path + 'keyring_2_list_keys', out, 'keyring 2 key listing failed')
@@ -2733,7 +2761,7 @@ class Misc(unittest.TestCase):
     def test_rnpkeys_lists_bp(self):
         if not RNP_G10:
             self.skipTest("No G10 key store support")
-        path = data_path('test_cli_rnpkeys') + '/'
+        path = data_path('test_cli_rnpkeys') + os.sep
         _, out, _ = run_proc(RNPK, ['--homedir', data_path(SECRING_G10), '--list-keys'])
         if RNP_BRAINPOOL:
             self.assertEqual(file_text(path + 'test_stream_key_load_keys'), out, 'g10 keyring key listing failed')
@@ -2750,7 +2778,7 @@ class Misc(unittest.TestCase):
             self.skipTest("No CAST5 support")
 
         KEYRING_1 = data_path(KEYRING_DIR_1)
-        path = data_path('test_cli_rnpkeys') + '/'
+        path = data_path('test_cli_rnpkeys') + os.sep
 
         _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_1, '--list-keys'])
         compare_file_any(allow_y2k38_on_32bit(path + 'keyring_1_list_keys'), out, 'keyring 1 key listing failed')
@@ -3986,9 +4014,10 @@ class Misc(unittest.TestCase):
         ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--password', 'password1', '-d', srcenc])
         self.assertNotEqual(ret, 0)
         self.assertIn('checksum check failed', err)
-        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--password', 'password', '-d', srcenc, '--output', 'decrypted'])
+        dec = os.path.join(WORKDIR, 'decrypted')
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--password', 'password', '-d', srcenc, '--output', dec])
         self.assertEqual(ret, 0)
-        os.remove('decrypted')
+        remove_files(dec)
 
     def test_dump_decrypt_password(self):
         # Dump the contents of the password-encrypted packets
@@ -6025,7 +6054,7 @@ class Encryption(unittest.TestCase):
         for uid, pswd in zip(USERIDS_1, KEYPASS):
             rnp_genkey_rsa(uid, 3072, pswd)
         # Encrypt to all recipients
-        src = data_path('test_messages') + '/message.txt'
+        src = data_path(MSG_TXT)
         dst, dec = reg_workfiles('weird_unicode', '.rnp', '.dec')
         rnp_encrypt_file_ex(src, dst, list(map(lambda uid: uid, USERIDS_2)), None, None)
         # Decrypt file with each of the passwords

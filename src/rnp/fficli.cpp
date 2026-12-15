@@ -670,6 +670,13 @@ cli_rnp_t::init(const rnp_cfg &cfg)
                               RNP_SECURITY_DEFAULT);
     }
 
+    if (cfg_.has(CFG_WEAK_HASH)) {
+        for (const char *alg : {"MD5", "SHA1", "RIPEMD160"}) {
+            rnp_add_security_rule(
+              ffi, RNP_FEATURE_HASH_ALG, alg, RNP_SECURITY_OVERRIDE, 0, RNP_SECURITY_DEFAULT);
+        }
+    }
+
     if (cfg_.has(CFG_ALLOW_OLD_CIPHERS)) {
         auto     now = time(NULL);
         uint64_t from = 0;

@@ -29,6 +29,11 @@
 #include <memory>
 #include <string>
 #include <repgp/repgp_def.h>
+#include "types.h"
+
+/* Algorithm name maps shared by the crypto backends. */
+extern const id_str_pair cipher_mode_map[];
+extern const id_str_pair cipher_map[];
 
 // Note: for AEAD modes we append the authentication tag to the ciphertext as in RFC 5116
 class Cipher {
