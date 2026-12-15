@@ -121,9 +121,16 @@ class KeyProvider {
   public:
     pgp_key_callback_t *callback;
     void *              userdata;
+    /* Called when the current key search is abandoned without being exhausted,
+     * e.g. when the hidden-recipient try limit ends the key ring sweep for one
+     * PKESK. A provider which keeps state between the calls of a single search
+     * uses it to release that state; may be NULL. */
+    void (*finish_search)(void *userdata);
 
-    KeyProvider(pgp_key_callback_t *cb = nullptr, void *ud = nullptr)
-        : callback(cb), userdata(ud){};
+    KeyProvider(pgp_key_callback_t *cb = nullptr,
+                void *              ud = nullptr,
+                void (*fin)(void *) = nullptr)
+        : callback(cb), userdata(ud), finish_search(fin){};
 
     /** @brief request public or secret pgp key, according to parameters
      *  @param search search object
@@ -134,6 +141,17 @@ class KeyProvider {
     Key *request_key(const KeySearch &search,
                      pgp_op_t         op = PGP_OP_UNKNOWN,
                      bool             secret = false) const;
+
+    /** @brief inform the provider that the current search is over and will not
+     *  continue, so any per-search state may be released. Ignored by the
+     *  providers which keep no state. */
+    void
+    finish_current_search() const
+    {
+        if (finish_search) {
+            finish_search(userdata);
+        }
+    }
 };
 } // namespace rnp
 

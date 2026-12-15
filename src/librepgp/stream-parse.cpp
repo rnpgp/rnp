@@ -2581,9 +2581,19 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
 
         size_t pubidx = 0;
         size_t hidden_tries = 0;
+        bool   hidden_cutoff = false;
         errcode = RNP_ERROR_NO_SUITABLE_KEY;
         while (pubidx < param->pubencs.size()) {
-            auto &                          pubenc = param->pubencs[pubidx];
+            auto &pubenc = param->pubencs[pubidx];
+            if (hidden_cutoff) {
+                /* The previous hidden sweep was ended by the per-PKESK try limit
+                 * and its last key did not decrypt the message. Let the key
+                 * provider know the search is over, so it releases the sweep
+                 * state instead of reporting the last tried key as the one used,
+                 * or continuing the next sweep in the middle of the key ring. */
+                handler->key_provider->finish_current_search();
+                hidden_cutoff = false;
+            }
             std::unique_ptr<rnp::KeySearch> search;
 #if defined(ENABLE_CRYPTO_REFRESH)
             if (pubenc.version == PGP_PKSK_V3) {
@@ -2623,6 +2633,13 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
 #endif
             if (!hidden || (++hidden_tries >= MAX_HIDDEN_TRIES)) {
                 pubidx++;
+                /* The try limit ends this hidden sweep: the provider is not
+                 * asked again for this PKESK, so it would keep the sweep state.
+                 * It is notified at the next PKESK instead, provided this last
+                 * key did not succeed - in which case the loop breaks below. */
+                if (hidden) {
+                    hidden_cutoff = true;
+                }
             }
             if (!seckey->has_secret() || !seckey->can_encrypt()) {
                 continue;

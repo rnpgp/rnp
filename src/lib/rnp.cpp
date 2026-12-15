@@ -3668,6 +3668,12 @@ try {
 }
 FFI_GUARD
 
+static void
+ffi_decrypt_hidden_search_finished(void *stk)
+{
+    static_cast<rnp_decryption_kp_param_t *>(stk)->last = NULL;
+}
+
 static rnp::Key *
 ffi_decrypt_key_provider(const pgp_key_request_ctx_t *ctx, void *userdata)
 {
@@ -3690,7 +3696,9 @@ ffi_decrypt_key_provider(const pgp_key_request_ctx_t *ctx, void *userdata)
     /* Iterate over the loaded secret keys, returning the next one on each call. Once the
      * search is exhausted NULL is returned and kparam->last is reset, so the next hidden
      * PKESK (a message may contain several of them, e.g. Delta Chat with anonymous v6
-     * PKESKs) starts again from the first key instead of being skipped. */
+     * PKESKs) starts again from the first key instead of being skipped. The same reset
+     * happens through ffi_decrypt_hidden_search_finished() when the caller ends the
+     * sweep via the per-PKESK try limit instead of exhausting the search. */
     /* inform user about the hidden recipient before searching through the loaded keys */
     if (!kparam->has_hidden) {
         call_key_callback(ffi, ctx->search, ctx->secret);
@@ -3768,7 +3776,8 @@ try {
     handler.password_provider = &op->ffi->pass_provider;
 
     rnp_decryption_kp_param_t kparam(op);
-    rnp::KeyProvider          kprov(ffi_decrypt_key_provider, &kparam);
+    rnp::KeyProvider          kprov(
+      ffi_decrypt_key_provider, &kparam, ffi_decrypt_hidden_search_finished);
 
     handler.key_provider = &kprov;
     handler.on_signatures = rnp_op_verify_on_signatures;
@@ -3785,7 +3794,8 @@ try {
     /* For hidden recipients, patch used_recipient with the actual key id that was used.
      * kparam.last still points to the key that succeeded: the stream-parse loop breaks
      * immediately after a successful encrypted_try_key(), so the key provider is not
-     * called again after that point. */
+     * called again after that point, and an earlier sweep cut off by the try limit has
+     * released it via ffi_decrypt_hidden_search_finished(). */
     if (kparam.has_hidden && kparam.last && op->used_recipient) {
         op->used_recipient->keyid = kparam.last->keyid();
     }
