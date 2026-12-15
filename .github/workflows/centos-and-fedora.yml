@@ -91,8 +91,8 @@ jobs:
   # - workflow_dispatch: the full matrix, optionally narrowed by inputs
   #   (e.g. gh workflow run centos-and-fedora.yml --ref <branch> -f container=centos-9-amd64).
   # - push (release branches), schedule, pull_request, merge_group: the
-  #   full matrix, identical to the historical static definition (2 build modes x 13 images + 6
-  #   coverage include pairs = 32 legs).
+  #   full matrix, identical to the historical static definition (3 compiler/build-mode
+  #   pairs x 13 images + 6 coverage include pairs = 45 legs).
   matrix:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -124,6 +124,7 @@ jobs:
           # Keep in sync with the historical static matrix (Tier 2).
           envs = [
               {"cc": "gcc",   "cxx": "g++",      "build_mode": "normal",   "shared_libs": "on"},
+              {"cc": "gcc",   "cxx": "g++",      "build_mode": "sanitize", "shared_libs": "on"},
               {"cc": "clang", "cxx": "clang++",  "build_mode": "sanitize", "shared_libs": "on"},
           ]
           # All containers have gpg stable and lts installed; centos-9 has

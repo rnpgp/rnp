@@ -235,38 +235,9 @@ to maintain a consistent code base.
 `clang-format` (v11.1.0) can be used to format the code base, utilizing
 the `.clang-format` file included in the repository.
 
-==== clang-format git hook
-
-A git pre-commit hook exists to perform this task automatically, and can
-be enabled like so:
-
-[source,console]
---
-cd rnp
-git-hooks/enable.sh
---
-
-The hook looks up `clang-format` in the `PATH`, so make sure the binary is
-reachable there (set `CLANG_FORMAT` in `git-hooks/pre-commit.sh` to pin a
-specific installation instead).
-
-If you do not have clang-format v11.1.0 available, you can use a docker
-container for this purpose by setting `USE_DOCKER="yes"` in
-`git-hooks/pre-commit.sh`.
-
-This should generally work if you commit from the command line.
-
-Note that if you have unstaged changes on some of the files you are
-attempting to commit, which have formatting issues detected, you will
-have to resolve this yourself (the script will inform you of this).
-
-If your commit does not touch any `.c`/`.h` files, you can skip the
-pre-commit hook with git's `--no-verify`/`-n` option.
-
 ==== clang-format (manually)
 
-If you are not able to use the git hook, you can run `clang-format`
-manually in a docker container.
+You can also run `clang-format` manually in a docker container.
 
 Create a suitable container image with:
 
@@ -314,14 +285,14 @@ Get a diff with formatting errors:
 
 [source,console]
 --
-docker run -it --rm --workdir /src -v $(pwd):/src clang-format-lint --clang-format-executable /clang-format/clang-format11.0.0 -r --exclude .git .
+docker run -it --rm --workdir /src -v $(pwd):/src clang-format-lint --clang-format-executable /clang-format/clang-format11.1.0 -r --exclude .git .
 --
 
 To edit files in-place, fixing the formatting errors, you should add `--inplace` parameter:
 
 [source,console]
 --
-docker run -it --rm --workdir /src -v $(pwd):/src clang-format-lint --clang-format-executable /clang-format/clang-format11.0.0 -r --exclude .git . --inplace true
+docker run -it --rm --workdir /src -v $(pwd):/src clang-format-lint --clang-format-executable /clang-format/clang-format11.1.0 -r --exclude .git . --inplace true
 --
 
 === Style Guide

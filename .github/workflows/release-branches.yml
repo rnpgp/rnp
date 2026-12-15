@@ -1,0 +1,45 @@
+# Nightly dispatch of the core full-matrix workflows on active release
+# branches. Scheduled workflows always run against the default branch, so
+# without this release/* branches would only be tested on their own pushes.
+name: release-branches
+
+on:
+  schedule:
+    # Nightly, staggered from the other scheduled workflows
+    - cron: '59 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: release-branches-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dispatch:
+    name: Dispatch full-matrix CI on active release branches
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Dispatch full-matrix workflows on release branches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          branches=$(git ls-remote --heads "https://github.com/${GITHUB_REPOSITORY}.git" \
+            'refs/heads/release/*' | sed -e 's#^.*refs/heads/##' | sort)
+          if [ -z "$branches" ]; then
+            echo "No release branches found; nothing to dispatch."
+            exit 0
+          fi
+          # Each of these workflows defaults to the full matrix when
+          # dispatched without inputs.
+          while IFS= read -r branch; do
+            [ -n "$branch" ] || continue
+            for workflow in ubuntu.yml macos.yml windows-native.yml abidiff.yml; do
+              echo "Dispatching ${workflow} on ${branch}"
+              gh workflow run "${workflow}" --repo "${GITHUB_REPOSITORY}" --ref "${branch}"
+            done
+          done <<< "$branches"
