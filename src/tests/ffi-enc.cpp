@@ -3029,6 +3029,78 @@ TEST_F(rnp_tests, test_ffi_decrypt_hidden_recipient_cutoff_sweep)
     rnp_ffi_destroy(ffi);
 }
 
+/* Regression test for #2707: the total number of S2K derivations spent on the
+ * SKESK packets of one decryption is bounded (MAX_S2K_TRIES), so a message
+ * carrying many SKESK packets cannot multiply the password attempts with the
+ * attacker-chosen S2K cost of every packet. */
+TEST_F(rnp_tests, test_ffi_decrypt_s2k_budget)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password"));
+
+    /* Encrypt symmetrically with the password: one SKESK + SEIPD. */
+    rnp_input_t input = NULL;
+    assert_rnp_success(rnp_input_from_path(&input, "data/test_messages/message.txt"));
+    rnp_output_t output = NULL;
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    rnp_op_encrypt_t op = NULL;
+    assert_rnp_success(rnp_op_encrypt_create(&op, ffi, input, output));
+    assert_rnp_success(rnp_op_encrypt_add_password(op, "password", NULL, 0, NULL));
+    assert_rnp_success(rnp_op_encrypt_execute(op));
+    rnp_op_encrypt_destroy(op);
+    rnp_input_destroy(input);
+
+    uint8_t *enc = NULL;
+    size_t   enc_len = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &enc, &enc_len, true));
+    rnp_output_destroy(output);
+
+    /* Wrong SKESK v4 with an iterated-and-salted S2K whose salt differs from
+     * the real one, so the derived key never decrypts the message, and no
+     * encrypted session key (the cheapest form of the packet). */
+    auto prepend_wrong_skesks =
+      [&enc, &enc_len](std::vector<uint8_t> &msg, size_t count, uint8_t salt) {
+          for (size_t i = 0; i < count; i++) {
+              msg.push_back(0x8c); /* SKESK, 1-octet length */
+              msg.push_back(13);   /* 13 octets of the packet body */
+              msg.push_back(4);    /* version */
+              msg.push_back(7);    /* AES-128 */
+              msg.push_back(3);    /* iterated and salted S2K */
+              msg.push_back(8);    /* SHA-256 */
+              for (uint8_t j = 0; j < 8; j++) {
+                  msg.push_back(salt + (uint8_t) j);
+              }
+              msg.push_back(0x96); /* iteration count */
+          }
+          msg.insert(msg.end(), enc, enc + enc_len);
+      };
+
+    /* A handful of wrong SKESKs before the real one: well within the budget,
+     * so the message still decrypts. */
+    std::vector<uint8_t> msg;
+    prepend_wrong_skesks(msg, 10, 0x21);
+    assert_rnp_success(rnp_input_from_memory(&input, msg.data(), msg.size(), true));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_decrypt(ffi, input, output));
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+
+    /* More wrong SKESKs than the budget allows: the rest of them is skipped
+     * and the correct one, placed behind them, is not reached anymore. */
+    msg.clear();
+    prepend_wrong_skesks(msg, 99, 0x21);
+    assert_rnp_success(rnp_input_from_memory(&input, msg.data(), msg.size(), true));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_failure(rnp_decrypt(ffi, input, output));
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+
+    rnp_buffer_destroy(enc);
+    rnp_ffi_destroy(ffi);
+}
+
 TEST_F(rnp_tests, test_ffi_encrypt_no_wrap)
 {
     rnp_ffi_t ffi = NULL;
