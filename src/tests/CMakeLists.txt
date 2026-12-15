@@ -33,6 +33,9 @@ add_test(
           "${CMAKE_CURRENT_SOURCE_DIR}/data" "${CMAKE_CURRENT_BINARY_DIR}/data"
 )
 set_tests_properties(setupTestData PROPERTIES FIXTURES_SETUP testdata)
+# Both the C++ and the Python suites take their test data from the copy made
+# by the fixture, so the source tree may be read-only.
+set(RNP_TEST_DATA_DIR "${CMAKE_CURRENT_BINARY_DIR}/data")
 
 # rnp_tests
 include(GoogleTest)
@@ -273,7 +276,7 @@ gtest_discover_tests(rnp_tests
   PROPERTIES
     FIXTURES_REQUIRED testdata
     TIMEOUT 3000
-    ENVIRONMENT "RNP_TEST_DATA=${CMAKE_CURRENT_SOURCE_DIR}/data"
+    ENVIRONMENT "RNP_TEST_DATA=${RNP_TEST_DATA_DIR}"
 )
 
 # cli_tests
@@ -295,6 +298,7 @@ function(add_cli_test suite)
     "RNP_TESTS_RNPSOPV_PATH=$<TARGET_FILE:rnpsopv>"
     "RNP_TESTS_GPG_PATH=${GPG_EXECUTABLE}"
     "RNP_TESTS_GPGCONF_PATH=${GPGCONF_EXECUTABLE}"
+    "RNP_TEST_DATA=${RNP_TEST_DATA_DIR}"
   )
   if (NOT ENABLE_G10)
     # Let the CLI tests skip the cases which need the G10 key store.

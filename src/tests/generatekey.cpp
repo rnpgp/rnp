@@ -173,7 +173,31 @@ TEST_F(rnp_tests, rnpkeys_generatekey_testSignature)
                     assert_int_equal(rnp_unlink("dummyfile.dat.pgp"), -1);
                     continue;
                 }
+                bool secure = hash_secure(
+                  rnp.ffi, hashAlg[i], RNP_SECURITY_VERIFY_DATA, global_ctx.time());
+                if (!secure) {
+                    /* weak hashes are refused for signing unless the profile allows them */
+                    assert_false(cli_rnp_protect_file(&rnp));
+                    rnp_unlink("dummyfile.dat.pgp");
+                    assert_rnp_success(rnp_add_security_rule(rnp.ffi,
+                                                             RNP_FEATURE_HASH_ALG,
+                                                             hashAlg[i],
+                                                             RNP_SECURITY_OVERRIDE,
+                                                             0,
+                                                             RNP_SECURITY_DEFAULT));
+                }
                 assert_true(cli_rnp_protect_file(&rnp));
+                if (!secure) {
+                    size_t removed = 0;
+                    assert_rnp_success(rnp_remove_security_rule(rnp.ffi,
+                                                                RNP_FEATURE_HASH_ALG,
+                                                                hashAlg[i],
+                                                                RNP_SECURITY_DEFAULT,
+                                                                RNP_SECURITY_OVERRIDE,
+                                                                0,
+                                                                &removed));
+                    assert_int_equal(removed, 1);
+                }
                 if (pipefd[0] != -1) {
                     close(pipefd[0]);
                     pipefd[0] = -1;

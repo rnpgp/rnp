@@ -32,7 +32,7 @@ spend most of their attention on:
 ```bash
 cmake -B build -DCRYPTO_BACKEND=botan -DENABLE_CRYPTO_REFRESH=ON -DENABLE_PQC=ON .
 cmake --build build --parallel $(nproc)
-RNP_TEST_DATA="$PWD/src/tests/data" ctest --parallel $(nproc) --test-dir build --output-on-failure
+ctest --parallel $(nproc) --test-dir build --output-on-failure
 ```
 
 If you only have OpenSSL:
@@ -40,7 +40,7 @@ If you only have OpenSSL:
 ```bash
 cmake -B build -DCRYPTO_BACKEND=OpenSSL .
 cmake --build build --parallel $(nproc)
-RNP_TEST_DATA="$PWD/src/tests/data" ctest --parallel $(nproc) --test-dir build --output-on-failure
+ctest --parallel $(nproc) --test-dir build --output-on-failure
 ```
 
 Tests must pass on **both** backends before a PR merges. If you can only

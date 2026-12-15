@@ -4106,6 +4106,87 @@ TEST_F(rnp_tests, test_ffi_op_set_compression)
     rnp_ffi_destroy(ffi);
 }
 
+TEST_F(rnp_tests, test_ffi_sign_weak_hash)
+{
+    rnp_ffi_t        ffi = NULL;
+    rnp_key_handle_t key = NULL;
+    rnp_key_handle_t recipient = NULL;
+
+    test_ffi_init(&ffi);
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password"));
+    assert_rnp_success(rnp_locate_key(ffi, "userid", "key0-uid2", &key));
+    assert_rnp_success(rnp_locate_key(ffi, "userid", "key1-uid1", &recipient));
+
+    auto check_sign =
+      [&](int mode, const char *hash, const char *sig_hash, rnp_result_t expected) {
+          rnp_input_t             input = NULL;
+          rnp_output_t            output = NULL;
+          rnp_op_sign_t           op = NULL;
+          rnp_op_sign_signature_t sig = NULL;
+
+          test_ffi_init_sign_memory_input(&input, &output);
+          if (mode == 0) {
+              assert_rnp_success(rnp_op_sign_create(&op, ffi, input, output));
+          } else if (mode == 1) {
+              assert_rnp_success(rnp_op_sign_detached_create(&op, ffi, input, output));
+          } else {
+              assert_rnp_success(rnp_op_sign_cleartext_create(&op, ffi, input, output));
+          }
+          assert_rnp_success(rnp_op_sign_set_hash(op, hash));
+          assert_rnp_success(rnp_op_sign_add_signature(op, key, &sig));
+          if (sig_hash) {
+              assert_rnp_success(rnp_op_sign_signature_set_hash(sig, sig_hash));
+          }
+          assert_int_equal(rnp_op_sign_execute(op), expected);
+          assert_rnp_success(rnp_op_sign_destroy(op));
+          assert_rnp_success(rnp_input_destroy(input));
+          assert_rnp_success(rnp_output_destroy(output));
+      };
+
+    /* weak hashes are refused by default for all signing modes, both as the
+     * operation hash and as a per-signature hash */
+    for (int mode = 0; mode < 3; mode++) {
+        check_sign(mode, "SHA256", "MD5", RNP_ERROR_SIG_WEAK_HASH);
+        check_sign(mode, "SHA256", "SHA1", RNP_ERROR_SIG_WEAK_HASH);
+        check_sign(mode, "MD5", nullptr, RNP_ERROR_SIG_WEAK_HASH);
+        check_sign(mode, "SHA1", nullptr, RNP_ERROR_SIG_WEAK_HASH);
+    }
+
+    /* the same policy applies to the signature of an encrypt-and-sign operation */
+    {
+        rnp_input_t      input = NULL;
+        rnp_output_t     output = NULL;
+        rnp_op_encrypt_t op = NULL;
+
+        test_ffi_init_sign_memory_input(&input, &output);
+        assert_rnp_success(rnp_op_encrypt_create(&op, ffi, input, output));
+        assert_rnp_success(rnp_op_encrypt_add_recipient(op, recipient));
+        assert_rnp_success(rnp_op_encrypt_set_hash(op, "SHA1"));
+        assert_rnp_success(rnp_op_encrypt_add_signature(op, key, NULL));
+        assert_int_equal(rnp_op_encrypt_execute(op), RNP_ERROR_SIG_WEAK_HASH);
+        assert_rnp_success(rnp_op_encrypt_destroy(op));
+        assert_rnp_success(rnp_input_destroy(input));
+        assert_rnp_success(rnp_output_destroy(output));
+    }
+
+    /* the security profile may allow the weak hashes explicitly */
+    assert_rnp_success(rnp_add_security_rule(
+      ffi, RNP_FEATURE_HASH_ALG, "MD5", RNP_SECURITY_OVERRIDE, 0, RNP_SECURITY_DEFAULT));
+    assert_rnp_success(rnp_add_security_rule(
+      ffi, RNP_FEATURE_HASH_ALG, "SHA1", RNP_SECURITY_OVERRIDE, 0, RNP_SECURITY_DEFAULT));
+    for (int mode = 0; mode < 3; mode++) {
+        check_sign(mode, "SHA256", "MD5", RNP_SUCCESS);
+        check_sign(mode, "SHA256", "SHA1", RNP_SUCCESS);
+        check_sign(mode, "MD5", nullptr, RNP_SUCCESS);
+        check_sign(mode, "SHA1", nullptr, RNP_SUCCESS);
+    }
+
+    assert_rnp_success(rnp_key_handle_destroy(key));
+    assert_rnp_success(rnp_key_handle_destroy(recipient));
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}
+
 TEST_F(rnp_tests, test_ffi_aead_params)
 {
     rnp_ffi_t        ffi = NULL;
