@@ -38,7 +38,7 @@
  *                         [--verifications-out=VERIFICATIONS] [--]
  *                         CERTS [CERTS...]
  *
- * plus the `extract-certificates` helper subcommand which splits
+ * plus the `extract-cert` helper subcommand which splits
  * Transferable Secret Keys into the corresponding OpenPGP certificates.
  *
  * The tool is fully stateless: it reads all OpenPGP material from the
@@ -143,7 +143,7 @@ print_usage(FILE *fp)
       "                [--verifications-out=VERIFICATIONS] [--] CERTS [CERTS...]\n"
       "      Verify an inline-signed message read from standard input and emit\n"
       "      the message body on standard output.\n"
-      "  extract-certificates [--no-armor] [--] [KEYS...]\n"
+      "  extract-cert [--no-armor] [--] [KEYS...]\n"
       "      Split Transferable Secret Keys into OpenPGP certificates.\n"
       "\n"
       "DATE is an ISO-8601 timestamp, `now`, or `-` for no limit.\n"
@@ -628,7 +628,7 @@ import_certs(rnp_ffi_t ffi, const std::vector<uint8_t> &blob)
 
 /*
  * Import Transferable Secret Keys (or certificates) for
- * extract-certificates. Returns the list of primary key fingerprints
+ * extract-cert. Returns the list of primary key fingerprints
  * found in the imported material.
  */
 static int
@@ -941,7 +941,7 @@ static bool
 is_known_subcommand(const std::string &sub)
 {
     return (sub == "version") || (sub == "list-profiles") || (sub == "verify") ||
-           (sub == "inline-verify") || (sub == "extract-certificates");
+           (sub == "inline-verify") || (sub == "extract-cert");
 }
 
 static int
@@ -1302,7 +1302,7 @@ cmd_inline_verify(int argc, char **argv)
 }
 
 static int
-cmd_extract_certificates(int argc, char **argv)
+cmd_extract_cert(int argc, char **argv)
 {
     bool                     armor = true;
     bool                     dashdash = false;
@@ -1411,8 +1411,8 @@ main(int argc, char **argv)
         res = cmd_verify(argc, argv);
     } else if (sub == "inline-verify") {
         res = cmd_inline_verify(argc, argv);
-    } else if (sub == "extract-certificates") {
-        res = cmd_extract_certificates(argc, argv);
+    } else if (sub == "extract-cert") {
+        res = cmd_extract_cert(argc, argv);
     } else {
         warn_msg("unsupported subcommand '%s'", argv[1]);
         print_usage(stderr);
