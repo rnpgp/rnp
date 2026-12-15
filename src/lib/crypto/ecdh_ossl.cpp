@@ -121,8 +121,8 @@ derive_kek(rnp::secure_bytes &         x,
     }
     auto other_info =
       kdf_other_info_serialize(*curve_desc, fp, key.kdf_hash_alg, key.key_wrap_alg);
-    // Self-check
-    assert(other_info.size() == curve_desc->OID.size() + 46);
+    // Self-check; the fingerprint is 20 octets for a v4 key and 32 for a v6 key
+    assert(other_info.size() == curve_desc->OID.size() + 26 + fp.size());
     // Derive KEK, using the KDF from SP800-56A
     rnp::secure_array<uint8_t, PGP_MAX_HASH_SIZE> dgst;
     assert(hash_len <= PGP_MAX_HASH_SIZE);

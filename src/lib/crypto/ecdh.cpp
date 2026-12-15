@@ -230,7 +230,8 @@ encrypt_pkcs5(rnp::RNG &rng, Encrypted &out, const rnp::secure_bytes &in, const 
     const size_t kek_len = pgp_key_size(key.key_wrap_alg);
     auto         other_info =
       kdf_other_info_serialize(*curve_desc, out.fp, key.kdf_hash_alg, key.key_wrap_alg);
-    assert(other_info.size() == curve_desc->OID.size() + 46);
+    /* the fingerprint is 20 octets for a v4 key and 32 for a v6 key */
+    assert(other_info.size() == curve_desc->OID.size() + 26 + out.fp.size());
 
     rnp::botan::Privkey eph_prv_key;
     int                 res = 0;
@@ -313,7 +314,8 @@ decrypt_pkcs5(rnp::secure_bytes &out, const Encrypted &in, const ec::Key &key)
 
     // See 13.5 of RFC 4880 for definition of other_info_size
     auto other_info = kdf_other_info_serialize(*curve_desc, in.fp, kdf_hash, wrap_alg);
-    assert(other_info.size() == curve_desc->OID.size() + 46);
+    /* the fingerprint is 20 octets for a v4 key and 32 for a v6 key */
+    assert(other_info.size() == curve_desc->OID.size() + 26 + in.fp.size());
 
     rnp::botan::Privkey prv_key;
     if (!load_secret_key(prv_key, key)) {
