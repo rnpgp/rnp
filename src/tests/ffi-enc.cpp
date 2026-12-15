@@ -2943,6 +2943,92 @@ TEST_F(rnp_tests, test_ffi_decrypt_hidden_recipient_used_recipient)
     rnp_ffi_destroy(ffi);
 }
 
+/* Regression test for #2709: when the hidden-recipient key ring sweep is cut off
+ * by the per-PKESK try limit (MAX_HIDDEN_TRIES), the key provider must release
+ * the sweep state, so the recipient which actually decrypts the message is
+ * reported via rnp_op_verify_get_used_recipient() instead of the last key tried
+ * during the cut-off sweep. */
+TEST_F(rnp_tests, test_ffi_decrypt_hidden_recipient_cutoff_sweep)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+
+    /* 65 unprotected EdDSA/ECDH key pairs: enough secret keys for the hidden
+     * sweep to run into the per-PKESK try limit of 64 tries. */
+    for (size_t i = 1; i <= 65; i++) {
+        std::string json =
+          "{ \"primary\": { \"type\": \"EDDSA\", \"userid\": \"cutoff-" + std::to_string(i) +
+          "\" }, \"sub\": { \"type\": \"ECDH\", \"curve\": \"Curve25519\" } }";
+        char *results = NULL;
+        assert_rnp_success(rnp_generate_key_json(ffi, json.c_str(), &results));
+        rnp_buffer_destroy(results);
+    }
+    size_t count = 0;
+    assert_rnp_success(rnp_get_secret_key_count(ffi, &count));
+    assert_int_equal(count, 130);
+
+    /* Encrypt to the encryption subkey of the last generated key. */
+    rnp_key_handle_t primary = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "userid", "cutoff-65", &primary));
+    assert_non_null(primary);
+    rnp_key_handle_t sub = NULL;
+    assert_rnp_success(rnp_key_get_subkey_at(primary, 0, &sub));
+    assert_non_null(sub);
+
+    rnp_input_t input = NULL;
+    assert_rnp_success(rnp_input_from_path(&input, "data/test_messages/message.txt"));
+    rnp_output_t output = NULL;
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    rnp_op_encrypt_t op = NULL;
+    assert_rnp_success(rnp_op_encrypt_create(&op, ffi, input, output));
+    assert_rnp_success(rnp_op_encrypt_add_recipient(op, sub));
+    assert_rnp_success(rnp_op_encrypt_execute(op));
+    rnp_op_encrypt_destroy(op);
+    rnp_input_destroy(input);
+
+    uint8_t *enc = NULL;
+    size_t   enc_len = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &enc, &enc_len, true));
+    rnp_output_destroy(output);
+
+    /* Prepend the hidden-recipient PKESK (all-zero keyid, RSA) of the existing
+     * hidden-recipient test message: it is encrypted to a key which is not
+     * loaded, so the hidden sweep of the secret keys runs into the per-PKESK
+     * try limit without succeeding. */
+    std::vector<uint8_t> msg = file_to_vec("data/test_messages/message.txt.enc-hidden-1");
+    assert_true(msg[0] == 0x84); /* PKESK, 1-octet length */
+    msg.resize(2 + msg[1]);      /* the first packet only */
+    msg.insert(msg.end(), enc, enc + enc_len);
+    rnp_buffer_destroy(enc);
+
+    assert_rnp_success(rnp_input_from_memory(&input, msg.data(), msg.size(), true));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    rnp_op_verify_t verify = NULL;
+    assert_rnp_success(rnp_op_verify_create(&verify, ffi, input, output));
+    assert_rnp_success(rnp_op_verify_set_flags(verify, RNP_VERIFY_ALLOW_HIDDEN_RECIPIENT));
+    assert_rnp_success(rnp_op_verify_execute(verify));
+
+    /* The visible recipient which decrypted the message must be reported, not
+     * the last key tried during the cut-off hidden sweep. */
+    rnp_recipient_handle_t recipient = NULL;
+    assert_rnp_success(rnp_op_verify_get_used_recipient(verify, &recipient));
+    assert_non_null(recipient);
+    char *used_id = NULL;
+    assert_rnp_success(rnp_recipient_get_keyid(recipient, &used_id));
+    char *sub_id = NULL;
+    assert_rnp_success(rnp_key_get_keyid(sub, &sub_id));
+    assert_string_equal(used_id, sub_id);
+
+    rnp_buffer_destroy(used_id);
+    rnp_buffer_destroy(sub_id);
+    rnp_op_verify_destroy(verify);
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+    rnp_key_handle_destroy(sub);
+    rnp_key_handle_destroy(primary);
+    rnp_ffi_destroy(ffi);
+}
+
 TEST_F(rnp_tests, test_ffi_encrypt_no_wrap)
 {
     rnp_ffi_t ffi = NULL;
