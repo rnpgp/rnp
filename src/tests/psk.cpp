@@ -372,6 +372,43 @@ TEST_F(rnp_tests, psk_ffi_import_export)
     rnp_ffi_destroy(ffi2);
 }
 
+/* Neither of the two revocation entry points may issue a revocation signature
+ * for a persistent symmetric key (section 6.1 of the draft):
+ * rnp_key_revoke() and rnp_key_export_revocation() must agree (issue #2708). */
+TEST_F(rnp_tests, psk_revocation_refused)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+
+    static const std::string armor =
+      "-----BEGIN PGP PRIVATE KEY BLOCK-----\n"
+      "6DwGaXu4NQAAAAAhB778G6ol+0zgePhnCmEi6PdPZm/BNNe8ao/8MxvEOPno\n"
+      "AE+GgapnjN6EZboLhSVqQL0=\n"
+      "-----END PGP PRIVATE KEY BLOCK-----\n";
+    rnp_input_t input = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) armor.data(), armor.size(), true));
+    assert_rnp_success(rnp_import_keys(ffi, input, RNP_LOAD_SAVE_SECRET_KEYS, NULL));
+    rnp_input_destroy(input);
+
+    rnp_key_handle_t key = NULL;
+    assert_rnp_success(rnp_locate_key(ffi,
+                                      "fingerprint",
+                                      "eeea1e834ed8aacf3d938a5ccc6a177f"
+                                      "cb7775c290eb02c3c17e5fdaa559b2a5",
+                                      &key));
+    ASSERT_NE(key, nullptr);
+
+    rnp_output_t output = NULL;
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_failure(rnp_key_revoke(key, 0, "SHA256", "retired", NULL));
+    assert_rnp_failure(rnp_key_export_revocation(key, output, 0, "SHA256", "retired", NULL));
+    rnp_output_destroy(output);
+
+    rnp_key_handle_destroy(key);
+    rnp_ffi_destroy(ffi);
+}
+
 /* Decrypt one of the draft's Appendix A messages with the Appendix A.1 key:
  * A.2 is a v6 PKESK + v2 SEIPD, A.3 is a v3 PKESK + v1 SEIPD. The armored
  * messages are the draft's own bytes, so a successful decrypt to "Hello

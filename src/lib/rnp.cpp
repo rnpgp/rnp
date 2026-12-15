@@ -4524,6 +4524,27 @@ rnp_key_get_revocation(rnp_ffi_t            ffi,
     return RNP_SUCCESS;
 }
 
+/* rnp_key_revoke() and rnp_key_export_revocation() must agree on who may issue
+ * a revocation signature: only a primary key or a certifying key which holds
+ * the secret key material (issue #751), and never a persistent symmetric key
+ * (section 6.1 of the draft). The validity is deliberately not required: an
+ * invalid key is exactly the one that may need revoking. */
+static rnp_result_t
+check_revocation_issuer(rnp_key_handle_t key, rnp::Key *exkey, rnp::Key *revoker)
+{
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    if (exkey->alg() == PGP_PKA_PERSISTENT_SYMMETRIC) {
+        FFI_LOG(key->ffi, "A persistent symmetric key cannot be revoked");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+#endif
+    if (!((revoker->is_primary()) || (revoker->can_certify())) || !revoker->has_secret()) {
+        FFI_LOG(key->ffi, "Revoker key cannot issue certifications");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    return RNP_SUCCESS;
+}
+
 rnp_result_t
 rnp_key_export_revocation(rnp_key_handle_t key,
                           rnp_output_t     output,
@@ -4548,6 +4569,9 @@ try {
     if (!revoker) {
         FFI_LOG(key->ffi, "Revoker secret key not found");
         return RNP_ERROR_BAD_PARAMETERS;
+    }
+    if (rnp_result_t ret = check_revocation_issuer(key, exkey, revoker)) {
+        return ret;
     }
 
     pgp::pkt::Signature sig;
@@ -4592,25 +4616,13 @@ try {
     if (!exkey) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
-    if (exkey->alg() == PGP_PKA_PERSISTENT_SYMMETRIC) {
-        /* Section 6.1 of the draft: a persistent symmetric key cannot be
-         * revoked. */
-        FFI_LOG(key->ffi, "A persistent symmetric key cannot be revoked");
-        return RNP_ERROR_BAD_PARAMETERS;
-    }
-#endif
     auto *revoker = rnp_key_get_revoker(key);
     if (!revoker) {
         FFI_LOG(key->ffi, "Revoker secret key not found");
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    /* Only a primary key or a certifying key may issue the revocation
-     * signature (issue #751). The validity is deliberately not required:
-     * an invalid key is exactly the one that may need revoking. */
-    if (!((revoker->is_primary()) || (revoker->can_certify())) || !revoker->has_secret()) {
-        FFI_LOG(key->ffi, "Revoker key cannot issue certifications");
-        return RNP_ERROR_BAD_PARAMETERS;
+    if (rnp_result_t ret = check_revocation_issuer(key, exkey, revoker)) {
+        return ret;
     }
 
     pgp::pkt::Signature sig;
