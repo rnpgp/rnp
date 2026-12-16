@@ -39,6 +39,12 @@ KeygenParams::KeygenParams(pgp_pubkey_alg_t alg, SecurityContext &ctx)
         version_ = PGP_V6;
     }
 #endif
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* the persistent symmetric key packet is defined for version 6 only */
+    if (alg == PGP_PKA_PERSISTENT_SYMMETRIC) {
+        version_ = PGP_V6;
+    }
+#endif
     key_params_ = pgp::KeyParams::create(alg);
 }
 
@@ -62,6 +68,12 @@ KeygenParams::validate() const noexcept
 #if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
     if (Key::is_pqc_v6_only_alg(alg()) && (version() < PGP_V6)) {
         RNP_LOG("Algorithm %d requires a version 6 key", (int) alg());
+        return false;
+    }
+#endif
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    if ((alg() == PGP_PKA_PERSISTENT_SYMMETRIC) && (version() != PGP_V6)) {
+        RNP_LOG("Persistent symmetric keys require the version 6 packet format");
         return false;
     }
 #endif
@@ -128,6 +140,9 @@ static const id_str_pair pubkey_alg_map[] = {
   {PGP_PKA_ED25519, "ED25519"},
   {PGP_PKA_X25519, "X25519"},
 #endif
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+  {PGP_PKA_PERSISTENT_SYMMETRIC, RNP_ALGNAME_PERSISTENT_SYMMETRIC},
+#endif
 #if defined(ENABLE_PQC)
   {PGP_PKA_KYBER768_X25519, RNP_ALGNAME_KYBER768_X25519},
 #endif
@@ -162,7 +177,15 @@ KeygenParams::generate(pgp_key_pkt_t &seckey, bool primary)
         RNP_LOG("Unsupported key algorithm: %d", alg());
         return false;
     }
-    seckey.tag = primary ? PGP_PKT_SECRET_KEY : PGP_PKT_SECRET_SUBKEY;
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    if (alg() == PGP_PKA_PERSISTENT_SYMMETRIC) {
+        /* a persistent symmetric key is a standalone packet (no public key,
+         * no primary/subkey split, v6 only) */
+        seckey.version = PGP_V6;
+        seckey.tag = PGP_PKT_PERSISTENT_SYMMETRIC_KEY;
+    } else
+#endif
+        seckey.tag = primary ? PGP_PKT_SECRET_KEY : PGP_PKT_SECRET_SUBKEY;
 
     if (!seckey.material->generate(ctx(), key_params())) {
         return false;
@@ -233,6 +256,12 @@ KeygenParams::generate(CertParams &cert,
 {
     primary_sec = {};
     primary_pub = {};
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    if (alg() == PGP_PKA_PERSISTENT_SYMMETRIC) {
+        RNP_LOG("Persistent symmetric keys have no primary key certificate");
+        return false;
+    }
+#endif
 
     // merge some defaults in
     check_defaults();
@@ -298,6 +327,13 @@ KeygenParams::generate(BindingParams &                binding,
         RNP_LOG("invalid parameters");
         return false;
     }
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    if ((alg() == PGP_PKA_PERSISTENT_SYMMETRIC) ||
+        (primary_sec.alg() == PGP_PKA_PERSISTENT_SYMMETRIC)) {
+        RNP_LOG("Persistent symmetric keys cannot have subkeys");
+        return false;
+    }
+#endif
     if (version() != primary_pub.version()) {
         RNP_LOG("Subkey version (%d) must match primary key version (%d)",
                 (int) version(),

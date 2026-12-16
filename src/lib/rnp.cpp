@@ -167,7 +167,7 @@ static const id_str_pair pubkey_alg_map[] = {
 #if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
   /* internal-only value for wire algorithm ID 0,
    * draft-ietf-openpgp-persistent-symmetric-keys */
-  {PGP_PKA_PERSISTENT_SYMMETRIC, "Persistent Symmetric"},
+  {PGP_PKA_PERSISTENT_SYMMETRIC, RNP_ALGNAME_PERSISTENT_SYMMETRIC},
 #endif
 #if defined(ENABLE_CRYPTO_REFRESH)
   {PGP_PKA_ED25519, RNP_ALGNAME_ED25519},
@@ -338,6 +338,9 @@ pub_alg_supported(int alg)
     case PGP_PKA_EDDSA:
 #if defined(ENABLE_SM2)
     case PGP_PKA_SM2:
+#endif
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    case PGP_PKA_PERSISTENT_SYMMETRIC:
 #endif
 #if defined(ENABLE_CRYPTO_REFRESH)
     case PGP_PKA_X25519:
@@ -2917,7 +2920,7 @@ try {
 #if defined(ENABLE_PQC)
     bool prefer_pqc = op->rnpctx.pref_pqc_enc_subkey;
 #else
-    bool prefer_pqc = false;
+    bool       prefer_pqc = false;
 #endif
     auto *key = find_suitable_key(PGP_OP_ENCRYPT,
                                   get_key_prefer_public(handle),
@@ -5165,6 +5168,31 @@ parse_keygen_sub(rnp_ffi_t                    ffi,
     return jso.empty() ? std::move(params) : nullptr;
 }
 
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+static std::unique_ptr<rnp::KeygenParams>
+parse_keygen_psk(rnp_ffi_t ffi, nlohmann::ordered_json &jso, rnp_key_protection_params_t &prot)
+{
+    /* A persistent symmetric key is a standalone packet: only the key type,
+     * its symmetric key size and optional protection apply; user IDs, usage
+     * flags, expiration and preferences have no place in the draft. */
+    if (jso.contains("hash")) {
+        return nullptr;
+    }
+    auto params = parse_keygen_params(ffi, jso);
+    if (!params || (params->alg() != PGP_PKA_PERSISTENT_SYMMETRIC)) {
+        return nullptr;
+    }
+    auto *obj = rnp::json::get_obj(jso, "protection");
+    if (obj) {
+        if (!parse_protection(*obj, prot)) {
+            return nullptr;
+        }
+        jso.erase("protection");
+    }
+    return jso.empty() ? std::move(params) : nullptr;
+}
+#endif
+
 static bool
 gen_json_grips(char **result, const rnp::Key *primary, const rnp::Key *sub)
 {
@@ -5305,6 +5333,47 @@ try {
     if (!jsoprimary && !jsosub) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
+
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    if (jsoprimary) {
+        auto             probe = *jsoprimary;
+        std::string      type;
+        pgp_pubkey_alg_t alg = PGP_PKA_RSA;
+        if (rnp::json::get_str(probe, "type", type) &&
+            !str_to_pubkey_alg(type.c_str(), &alg)) {
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+        if (alg == PGP_PKA_PERSISTENT_SYMMETRIC) {
+            /* a persistent symmetric key is a single packet, never a primary/subkey pair */
+            if (jsosub) {
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+            rnp_key_protection_params_t psk_prot = {};
+            auto                        params = parse_keygen_psk(ffi, *jsoprimary, psk_prot);
+            if (!params) {
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+            pgp_key_pkt_t secpkt;
+            if (!params->generate(secpkt, true)) {
+                return RNP_ERROR_KEY_GENERATION;
+            }
+            rnp::Key sec(secpkt);
+            if (psk_prot.symm_alg &&
+                !sec.protect(psk_prot, ffi->pass_provider, ffi->context)) {
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+            if (!ffi->secring->add_key(sec)) {
+                return RNP_ERROR_OUT_OF_MEMORY;
+            }
+            rnp::Key *stored = ffi->secring->get_key(sec.fp());
+            if (!stored) {
+                return RNP_ERROR_GENERIC;
+            }
+            return gen_json_grips(results, stored, NULL) ? RNP_SUCCESS :
+                                                           RNP_ERROR_OUT_OF_MEMORY;
+        }
+    }
+#endif
 
     rnp::CertParams                    cert;
     rnp_key_protection_params_t        prim_prot = {};
@@ -5617,6 +5686,10 @@ rnp_op_generate_st::default_key_flags(pgp_pubkey_alg_t alg, bool subkey)
         return subkey ? PGP_KF_SIGN : pgp_key_flags_t(PGP_KF_SIGN | PGP_KF_CERTIFY);
     case PGP_PKA_SM2:
         return subkey ? PGP_KF_ENCRYPT : pgp_key_flags_t(PGP_KF_SIGN | PGP_KF_CERTIFY);
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    case PGP_PKA_PERSISTENT_SYMMETRIC:
+        return pgp_pk_alg_capabilities(alg);
+#endif
     case PGP_PKA_ECDH:
     case PGP_PKA_ELGAMAL:
         return PGP_KF_ENCRYPT;
@@ -5718,6 +5791,13 @@ try {
     if (!str_to_pubkey_alg(alg, &key_alg)) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* A persistent symmetric key is a standalone key packet, not a subkey. */
+    if ((key_alg == PGP_PKA_PERSISTENT_SYMMETRIC) ||
+        (primary->sec->alg() == PGP_PKA_PERSISTENT_SYMMETRIC)) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+#endif
 
     *op = new rnp_op_generate_st(ffi, key_alg, primary);
     /* RFC 9580, 10.1.1: every subkey of a version 6 primary key must be a
@@ -6069,9 +6149,20 @@ try {
     rnp::Key                pub;
     rnp::Key                sec;
     pgp_password_provider_t prov;
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    const bool psk = op->keygen.alg() == PGP_PKA_PERSISTENT_SYMMETRIC;
+#else
+    const bool psk = false;
+#endif
 
     if (op->primary) {
-        if (!op->keygen.generate(op->cert, sec, pub, op->ffi->secring->format)) {
+        if (psk) {
+            pgp_key_pkt_t secpkt;
+            if (!op->keygen.generate(secpkt, true)) {
+                return RNP_ERROR_KEY_GENERATION;
+            }
+            sec = rnp::Key(secpkt);
+        } else if (!op->keygen.generate(op->cert, sec, pub, op->ffi->secring->format)) {
             return RNP_ERROR_KEY_GENERATION;
         }
     } else {
@@ -6087,8 +6178,8 @@ try {
         }
     }
 
-    /* add public key part to the keyring */
-    if (!(op->gen_pub = op->ffi->pubring->add_key(pub))) {
+    /* add public key part to the keyring (persistent symmetric keys have none) */
+    if (!psk && !(op->gen_pub = op->ffi->pubring->add_key(pub))) {
         ret = RNP_ERROR_OUT_OF_MEMORY;
         goto done;
     }
@@ -6131,7 +6222,12 @@ try {
     if (!op || !handle) {
         return RNP_ERROR_NULL_POINTER;
     }
-    if (!op->gen_sec || !op->gen_pub) {
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    const bool psk = op->keygen.alg() == PGP_PKA_PERSISTENT_SYMMETRIC;
+#else
+    const bool psk = false;
+#endif
+    if (!op->gen_sec || (!op->gen_pub && !psk)) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
 
@@ -7957,7 +8053,7 @@ try {
 #if defined(ENABLE_PQC)
     bool prefer_pqc_enc_subkey = extract_flag(flags, RNP_KEY_PREFER_PQC_ENC_SUBKEY);
 #else
-    bool prefer_pqc_enc_subkey = false;
+    bool       prefer_pqc_enc_subkey = false;
 #endif
     if (flags) {
         FFI_LOG(primary_key->ffi, "Invalid flags: %" PRIu32, flags);
@@ -8731,9 +8827,9 @@ try {
              * parameter set (RFC 9106 §4): t=3, p=4, m=2^16 (64 MiB), which
              * is fast to run and does not require large amounts of memory. */
             argon2_t = params->argon2_t ? (uint8_t) params->argon2_t :
-                                          (uint8_t) PGP_S2K_ARGON2_DEFAULT_T;
+                                                (uint8_t) PGP_S2K_ARGON2_DEFAULT_T;
             argon2_p = params->argon2_p ? (uint8_t) params->argon2_p :
-                                          (uint8_t) PGP_S2K_ARGON2_DEFAULT_P;
+                                                (uint8_t) PGP_S2K_ARGON2_DEFAULT_P;
             if (params->argon2_m_kib) {
                 /* On-wire field is log2 of the memory in KiB (RFC 9580),
                  * matching Botan::Argon2 from_params(). */

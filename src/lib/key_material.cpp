@@ -155,6 +155,12 @@ KeyParams::create(pgp_pubkey_alg_t alg)
     case PGP_PKA_X448:
         return std::unique_ptr<KeyParams>(new ECCKeyParams(PGP_CURVE_448));
 #endif
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    case PGP_PKA_PERSISTENT_SYMMETRIC:
+        /* The key size selects the AES variant: 128, 192 or 256 bits
+         * (draft-ietf-openpgp-persistent-symmetric-keys, section 7.1). */
+        return std::unique_ptr<KeyParams>(new BitsKeyParams(256));
+#endif
     case PGP_PKA_DSA:
         return std::unique_ptr<KeyParams>(new DSAKeyParams());
     case PGP_PKA_ELGAMAL:

@@ -102,6 +102,11 @@ class HashList {
     /* v6 sigs with salt */
     void        add_alg(pgp_hash_alg_t alg, std::vector<uint8_t> salt);
     const Hash *get(pgp_hash_alg_t alg, std::vector<uint8_t> salt) const;
+    /* v6 cleartext sigs: the document data is hashed after the signature
+     * (and thus the salt) has been read */
+    void add_alg(pgp_hash_alg_t              alg,
+                 std::vector<uint8_t>        salt,
+                 const std::vector<uint8_t> &data);
 #endif
 
     std::vector<std::pair<std::unique_ptr<Hash>, std::vector<uint8_t>>> hashes;

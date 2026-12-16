@@ -1514,9 +1514,7 @@ TEST_F(rnp_tests, test_ffi_verify_v2_seipd_test_vector)
     rnp_ffi_destroy(ffi);
 }
 
-/* RNP currently skips v6 signatures on cleartext signatures.
-This test expects the failure. Eventually, if v6 signatures are supported, the test should be
-adapted */
+/* RFC 9580 A.6: a v6 cleartext signature over dash-escaped text. */
 TEST_F(rnp_tests, test_ffi_verify_v2_seipd_cleartext_test_vector)
 {
     rnp_ffi_t       ffi = NULL;
@@ -1532,13 +1530,13 @@ TEST_F(rnp_tests, test_ffi_verify_v2_seipd_cleartext_test_vector)
     assert_non_null(input);
     assert_rnp_success(rnp_output_to_path(&output, "decrypted"));
     assert_rnp_success(rnp_op_verify_create(&verify, ffi, input, output));
-    assert_int_equal(RNP_ERROR_SIGNATURE_INVALID, rnp_op_verify_execute(verify));
+    assert_rnp_success(rnp_op_verify_execute(verify));
 
-    // /* dash-escaped */
-    // assert_string_equal(
-    //   file_to_str("decrypted").c_str(),
-    //   "What we need from the grocery store:\n\n- tofu\n- vegetables\n- noodles\n");
-    // assert_int_equal(unlink("decrypted"), 0);
+    /* dash-escaped; the trailing blank line is part of the sample's cleartext */
+    assert_string_equal(
+      file_to_str("decrypted").c_str(),
+      "What we need from the grocery store:\n\n- tofu\n- vegetables\n- noodles\n\n");
+    assert_int_equal(unlink("decrypted"), 0);
 
     // cleanup
     rnp_input_destroy(input);

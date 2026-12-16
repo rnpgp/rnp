@@ -681,6 +681,18 @@ encrypted_add_recipient(rnp_ctx_t &              ctx,
     if (!userkey) {
         return RNP_ERROR_NO_SUITABLE_KEY;
     }
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* A persistent symmetric key is a secret key: unlock the recipient copy if
+     * it is protected, like the signing path does for its signer. */
+    std::unique_ptr<rnp::KeyLocker> psklock;
+    if ((userkey->alg() == PGP_PKA_PERSISTENT_SYMMETRIC) && userkey->encrypted()) {
+        psklock.reset(new rnp::KeyLocker(*userkey));
+        if (!userkey->unlock(ctx.pass_provider, PGP_OP_ENCRYPT)) {
+            RNP_LOG("failed to unlock persistent symmetric key");
+            return RNP_ERROR_BAD_PASSWORD;
+        }
+    }
+#endif
 
 #if defined(ENABLE_CRYPTO_REFRESH)
     /* Crypto Refresh: For X25519/X448 PKESKv3, AES is mandated */
