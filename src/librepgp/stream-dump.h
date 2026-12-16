@@ -31,9 +31,12 @@
 #include <stdbool.h>
 #include <sys/types.h>
 #include <memory>
+#include <map>
+#include <string>
 #include <vector>
 #include <nlohmann/json.hpp>
 #include "rnp.h"
+#include "fingerprint.hpp"
 #include "stream-def.h"
 #include "stream-common.h"
 #include "stream-parse.h"
@@ -51,15 +54,26 @@ struct dump_budget_t {
     bool   hit;
 };
 
+/* Mapping of confidential values to opaque tokens, shared by all (nested) dump
+ * contexts so that the same key ID/fingerprint/grip gets the same token wherever
+ * it occurs, without revealing the original value. */
+struct confidential_mask_t {
+    std::map<std::string, std::string> tokens;
+    std::map<std::string, size_t>      next_ids;
+};
+
 class DumpContext {
   protected:
     bool   dump_mpi{};
     bool   dump_packets{};
     bool   dump_grips{};
+    bool   strip_confidential{};
     size_t layers{};
     size_t stream_pkts{};
     size_t failures{};
     size_t dumped_pkts{};
+    /* mask for confidential values, shared between all (nested) dump contexts */
+    std::shared_ptr<confidential_mask_t> confidential_mask{};
     /* decryption of the encrypted packets: providers are used to obtain the session
      * key, raw PKESK/SKESK packets are collected while dumping and fed to the
      * decrypting source together with the encrypted packet which follows them */
@@ -99,10 +113,15 @@ class DumpContext {
     /* Position the underlying source after the consumed encrypted packet, once
      * the decrypting source dsrc is fully processed. */
     void finish_decrypt_src(rnp::Source &dsrc, const pgp_packet_hdr_t &hdr);
+    /* Return an opaque placeholder for a confidential value of the given kind (keyid,
+     * fingerprint, grip). The same value always gets the same placeholder within the
+     * dump, so occurrences of the same key can still be matched up. */
+    std::string confidential_token(const char *kind, const uint8_t *data, size_t len);
 
   public:
     DumpContext(pgp_source_t &asrc)
-        : zbudget(std::make_shared<dump_budget_t>(
+        : confidential_mask(std::make_shared<confidential_mask_t>()),
+          zbudget(std::make_shared<dump_budget_t>(
             dump_budget_t{MAXIMUM_DUMP_DECOMPRESSED_SIZE, false})),
           src(asrc){};
     virtual ~DumpContext(){};
@@ -125,6 +144,12 @@ class DumpContext {
         dump_packets = value;
     }
 
+    void
+    set_strip_confidential(bool value) noexcept
+    {
+        strip_confidential = value;
+    }
+
     /* Enable decryption of the encrypted packets during the dump, obtaining session
      * keys via the given providers. All three parameters must be set, otherwise
      * decryption stays disabled. */
@@ -144,9 +169,13 @@ class DumpContext {
 class DumpContextDst : public DumpContext {
     pgp_dest_t dst{};
 
-    void         dump_signature_subpacket(const pgp::pkt::sigsub::Raw &subpkt);
-    void         dump_signature_subpackets(const pgp::pkt::Signature &sig, bool hashed);
-    void         dump_signature_pkt(const pgp::pkt::Signature &sig);
+    void print_keyid(const std::string &name, const pgp::KeyID &keyid);
+    void print_fp(const std::string &name, const pgp::Fingerprint &fp, bool size = true);
+    void print_grip(const pgp::KeyGrip &grip);
+    void print_userid(const std::string &name, const std::string &uid);
+    void dump_signature_subpacket(const pgp::pkt::sigsub::Raw &subpkt);
+    void dump_signature_subpackets(const pgp::pkt::Signature &sig, bool hashed);
+    void dump_signature_pkt(const pgp::pkt::Signature &sig);
     rnp_result_t dump_signature();
     void         dump_key_material(const pgp::KeyMaterial *material);
     rnp_result_t dump_key();
@@ -177,8 +206,15 @@ class DumpContextDst : public DumpContext {
 class DumpContextJson : public DumpContext {
     nlohmann::ordered_json *json;
 
-    bool                   dump_signature_subpacket(const pgp::pkt::sigsub::Raw &subpkt,
-                                                    nlohmann::ordered_json &     obj);
+    bool add_keyid(nlohmann::ordered_json &obj, const char *name, const pgp::KeyID &keyid);
+    bool add_fp(nlohmann::ordered_json &obj, const char *name, const pgp::Fingerprint &fp);
+    bool add_grip(nlohmann::ordered_json &obj, const char *name, const pgp::KeyGrip &grip);
+    bool add_userid_string(nlohmann::ordered_json &obj,
+                           const char *            name,
+                           const uint8_t *         data,
+                           size_t                  len);
+    bool dump_signature_subpacket(const pgp::pkt::sigsub::Raw &subpkt,
+                                  nlohmann::ordered_json &     obj);
     nlohmann::ordered_json dump_signature_subpackets(const pgp::pkt::Signature &sig);
     rnp_result_t           dump_signature_pkt(const pgp::pkt::Signature &sig,
                                               nlohmann::ordered_json &   pkt);

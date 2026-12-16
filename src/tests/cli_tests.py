@@ -3040,6 +3040,55 @@ class Misc(unittest.TestCase):
         self.assertEqual(ret, 0, 'json all listing failed')
         compare_file_ex(data_path('test_list_packets/list_json_all.txt'), out,
                         'json all listing mismatch')
+        # List packets with confidential values stripped
+        secrets = ['ecc-p256',
+                   '23674f21b2441527', 'b54fdebbb673423a5d0aa54423674f21b2441527',
+                   'fc81aece90bce6e54d0d637d266109783ac8dac0',
+                   '37e285e9e9851491', '40e608afbc8d62cdcc08904f37e285e9e9851491',
+                   'a56dc8db8355747a809037459b4258b8a743eab5']
+        params = ['--list-packets', KEY_P256, '--grips', '--strip-confidential']
+        ret, out, _ = run_proc(RNP, params)
+        self.assertEqual(ret, 0, 'packet listing with stripped confidential values failed')
+        for secret in secrets:
+            self.assertNotIn(secret, out)
+        self.assertRegex(out, r'(?m)^    id: hidden$')
+        self.assertRegex(out, r'(?m)^    keyid: hidden-keyid-1$')
+        self.assertRegex(out, r'(?m)^    keyid: hidden-keyid-2$')
+        self.assertRegex(out, r'(?m)^    fingerprint: hidden-fingerprint-1$')
+        self.assertRegex(out, r'(?m)^        issuer fingerprint: hidden-fingerprint-1 \(20 bytes\)$')
+        self.assertRegex(out, r'(?m)^        issuer key ID: hidden-keyid-1$')
+        self.assertRegex(out, r'(?m)^    grip: hidden-grip-1$')
+        # List packets with confidential values stripped, JSON output
+        params = ['--json', '--list-packets', KEY_P256, '--grips', '--strip-confidential']
+        ret, out, _ = run_proc(RNP, params)
+        self.assertEqual(ret, 0, 'json packet listing with stripped values failed')
+        for secret in secrets:
+            self.assertNotIn(secret, out)
+        self.assertIn('"userid":"hidden"', out)
+        self.assertIn('"keyid":"hidden-keyid-1"', out)
+        self.assertIn('"fingerprint":"hidden-fingerprint-1"', out)
+        self.assertIn('"grip":"hidden-grip-1"', out)
+        self.assertIn('"issuer keyid":"hidden-keyid-1"', out)
+        # One-pass signature and signature issuer key id/fingerprint masking
+        MSG_SIGNED = data_path('test_messages/message-signed-rsae.txt.pgp')
+        secrets = ['cd4e184c0db4f372', 'd4d641aae55d758399b7bff6cd4e184c0db4f372']
+        params = ['--list-packets', MSG_SIGNED, '--strip-confidential']
+        ret, out, _ = run_proc(RNP, params)
+        self.assertEqual(ret, 0, 'signed message listing with stripped values failed')
+        for secret in secrets:
+            self.assertNotIn(secret, out)
+        self.assertRegex(out, r'(?m)^        signing key id: hidden-keyid-1$')
+        self.assertRegex(out, r'(?m)^            issuer fingerprint: hidden-fingerprint-1 \(20 bytes\)$')
+        self.assertRegex(out, r'(?m)^            issuer key ID: hidden-keyid-1$')
+        # literal filename is not masked (it is message metadata, not a key identifier)
+        self.assertIn('filename: message.txt', out)
+        params = ['--json', '--list-packets', MSG_SIGNED, '--strip-confidential']
+        ret, out, _ = run_proc(RNP, params)
+        self.assertEqual(ret, 0, 'signed message json listing with stripped values failed')
+        for secret in secrets:
+            self.assertNotIn(secret, out)
+        self.assertIn('"signer":"hidden-keyid-1"', out)
+        self.assertIn('"fingerprint":"hidden-fingerprint-1"', out)
         # List packets with notations
         params = ['--list-packets', data_path('test_key_edge_cases/key-critical-notations.pgp')]
         ret, out, _ = run_proc(RNP, params)

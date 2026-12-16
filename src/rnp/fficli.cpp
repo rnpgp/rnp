@@ -2706,6 +2706,10 @@ cli_rnp_dump_file(cli_rnp_t *rnp)
         flags |= RNP_DUMP_DECRYPT;
         jflags |= RNP_JSON_DUMP_DECRYPT;
     }
+    if (rnp->cfg().get_bool(CFG_STRIP_CONFIDENTIAL)) {
+        flags |= RNP_DUMP_STRIP_CONFIDENTIAL;
+        jflags |= RNP_JSON_DUMP_STRIP_CONFIDENTIAL;
+    }
 
     rnp_result_t ret = 0;
     if (!rnp->init_io(Operation::Dump, &input, &output)) {

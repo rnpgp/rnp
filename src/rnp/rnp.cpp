@@ -104,6 +104,8 @@ static const char *usage =
   "    --raw                 Dump raw packet contents as well.\n"
   "    --decrypt             Decrypt encrypted packets when secret key or password\n"
   "                          is available, dumping the decrypted contents.\n"
+  "    --strip-confidential  Mask confidential values: user IDs, key IDs,\n"
+  "                          fingerprints and grips are replaced with placeholders.\n"
   "\n"
   "Other options:\n"
   "  --homedir path          Override home directory (default is ~/.rnp/).\n"
@@ -184,6 +186,7 @@ enum optdefs {
     OPT_GRIPS,
     OPT_MPIS,
     OPT_RAW,
+    OPT_STRIP_CONFIDENTIAL,
     OPT_NOTTY,
     OPT_SOURCE,
     OPT_NOWRAP,
@@ -261,6 +264,7 @@ static struct option options[] = {
   {"grips", no_argument, NULL, OPT_GRIPS},
   {"mpi", no_argument, NULL, OPT_MPIS},
   {"raw", no_argument, NULL, OPT_RAW},
+  {"strip-confidential", no_argument, NULL, OPT_STRIP_CONFIDENTIAL},
   {"notty", no_argument, NULL, OPT_NOTTY},
   {"source", required_argument, NULL, OPT_SOURCE},
   {"no-wrap", no_argument, NULL, OPT_NOWRAP},
@@ -582,6 +586,9 @@ setoption(rnp_cfg &cfg, int val, const char *arg)
         return true;
     case OPT_RAW:
         cfg.set_bool(CFG_RAW, true);
+        return true;
+    case OPT_STRIP_CONFIDENTIAL:
+        cfg.set_bool(CFG_STRIP_CONFIDENTIAL, true);
         return true;
     case OPT_NOTTY:
         cfg.set_bool(CFG_NOTTY, true);

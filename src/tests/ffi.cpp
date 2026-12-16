@@ -7922,3 +7922,51 @@ TEST_F(rnp_tests, test_ffi_wrong_hex_length)
     assert_rnp_failure(rnp_locate_key(ffi, "keyid", "C6709B15C23A4A", &key));
     rnp_ffi_destroy(ffi);
 }
+
+TEST_F(rnp_tests, test_ffi_dump_strip_confidential)
+{
+    rnp_input_t  input = NULL;
+    rnp_output_t output = NULL;
+    char *       json = NULL;
+
+    /* JSON dump with confidential values stripped */
+    assert_rnp_success(rnp_input_from_path(&input, "data/test_list_packets/ecc-p256-pub.asc"));
+    assert_rnp_success(rnp_dump_packets_to_json(
+      input, RNP_JSON_DUMP_GRIP | RNP_JSON_DUMP_STRIP_CONFIDENTIAL, &json));
+    rnp_input_destroy(input);
+    input = NULL;
+    assert_non_null(json);
+    std::string jstr(json);
+    rnp_buffer_destroy(json);
+    assert_true(jstr.find("ecc-p256") == std::string::npos);
+    assert_true(jstr.find("23674f21b2441527") == std::string::npos);
+    assert_true(jstr.find("b54fdebbb673423a5d0aa54423674f21b2441527") == std::string::npos);
+    assert_true(jstr.find("fc81aece90bce6e54d0d637d266109783ac8dac0") == std::string::npos);
+    assert_true(jstr.find("\"userid\":\"hidden\"") != std::string::npos);
+    assert_true(jstr.find("\"keyid\":\"hidden-keyid-1\"") != std::string::npos);
+    assert_true(jstr.find("\"fingerprint\":\"hidden-fingerprint-1\"") != std::string::npos);
+    assert_true(jstr.find("\"grip\":\"hidden-grip-1\"") != std::string::npos);
+    assert_true(jstr.find("\"issuer keyid\":\"hidden-keyid-1\"") != std::string::npos);
+
+    /* text dump with confidential values stripped */
+    assert_rnp_success(rnp_input_from_path(&input, "data/test_list_packets/ecc-p256-pub.asc"));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(
+      rnp_dump_packets_to_output(input, output, RNP_DUMP_GRIP | RNP_DUMP_STRIP_CONFIDENTIAL));
+    rnp_input_destroy(input);
+    input = NULL;
+    uint8_t *buf = NULL;
+    size_t   len = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+    std::string tstr((const char *) buf, len);
+    rnp_output_destroy(output);
+    output = NULL;
+    assert_true(tstr.find("ecc-p256") == std::string::npos);
+    assert_true(tstr.find("23674f21b2441527") == std::string::npos);
+    assert_true(tstr.find("b54fdebbb673423a5d0aa54423674f21b2441527") == std::string::npos);
+    assert_true(tstr.find("fc81aece90bce6e54d0d637d266109783ac8dac0") == std::string::npos);
+    assert_true(tstr.find("id: hidden") != std::string::npos);
+    assert_true(tstr.find("keyid: hidden-keyid-1") != std::string::npos);
+    assert_true(tstr.find("fingerprint: hidden-fingerprint-1") != std::string::npos);
+    assert_true(tstr.find("grip: hidden-grip-1") != std::string::npos);
+}
