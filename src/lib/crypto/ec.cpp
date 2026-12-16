@@ -43,7 +43,7 @@
 namespace pgp {
 namespace ec {
 
-static id_str_pair ec_algo_to_botan[] = {
+static const id_str_pair ec_algo_to_botan[] = {
   {PGP_PKA_ECDH, "ECDH"},
   {PGP_PKA_ECDSA, "ECDSA"},
   {PGP_PKA_SM2, "SM2_Sig"},

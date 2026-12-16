@@ -495,6 +495,11 @@ typedef rnp_result_t (*rnp_external_signer_cb)(void *         app_ctx,
 
 /** create the top-level object used for interacting with the library
  *
+ *  Thread safety: separate rnp_ffi_t objects may be used concurrently from different
+ *  threads. A single rnp_ffi_t object, and the key, uid, signature, recipient and operation
+ *  handles created from it, must not be used concurrently from multiple threads without
+ *  external synchronization.
+ *
  *  @param ffi pointer that will be set to the created ffi object
  *  @param pub_format the format of the public keyring, RNP_KEYSTORE_GPG or other
  *         RNP_KEYSTORE_* constant. RNP_KEYSTORE_GPG21 is accepted here and

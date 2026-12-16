@@ -136,6 +136,7 @@ set(RNP_TEST_SOURCES
   load-kbx.cpp
   load-pgp.cpp
   log-switch.cpp
+  thread-safety.cpp
   partial-length.cpp
   pipe.cpp
   psk.cpp
@@ -196,6 +197,8 @@ endif()
 
 add_executable(rnp_tests ${RNP_TEST_SOURCES})
 
+find_package(Threads REQUIRED)
+
 if(MSVC)
 
   find_path(GETOPT_INCLUDE_DIR
@@ -238,6 +241,7 @@ endif()
 target_link_libraries(rnp_tests
   PRIVATE
     ${RNP_TESTS_LIBS}
+    Threads::Threads
 )
 if (CRYPTO_BACKEND_LOWERCASE STREQUAL "openssl")
   target_link_libraries(rnp_tests PRIVATE OpenSSL::Crypto)

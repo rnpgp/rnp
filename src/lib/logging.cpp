@@ -28,61 +28,65 @@
 #include "logging.h"
 #include "env-utils.h"
 
+#include <atomic>
 #include <string>
+
+/* Value the switch has at process start: tests which share one process
+ * restore it, so the logging state does not leak from one test to the next. */
+#ifdef NDEBUG
+static const int8_t _rnp_log_switch_default = -1; /* lazy-initialize later */
+#else
+static const int8_t _rnp_log_switch_default = 1; /* always on in debug build */
+#endif
 
 /* -1 -- not initialized
     0 -- logging is off
     1 -- logging is on
 */
-static int8_t _rnp_log_switch =
-#ifdef NDEBUG
-  -1 // lazy-initialize later
-#else
-  1 // always on in debug build
-#endif
-  ;
-
-/* Value the switch has at process start: tests which share one process
- * restore it, so the logging state does not leak from one test to the next. */
-static const int8_t _rnp_log_switch_default = _rnp_log_switch;
+static std::atomic<int8_t> _rnp_log_switch(_rnp_log_switch_default);
 
 /* Temporary disable logging */
-static size_t _rnp_log_disable = 0;
+static std::atomic<size_t> _rnp_log_disable(0);
 
 void
 set_rnp_log_switch(int8_t value)
 {
-    _rnp_log_switch = value;
+    _rnp_log_switch.store(value, std::memory_order_relaxed);
 }
 
 void
 reset_rnp_log_switch()
 {
-    _rnp_log_switch = _rnp_log_switch_default;
+    _rnp_log_switch.store(_rnp_log_switch_default, std::memory_order_relaxed);
 }
 
 bool
 rnp_log_switch()
 {
-    if (_rnp_log_switch < 0) {
+    if (_rnp_log_switch.load(std::memory_order_relaxed) < 0) {
         std::string var;
-        _rnp_log_switch = (rnp::getenv_utf8(RNP_LOG_CONSOLE, var) && (var != "0")) ? 1 : 0;
+        int8_t      value = (rnp::getenv_utf8(RNP_LOG_CONSOLE, var) && (var != "0")) ? 1 : 0;
+        int8_t      expected = -1;
+        _rnp_log_switch.compare_exchange_strong(expected, value, std::memory_order_relaxed);
     }
-    return !_rnp_log_disable && !!_rnp_log_switch;
+    return !_rnp_log_disable.load(std::memory_order_relaxed) &&
+           (_rnp_log_switch.load(std::memory_order_relaxed) > 0);
 }
 
 void
 rnp_log_stop()
 {
-    if (_rnp_log_disable < SIZE_MAX) {
-        _rnp_log_disable++;
+    size_t cur = _rnp_log_disable.load(std::memory_order_relaxed);
+    while ((cur < SIZE_MAX) &&
+           !_rnp_log_disable.compare_exchange_weak(cur, cur + 1, std::memory_order_relaxed)) {
     }
 }
 
 void
 rnp_log_continue()
 {
-    if (_rnp_log_disable) {
-        _rnp_log_disable--;
+    size_t cur = _rnp_log_disable.load(std::memory_order_relaxed);
+    while ((cur > 0) &&
+           !_rnp_log_disable.compare_exchange_weak(cur, cur - 1, std::memory_order_relaxed)) {
     }
 }

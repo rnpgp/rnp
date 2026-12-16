@@ -127,3 +127,15 @@ This example dumps OpenPGP packet information from the input stream
 command-line interface.
 
 The resulting human-readable text or JSON is printed to `stdout`.
+
+== Thread safety
+
+Different `rnp_ffi_t` objects may be used concurrently from different threads. Each context
+owns its keyrings, security profile, timestamp and random number generator, and no mutable
+state is shared between contexts.
+
+A single `rnp_ffi_t` object is not safe for concurrent use from multiple threads. The key,
+uid, signature and operation handles created from a context refer to objects owned by that
+context, so they must also be used from one thread at a time or protected by external
+synchronization. Applications that process data in parallel should create one `rnp_ffi_t`
+per worker thread.
