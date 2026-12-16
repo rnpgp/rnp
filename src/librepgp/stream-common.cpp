@@ -51,6 +51,7 @@
 #include "crypto/mem.h"
 #include <algorithm>
 #include <memory>
+#include <system_error>
 
 bool
 pgp_source_t::read(void *buf, size_t len, size_t *readres)
@@ -936,7 +937,8 @@ file_tmpdst_finish(pgp_dest_t *dst)
         }
 
         if (rnp_rename(param->path.c_str(), origpath.c_str())) {
-            RNP_LOG("failed to rename temporary path to target file: %s", strerror(errno));
+            RNP_LOG("failed to rename temporary path to target file: %s",
+                    std::error_code(errno, std::generic_category()).message().c_str());
             return RNP_ERROR_BAD_STATE;
         }
         return RNP_SUCCESS;
