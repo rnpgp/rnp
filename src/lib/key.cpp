@@ -2191,10 +2191,9 @@ Key::validate_primary(KeyStore &keyring)
         if (!sig) {
             continue;
         }
-        /* check whether subkey is expired - then do not mark key as valid */
-        if (sub->expired_with(*sig, now)) {
-            continue;
-        }
+        /* Subkey expiration affects only the subkey itself, not the primary key: a
+         * stripped key (no userids/certifications) must not become invalid just because
+         * its subkeys expired (issue #1829). */
         validity_.valid = true;
         return;
     }
