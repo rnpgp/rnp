@@ -111,6 +111,7 @@ set(RNP_TEST_SOURCES
   cli.cpp
   exportkey.cpp
   sig-subpacket.cpp
+  replacement-key.cpp
   ffi.cpp
   ffi-enc.cpp
   ffi-uid.cpp

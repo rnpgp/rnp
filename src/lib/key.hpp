@@ -137,6 +137,51 @@ class Key {
     size_t            revoker_count() const;
     const pgp::Fingerprint &get_revoker(size_t idx) const;
 
+    /**
+     * @brief Get the signature holding the key's current Replacement Key
+     *        subpacket (draft-ietf-openpgp-replacementkey-09, section 4.2).
+     *
+     * Section 4.2: "If the primary key is revoked with a Reason for Revocation
+     * of 'Key is superseded' ... the current Replacement Key subpacket (if any)
+     * is found in the most recent valid Key Revocation signature. If it is not
+     * revoked, the current Replacement Key subpacket (if any) is found in the
+     * most recent valid Direct Key signature." A signature carrying more than
+     * one Replacement Key subpacket in its hashed area contributes none, and
+     * section 5.3 requires ignoring any Replacement Key subpacket in a Key
+     * Revocation signature whose reason is not "Key is superseded".
+     *
+     * @return pointer to the signature, or nullptr if there is no current
+     *         Replacement Key subpacket.
+     */
+    const Signature *current_replacement_key_sig() const;
+
+    /**
+     * @brief Get the key's current Replacement Key subpacket (draft section 4.2).
+     *
+     * @return pointer to the subpacket, or nullptr if there is no current one.
+     */
+    const pgp::pkt::sigsub::ReplacementKey *current_replacement_key() const;
+
+    /**
+     * @brief Check whether the key's current Replacement Key subpacket targets
+     *        the given primary key, verifying the target record's version,
+     *        fingerprint and SHA3-256 imprint (sections 4.1.1 and 4.2).
+     */
+    bool replacement_key_refers_to(const Key &candidate) const;
+
+    /**
+     * @brief Check whether the key and other form an Identity Equivalence
+     *        Binding (draft section 5.1): a matching pair of forward- and
+     *        backward-reference Replacement Key subpackets on their most recent
+     *        valid direct self-signatures or key revocations, each referring
+     *        to the other primary key.
+     *
+     * @param other other primary key.
+     * @param now current time used to reject expired binding signatures; 0
+     *            skips the explicit expiration check.
+     */
+    bool replacement_key_bound(const Key &other, uint64_t now = 0) const;
+
     const pgp_key_pkt_t &   pkt() const noexcept;
     pgp_key_pkt_t &         pkt() noexcept;
     void                    set_pkt(const pgp_key_pkt_t &pkt);
@@ -567,6 +612,34 @@ class Key {
     /** @brief Merge subkey with the source, i.e. add all new signatures */
     bool merge(const Key &src, Key *primary);
 };
+
+/**
+ * @brief Compute the SHA3-256 key imprint of a primary key packet
+ *        (draft-ietf-openpgp-replacementkey-09, sections 4.1 and 4.1.1): the
+ *        digest is calculated over the same normalized octet sequence as the
+ *        fingerprint, with SHA3-256 for all target key versions.
+ */
+std::vector<uint8_t> replacement_key_imprint(const Key &key);
+
+/**
+ * @brief Verify a Replacement Key target record against a candidate primary
+ *        key. The record must be understood, the key version and fingerprint
+ *        must equal the record's, and the SHA3-256 imprint must match
+ *        (draft section 4.1.1: "A receiving implementation MAY use the
+ *        fingerprint to locate a target key, but MUST verify that the imprint
+ *        matches.").
+ */
+bool replacement_key_target_matches(const Key &                                     candidate,
+                                    const pgp::pkt::sigsub::ReplacementKey::Target &target);
+
+/**
+ * @brief Resolve the key's current Replacement Key target records against a
+ *        keyring. Candidate keys are looked up by fingerprint and verified by
+ *        imprint; unknown-version, malformed, or missing targets are skipped.
+ *        The result preserves the target record order (decreasing preference
+ *        for backward references, draft section 4.2).
+ */
+std::vector<const Key *> resolve_replacement_keys(const KeyStore &keyring, const Key &key);
 
 class KeyLocker {
     bool lock_;

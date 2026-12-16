@@ -984,6 +984,20 @@ class ReplacementKey : public Raw {
          * interpret (unknown version, or malformed and skipped per the
          * draft), so a round-trip preserves the subpacket byte-for-byte. */
         std::vector<uint8_t> raw;
+
+        /* True when this implementation understood the target record: the
+         * version is one we accept, its fingerprint has the corresponding
+         * length, and the SHA3-256 imprint is present. Unknown-version and
+         * malformed records are kept only in raw and must be ignored. */
+        bool
+        understood() const noexcept
+        {
+            if (!raw.empty() || (imprint.size() != IMPRINT_LEN)) {
+                return false;
+            }
+            return ((version == 4) && (fingerprint.size() == V4_FINGERPRINT_LEN)) ||
+                   ((version == 6) && (fingerprint.size() == V6_FINGERPRINT_LEN));
+        }
     };
 
   private:
