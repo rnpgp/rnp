@@ -1250,3 +1250,85 @@ TEST_F(rnp_tests, test_issuer_fp_version_v6)
     assert_non_null(store.search(*search));
 }
 #endif
+
+TEST_F(rnp_tests, test_stripped_key_expired_subkey_validity)
+{
+    const uint64_t now = 1600000000;
+    global_ctx.set_time(now);
+
+    auto test_stripped = [&](bool primary_selfsig) {
+        rnp::KeygenParams keygen(PGP_PKA_RSA, global_ctx);
+        auto &            rsa = dynamic_cast<pgp::RSAKeyParams &>(keygen.key_params());
+        rsa.set_bits(1024);
+        rnp::CertParams cert;
+        cert.userid = "stripped@rnp";
+        rnp::Key sec;
+        rnp::Key pub;
+        assert_true(keygen.generate(cert, sec, pub));
+
+        /* A stripped key has no userids/certifications; optionally it still carries the
+         * primary key's own direct-key self-signature. */
+        if (primary_selfsig) {
+            pgp::pkt::Signature dirsig;
+            sec.sign_init(global_ctx.rng, dirsig, PGP_HASH_SHA256, now, sec.version());
+            dirsig.set_type(PGP_SIG_DIRECT);
+            dirsig.set_key_flags(PGP_KF_CERTIFY | PGP_KF_SIGN);
+            sec.sign_direct(sec.pkt(), dirsig, global_ctx);
+            sec.add_sig(dirsig, rnp::UserID::None);
+            pub.add_sig(dirsig, rnp::UserID::None);
+        }
+
+        /* Add a subkey whose binding expires in 100 seconds. */
+        rnp::Key           subsec;
+        rnp::Key           subpub;
+        rnp::BindingParams binding;
+        binding.flags = PGP_KF_ENCRYPT;
+        binding.key_expiration = 100;
+        pgp_password_provider_t prov = {};
+        assert_true(keygen.generate(binding, sec, pub, subsec, subpub, prov));
+
+        /* Strip the userid and its certification. */
+        sec.del_uid(0);
+        pub.del_uid(0);
+        assert_int_equal(pub.uid_count(), 0);
+
+        rnp::KeyStore keyring(global_ctx);
+        auto *        stored = keyring.add_key(pub);
+        assert_non_null(stored);
+        assert_non_null(keyring.add_key(subpub));
+        stored->revalidate(keyring);
+
+        assert_true(stored->valid());
+        assert_false(stored->expired());
+        auto *stored_sub = keyring.get_subkey(*stored, 0);
+        assert_non_null(stored_sub);
+        assert_true(stored_sub->valid());
+        assert_false(stored_sub->expired());
+
+        /* Advance past the subkey binding expiration. The primary key's validity does
+         * not derive from subkey expiration, so it stays valid; only the subkey
+         * expires. */
+        global_ctx.set_time(now + 1000);
+        stored->revalidate(keyring);
+
+        assert_true(stored->valid());
+        assert_false(stored->expired());
+        assert_int_equal(stored->subkey_count(), 1);
+        stored_sub = keyring.get_subkey(*stored, 0);
+        assert_non_null(stored_sub);
+        assert_false(stored_sub->valid());
+        assert_true(stored_sub->expired());
+        assert_int_equal(stored_sub->expiration(), 100);
+        /* the expired subkey's binding signature itself is still valid */
+        auto *bind_sig = stored_sub->latest_binding();
+        assert_non_null(bind_sig);
+        assert_true(bind_sig->validity.valid());
+        global_ctx.set_time(now);
+    };
+
+    /* stripped key with the primary key's own self-signature */
+    test_stripped(true);
+    /* stripped key with only subkey bindings (like the case8 fixture) */
+    test_stripped(false);
+    global_ctx.set_time(0);
+}
