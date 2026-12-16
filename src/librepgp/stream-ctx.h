@@ -140,9 +140,10 @@ typedef struct rnp_ctx_t {
     std::list<rnp::Key *>                recipients; /* recipients of the encrypted message */
     std::list<rnp_symmetric_pass_info_t> passwords;  /* passwords to encrypt message */
     std::list<rnp_signer_info_t>         signers;    /* keys to which sign message */
-    rnp::SecurityContext &               sec_ctx;    /* security context */
-    rnp::KeyProvider &                   key_provider;  /* Key provider */
-    pgp_password_provider_t &            pass_provider; /* Password provider */
+    rnp_external_signer_t                external_signer; /* external signing callback */
+    rnp::SecurityContext &               sec_ctx;         /* security context */
+    rnp::KeyProvider &                   key_provider;    /* Key provider */
+    pgp_password_provider_t &            pass_provider;   /* Password provider */
 
     rnp_ctx_t(rnp::SecurityContext &   sctx,
               rnp::KeyProvider &       kprov,

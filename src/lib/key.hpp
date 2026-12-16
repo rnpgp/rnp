@@ -72,6 +72,7 @@ class Key {
     pgp::Fingerprints   revokers_;
     pgp_validity_t      validity_{};   /* key's validity */
     uint64_t            valid_till_{}; /* date till which key is/was valid */
+    bool                external_{};   /* private-key operations are delegated externally */
 
     Signature *latest_uid_selfcert(uint32_t uid);
     void       add_uid_pkt_cert(pgp_userid_pkt_t &uid,
@@ -227,6 +228,12 @@ class Key {
     bool             can_certify() const noexcept;
     bool             can_encrypt() const noexcept;
     bool             has_secret() const noexcept;
+    /** @brief Check whether the key is marked as external, i.e. private-key
+     *  operations are delegated to an application-provided callback rather than
+     *  performed with secret material held by rnp. */
+    bool external() const noexcept;
+    /** @brief Mark or unmark the key as external. */
+    void set_external(bool value) noexcept;
 #if defined(ENABLE_PQC)
     bool        is_pqc() const noexcept;
     static bool is_pqc_alg(pgp_pubkey_alg_t alg);

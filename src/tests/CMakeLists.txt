@@ -114,6 +114,7 @@ set(RNP_TEST_SOURCES
   replacement-key.cpp
   ffi.cpp
   ffi-enc.cpp
+  ffi-sign.cpp
   ffi-uid.cpp
   ffi-key-sig.cpp
   ffi-key-prop.cpp

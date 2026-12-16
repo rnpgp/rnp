@@ -646,6 +646,8 @@ rnp_ffi_st::rnp_ffi_st(rnp::KeyFormat pub_fmt, rnp::KeyFormat sec_fmt)
     getkeycb_ctx = NULL;
     getpasscb = NULL;
     getpasscb_ctx = NULL;
+    external_signer_cb = NULL;
+    external_signer_ctx = NULL;
     key_provider.callback = ffi_key_provider;
     key_provider.userdata = this;
     pass_provider.callback = rnp_password_cb_bounce;
@@ -757,6 +759,18 @@ try {
     }
     ffi->getpasscb = getpasscb;
     ffi->getpasscb_ctx = getpasscb_ctx;
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_ffi_set_external_signer(rnp_ffi_t ffi, rnp_external_signer_cb cb, void *app_ctx)
+try {
+    if (!ffi) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    ffi->external_signer_cb = cb;
+    ffi->external_signer_ctx = app_ctx;
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -2759,8 +2773,17 @@ rnp_op_add_signature(rnp_ffi_t                 ffi,
      * message signal support of post-quantum algorithms, and the caller didn't opt out */
     pref_pqc_sign = ctx.pref_pqc_sign_subkey && ctx.recipients_signal_pqc();
 #endif
-    auto *signkey = find_suitable_key(
-      PGP_OP_SIGN, get_key_require_secret(key), &key->ffi->key_provider, false, pref_pqc_sign);
+    rnp::Key *extkey = NULL;
+    if (key->pub && key->pub->external()) {
+        extkey = key->pub;
+    } else if (key->sec && key->sec->external()) {
+        extkey = key->sec;
+    }
+    auto *signkey = find_suitable_key(PGP_OP_SIGN,
+                                      extkey ? extkey : get_key_require_secret(key),
+                                      &key->ffi->key_provider,
+                                      false,
+                                      pref_pqc_sign);
     if (!signkey) {
         return RNP_ERROR_NO_SUITABLE_KEY;
     }
@@ -3189,6 +3212,13 @@ try {
 }
 FFI_GUARD
 
+static void
+rnp_op_set_external_signer(rnp_ctx_t &ctx, rnp_ffi_t ffi)
+{
+    ctx.external_signer.cb = ffi->external_signer_cb;
+    ctx.external_signer.app_ctx = ffi->external_signer_ctx;
+}
+
 static rnp_result_t
 rnp_op_add_signatures(rnp_op_sign_signatures_t &opsigs, rnp_ctx_t &ctx)
 {
@@ -3208,6 +3238,10 @@ rnp_op_add_signatures(rnp_op_sign_signatures_t &opsigs, rnp_ctx_t &ctx)
         }
         if (!sig.create_set) {
             sinfo.sigcreate = ctx.sigcreate;
+        }
+        if (sinfo.key->external() && !ctx.external_signer.cb) {
+            FFI_LOG(sig.ffi, "External signer callback is not set");
+            return RNP_ERROR_SIGNING_FAILED;
         }
         /* Refuse weak hash algorithms unless enabled by the security profile. */
         if (ctx.sec_ctx.profile.hash_level(
@@ -3245,6 +3279,7 @@ try {
     }
 
     rnp_result_t ret = RNP_ERROR_GENERIC;
+    rnp_op_set_external_signer(op->rnpctx, op->ffi);
     if (!op->signatures.empty() && (ret = rnp_op_add_signatures(op->signatures, op->rnpctx))) {
         return ret;
     }
@@ -3439,6 +3474,7 @@ try {
         op->rnpctx.halg = DEFAULT_PGP_HASH_ALG;
     }
     rnp_result_t ret = RNP_ERROR_GENERIC;
+    rnp_op_set_external_signer(op->rnpctx, op->ffi);
     if ((ret = rnp_op_add_signatures(op->signatures, op->rnpctx))) {
         return ret;
     }
@@ -8876,6 +8912,48 @@ try {
     if (handle == NULL || result == NULL)
         return RNP_ERROR_NULL_POINTER;
     *result = handle->pub != NULL;
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_key_set_external(rnp_key_handle_t handle, bool external)
+try {
+    if (handle == NULL) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    rnp::Key *key = handle->pub ? handle->pub : handle->sec;
+    if (!key) {
+        return RNP_ERROR_NO_SUITABLE_KEY;
+    }
+    pgp::Fingerprint fp = key->fp();
+    if (handle->pub) {
+        handle->pub->set_external(external);
+    }
+    if (handle->sec) {
+        handle->sec->set_external(external);
+    }
+    if (auto *k = handle->ffi->pubring->get_key(fp)) {
+        k->set_external(external);
+    }
+    if (auto *k = handle->ffi->secring->get_key(fp)) {
+        k->set_external(external);
+    }
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_key_is_external(rnp_key_handle_t handle, bool *result)
+try {
+    if (handle == NULL || result == NULL) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    if (!handle->pub && !handle->sec) {
+        return RNP_ERROR_NO_SUITABLE_KEY;
+    }
+    *result =
+      (handle->pub && handle->pub->external()) || (handle->sec && handle->sec->external());
     return RNP_SUCCESS;
 }
 FFI_GUARD

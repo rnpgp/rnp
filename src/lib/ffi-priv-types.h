@@ -116,6 +116,8 @@ struct rnp_ffi_st {
     void *                  getkeycb_ctx;
     rnp_password_cb         getpasscb;
     void *                  getpasscb_ctx;
+    rnp_external_signer_cb  external_signer_cb;
+    void *                  external_signer_ctx;
     rnp::KeyProvider        key_provider;
     pgp_password_provider_t pass_provider;
     rnp::SecurityContext    context;

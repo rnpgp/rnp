@@ -523,6 +523,7 @@ Key::Key(const Key &src, bool pubonly)
     format = src.format;
     validity_ = src.validity_;
     valid_till_ = src.valid_till_;
+    external_ = src.external_;
 }
 
 Key::Key(const pgp_transferable_key_t &src) : Key(src.key)
@@ -1210,6 +1211,18 @@ Key::can_encrypt() const noexcept
 }
 
 bool
+Key::external() const noexcept
+{
+    return external_;
+}
+
+void
+Key::set_external(bool value) noexcept
+{
+    external_ = value;
+}
+
+bool
 Key::has_secret() const noexcept
 {
     if (!is_secret()) {
@@ -1297,7 +1310,7 @@ Key::usable_for(pgp_op_t op, bool if_secret) const
     case PGP_OP_ADD_SUBKEY:
         return is_primary() && (can_certify() || can_sign()) && (if_secret || has_secret());
     case PGP_OP_SIGN:
-        return can_sign() && valid() && (if_secret || has_secret());
+        return can_sign() && valid() && (if_secret || has_secret() || external_);
     case PGP_OP_CERTIFY:
         /* A primary key can always certify, regardless of the certified
          * key flags -- matching GnuPG's behavior (issue #751). */
