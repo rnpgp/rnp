@@ -1,6 +1,9 @@
-# Nightly dispatch of the core full-matrix workflows on active release
-# branches. Scheduled workflows always run against the default branch, so
-# without this release/* branches would only be tested on their own pushes.
+# Nightly build and test of the active release branches against the current
+# runner image and dependency versions. Scheduled workflows always run
+# against the default branch, and the release branches have no
+# workflow_dispatch trigger of their own (their workflow files predate it),
+# so this workflow checks out each release/* branch directly and builds and
+# tests it.
 name: release-branches
 
 on:
@@ -10,7 +13,6 @@ on:
   workflow_dispatch:
 
 permissions:
-  actions: write
   contents: read
 
 concurrency:
@@ -18,28 +20,61 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  dispatch:
-    name: Dispatch full-matrix CI on active release branches
+  discover:
+    name: Discover active release branches
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
+    outputs:
+      branches: ${{ steps.list.outputs.branches }}
     steps:
-      - name: Dispatch full-matrix workflows on release branches
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - id: list
+        name: List release/* branches
         run: |
           set -eu
           branches=$(git ls-remote --heads "https://github.com/${GITHUB_REPOSITORY}.git" \
-            'refs/heads/release/*' | sed -e 's#^.*refs/heads/##' | sort)
-          if [ -z "$branches" ]; then
-            echo "No release branches found; nothing to dispatch."
-            exit 0
-          fi
-          # Each of these workflows defaults to the full matrix when
-          # dispatched without inputs.
-          while IFS= read -r branch; do
-            [ -n "$branch" ] || continue
-            for workflow in ubuntu.yml macos.yml windows-native.yml abidiff.yml; do
-              echo "Dispatching ${workflow} on ${branch}"
-              gh workflow run "${workflow}" --repo "${GITHUB_REPOSITORY}" --ref "${branch}"
-            done
-          done <<< "$branches"
+            'refs/heads/release/*' | sed -e 's#^.*refs/heads/##' | sort | \
+            python3 -c 'import json, sys; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')
+          echo "branches=${branches}" >> "$GITHUB_OUTPUT"
+
+  tests:
+    name: ${{ matrix.branch }}
+    needs: discover
+    if: needs.discover.outputs.branches != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: ${{ fromJSON(needs.discover.outputs.branches) }}
+    steps:
+      - name: Checkout ${{ matrix.branch }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ matrix.branch }}
+          fetch-depth: 1
+          submodules: true
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get -y update
+          sudo apt-get -y install cmake libbz2-dev libjson-c-dev libssl-dev asciidoctor
+
+      - name: Configure
+        run: |
+          echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
+          cmake -B build \
+            -DBUILD_SHARED_LIBS=ON \
+            -DCRYPTO_BACKEND=openssl \
+            -DDOWNLOAD_GTEST=ON \
+            -DCMAKE_BUILD_TYPE=Release .
+
+      - name: Build
+        run: cmake --build build --parallel "${CORES}"
+
+      - name: Test
+        run: |
+          mkdir -p "build/Testing/Temporary"
+          cp "cmake/CTestCostData.txt" "build/Testing/Temporary" || true
+          export PATH="$PWD/build/src/lib:$PATH"
+          ctest --parallel 1 --test-dir build --output-on-failure -E '_slow$'
