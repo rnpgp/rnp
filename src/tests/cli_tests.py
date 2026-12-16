@@ -7560,7 +7560,7 @@ class RnpSopv(unittest.TestCase):
         with open(tsk1, 'w+') as f:
             f.write(self.export_cert(self.UID1, secret=True))
         self.assertIn('PRIVATE KEY BLOCK', file_text(tsk1))
-        ret, out, err = self.sopv_run(['extract-certificates', tsk1])
+        ret, out, err = self.sopv_run(['extract-cert', tsk1])
         self.assertEqual(ret, 0)
         self.assertIn('PUBLIC KEY BLOCK', out)
         self.assertNotIn('PRIVATE KEY BLOCK', out)
@@ -7575,20 +7575,20 @@ class RnpSopv(unittest.TestCase):
         # multiple keys, positional arguments
         with open(tsk2, 'w+') as f:
             f.write(self.export_cert(self.UID2, secret=True))
-        ret, out, err = self.sopv_run(['extract-certificates', tsk1, tsk2])
+        ret, out, err = self.sopv_run(['extract-cert', tsk1, tsk2])
         self.assertEqual(ret, 0)
         self.assertEqual(out.count('BEGIN PGP PUBLIC KEY BLOCK'), 2)
         # multiple keys via standard input
         with open(tsk1) as f1, open(tsk2) as f2:
             keys = f1.read() + f2.read()
-        ret, out, err = self.sopv_run(['extract-certificates'], keys)
+        ret, out, err = self.sopv_run(['extract-cert'], keys)
         self.assertEqual(ret, 0)
         self.assertEqual(out.count('BEGIN PGP PUBLIC KEY BLOCK'), 2)
         # certificates are not key material
-        ret, _, err = self.sopv_run(['extract-certificates', cert])
+        ret, _, err = self.sopv_run(['extract-cert', cert])
         self.assertNotEqual(ret, 0)
         # missing input file
-        ret, _, err = self.sopv_run(['extract-certificates', tsk1 + '.nonexistent'])
+        ret, _, err = self.sopv_run(['extract-cert', tsk1 + '.nonexistent'])
         self.assertEqual(ret, 61)
 
     def test_special_designators(self):
