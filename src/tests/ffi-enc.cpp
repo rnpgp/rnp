@@ -1536,13 +1536,13 @@ TEST_F(rnp_tests, test_ffi_verify_v2_seipd_cleartext_test_vector)
     assert_string_equal(
       file_to_str("decrypted").c_str(),
       "What we need from the grocery store:\n\n- tofu\n- vegetables\n- noodles\n\n");
-    assert_int_equal(unlink("decrypted"), 0);
 
     // cleanup
     rnp_input_destroy(input);
     rnp_output_destroy(output);
     rnp_op_verify_destroy(verify);
     rnp_ffi_destroy(ffi);
+    assert_int_equal(unlink("decrypted"), 0);
 }
 #endif
 
