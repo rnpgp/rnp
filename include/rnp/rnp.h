@@ -71,12 +71,16 @@ typedef uint32_t rnp_result_t;
 #define RNP_JSON_DUMP_GRIP (1U << 2)
 /** try to decrypt the encrypted packets, dumping their decrypted contents */
 #define RNP_JSON_DUMP_DECRYPT (1U << 3)
+/** mask confidential values: user IDs, key IDs, fingerprints and key grips */
+#define RNP_JSON_DUMP_STRIP_CONFIDENTIAL (1U << 4)
 
 #define RNP_DUMP_MPI (1U << 0)
 #define RNP_DUMP_RAW (1U << 1)
 #define RNP_DUMP_GRIP (1U << 2)
 /** try to decrypt the encrypted packets, dumping their decrypted contents */
 #define RNP_DUMP_DECRYPT (1U << 3)
+/** mask confidential values: user IDs, key IDs, fingerprints and key grips */
+#define RNP_DUMP_STRIP_CONFIDENTIAL (1U << 4)
 
 /**
  * Flags for the key loading/saving functions.

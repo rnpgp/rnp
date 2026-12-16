@@ -465,6 +465,52 @@ dst_print_fp(pgp_dest_t &            dst,
     dst_print_hex(dst, name, fp.data(), fp.size(), size);
 }
 
+/* Placeholder substituted for a user ID when confidential values are stripped */
+static const char *const HIDDEN_UID = "hidden";
+
+void
+rnp::DumpContextDst::print_keyid(const std::string &name, const pgp::KeyID &keyid)
+{
+    if (!strip_confidential) {
+        dst_print_keyid(dst, name, keyid);
+        return;
+    }
+    auto token = confidential_token("keyid", keyid.data(), keyid.size());
+    dst_printf(dst, "%s: %s\n", name.c_str(), token.c_str());
+}
+
+void
+rnp::DumpContextDst::print_fp(const std::string &name, const pgp::Fingerprint &fp, bool size)
+{
+    if (!strip_confidential) {
+        dst_print_fp(dst, name, fp, size);
+        return;
+    }
+    auto token = confidential_token("fingerprint", fp.data(), fp.size());
+    if (size) {
+        dst_printf(dst, "%s: %s (%d bytes)\n", name.c_str(), token.c_str(), (int) fp.size());
+    } else {
+        dst_printf(dst, "%s: %s\n", name.c_str(), token.c_str());
+    }
+}
+
+void
+rnp::DumpContextDst::print_grip(const pgp::KeyGrip &grip)
+{
+    if (!strip_confidential) {
+        dst_print_hex(dst, "grip", grip.data(), grip.size(), false);
+        return;
+    }
+    auto token = confidential_token("grip", grip.data(), grip.size());
+    dst_printf(dst, "grip: %s\n", token.c_str());
+}
+
+void
+rnp::DumpContextDst::print_userid(const std::string &name, const std::string &uid)
+{
+    dst_print_str(dst, name.c_str(), strip_confidential ? std::string(HIDDEN_UID) : uid);
+}
+
 static void
 dst_print_s2k(pgp_dest_t &dst, pgp_s2k_t &s2k)
 {
@@ -696,17 +742,38 @@ DumpContext::copy_params(const DumpContext &ctx)
     dump_mpi = ctx.dump_mpi;
     dump_packets = ctx.dump_packets;
     dump_grips = ctx.dump_grips;
+    strip_confidential = ctx.strip_confidential;
     /* this could be called only from upper layer dumper */
     layers = ctx.layers;
     stream_pkts = ctx.stream_pkts;
     failures = ctx.failures;
     dumped_pkts = ctx.dumped_pkts;
     zbudget = ctx.zbudget;
+    confidential_mask = ctx.confidential_mask;
     /* decrypt params are inherited by the nested layers, while collected session
      * key packets are not: each layer collects its own ones */
     pass_provider = ctx.pass_provider;
     key_provider = ctx.key_provider;
     rnpctx = ctx.rnpctx;
+}
+
+std::string
+DumpContext::confidential_token(const char *kind, const uint8_t *data, size_t len)
+{
+    if (!confidential_mask) {
+        confidential_mask = std::make_shared<confidential_mask_t>();
+    }
+    std::string key(kind);
+    key.push_back(':');
+    key.append(reinterpret_cast<const char *>(data), len);
+    auto it = confidential_mask->tokens.find(key);
+    if (it != confidential_mask->tokens.end()) {
+        return it->second;
+    }
+    size_t      id = ++confidential_mask->next_ids[kind];
+    std::string token = std::string("hidden-") + kind + "-" + std::to_string(id);
+    confidential_mask->tokens.emplace(std::move(key), token);
+    return token;
 }
 
 bool
@@ -913,12 +980,12 @@ DumpContextDst::dump_signature_subpacket(const pkt::sigsub::Raw &subpkt)
         dst_printf(dst, "%s\n", sname);
         dst_printf(dst, "class: %" PRIu8 "\n", sub.rev_class());
         dst_print_palg(dst, NULL, sub.alg());
-        dst_print_fp(dst, "fingerprint", sub.fp());
+        print_fp("fingerprint", sub.fp());
         break;
     }
     case pkt::sigsub::Type::IssuerKeyID: {
         auto &sub = dynamic_cast<const pkt::sigsub::IssuerKeyID &>(subpkt);
-        dst_print_keyid(dst, sname, sub.keyid());
+        print_keyid(sname, sub.keyid());
         break;
     }
     case pkt::sigsub::Type::NotationData: {
@@ -983,7 +1050,7 @@ DumpContextDst::dump_signature_subpacket(const pkt::sigsub::Raw &subpkt)
     }
     case pkt::sigsub::Type::SignersUserID: {
         auto &sub = dynamic_cast<const pkt::sigsub::SignersUserID &>(subpkt);
-        dst_print_str(dst, sname, sub.signer());
+        print_userid(sname, sub.signer());
         break;
     }
     case pkt::sigsub::Type::RevocationReason: {
@@ -1014,13 +1081,13 @@ DumpContextDst::dump_signature_subpacket(const pkt::sigsub::Raw &subpkt)
     }
     case pkt::sigsub::Type::IssuerFingerprint: {
         auto &sub = dynamic_cast<const pkt::sigsub::IssuerFingerprint &>(subpkt);
-        dst_print_fp(dst, sname, sub.fp());
+        print_fp(sname, sub.fp());
         break;
     }
 #if defined(ENABLE_CRYPTO_REFRESH)
     case pkt::sigsub::Type::IntendedRecipientFingerprint: {
         auto &sub = dynamic_cast<const pkt::sigsub::IntendedRecipientFingerprint &>(subpkt);
-        dst_print_fp(dst, "intended recipient fingerprint", sub.fp());
+        print_fp("intended recipient fingerprint", sub.fp());
         break;
     }
 #endif
@@ -1074,7 +1141,7 @@ DumpContextDst::dump_signature_pkt(const pkt::Signature &sig)
     dst_print_sig_type(dst, "type", sig.type());
     if (sig.version < PGP_V4) {
         dst_print_time(dst, "creation time", sig.creation_time);
-        dst_print_keyid(dst, "signing key id", sig.signer);
+        print_keyid("signing key id", sig.signer);
     }
     dst_print_palg(dst, NULL, sig.palg);
     dst_print_halg(dst, NULL, sig.halg);
@@ -1388,10 +1455,10 @@ DumpContextDst::dump_key()
 
     try {
         Fingerprint fp(key);
-        dst_print_keyid(dst, "keyid", fp.keyid());
+        print_keyid("keyid", fp.keyid());
 
         if (dump_grips) {
-            dst_print_fp(dst, "fingerprint", fp, false);
+            print_fp("fingerprint", fp, false);
         }
     } catch (const std::exception &e) {
         dst_printf(dst, "failed to calculate fingerprint and/or keyid\n");
@@ -1400,7 +1467,7 @@ DumpContextDst::dump_key()
     if (dump_grips) {
         if (key.material) {
             KeyGrip grip = key.material->grip();
-            dst_print_hex(dst, "grip", grip.data(), grip.size(), false);
+            print_grip(grip);
         } else {
             dst_printf(dst, "grip: failed to calculate\n");
         }
@@ -1437,7 +1504,11 @@ DumpContextDst::dump_userid()
     switch (uid.tag) {
     case PGP_PKT_USER_ID:
         dst_printf(dst, "id: ");
-        dst_write(dst, uid.uid);
+        if (strip_confidential) {
+            dst_printf(dst, "%s", HIDDEN_UID);
+        } else {
+            dst_write(dst, uid.uid);
+        }
         dst_printf(dst, "\n");
         break;
     case PGP_PKT_USER_ATTR:
@@ -1469,12 +1540,12 @@ DumpContextDst::dump_pk_session_key()
     dst_printf(dst, "version: %d\n", (int) pkey.version);
 #if defined(ENABLE_CRYPTO_REFRESH)
     if (pkey.version == PGP_PKSK_V6) {
-        dst_print_fp(dst, "fingerprint", pkey.fp);
+        print_fp("fingerprint", pkey.fp);
     } else {
-        dst_print_keyid(dst, "key id", pkey.key_id);
+        print_keyid("key id", pkey.key_id);
     }
 #else
-    dst_print_keyid(dst, "key id", pkey.key_id);
+    print_keyid("key id", pkey.key_id);
 #endif
     dst_print_palg(dst, NULL, pkey.alg);
     dst_printf(dst, "encrypted material:\n");
@@ -1719,11 +1790,11 @@ DumpContextDst::dump_one_pass()
     }
 #endif
     if (onepass.version == PGP_OPS_V3) {
-        dst_print_keyid(dst, "signing key id", onepass.keyid);
+        print_keyid("signing key id", onepass.keyid);
     }
 #if defined(ENABLE_CRYPTO_REFRESH)
     if (onepass.version == PGP_OPS_V6) {
-        dst_print_fp(dst, "signing key fingerprint", onepass.fp);
+        print_fp("signing key fingerprint", onepass.fp);
     }
 #endif
     dst_printf(dst, "nested: %d\n", (int) onepass.nested);
@@ -2146,6 +2217,51 @@ obj_add_s2k_json(nlohmann::ordered_json &obj, pgp_s2k_t *s2k)
 }
 
 bool
+DumpContextJson::add_keyid(nlohmann::ordered_json &obj,
+                           const char *            name,
+                           const pgp::KeyID &      keyid)
+{
+    if (!strip_confidential) {
+        return rnp::json::add(obj, name, keyid);
+    }
+    return rnp::json::add(obj, name, confidential_token("keyid", keyid.data(), keyid.size()));
+}
+
+bool
+DumpContextJson::add_fp(nlohmann::ordered_json &obj,
+                        const char *            name,
+                        const pgp::Fingerprint &fp)
+{
+    if (!strip_confidential) {
+        return rnp::json::add(obj, name, fp);
+    }
+    return rnp::json::add(obj, name, confidential_token("fingerprint", fp.data(), fp.size()));
+}
+
+bool
+DumpContextJson::add_grip(nlohmann::ordered_json &obj,
+                          const char *            name,
+                          const pgp::KeyGrip &    grip)
+{
+    if (!strip_confidential) {
+        return rnp::json::add_hex(obj, name, grip.data(), grip.size());
+    }
+    return rnp::json::add(obj, name, confidential_token("grip", grip.data(), grip.size()));
+}
+
+bool
+DumpContextJson::add_userid_string(nlohmann::ordered_json &obj,
+                                   const char *            name,
+                                   const uint8_t *         data,
+                                   size_t                  len)
+{
+    if (strip_confidential) {
+        return rnp::json::add(obj, name, HIDDEN_UID);
+    }
+    return rnp::json::add(obj, name, (const char *) data, len);
+}
+
+bool
 DumpContextJson::dump_signature_subpacket(const pkt::sigsub::Raw &subpkt,
                                           nlohmann::ordered_json &obj)
 {
@@ -2199,11 +2315,11 @@ DumpContextJson::dump_signature_subpacket(const pkt::sigsub::Raw &subpkt,
         auto &sub = dynamic_cast<const pkt::sigsub::RevocationKey &>(subpkt);
         return rnp::json::add(obj, "class", (int) sub.rev_class()) &&
                rnp::json::add(obj, "algorithm", (int) sub.alg()) &&
-               rnp::json::add(obj, "fingerprint", sub.fp());
+               add_fp(obj, "fingerprint", sub.fp());
     }
     case pkt::sigsub::Type::IssuerKeyID: {
         auto &sub = dynamic_cast<const pkt::sigsub::IssuerKeyID &>(subpkt);
-        return rnp::json::add(obj, "issuer keyid", sub.keyid());
+        return add_keyid(obj, "issuer keyid", sub.keyid());
     }
     case pkt::sigsub::Type::KeyserverPrefs: {
         auto &sub = dynamic_cast<const pkt::sigsub::KeyserverPrefs &>(subpkt);
@@ -2254,7 +2370,8 @@ DumpContextJson::dump_signature_subpacket(const pkt::sigsub::Raw &subpkt,
     }
     case pkt::sigsub::Type::SignersUserID: {
         auto &sub = dynamic_cast<const pkt::sigsub::SignersUserID &>(subpkt);
-        return rnp::json::add(obj, "uid", sub.signer());
+        return add_userid_string(
+          obj, "uid", (const uint8_t *) sub.signer().data(), sub.signer().size());
     }
     case pkt::sigsub::Type::RevocationReason: {
         auto &sub = dynamic_cast<const pkt::sigsub::RevocationReason &>(subpkt);
@@ -2279,12 +2396,12 @@ DumpContextJson::dump_signature_subpacket(const pkt::sigsub::Raw &subpkt,
     }
     case pkt::sigsub::Type::IssuerFingerprint: {
         auto &sub = dynamic_cast<const pkt::sigsub::IssuerFingerprint &>(subpkt);
-        return rnp::json::add(obj, "fingerprint", sub.fp());
+        return add_fp(obj, "fingerprint", sub.fp());
     }
 #if defined(ENABLE_CRYPTO_REFRESH)
     case pkt::sigsub::Type::IntendedRecipientFingerprint: {
         auto &sub = dynamic_cast<const pkt::sigsub::IntendedRecipientFingerprint &>(subpkt);
-        return rnp::json::add(obj, "fingerprint", sub.fp());
+        return add_fp(obj, "fingerprint", sub.fp());
     }
 #endif
     case pkt::sigsub::Type::NotationData: {
@@ -2353,7 +2470,7 @@ DumpContextJson::dump_signature_pkt(const pkt::Signature &sig, nlohmann::ordered
         if (!rnp::json::add(pkt, "creation time", (uint64_t) sig.creation_time)) {
             return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
         }
-        if (!rnp::json::add(pkt, "signer", sig.signer)) {
+        if (!add_keyid(pkt, "signer", sig.signer)) {
             return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
         }
     }
@@ -2670,18 +2787,18 @@ DumpContextJson::dump_key(nlohmann::ordered_json &pkt)
     }
 
     Fingerprint fp(key);
-    if (!rnp::json::add(pkt, "keyid", fp.keyid())) {
+    if (!add_keyid(pkt, "keyid", fp.keyid())) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
 
-    if (dump_grips && !rnp::json::add(pkt, "fingerprint", fp)) {
+    if (dump_grips && !add_fp(pkt, "fingerprint", fp)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
 
     if (dump_grips) {
         if (key.material) {
             KeyGrip grip = key.material->grip();
-            if (!rnp::json::add_hex(pkt, "grip", grip.data(), grip.size())) {
+            if (!add_grip(pkt, "grip", grip)) {
                 return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
             }
         } else {
@@ -2702,12 +2819,16 @@ DumpContextJson::dump_user_id(nlohmann::ordered_json &pkt)
 
     switch (uid.tag) {
     case PGP_PKT_USER_ID:
-        if (!rnp::json::add(pkt, "userid", (char *) uid.uid.data(), uid.uid.size())) {
+        if (!add_userid_string(pkt, "userid", uid.uid.data(), uid.uid.size())) {
             return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
         }
         break;
     case PGP_PKT_USER_ATTR:
-        if (!rnp::json::add_hex(pkt, "userattr", uid.uid.data(), uid.uid.size())) {
+        if (strip_confidential) {
+            if (!rnp::json::add(pkt, "userattr", HIDDEN_UID)) {
+                return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+            }
+        } else if (!rnp::json::add_hex(pkt, "userattr", uid.uid.data(), uid.uid.size())) {
             return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
         }
         break;
@@ -2730,7 +2851,7 @@ DumpContextJson::dump_pk_session_key(nlohmann::ordered_json &pkt)
     }
 
     if (!rnp::json::add(pkt, "version", (int) pkey.version) ||
-        !rnp::json::add(pkt, "keyid", pkey.key_id) ||
+        !add_keyid(pkt, "keyid", pkey.key_id) ||
         !obj_add_intstr_json(pkt, "algorithm", pkey.alg, pubkey_alg_map)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
@@ -2953,11 +3074,11 @@ DumpContextJson::dump_one_pass(nlohmann::ordered_json &pkt)
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
 #endif
-    if (onepass.version == PGP_OPS_V3 && !rnp::json::add(pkt, "signer", onepass.keyid)) {
+    if (onepass.version == PGP_OPS_V3 && !add_keyid(pkt, "signer", onepass.keyid)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
 #if defined(ENABLE_CRYPTO_REFRESH)
-    if (onepass.version == PGP_OPS_V6 && !rnp::json::add(pkt, "signer", onepass.fp)) {
+    if (onepass.version == PGP_OPS_V6 && !add_fp(pkt, "signer", onepass.fp)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
 #endif

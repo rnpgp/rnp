@@ -301,6 +301,15 @@ print out all MPI values
 .RS 4
 print raw, hex\-encoded packets too
 .RE
+.sp
+\fB\-\-strip\-confidential\fP
+.RS 4
+mask confidential values in the output. User IDs are
+replaced with \f(CRhidden\fP, and key IDs, fingerprints and key grips are replaced with
+consistent placeholder tokens (such as \f(CRhidden\-keyid\-1\fP) so that occurrences of
+the same key can still be matched up without revealing the original values. The
+literal data filename is left unchanged.
+.RE
 .RE
 .sp
 \fB\-\-enarmor\fP[=\fImsg\fP|\fIpubkey\fP|\fIseckey\fP|\fIsign\fP]
