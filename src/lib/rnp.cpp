@@ -7013,6 +7013,94 @@ try {
 }
 FFI_GUARD
 
+static std::vector<const pgp::pkt::sigsub::ReplacementKey::Target *>
+replacement_key_targets(const rnp::Key *key)
+{
+    std::vector<const pgp::pkt::sigsub::ReplacementKey::Target *> targets;
+    const auto *rk = key ? key->current_replacement_key() : nullptr;
+    if (!rk) {
+        return targets;
+    }
+    for (const auto &target : rk->targets()) {
+        if (target.understood()) {
+            targets.push_back(&target);
+        }
+    }
+    return targets;
+}
+
+rnp_result_t
+rnp_key_get_replacement_key_count(rnp_key_handle_t handle, bool *backward, size_t *count)
+try {
+    if (!handle || !count) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    auto *key = get_key_prefer_public(handle);
+    if (!key) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    const auto *rk = key->current_replacement_key();
+    if (backward) {
+        *backward = rk ? rk->backward_references() : false;
+    }
+    *count = rk ? replacement_key_targets(key).size() : 0;
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_key_get_replacement_key_at(rnp_key_handle_t handle, size_t idx, char **fprint)
+try {
+    if (!handle || !fprint) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    auto *key = get_key_prefer_public(handle);
+    if (!key) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    auto targets = replacement_key_targets(key);
+    if (idx >= targets.size()) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    const auto &target = *targets[idx];
+    return hex_encode_value(target.fingerprint.data(), target.fingerprint.size(), fprint);
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_key_matches_replacement_target(rnp_key_handle_t handle,
+                                   rnp_key_handle_t candidate,
+                                   bool *           result)
+try {
+    if (!handle || !candidate || !result) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    auto *key = get_key_prefer_public(handle);
+    auto *ckey = get_key_prefer_public(candidate);
+    if (!key || !ckey) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    *result = key->replacement_key_refers_to(*ckey);
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_key_is_identity_equivalent(rnp_key_handle_t handle, rnp_key_handle_t other, bool *result)
+try {
+    if (!handle || !other || !result) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    auto *key = get_key_prefer_public(handle);
+    auto *okey = get_key_prefer_public(other);
+    if (!key || !okey) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    *result = key->replacement_key_bound(*okey, handle->ffi->context.time());
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
 rnp_result_t
 rnp_uid_get_signature_count(rnp_uid_handle_t handle, size_t *count)
 try {

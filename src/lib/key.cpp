@@ -30,6 +30,7 @@
 #include "crypto/s2k.h"
 #include "crypto/mem.h"
 #include "crypto/signatures.h"
+#include "crypto/hash.hpp"
 #include "keygen.hpp"
 
 #include <librepgp/stream-packet.h>
@@ -865,6 +866,236 @@ const pgp::Fingerprint &
 Key::get_revoker(size_t idx) const
 {
     return revokers_.at(idx);
+}
+
+/* Replacement key signature subpacket support
+ * (draft-ietf-openpgp-replacementkey-09). */
+
+static const pgp::pkt::sigsub::ReplacementKey *
+signature_replacement_key(const pgp::pkt::Signature &sig)
+{
+    /* Section 3: "The Replacement Key subpacket MUST only be used in the
+     * hashed subpackets area of a Primary Key Revocation ... or Direct Key
+     * signature ... A receiving implementation MUST ignore any Replacement
+     * Key subpacket found elsewhere."
+     * Section 4.2: "A given signature MUST contain at most one Replacement
+     * Key subpacket in its hashed subpacket area. If a signature contains
+     * more than one such subpacket, even if malformed, a receiving
+     * implementation MUST disregard them all." */
+    const pgp::pkt::sigsub::ReplacementKey *res = nullptr;
+    size_t                                  count = 0;
+    for (const auto &sub : sig.subpkts.items) {
+        if (!sub->hashed() ||
+            (sub->raw_type() != static_cast<uint8_t>(pgp::pkt::sigsub::Type::Private_100))) {
+            continue;
+        }
+        count++;
+        res = dynamic_cast<const pgp::pkt::sigsub::ReplacementKey *>(sub.get());
+    }
+    return count == 1 ? res : nullptr;
+}
+
+const Signature *
+Key::current_replacement_key_sig() const
+{
+    if (!is_primary()) {
+        return nullptr;
+    }
+    /* Section 4.2: "If the primary key is revoked with a Reason for Revocation
+     * of 'Key is superseded' ... the current Replacement Key subpacket (if
+     * any) is found in the most recent valid Key Revocation signature. If it
+     * is not revoked, the current Replacement Key subpacket (if any) is found
+     * in the most recent valid Direct Key signature. ... If the most recent
+     * valid Key Revocation or Direct Key signature does not contain a
+     * Replacement Key subpacket, or the primary key is revoked with any other
+     * Reason for Revocation, then there is no current Replacement Key
+     * subpacket." */
+    bool revocation = false;
+    if (revoked()) {
+        if (revocation_.code != PGP_REVOCATION_SUPERSEDED) {
+            return nullptr;
+        }
+        revocation = true;
+    }
+
+    const Signature *latest = nullptr;
+    uint32_t         latest_creation = 0;
+    for (const auto &sigid : sigs_) {
+        const auto &sig = get_sig(sigid);
+        if (!sig.validity.valid()) {
+            continue;
+        }
+        if (revocation) {
+            if (!is_revocation(sig) || !is_authorized(sig)) {
+                continue;
+            }
+        } else if (!is_direct_self(sig)) {
+            continue;
+        }
+        uint32_t creation = sig.sig.creation();
+        if (!latest || (creation >= latest_creation)) {
+            latest = &sig;
+            latest_creation = creation;
+        }
+    }
+    if (!latest) {
+        return nullptr;
+    }
+    /* Section 5.3: "A receiving implementation MUST ignore any Replacement Key
+     * subpacket present in a Key Revocation signature with a Reason for
+     * Revocation that is not 'Key is superseded'." */
+    if (revocation && (latest->sig.revocation_code() != PGP_REVOCATION_SUPERSEDED)) {
+        return nullptr;
+    }
+    if (!signature_replacement_key(latest->sig)) {
+        return nullptr;
+    }
+    return latest;
+}
+
+const pgp::pkt::sigsub::ReplacementKey *
+Key::current_replacement_key() const
+{
+    auto *sig = current_replacement_key_sig();
+    return sig ? signature_replacement_key(sig->sig) : nullptr;
+}
+
+std::vector<uint8_t>
+replacement_key_imprint(const Key &key)
+{
+    /* Section 4.1: an imprint is calculated over the same normalized octet
+     * sequence as the fingerprint, with a digest algorithm other than the
+     * fingerprint's. Section 4.1.1 fixes it to SHA3-256 for all target keys
+     * of version 6 or less. */
+    auto hash = rnp::Hash::create(PGP_HASH_SHA3_256);
+    if (!hash) {
+        throw rnp_exception(RNP_ERROR_NOT_SUPPORTED);
+    }
+    signature_hash_key(key.pkt(), *hash, key.version());
+    return hash->finish();
+}
+
+bool
+replacement_key_target_matches(const Key &                                     candidate,
+                               const pgp::pkt::sigsub::ReplacementKey::Target &target)
+{
+    if (!candidate.is_primary() || !target.understood()) {
+        return false;
+    }
+    if (static_cast<uint8_t>(candidate.version()) != target.version) {
+        return false;
+    }
+    if (target.fingerprint != candidate.fp().vec()) {
+        return false;
+    }
+    try {
+        /* Section 4.1.1: "A receiving implementation MAY use the fingerprint to
+         * locate a target key, but MUST verify that the imprint matches." */
+        return replacement_key_imprint(candidate) == target.imprint;
+    } catch (const std::exception &e) {
+        RNP_LOG("%s", e.what());
+        return false;
+    }
+}
+
+bool
+Key::replacement_key_refers_to(const Key &candidate) const
+{
+    if (!is_primary() || !candidate.is_primary()) {
+        return false;
+    }
+    auto *rk = current_replacement_key();
+    if (!rk) {
+        return false;
+    }
+    for (const auto &target : rk->targets()) {
+        if (replacement_key_target_matches(candidate, target)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool
+Key::replacement_key_bound(const Key &other, uint64_t now) const
+{
+    if ((this == &other) || !is_primary() || !other.is_primary()) {
+        return false;
+    }
+    /* Section 5.1: "The equivalence binding is invalidated ... if either
+     * primary key is revoked with a Reason for Revocation other than 'Key is
+     * superseded'." */
+    if ((revoked() && (revocation_.code != PGP_REVOCATION_SUPERSEDED)) ||
+        (other.revoked() && (other.revocation_.code != PGP_REVOCATION_SUPERSEDED))) {
+        return false;
+    }
+    auto *sig = current_replacement_key_sig();
+    auto *osig = other.current_replacement_key_sig();
+    if (!sig || !osig) {
+        return false;
+    }
+    /* Section 5.1: "if either signature that forms the equivalence binding
+     * has expired." */
+    if (now && (sig->expired(now) || osig->expired(now))) {
+        return false;
+    }
+    const auto *rk = signature_replacement_key(sig->sig);
+    const auto *ork = signature_replacement_key(osig->sig);
+    if (!rk || !ork) {
+        return false;
+    }
+    /* Section 5.1: "The existence of a matching pair of forward- and
+     * backward-reference Replacement Key subpackets on the most recent direct
+     * self-signatures or key revocations over two primary keys, with each
+     * referring to the other primary key, forms an Identity Equivalence
+     * Binding." */
+    if (rk->backward_references() == ork->backward_references()) {
+        return false;
+    }
+    const Key & fwd_key = rk->backward_references() ? other : *this;
+    const Key & bwd_key = rk->backward_references() ? *this : other;
+    const auto *fwd_rk = rk->backward_references() ? ork : rk;
+    const auto *bwd_rk = rk->backward_references() ? rk : ork;
+    bool        fwd_match = false;
+    for (const auto &target : fwd_rk->targets()) {
+        if (replacement_key_target_matches(bwd_key, target)) {
+            fwd_match = true;
+            break;
+        }
+    }
+    if (!fwd_match) {
+        return false;
+    }
+    for (const auto &target : bwd_rk->targets()) {
+        if (replacement_key_target_matches(fwd_key, target)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<const Key *>
+resolve_replacement_keys(const KeyStore &keyring, const Key &key)
+{
+    std::vector<const Key *> res;
+    auto *                   rk = key.current_replacement_key();
+    if (!rk) {
+        return res;
+    }
+    for (const auto &target : rk->targets()) {
+        if (!target.understood()) {
+            continue;
+        }
+        pgp::Fingerprint fp(target.fingerprint.data(), target.fingerprint.size());
+        const Key *      candidate = keyring.get_key(fp);
+        if (!candidate || !replacement_key_target_matches(*candidate, target)) {
+            continue;
+        }
+        if (std::find(res.begin(), res.end(), candidate) == res.end()) {
+            res.push_back(candidate);
+        }
+    }
+    return res;
 }
 
 const pgp_key_pkt_t &

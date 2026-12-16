@@ -1977,6 +1977,80 @@ RNP_API rnp_result_t rnp_key_get_revoker_at(rnp_key_handle_t key, size_t idx, ch
 RNP_API rnp_result_t rnp_key_get_revocation_signature(rnp_key_handle_t        key,
                                                       rnp_signature_handle_t *sig);
 
+/**
+ * @brief Get information on the key's current Replacement Key subpacket
+ *        (draft-ietf-openpgp-replacementkey, revision 09, section 4.2).
+ *
+ * The current subpacket is taken from the most recent valid Key Revocation
+ * signature when the primary key is revoked with the "Key is superseded"
+ * reason, or from the most recent valid Direct Key signature when the key is
+ * not revoked. Target records with an unknown key version or a malformed body
+ * are ignored and are not counted.
+ *
+ * @param key key handle, cannot be NULL.
+ * @param backward if not NULL, receives true when the current subpacket carries
+ *                 backward references (the key replaces the listed deprecated
+ *                 keys, ordered by decreasing preference), or false for a
+ *                 forward reference (the single target is the key's
+ *                 replacement). False when there is no current subpacket.
+ * @param count on success the number of understood target records will be
+ *              stored here. Cannot be NULL.
+ * @return RNP_SUCCESS or error code if failed.
+ */
+RNP_API rnp_result_t rnp_key_get_replacement_key_count(rnp_key_handle_t key,
+                                                       bool *           backward,
+                                                       size_t *         count);
+
+/**
+ * @brief Get the fingerprint of a target record in the key's current
+ *        Replacement Key subpacket.
+ *
+ * @param key key handle, cannot be NULL.
+ * @param idx zero-based index of the target record.
+ * @param fprint on success the hex-encoded fingerprint of the target key will
+ *               be stored here. Must be freed via rnp_buffer_destroy().
+ * @return RNP_SUCCESS or error code if failed.
+ */
+RNP_API rnp_result_t rnp_key_get_replacement_key_at(rnp_key_handle_t key,
+                                                    size_t           idx,
+                                                    char **          fprint);
+
+/**
+ * @brief Check whether a candidate primary key matches a target record in the
+ *        key's current Replacement Key subpacket.
+ *
+ * The candidate's key version, fingerprint and SHA3-256 imprint are verified
+ * against the target record (draft-ietf-openpgp-replacementkey, section 4.1.1).
+ *
+ * @param key key handle, cannot be NULL.
+ * @param candidate candidate primary key handle, cannot be NULL.
+ * @param result on success true if the candidate matches a target record will
+ *               be stored here. Cannot be NULL.
+ * @return RNP_SUCCESS or error code if failed.
+ */
+RNP_API rnp_result_t rnp_key_matches_replacement_target(rnp_key_handle_t key,
+                                                        rnp_key_handle_t candidate,
+                                                        bool *           result);
+
+/**
+ * @brief Check whether two primary keys form an Identity Equivalence Binding
+ *        (draft-ietf-openpgp-replacementkey, revision 09, section 5.1).
+ *
+ * The binding requires a matching pair of forward- and backward-reference
+ * Replacement Key subpackets on the most recent valid direct self-signatures
+ * or key revocations over the two primary keys, each referring to the other
+ * primary key (version, fingerprint and SHA3-256 imprint verified).
+ *
+ * @param key primary key handle, cannot be NULL.
+ * @param other other primary key handle, cannot be NULL.
+ * @param result on success true if the keys are identity equivalent will be
+ *               stored here. Cannot be NULL.
+ * @return RNP_SUCCESS or error code if failed.
+ */
+RNP_API rnp_result_t rnp_key_is_identity_equivalent(rnp_key_handle_t key,
+                                                    rnp_key_handle_t other,
+                                                    bool *           result);
+
 /** Get the number of user id's signatures.
  *
  * @param uid user id handle.
