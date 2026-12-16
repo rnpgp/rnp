@@ -502,6 +502,7 @@ if(CRYPTO_BACKEND_OPENSSL)
     crypto/symmetric_ossl.cpp
     crypto/signatures.cpp
     crypto/mem_ossl.cpp
+    crypto/secure_bytes.cpp
     crypto/cipher.cpp
     crypto/cipher_ossl.cpp
   )
@@ -510,7 +511,6 @@ if(CRYPTO_BACKEND_OPENSSL)
   endif()
   if(ENABLE_CRYPTO_REFRESH OR ENABLE_PQC)
     list(APPEND CRYPTO_SOURCES
-        crypto/secure_bytes.cpp
         crypto/hkdf.cpp
         crypto/hkdf_ossl.cpp
         crypto/ed25519_ed448_ossl.cpp
@@ -555,6 +555,7 @@ elseif(CRYPTO_BACKEND_BOTAN)
     crypto/symmetric.cpp
     crypto/signatures.cpp
     crypto/mem.cpp
+    crypto/secure_bytes.cpp
     crypto/cipher.cpp
     crypto/cipher_botan.cpp
   )
@@ -563,7 +564,6 @@ elseif(CRYPTO_BACKEND_BOTAN)
   endif()
   if(ENABLE_CRYPTO_REFRESH OR ENABLE_PQC)
     list(APPEND CRYPTO_SOURCES
-        crypto/secure_bytes.cpp
         crypto/exdsa_ecdhkem.cpp
         crypto/x25519_x448.cpp
         crypto/ed25519_ed448.cpp
