@@ -3160,6 +3160,88 @@ TEST_F(rnp_tests, test_ffi_load_userattr)
     rnp_ffi_destroy(ffi);
 }
 
+TEST_F(rnp_tests, test_ffi_add_photo)
+{
+    rnp_ffi_t ffi = NULL;
+    char *    results = NULL;
+
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(rnp_ffi_set_key_provider(ffi, unused_getkeycb, NULL));
+
+    auto json = file_to_str("data/test_ffi_json/generate-primary.json");
+    assert_rnp_success(rnp_generate_key_json(ffi, json.c_str(), &results));
+    assert_non_null(results);
+    rnp_buffer_destroy(results);
+    results = NULL;
+
+    rnp_key_handle_t key = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "userid", "test0", &key));
+    assert_non_null(key);
+
+    const uint8_t jpeg[] = {
+      0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01, 0xFF, 0xD9};
+    const uint8_t png[] = {
+      0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D};
+
+    size_t count = 0;
+    assert_rnp_success(rnp_key_get_uid_count(key, &count));
+    assert_int_equal(count, 1);
+
+    // null/invalid parameters
+    assert_rnp_failure(rnp_key_add_photo(NULL, jpeg, sizeof(jpeg), NULL, 0, 0, false));
+    assert_rnp_failure(rnp_key_add_photo(key, NULL, sizeof(jpeg), NULL, 0, 0, false));
+    assert_rnp_failure(rnp_key_add_photo(key, jpeg, 0, NULL, 0, 0, false));
+
+    // add a JPEG photo
+    assert_rnp_success(rnp_key_add_photo(key, jpeg, sizeof(jpeg), "SHA256", 0, 0, false));
+    assert_rnp_success(rnp_key_get_uid_count(key, &count));
+    assert_int_equal(count, 2);
+    char *uid = NULL;
+    assert_rnp_success(rnp_key_get_uid_at(key, 1, &uid));
+    assert_non_null(uid);
+    assert_string_equal(uid, "(photo)");
+    rnp_buffer_destroy(uid);
+
+    rnp_uid_handle_t uid_handle = NULL;
+    assert_rnp_success(rnp_key_get_uid_handle_at(key, 1, &uid_handle));
+    uint32_t type = 0;
+    assert_rnp_success(rnp_uid_get_type(uid_handle, &type));
+    assert_int_equal(type, RNP_USER_ATTR);
+    bool valid = false;
+    assert_rnp_success(rnp_uid_is_valid(uid_handle, &valid));
+    assert_true(valid);
+    uint32_t format = 0;
+    void *   photo = NULL;
+    size_t   photo_size = 0;
+    assert_rnp_success(rnp_uid_get_photo(uid_handle, &format, &photo, &photo_size));
+    assert_int_equal(format, RNP_PHOTO_FORMAT_JPEG);
+    assert_int_equal(photo_size, sizeof(jpeg));
+    assert_memory_equal(photo, jpeg, sizeof(jpeg));
+    rnp_buffer_destroy(photo);
+    assert_rnp_success(rnp_uid_handle_destroy(uid_handle));
+
+    // adding the same photo again must fail
+    assert_rnp_failure(rnp_key_add_photo(key, jpeg, sizeof(jpeg), "SHA256", 0, 0, false));
+
+    // add a PNG photo with the default hash
+    assert_rnp_success(rnp_key_add_photo(key, png, sizeof(png), NULL, 0, 0, false));
+    assert_rnp_success(rnp_key_get_uid_count(key, &count));
+    assert_int_equal(count, 3);
+    assert_rnp_success(rnp_key_get_uid_handle_at(key, 2, &uid_handle));
+    format = 0;
+    photo = NULL;
+    photo_size = 0;
+    assert_rnp_success(rnp_uid_get_photo(uid_handle, &format, &photo, &photo_size));
+    assert_int_equal(format, RNP_PHOTO_FORMAT_PNG);
+    assert_int_equal(photo_size, sizeof(png));
+    assert_memory_equal(photo, png, sizeof(png));
+    rnp_buffer_destroy(photo);
+    assert_rnp_success(rnp_uid_handle_destroy(uid_handle));
+
+    assert_rnp_success(rnp_key_handle_destroy(key));
+    rnp_ffi_destroy(ffi);
+}
+
 TEST_F(rnp_tests, test_ffi_revocations)
 {
     rnp_ffi_t ffi = NULL;

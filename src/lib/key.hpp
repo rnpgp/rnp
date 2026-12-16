@@ -74,6 +74,11 @@ class Key {
     uint64_t            valid_till_{}; /* date till which key is/was valid */
 
     Signature *latest_uid_selfcert(uint32_t uid);
+    void       add_uid_pkt_cert(pgp_userid_pkt_t &uid,
+                                CertParams &      cert,
+                                pgp_hash_alg_t    hash,
+                                SecurityContext & ctx,
+                                Key *             pubkey);
     void       validate_primary(KeyStore &keyring);
     void       merge_validity(const pgp_validity_t &src);
     uint64_t   valid_till_common(bool expiry) const;
@@ -538,6 +543,24 @@ class Key {
                       pgp_hash_alg_t   hash,
                       SecurityContext &ctx,
                       Key *            pubkey = nullptr);
+
+    /**
+     * @brief Add and certify a photo ID (User Attribute packet with an Image
+     *        Attribute subpacket).
+     *        Note: secret key must be unlocked before calling this function.
+     *
+     * @param photo image bytes (JPEG or PNG) to add.
+     * @param cert certification parameters.
+     * @param hash hash algorithm to use during signing. See sign_init() for more details.
+     * @param ctx  security context.
+     * @param pubkey if non-NULL then the photo and certification will be added to this key
+     *               as well.
+     */
+    void add_photo_cert(const std::vector<uint8_t> &photo,
+                        CertParams &                cert,
+                        pgp_hash_alg_t              hash,
+                        SecurityContext &           ctx,
+                        Key *                       pubkey = nullptr);
 
     /**
      * @brief Calculate and add subkey binding signature.

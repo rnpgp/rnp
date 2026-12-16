@@ -1139,6 +1139,113 @@ done:
 }
 
 bool
+cli_rnp_t::add_photo(const std::string &key)
+{
+    const std::string &path = cfg().get_str(CFG_ADD_PHOTO);
+    FILE *             fp = rnp_fopen(path.c_str(), "rb");
+    if (!fp) {
+        ERR_MSG("Failed to open photo file '%s'.", path.c_str());
+        return false;
+    }
+    std::vector<uint8_t> photo;
+    uint8_t              buf[4096];
+    size_t               n = 0;
+    while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) {
+        photo.insert(photo.end(), buf, buf + n);
+    }
+    bool read_err = ferror(fp) != 0;
+    fclose(fp);
+    if (read_err) {
+        ERR_MSG("Failed to read photo file '%s'.", path.c_str());
+        return false;
+    }
+    if (photo.empty()) {
+        ERR_MSG("Photo file '%s' is empty.", path.c_str());
+        return false;
+    }
+
+    std::vector<rnp_key_handle_t> keys;
+    if (!keys_matching(keys, key, CLI_SEARCH_SECRET)) {
+        ERR_MSG("Secret keys matching '%s' not found.", key.c_str());
+        return false;
+    }
+    bool res = false;
+    if (keys.size() > 1) {
+        ERR_MSG("Ambiguous input: too many keys found for '%s'.", key.c_str());
+        goto done;
+    }
+    if (rnp_key_add_photo(
+          keys[0], photo.data(), photo.size(), cfg().get_cstr(CFG_HASH), 0, 0, false)) {
+        ERR_MSG("Failed to add photo ID.");
+        goto done;
+    }
+    res = cli_rnp_save_keyrings(this);
+done:
+    if (res) {
+        cli_rnp_print_key_info(stdout, ffi, keys[0], true, false);
+    }
+    clear_key_handles(keys);
+    return res;
+}
+
+bool
+cli_rnp_t::show_photo(const std::string &key)
+{
+    std::vector<rnp_key_handle_t> keys;
+    if (!keys_matching(keys, key, 0)) {
+        ERR_MSG("Key matching '%s' not found.", key.c_str());
+        return false;
+    }
+    if (keys.size() > 1) {
+        ERR_MSG("Ambiguous input: too many keys found for '%s'.", key.c_str());
+        clear_key_handles(keys);
+        return false;
+    }
+
+    void *   photo = NULL;
+    size_t   photo_size = 0;
+    uint32_t format = 0;
+    bool     found = false;
+    size_t   uid_count = 0;
+    if (!rnp_key_get_uid_count(keys[0], &uid_count)) {
+        for (size_t i = 0; i < uid_count; i++) {
+            rnp_uid_handle_t uid = NULL;
+            if (rnp_key_get_uid_handle_at(keys[0], i, &uid)) {
+                continue;
+            }
+            uint32_t type = 0;
+            if (!rnp_uid_get_type(uid, &type) && (type == RNP_USER_ATTR) &&
+                !rnp_uid_get_photo(uid, &format, &photo, &photo_size)) {
+                found = photo_size > 0;
+            }
+            rnp_uid_handle_destroy(uid);
+            if (found) {
+                break;
+            }
+        }
+    }
+    if (!found) {
+        ERR_MSG("Key '%s' does not have a photo ID.", key.c_str());
+        clear_key_handles(keys);
+        return false;
+    }
+
+    bool         res = false;
+    rnp_output_t output = cli_rnp_output_to_specifier(*this, cfg().get_str(CFG_OUTFILE));
+    if (output) {
+        size_t written = 0;
+        if (!rnp_output_write(output, photo, photo_size, &written) &&
+            (written == photo_size) && !rnp_output_finish(output)) {
+            res = true;
+        }
+        rnp_output_destroy(output);
+    }
+    rnp_buffer_destroy(photo);
+    clear_key_handles(keys);
+    return res;
+}
+
+bool
 cli_rnp_t::edit_key(const std::string &key)
 {
     int edit_options = 0;
@@ -1150,6 +1257,9 @@ cli_rnp_t::edit_key(const std::string &key)
         edit_options++;
     }
     if (cfg().get_bool(CFG_ADD_SUBKEY)) {
+        edit_options++;
+    }
+    if (cfg().has(CFG_ADD_PHOTO)) {
         edit_options++;
     }
     if (cfg().has(CFG_SET_KEY_EXPIRE)) {
@@ -1174,6 +1284,10 @@ cli_rnp_t::edit_key(const std::string &key)
 
     if (cfg().get_bool(CFG_ADD_SUBKEY)) {
         return add_new_subkey(key);
+    }
+
+    if (cfg().has(CFG_ADD_PHOTO)) {
+        return add_photo(key);
     }
 
     if (cfg().has(CFG_SET_KEY_EXPIRE)) {

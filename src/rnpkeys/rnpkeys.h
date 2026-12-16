@@ -26,6 +26,7 @@ typedef enum {
     CMD_REVOKE_KEY,
     CMD_REMOVE_KEY,
     CMD_EDIT_KEY,
+    CMD_SHOW_PHOTO,
     CMD_VERSION,
     CMD_HELP,
 
@@ -62,6 +63,7 @@ typedef enum {
     OPT_CURTIME,
     OPT_ALLOW_OLD_CIPHERS,
     OPT_ADD_SUBKEY,
+    OPT_ADD_PHOTO,
     OPT_SET_EXPIRE,
     OPT_KEYFILE,
     OPT_VERBOSE,

@@ -2408,6 +2408,35 @@ Key::add_direct_sig(CertParams &cert, pgp_hash_alg_t hash, SecurityContext &ctx,
 #endif
 
 void
+Key::add_uid_pkt_cert(pgp_userid_pkt_t &uid,
+                      CertParams &      cert,
+                      pgp_hash_alg_t    hash,
+                      SecurityContext & ctx,
+                      Key *             pubkey)
+{
+    pgp::pkt::Signature sig;
+    sign_init(ctx.rng, sig, hash, ctx.time(), pkt().version);
+    sig.set_type(PGP_CERT_POSITIVE);
+    cert.populate(sig);
+    try {
+        sign_cert(pkt_, uid, sig, ctx);
+    } catch (const std::exception &e) {
+        RNP_LOG("Failed to certify: %s", e.what());
+        throw;
+    }
+    /* add uid/attr and signature to the key and pubkey, if non-NULL */
+    uids_.emplace_back(uid);
+    add_sig(sig, uid_count() - 1);
+    refresh_data(ctx);
+    if (!pubkey) {
+        return;
+    }
+    pubkey->uids_.emplace_back(uid);
+    pubkey->add_sig(sig, pubkey->uid_count() - 1);
+    pubkey->refresh_data(ctx);
+}
+
+void
 Key::add_uid_cert(CertParams &cert, pgp_hash_alg_t hash, SecurityContext &ctx, Key *pubkey)
 {
     if (cert.userid.empty()) {
@@ -2442,26 +2471,53 @@ Key::add_uid_cert(CertParams &cert, pgp_hash_alg_t hash, SecurityContext &ctx, K
     }
 
     /* Fill the transferable userid */
-    pgp_userid_pkt_t    uid;
-    pgp::pkt::Signature sig;
-    sign_init(ctx.rng, sig, hash, ctx.time(), pkt().version);
-    cert.populate(uid, sig);
-    try {
-        sign_cert(pkt_, uid, sig, ctx);
-    } catch (const std::exception &e) {
-        RNP_LOG("Failed to certify: %s", e.what());
-        throw;
+    pgp_userid_pkt_t uid;
+    cert.populate(uid);
+    add_uid_pkt_cert(uid, cert, hash, ctx, pubkey);
+}
+
+void
+Key::add_photo_cert(const std::vector<uint8_t> &photo,
+                    CertParams &                cert,
+                    pgp_hash_alg_t              hash,
+                    SecurityContext &           ctx,
+                    Key *                       pubkey)
+{
+    if (photo.empty()) {
+        RNP_LOG("wrong parameters");
+        throw rnp_exception(RNP_ERROR_BAD_PARAMETERS);
     }
-    /* add uid and signature to the key and pubkey, if non-NULL */
-    uids_.emplace_back(uid);
-    add_sig(sig, uid_count() - 1);
-    refresh_data(ctx);
-    if (!pubkey) {
-        return;
+    // user attributes are only valid for primary keys, not subkeys
+    if (!is_primary()) {
+        RNP_LOG("cannot add a photo to a subkey");
+        throw rnp_exception(RNP_ERROR_BAD_STATE);
     }
-    pubkey->uids_.emplace_back(uid);
-    pubkey->add_sig(sig, pubkey->uid_count() - 1);
-    pubkey->refresh_data(ctx);
+    // this isn't really valid for this format
+    if (format == KeyFormat::G10) {
+        RNP_LOG("Unsupported key store type");
+        throw rnp_exception(RNP_ERROR_BAD_STATE);
+    }
+    // We only support modifying v4 and newer keys
+    if (pkt().version < PGP_V4) {
+        RNP_LOG("adding a photo to V2/V3 key is not supported");
+        throw rnp_exception(RNP_ERROR_BAD_STATE);
+    }
+    if (has_primary_uid() && cert.primary) {
+        RNP_LOG("changing the primary userid is not supported");
+        throw rnp_exception(RNP_ERROR_BAD_STATE);
+    }
+
+    pgp_userid_pkt_t uid;
+    uid.tag = PGP_PKT_USER_ATTR;
+    if (!build_photo_attribute(photo, uid.uid)) {
+        RNP_LOG("failed to build photo attribute");
+        throw rnp_exception(RNP_ERROR_BAD_PARAMETERS);
+    }
+    if (uid_idx(uid) != UserID::None) {
+        RNP_LOG("key already has this photo");
+        throw rnp_exception(RNP_ERROR_BAD_PARAMETERS);
+    }
+    add_uid_pkt_cert(uid, cert, hash, ctx, pubkey);
 }
 
 void

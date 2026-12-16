@@ -80,6 +80,16 @@ bool parse_photo_attribute(const std::vector<uint8_t> &uid,
                            std::vector<uint8_t> &      image,
                            PhotoFormat &               format);
 
+/* Build the body of a User Attribute packet (tag 17) containing a single
+ * Image Attribute subpacket (type 1) for the given image bytes, in the
+ * GnuPG-compatible wire format: a 16-octet image header (2-octet
+ * little-endian header length, version 1, encoding, 12 reserved zero
+ * octets) followed by the image bytes. The encoding is detected from the
+ * image bytes' magic header (JPEG or PNG; Unknown is stored as 0).
+ *
+ * Returns false if the image is empty. */
+bool build_photo_attribute(const std::vector<uint8_t> &image, std::vector<uint8_t> &uid);
+
 } // namespace rnp
 
 #endif
