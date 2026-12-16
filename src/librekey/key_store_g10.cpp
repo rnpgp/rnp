@@ -100,9 +100,7 @@ class sexp_ostream_buf_t : public std::streambuf {
 };
 
 /* Zero the bytes of a string of the s-expression tree. The strings are allocated by the sexp
- * library and would be released without wiping otherwise. secure_clear is built in every
- * configuration; secure_wipe lives in secure_bytes.cpp, which only the crypto refresh and the
- * post-quantum builds compile. */
+ * library and would be released without wiping otherwise. */
 void
 wipe_sexp_string(const sexp::sexp_simple_string_t &str) noexcept
 {
