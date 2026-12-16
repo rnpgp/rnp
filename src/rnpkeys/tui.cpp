@@ -223,6 +223,30 @@ ask_dsa_bitlen(FILE *input_fp)
     return -1;
 }
 
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+static long
+ask_psk_bitlen(FILE *input_fp)
+{
+    int attempts = 0;
+    do {
+        if (!check_attempts(attempts)) {
+            return -1;
+        }
+        printf("Please provide the size of the persistent symmetric key (128, 192 or 256):\n"
+               "(default 256) > ");
+        long result = 256;
+        if (!rnp_secure_get_long_from_fd(input_fp, result)) {
+            continue;
+        }
+        if ((result == 128) || (result == 192) || (result == 256)) {
+            return result;
+        }
+    } while (1);
+
+    return -1;
+}
+#endif
+
 static bool
 rnpkeys_ask_generate_params(rnp_cfg &cfg, FILE *input_fp)
 {
@@ -261,6 +285,9 @@ rnpkeys_ask_generate_params(rnp_cfg &cfg, FILE *input_fp)
 #endif
 #if defined(ENABLE_PQC)
           "\t(34) EDDSA + ECDH + (ML-KEM-768 + X25519)\n"
+#endif
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+          "\t(40) Persistent Symmetric Key\n"
 #endif
           "\t(99) SM2\n"
           "> ");
@@ -404,6 +431,17 @@ rnpkeys_ask_generate_params(rnp_cfg &cfg, FILE *input_fp)
             cfg.set_str(CFG_KG_SUBKEY_ALG, RNP_ALGNAME_ECDH);
             cfg.set_str(CFG_KG_SUBKEY_CURVE, "Curve25519");
             cfg.set_str(CFG_KG_SUBKEY_2_ALG, RNP_ALGNAME_KYBER768_X25519);
+            break;
+        }
+#endif
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+        case 40: {
+            long bits = ask_psk_bitlen(input_fp);
+            if (bits < 0) {
+                return false;
+            }
+            cfg.set_str(CFG_KG_PRIMARY_ALG, RNP_ALGNAME_PERSISTENT_SYMMETRIC);
+            cfg.set_int(CFG_KG_PRIMARY_BITS, (int) bits);
             break;
         }
 #endif
@@ -556,6 +594,11 @@ key_alg_uses_bits(const std::string &alg)
 static bool
 key_alg_requires_v6(const std::string &alg)
 {
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    if (alg == RNP_ALGNAME_PERSISTENT_SYMMETRIC) {
+        return true;
+    }
+#endif
 #if defined(ENABLE_PQC)
     return (alg == RNP_ALGNAME_KYBER1024_X448) || (alg == RNP_ALGNAME_KYBER768_P384) ||
            (alg == RNP_ALGNAME_KYBER1024_P521) || (alg == RNP_ALGNAME_KYBER768_BP384) ||

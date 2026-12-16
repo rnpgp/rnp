@@ -74,19 +74,20 @@ enum class AlgType : uint8_t {
  *  the backend cannot provide the feature, so "all gates satisfied" means the
  *  algorithm is compiled in for this build. */
 enum Gate : uint32_t {
-    GateSM2 = 1u << 0,            /* ENABLE_SM2: SM2/SM3/SM4 */
-    GateIDEA = 1u << 1,           /* ENABLE_IDEA */
-    GateTwofish = 1u << 2,        /* ENABLE_TWOFISH */
-    GateRipeMD160 = 1u << 3,      /* ENABLE_RIPEMD160 */
-    GateBlowfish = 1u << 4,       /* ENABLE_BLOWFISH */
-    GateCast5 = 1u << 5,          /* ENABLE_CAST5 */
-    GateBrainpool = 1u << 6,      /* ENABLE_BRAINPOOL (curves) */
-    GateAead = 1u << 7,           /* ENABLE_AEAD (master switch) */
-    GateAeadEax = 1u << 8,        /* ENABLE_AEAD_EAX */
-    GateAeadOcb = 1u << 9,        /* ENABLE_AEAD_OCB */
-    GateAeadGcm = 1u << 10,       /* ENABLE_AEAD_GCM */
-    GateCryptoRefresh = 1u << 11, /* ENABLE_CRYPTO_REFRESH (RFC 9580) */
-    GatePQC = 1u << 12,           /* ENABLE_PQC */
+    GateSM2 = 1u << 0,                      /* ENABLE_SM2: SM2/SM3/SM4 */
+    GateIDEA = 1u << 1,                     /* ENABLE_IDEA */
+    GateTwofish = 1u << 2,                  /* ENABLE_TWOFISH */
+    GateRipeMD160 = 1u << 3,                /* ENABLE_RIPEMD160 */
+    GateBlowfish = 1u << 4,                 /* ENABLE_BLOWFISH */
+    GateCast5 = 1u << 5,                    /* ENABLE_CAST5 */
+    GateBrainpool = 1u << 6,                /* ENABLE_BRAINPOOL (curves) */
+    GateAead = 1u << 7,                     /* ENABLE_AEAD (master switch) */
+    GateAeadEax = 1u << 8,                  /* ENABLE_AEAD_EAX */
+    GateAeadOcb = 1u << 9,                  /* ENABLE_AEAD_OCB */
+    GateAeadGcm = 1u << 10,                 /* ENABLE_AEAD_GCM */
+    GateCryptoRefresh = 1u << 11,           /* ENABLE_CRYPTO_REFRESH (RFC 9580) */
+    GatePQC = 1u << 12,                     /* ENABLE_PQC */
+    GatePersistentSymmetricKeys = 1u << 13, /* ENABLE_PERSISTENT_SYMMETRIC_KEYS */
 };
 
 /** Crypto backends that ship an implementation of the algorithm. This is

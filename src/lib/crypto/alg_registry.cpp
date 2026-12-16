@@ -51,6 +51,7 @@ static const char SPEC_RFC9980_MLDSA[] =
   "RFC 9980 (code point); RFC 9881 (ML-DSA private key format)";
 static const char SPEC_ID_BP_COMP[] =
   "draft-ietf-openpgp-nist-bp-comp (Internet-Draft; code point unassigned)";
+static const char SPEC_PSK[] = "draft-ietf-openpgp-persistent-symmetric-keys (algorithm ID 0)";
 static const char SPEC_SM_EXT[] = "OpenPGP SM extension (code point unassigned)";
 
 /* Gate shorthands for the table below. */
@@ -66,6 +67,7 @@ static const uint32_t G_AEAD_GCM = GateAeadGcm;
 static const uint32_t G_REFRESH = GateCryptoRefresh;
 static const uint32_t G_PQC = GatePQC;
 static const uint32_t G_PQC_REFRESH = GatePQC | GateCryptoRefresh;
+static const uint32_t G_PSK = GatePersistentSymmetricKeys | GateCryptoRefresh;
 
 /* Backend-set shorthands. */
 static const uint32_t B_ALL = BackendBotan | BackendOpenSSL | BackendLibreSSL;
@@ -314,6 +316,17 @@ static const AlgInfo REGISTRY[] = {
    Policy::Default,
    true,
    0},
+  /* The persistent symmetric algorithm both signs and encrypts; like RSA it
+   * is represented by a single PublicKey row. Its OpenPGP algorithm ID is 0,
+   * a special placeholder that has no public key representation. */
+  {"Persistent Symmetric",
+   AlgType::PublicKey,
+   {{0, SPEC_PSK}, {0, NULL}},
+   G_PSK,
+   B_ALL,
+   Policy::Default,
+   true,
+   0},
   {"ML-DSA-65+ED25519",
    AlgType::PublicKey,
    {{30, SPEC_RFC9980_MLDSA}, {0, NULL}},
@@ -553,6 +566,9 @@ enabled_gates(void)
 #if defined(ENABLE_PQC)
     gates |= GatePQC;
 #endif
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    gates |= GatePersistentSymmetricKeys;
+#endif
     return gates;
 }
 
@@ -664,6 +680,8 @@ gate_str(uint32_t gate)
         return "CRYPTO_REFRESH";
     case GatePQC:
         return "PQC";
+    case GatePersistentSymmetricKeys:
+        return "PERSISTENT_SYMMETRIC_KEYS";
     }
     return "unknown";
 }
@@ -698,7 +716,7 @@ dump_json(void)
         }
         row["backends"] = backends;
         nlohmann::ordered_json gates = nlohmann::ordered_json::array();
-        for (uint32_t g = 1; g <= GatePQC; g <<= 1) {
+        for (uint32_t g = 1; g <= GatePersistentSymmetricKeys; g <<= 1) {
             if (info.gates & g) {
                 gates.push_back(gate_str(static_cast<Gate>(g)));
             }

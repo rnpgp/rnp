@@ -942,6 +942,9 @@ RNP_API rnp_result_t rnp_key_handle_destroy(rnp_key_handle_t key);
  *         "userid"     | string, primary key only, user ID, see rnp_op_generate_set_userid()
  *         "preferences"| object, primary key only, user preferences, see description below
  *         "protection" | object, secret key protection settings, see description below
+ *         A persistent symmetric key ("type": "Persistent Symmetric") is a
+ *         standalone primary packet: it accepts only "type", "length" and
+ *         "protection", cannot have a "sub" member and generates no public key.
  *         The "preferences" member object can contain the following members:\n
  *         JSON member  | Description
  *         -------------|------------
@@ -1098,6 +1101,11 @@ RNP_API rnp_result_t rnp_generate_key_ex(rnp_ffi_t         ffi,
 /** Create key generation context for the primary key.
  *  To generate a subkey use function rnp_op_generate_subkey_create() instead.
  *  Note: pass provider is required if generated key needs protection.
+ *  Note: with ENABLE_PERSISTENT_SYMMETRIC_KEYS, 'persistent symmetric'
+ *        (RNP_ALGNAME_PERSISTENT_SYMMETRIC) generates a standalone v6
+ *        persistent symmetric key stored only in the secret keyring (no
+ *        public key, userid or subkey is produced); rnp_op_generate_set_bits()
+ *        selects AES-128/192/256 (default 256).
  *
  * @param op pointer to opaque key generation context.
  * @param ffi
@@ -1127,7 +1135,8 @@ RNP_API rnp_result_t rnp_op_generate_subkey_create(rnp_op_generate_t *op,
                                                    const char *       alg);
 
 /** Set bits of the generated key or subkey.
- *  Note: this is applicable only to rsa, dsa and el-gamal keys.
+ *  Note: this is applicable only to rsa, dsa and el-gamal keys, and to
+ *        persistent symmetric keys (128, 192 or 256 to select AES-128/192/256).
  *
  * @param op pointer to opaque key generation context.
  * @param bits number of bits
@@ -4494,6 +4503,11 @@ RNP_API const char *rnp_backend_version();
 #define RNP_ALGNAME_ECDH "ECDH"
 #define RNP_ALGNAME_ECDSA "ECDSA"
 #define RNP_ALGNAME_EDDSA "EDDSA"
+/* Persistent symmetric keys (draft-ietf-openpgp-persistent-symmetric-keys).
+ * Always defined so that callers can compile against the name regardless of
+ * the build; whether the algorithm is actually available is reported by
+ * rnp_supports_feature(). */
+#define RNP_ALGNAME_PERSISTENT_SYMMETRIC "Persistent Symmetric"
 #if defined(RNP_EXPERIMENTAL_CRYPTO_REFRESH)
 #define RNP_ALGNAME_ED25519 "ED25519"
 #define RNP_ALGNAME_X25519 "X25519"

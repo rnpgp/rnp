@@ -3650,8 +3650,12 @@ TEST_F(rnp_tests, test_ffi_supported_features)
     assert_non_null(features);
     size_t pqc_opt = 0;
     size_t crypto_refresh_opt = 0;
+    size_t psk_opt = 0;
 #if defined(ENABLE_CRYPTO_REFRESH)
     crypto_refresh_opt = 4; // Ed25519/X25519/Ed448/X448
+#endif
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    psk_opt = 1; // Persistent Symmetric
 #endif
 #if defined(ENABLE_PQC)
     pqc_opt = 1;
@@ -3660,8 +3664,11 @@ TEST_F(rnp_tests, test_ffi_supported_features)
     pqc_opt = 6 + 6 + 3; // kyber+ecc + dilithium+ecc + sphincs+ variants
 #endif
     assert_true(check_features(
-      RNP_FEATURE_PK_ALG, features, 6 + has_sm2 + pqc_opt + crypto_refresh_opt));
+      RNP_FEATURE_PK_ALG, features, 6 + has_sm2 + pqc_opt + crypto_refresh_opt + psk_opt));
     rnp_buffer_destroy(features);
+    assert_rnp_success(
+      rnp_supports_feature(RNP_FEATURE_PK_ALG, RNP_ALGNAME_PERSISTENT_SYMMETRIC, &supported));
+    assert_true(supported == (psk_opt != 0));
     assert_rnp_success(rnp_supports_feature(RNP_FEATURE_PK_ALG, "RSA", &supported));
     assert_true(supported);
     assert_rnp_success(rnp_supports_feature(RNP_FEATURE_PK_ALG, "DSA", &supported));

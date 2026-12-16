@@ -232,9 +232,20 @@ HashList::hash_algs() const
 void
 HashList::add_alg(pgp_hash_alg_t alg, std::vector<uint8_t> salt)
 {
+    add_alg(alg, std::move(salt), {});
+}
+
+void
+HashList::add_alg(pgp_hash_alg_t              alg,
+                  std::vector<uint8_t>        salt,
+                  const std::vector<uint8_t> &data)
+{
     if (!get(alg, salt)) {
         hashes.emplace_back(std::make_pair(rnp::Hash::create(alg), salt));
         hashes.back().first->add(salt); // consume salt as first input
+        if (!data.empty()) {
+            hashes.back().first->add(data.data(), data.size());
+        }
     }
 }
 

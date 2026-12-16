@@ -166,6 +166,9 @@ typedef struct pgp_source_signed_param_t {
     std::vector<rnp::SignatureInfo> siginfos;   /* signature validation info */
     rnp::HashList                   hashes;     /* hash contexts */
     rnp::HashList                   txt_hashes; /* hash contexts for text-mode sigs */
+#if defined(ENABLE_CRYPTO_REFRESH)
+    std::vector<uint8_t> clr_data; /* canonical cleartext hash input */
+#endif
 
     size_t skipped_onepasses{}; /* one-pass signatures which failed to parse */
 
@@ -1084,6 +1087,20 @@ signed_validate_signature(pgp_source_signed_param_t &param, rnp::SignatureInfo &
         sinfo.validity.mark_validated(RNP_ERROR_SIG_UNUSABLE_KEY);
         return;
     }
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* A persistent symmetric key verifies signatures with its symmetric key
+     * material: unlock it if protected, like the signing path does. */
+    std::unique_ptr<rnp::KeyLocker> psklock;
+    if ((key->alg() == PGP_PKA_PERSISTENT_SYMMETRIC) && key->encrypted()) {
+        psklock.reset(new rnp::KeyLocker(*key));
+        if (!param.handler->password_provider ||
+            !key->unlock(*param.handler->password_provider, PGP_OP_VERIFY)) {
+            RNP_LOG("failed to unlock persistent symmetric key");
+            sinfo.validity.mark_validated(RNP_ERROR_BAD_PASSWORD);
+            return;
+        }
+    }
+#endif
     /* Get the hash context and clone it. */
     auto hash = get_hash_for_sig(param, sinfo);
     if (!hash) {
@@ -1130,6 +1147,15 @@ signed_src_update(pgp_source_t *src, const void *buf, size_t len)
     }
     pgp_source_signed_param_t *param = (pgp_source_signed_param_t *) src->param;
     try {
+#if defined(ENABLE_CRYPTO_REFRESH)
+        if (param->cleartext) {
+            /* v6 cleartext signatures carry their salt in the signature packet,
+             * which follows the text: keep the canonical text so it can be
+             * hashed once the signature is known */
+            const uint8_t *begin = (const uint8_t *) buf;
+            param->clr_data.insert(param->clr_data.end(), begin, begin + len);
+        }
+#endif
         param->hashes.add(buf, len);
     } catch (const std::exception &e) {
         RNP_LOG("%s", e.what()); // LCOV_EXCL_LINE
@@ -1367,9 +1393,14 @@ signed_src_finish(pgp_source_t *src)
         }
 #if defined(ENABLE_CRYPTO_REFRESH)
         if (sinfo.sig->version == PGP_V6 && param->cleartext) {
-            RNP_LOG("Skipping signature: Cleartext signature verification currently does not "
-                    "support v6 signatures");
-            continue;
+            try {
+                param->hashes.add_alg(sinfo.sig->halg, sinfo.sig->salt, param->clr_data);
+            } catch (const std::exception &e) {
+                /* LCOV_EXCL_START */
+                RNP_LOG("Failed to create hash for v6 cleartext signature: %s", e.what());
+                continue;
+                /* LCOV_EXCL_END */
+            }
         }
 #endif
         try {
