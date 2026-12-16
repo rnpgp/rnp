@@ -217,7 +217,11 @@ setup_external_signer_key(rnp_ffi_t *           ffi,
         assert_rnp_success(rnp_op_generate_set_curve(op, curve));
     }
     if (v6) {
+#if defined(ENABLE_CRYPTO_REFRESH)
         assert_rnp_success(rnp_op_generate_set_v6_key(op));
+#else
+        FAIL() << "v6 keys require ENABLE_CRYPTO_REFRESH";
+#endif
     }
     assert_rnp_success(rnp_op_generate_set_userid(op, uid));
     assert_rnp_success(rnp_op_generate_execute(op));
@@ -254,9 +258,11 @@ setup_external_signer_key(rnp_ffi_t *           ffi,
     rnp_buffer_destroy(fph);
     assert_non_null(*key);
     if (v6) {
+#if defined(ENABLE_CRYPTO_REFRESH)
         uint32_t version = 0;
         assert_rnp_success(rnp_key_get_version(*key, &version));
         assert_int_equal(version, PGP_V6);
+#endif
     }
     assert_rnp_success(rnp_key_set_external(*key, true));
     bool external = false;
