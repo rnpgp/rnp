@@ -6247,6 +6247,55 @@ try {
 FFI_GUARD
 
 rnp_result_t
+rnp_key_add_photo(rnp_key_handle_t handle,
+                  const void *     photo,
+                  size_t           photo_size,
+                  const char *     hash,
+                  uint32_t         expiration,
+                  uint8_t          key_flags,
+                  bool             primary)
+try {
+    if (!handle || !photo) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    if (!photo_size) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    /* setup parameters */
+    if (!hash) {
+        hash = DEFAULT_HASH_ALG;
+    }
+    pgp_hash_alg_t hash_alg = PGP_HASH_UNKNOWN;
+    if (!str_to_hash_alg(hash, &hash_alg)) {
+        FFI_LOG(handle->ffi, "Invalid hash: %s", hash);
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    rnp::CertParams info;
+    info.flags = key_flags;
+    info.key_expiration = expiration;
+    info.primary = primary;
+
+    /* obtain and unlock secret key */
+    auto *secret_key = get_key_require_secret(handle);
+    if (!secret_key || !secret_key->usable_for(PGP_OP_ADD_USERID)) {
+        return RNP_ERROR_NO_SUITABLE_KEY;
+    }
+    auto *public_key = get_key_prefer_public(handle);
+    if (!public_key && secret_key->format == rnp::KeyFormat::G10) {
+        return RNP_ERROR_NO_SUITABLE_KEY;
+    }
+    rnp::KeyLocker seclock(*secret_key);
+    if (secret_key->is_locked() &&
+        !secret_key->unlock(handle->ffi->pass_provider, PGP_OP_ADD_USERID)) {
+        return RNP_ERROR_BAD_PASSWORD;
+    }
+    std::vector<uint8_t> image((const uint8_t *) photo, (const uint8_t *) photo + photo_size);
+    secret_key->add_photo_cert(image, info, hash_alg, handle->ffi->context, public_key);
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
 rnp_key_get_primary_uid(rnp_key_handle_t handle, char **uid)
 try {
     if (!handle || !uid) {

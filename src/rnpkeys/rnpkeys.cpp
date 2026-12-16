@@ -76,9 +76,11 @@ const char *usage =
   "  --remove-key            Remove a key specified.\n"
   "  --edit-key              Edit key properties.\n"
   "    --add-subkey          Add new subkey.\n"
+  "    --add-photo           Add photo ID to the key.\n"
   "    --check-cv25519-bits  Check whether Cv25519 subkey bits are correct.\n"
   "    --fix-cv25519-bits    Fix Cv25519 subkey bits.\n"
   "    --set-expire          Set key expiration time.\n"
+  "  --showphoto             Extract the photo ID of the key.\n"
   "\n"
   "Other options:\n"
   "  --homedir               Override home directory (default is ~/.rnp/).\n"
@@ -115,6 +117,7 @@ struct option options[] = {
   {"revoke-key", no_argument, NULL, CMD_REVOKE_KEY},
   {"remove-key", no_argument, NULL, CMD_REMOVE_KEY},
   {"edit-key", no_argument, NULL, CMD_EDIT_KEY},
+  {"showphoto", no_argument, NULL, CMD_SHOW_PHOTO},
   /* debugging commands */
   {"help", no_argument, NULL, CMD_HELP},
   {"version", no_argument, NULL, CMD_VERSION},
@@ -149,6 +152,7 @@ struct option options[] = {
   {"fix-cv25519-bits", no_argument, NULL, OPT_FIX_25519_BITS},
   {"check-cv25519-bits", no_argument, NULL, OPT_CHK_25519_BITS},
   {"add-subkey", no_argument, NULL, OPT_ADD_SUBKEY},
+  {"add-photo", required_argument, NULL, OPT_ADD_PHOTO},
   {"set-expire", required_argument, NULL, OPT_SET_EXPIRE},
   {"current-time", required_argument, NULL, OPT_CURTIME},
   {"allow-old-ciphers", no_argument, NULL, OPT_ALLOW_OLD_CIPHERS},
@@ -526,6 +530,13 @@ rnp_cmd(cli_rnp_t *rnp, optdefs_t cmd, const char *f)
         }
         return rnp->edit_key(f);
     }
+    case CMD_SHOW_PHOTO: {
+        if (!f) {
+            ERR_MSG("You need to specify a key to extract the photo from.");
+            return false;
+        }
+        return rnp->show_photo(f);
+    }
     case CMD_VERSION:
         cli_rnp_print_praise();
         return true;
@@ -561,6 +572,7 @@ setoption(rnp_cfg &cfg, optdefs_t *cmd, int val, const char *arg)
     case CMD_REVOKE_KEY:
     case CMD_REMOVE_KEY:
     case CMD_EDIT_KEY:
+    case CMD_SHOW_PHOTO:
     case CMD_IMPORT:
     case CMD_IMPORT_KEYS:
     case CMD_IMPORT_SIGS:
@@ -696,6 +708,9 @@ setoption(rnp_cfg &cfg, optdefs_t *cmd, int val, const char *arg)
         return true;
     case OPT_ADD_SUBKEY:
         cfg.set_bool(CFG_ADD_SUBKEY, true);
+        return true;
+    case OPT_ADD_PHOTO:
+        cfg.set_str(CFG_ADD_PHOTO, arg);
         return true;
     case OPT_SET_EXPIRE:
         cfg.set_str(CFG_SET_KEY_EXPIRE, arg);

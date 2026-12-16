@@ -2649,6 +2649,35 @@ RNP_API rnp_result_t rnp_key_add_uid(rnp_key_handle_t key,
                                      uint8_t          key_flags,
                                      bool             primary);
 
+/** Add a photo ID (User Attribute packet with an Image Attribute subpacket)
+ *  to a key.
+ *
+ *  The photo is stored as a User Attribute packet (tag 17) containing an
+ *  Image Attribute subpacket (type 1). The encoding is detected from the
+ *  image data's magic header (JPEG: FF D8 FF, PNG: 89 50 4E 47). The new
+ *  User Attribute is self-certified with the same parameters as a user
+ *  identifier.
+ *
+ *  @param key the key to add the photo to - must be a secret primary key
+ *  @param photo pointer to the image bytes, cannot be NULL
+ *  @param photo_size size of the image data in bytes, must be non-zero
+ *  @param hash name of the hash function to use for the photo binding
+ *         signature (eg "SHA256"). If NULL, default hash algorithm
+ *         will be used.
+ *  @param expiration time when this photo expires
+ *  @param key_flags usage flags, see section 5.2.3.21 of RFC 4880
+ *         or just provide zero to indicate no special handling.
+ *  @param primary indicates if this is the primary UID
+ *  @return RNP_SUCCESS or error code if failed.
+ */
+RNP_API rnp_result_t rnp_key_add_photo(rnp_key_handle_t key,
+                                       const void *     photo,
+                                       size_t           photo_size,
+                                       const char *     hash,
+                                       uint32_t         expiration,
+                                       uint8_t          key_flags,
+                                       bool             primary);
+
 /* The following output hex encoded strings */
 
 /**

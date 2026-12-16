@@ -2541,6 +2541,56 @@ class Keystore(unittest.TestCase):
 
         clear_keyrings()
 
+    def test_edit_key_add_photo(self):
+        clear_keyrings()
+        ret, _, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--password=',
+                                    '--userid', 'photo_test@rnp', '--generate-key'])
+        self.assertEqual(ret, 0, KEY_GEN_FAILED)
+        # Key has no photo yet
+        ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--showphoto', 'photo_test@rnp'])
+        self.assertNotEqual(ret, 0)
+        self.assertRegex(err, r"Key 'photo_test@rnp' does not have a photo ID\.")
+        # Missing photo file
+        ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--password=', '--edit-key',
+                                      '--add-photo', os.path.join(WORKDIR, 'does-not-exist.jpg'),
+                                      'photo_test@rnp'])
+        self.assertNotEqual(ret, 0)
+        self.assertRegex(err, r'Failed to open photo file')
+        # Add a JPEG photo
+        photo = (b'\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00'
+                 b'\xff\xd9')
+        photo_in, photo_out = reg_workfiles('photo-add', '.jpg', '.out.jpg')
+        with open(photo_in, 'wb') as f:
+            f.write(photo)
+        ret, out, err = run_proc(RNPK, ['--homedir', RNPDIR, '--password=', '--edit-key',
+                                        '--add-photo', photo_in, 'photo_test@rnp'])
+        self.assertEqual(ret, 0, err)
+        self.assertRegex(out, r'uid\s+\(photo\)')
+        # Listing shows the photo
+        ret, out, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--list-keys', 'photo_test@rnp'])
+        self.assertEqual(ret, 0, KEY_LIST_FAILED)
+        self.assertRegex(out, r'uid\s+\(photo\)')
+        # Extract it with --showphoto
+        ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--showphoto', '--output', photo_out,
+                                      '--overwrite', 'photo_test@rnp'])
+        self.assertEqual(ret, 0, err)
+        with open(photo_out, 'rb') as f:
+            self.assertEqual(f.read(), photo)
+        # Extract the photo from a key carrying one in a fixture
+        clear_keyrings()
+        ret, _, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--import',
+                                    data_path('test_stream_key_load/ecc-25519-photo-pub.asc')])
+        self.assertEqual(ret, 0)
+        fixture_out, = reg_workfiles('photo-fixture', '.jpg')
+        ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--showphoto', '--output', fixture_out,
+                                      '--overwrite', 'cc786278981b0728'])
+        self.assertEqual(ret, 0, err)
+        with open(fixture_out, 'rb') as f:
+            data = f.read()
+        self.assertEqual(len(data), 1503)
+        self.assertEqual(data[:3], b'\xff\xd8\xff')
+        clear_keyrings()
+
 class Misc(unittest.TestCase):
 
     @classmethod

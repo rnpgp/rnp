@@ -257,6 +257,11 @@ Currently the following options are available: +
 Generate and add a new subkey to the existing primary key. All additional options for the
 *--generate-key* command apply for subkey generation as well, except *--userid*.
 
+*--add-photo* _FILE_:::
+Add a photo ID (a JPEG or PNG image from _FILE_) to the existing primary key as a
+User Attribute packet, with the corresponding self-certification. Requires the
+secret key.
+
 *--check-cv25519-bits*:::
 Check whether least significant/most significant bits of Curve25519 ECDH subkey are correctly set.
 RNP internally sets those bits to required values (3 least significant bits and most significant bit must be zero) during decryption,
@@ -275,6 +280,12 @@ _KEY_ must specify the exact subkey via keyid or fingerprint.
 Set key expiration time. See the description of the *--expiration* option for possible time formats.
 Setting argument to 0 removes key expiration, the key would never expire. It is not recommended
 due to security reasons.
+
+*--showphoto* _KEY_::
+Extract the photo ID (image from a User Attribute packet) of the specified key. +
++
+The image is written to _stdout_ by default, or to the file specified with *--output*.
+If the key has no photo ID, the command fails.
 
 === OPTIONS
 

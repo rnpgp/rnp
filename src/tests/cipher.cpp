@@ -2155,6 +2155,37 @@ TEST_F(rnp_tests, test_parse_photo_attribute)
         assert_false(parse_photo_attribute(loop, out, fmt));
         assert_false(parse_photo_attribute(overread, out, fmt));
     }
+
+    /* build_photo_attribute produces GnuPG-compatible framing that parses back */
+    {
+        std::vector<uint8_t> image = {0xFF, 0xD8, 0xFF, 0xE0, 'J', 'F', 'I', 'F'};
+        std::vector<uint8_t> body;
+        std::vector<uint8_t> out;
+        PhotoFormat          fmt = PhotoFormat::Unknown;
+        assert_true(build_photo_attribute(image, body));
+        assert_int_equal(body.size(), 1 + 1 + 16 + image.size());
+        assert_int_equal(body[0], body.size() - 1);
+        assert_int_equal(body[1], 1);  /* Image Attribute subpacket */
+        assert_int_equal(body[2], 16); /* image header length (LE) */
+        assert_int_equal(body[3], 0);
+        assert_int_equal(body[4], 1); /* version */
+        assert_int_equal(body[5], 1); /* JPEG encoding */
+        assert_true(parse_photo_attribute(body, out, fmt));
+        assert_int_equal((int) fmt, (int) PhotoFormat::JPEG);
+        assert_int_equal(out.size(), image.size());
+        assert_true(memcmp(out.data(), image.data(), image.size()) == 0);
+
+        std::vector<uint8_t> png = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+        assert_true(build_photo_attribute(png, body));
+        assert_int_equal(body[5], 2); /* PNG encoding */
+        assert_true(parse_photo_attribute(body, out, fmt));
+        assert_int_equal((int) fmt, (int) PhotoFormat::PNG);
+        assert_int_equal(out.size(), png.size());
+
+        std::vector<uint8_t> empty;
+        assert_false(build_photo_attribute(empty, body));
+        assert_true(body.empty());
+    }
 }
 
 TEST_F(rnp_tests, test_sm2_enabled)

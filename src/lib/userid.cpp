@@ -126,6 +126,20 @@ skip_subpacket_length(const std::vector<uint8_t> &buf, size_t &pos, size_t &len)
     return true;
 }
 
+/* Detect the image format from the leading magic bytes. */
+static PhotoFormat
+detect_photo_format(const uint8_t *data, size_t size)
+{
+    if (size >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF) {
+        return PhotoFormat::JPEG;
+    }
+    if (size >= 4 && data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E &&
+        data[3] == 0x47) {
+        return PhotoFormat::PNG;
+    }
+    return PhotoFormat::Unknown;
+}
+
 bool
 parse_photo_attribute(const std::vector<uint8_t> &uid,
                       std::vector<uint8_t> &      image,
@@ -148,34 +162,64 @@ parse_photo_attribute(const std::vector<uint8_t> &uid,
         uint8_t        sub_type = uid[pos];
         const uint8_t *img = nullptr;
         size_t         img_len = 0;
-        if (sub_type == 1 && sub_len >= 2) {
+        if (sub_type == 1 && sub_len >= 3) {
             /* Image Attribute. Per RFC 4880 §5.12.1 / RFC 9580 §5.13.1,
-             * the image header length byte counts ITSELF, so the remaining
-             * header bytes to skip are (hdr_len - 1). */
-            uint8_t hdr_len = uid[pos + 1];
-            if (hdr_len < 1 || (size_t) hdr_len + 1 > sub_len) {
+             * the 2-octet little-endian image header length counts itself,
+             * so the image starts hdr_len bytes after the length field. */
+            size_t hdr_len = (size_t) uid[pos + 1] | ((size_t) uid[pos + 2] << 8);
+            if (hdr_len < 4 || hdr_len + 1 > sub_len) {
                 return false;
             }
             img = uid.data() + pos + 1 + hdr_len;
             img_len = sub_len - 1 - hdr_len;
         }
         if (img && img_len >= 3) {
-            if (img[0] == 0xFF && img[1] == 0xD8 && img[2] == 0xFF) {
-                format = PhotoFormat::JPEG;
-            } else if (img[0] == 0x89 && img[1] == 0x50 && img[2] == 0x4E && img_len >= 4 &&
-                       img[3] == 0x47) {
-                format = PhotoFormat::PNG;
-            } else {
-                /* Unknown image format; still return the bytes and let the
-                 * caller decide. */
-                format = PhotoFormat::Unknown;
-            }
+            format = detect_photo_format(img, img_len);
             image.assign(img, img + img_len);
             return true;
         }
         pos = sub_end;
     }
     return false;
+}
+
+bool
+build_photo_attribute(const std::vector<uint8_t> &image, std::vector<uint8_t> &uid)
+{
+    uid.clear();
+    if (image.empty()) {
+        return false;
+    }
+    const size_t header_len = 16;
+    if (image.size() > (size_t) UINT32_MAX - 1 - header_len) {
+        return false;
+    }
+    PhotoFormat format = detect_photo_format(image.data(), image.size());
+
+    size_t sub_len = 1 + header_len + image.size();
+    if (sub_len < 192) {
+        uid.push_back((uint8_t) sub_len);
+    } else if (sub_len <= 8383) {
+        uid.push_back((uint8_t)(((sub_len - 192) >> 8) + 192));
+        uid.push_back((uint8_t)((sub_len - 192) & 0xff));
+    } else {
+        uid.push_back(0xFF);
+        uid.push_back((uint8_t)((sub_len >> 24) & 0xff));
+        uid.push_back((uint8_t)((sub_len >> 16) & 0xff));
+        uid.push_back((uint8_t)((sub_len >> 8) & 0xff));
+        uid.push_back((uint8_t)(sub_len & 0xff));
+    }
+    /* Image Attribute subpacket (type 1) with a GnuPG-compatible
+     * 16-octet image header: length (2 octets LE, incl. itself), version 1,
+     * encoding, and 12 reserved zero octets. */
+    uid.push_back(1);
+    uid.push_back((uint8_t)(header_len & 0xff));
+    uid.push_back((uint8_t)((header_len >> 8) & 0xff));
+    uid.push_back(1); /* version */
+    uid.push_back((uint8_t) format);
+    uid.insert(uid.end(), header_len - 4, 0);
+    uid.insert(uid.end(), image.begin(), image.end());
+    return true;
 }
 
 } // namespace rnp
