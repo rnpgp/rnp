@@ -1486,6 +1486,19 @@ signed_fill_signature(pgp_dest_signed_param_t &param,
         /* LCOV_EXCL_END */
     }
 
+    /* calculate the signature */
+    auto hdr = param.has_lhdr ? &param.lhdr : NULL;
+    if (signer.key->external()) {
+        /* the private-key operation is delegated to the external signer callback */
+        signature_calculate_external(sig,
+                                     signer.key->fp(),
+                                     *signer.key->pkt().material,
+                                     param.ctx->external_signer,
+                                     *listh->clone(),
+                                     param.ctx->sec_ctx,
+                                     hdr);
+        return;
+    }
     /* decrypt the secret key if needed */
     rnp::KeyLocker keylock(*signer.key);
     if (signer.key->encrypted() &&
@@ -1493,8 +1506,6 @@ signed_fill_signature(pgp_dest_signed_param_t &param,
         RNP_LOG("wrong secret key password");
         throw rnp::rnp_exception(RNP_ERROR_BAD_PASSWORD);
     }
-    /* calculate the signature */
-    auto hdr = param.has_lhdr ? &param.lhdr : NULL;
     signature_calculate(
       sig, *signer.key->pkt().material, *listh->clone(), param.ctx->sec_ctx, hdr);
 }
@@ -1641,7 +1652,7 @@ signed_add_signer(pgp_dest_signed_param_t &param,
 {
     pgp_dest_signer_info_t sinfo = {};
 
-    if (!signer.key->material() || !signer.key->is_secret()) {
+    if (!signer.key->material() || (!signer.key->is_secret() && !signer.key->external())) {
         RNP_LOG("secret key required for signing");
         return RNP_ERROR_BAD_PARAMETERS;
     }

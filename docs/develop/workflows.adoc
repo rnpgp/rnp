@@ -120,6 +120,137 @@ publish_revocation(rnp_ffi_t      ffi,
 }
 ----
 
+== Delegating signing to an external signer
+
+When the private-key operation is performed outside rnp (a remote HSM, a
+threshold signing service, or another key store), the application can
+delegate signing while rnp still builds and verifies normal OpenPGP
+signatures. rnp computes the OpenPGP hash, subpackets, packet framing,
+armor and left-16-bits itself; only the raw private-key operation is
+delegated.
+
+Mark the signing key as external and register a callback on the ffi
+object. The key only needs its public material loaded (for example a
+normally imported public key); its secret key packet is not required.
+
+.External signer setup and signing
+[source,c]
+----
+#include <rnp/rnp.h>
+
+rnp_result_t
+sign_with_external_key(rnp_ffi_t ffi, rnp_key_handle_t key,
+                       rnp_input_t input, rnp_output_t output)
+{
+    rnp_result_t    ret;
+    rnp_op_sign_t   op = NULL;
+
+    /* The key remains usable for export and verification; the marker is
+     * in-memory only and is not written into key packets. */
+    if ((ret = rnp_key_set_external(key, true))) {
+        return ret;
+    }
+    /* Registered once per ffi; NULL unregisters the callback. */
+    if ((ret = rnp_ffi_set_external_signer(ffi, my_signer, my_app_ctx))) {
+        return ret;
+    }
+    if ((ret = rnp_op_sign_detached_create(&op, ffi, input, output))) {
+        return ret;
+    }
+    if ((ret = rnp_op_sign_add_signature(op, key, NULL))) {
+        rnp_op_sign_destroy(op);
+        return ret;
+    }
+    ret = rnp_op_sign_execute(op);
+    rnp_op_sign_destroy(op);
+    return ret;
+}
+----
+
+The callback receives the application context, the binary fingerprint of
+the actual signing key (the subkey when a subkey signs), the OpenPGP
+public-key algorithm ID, the OpenPGP hash algorithm ID, and the finished
+OpenPGP hash digest. The digest already includes the hashed signature
+fields and trailer, and for version 6 signatures the signature salt. It
+is the exact digest rnp would pass to its local signing implementation.
+The callback returns the raw signature in a `malloc()`-allocated buffer,
+which rnp frees after copying it into the signature packet.
+
+.Raw signature formats
+[cols="1,3",options="header"]
+|===
+| Key algorithm | `sig_out` / `sig_len_out` contents
+
+| RSA (1, 3)
+| Raw RSA signature value as a big-endian unsigned integer, at most the
+  modulus length in octets. The callback must apply PKCS#1 v1.5
+  DigestInfo encoding for `hash_alg` to `hash` before the RSA private-key
+  operation (equivalent to `EVP_PKEY_sign()` with `RSA_PKCS1_PADDING` and
+  the matching signature digest).
+
+| ECDSA (19)
+| `r \|\| s`, each coordinate a fixed-width big-endian integer of
+  `ceil(curve_bits / 8)` octets (32+32 for P-256, 48+48 for P-384,
+  66+66 for P-521), computed over `hash` as the digest.
+
+| EdDSALegacy (22)
+| 64-octet Ed25519 signature `R \|\| S` computed over `hash` as the
+  message (PureEd25519); rnp encodes it as the two OpenPGP MPIs.
+
+| Ed25519 (27)
+| 64-octet Ed25519 signature computed over `hash` as the message.
+
+| Ed448 (28)
+| 114-octet Ed448 signature computed over `hash` as the message.
+
+| ML-DSA composites (30, 31, 41-44)
+| The ExDSA component signature (raw 64-octet Ed25519, 114-octet Ed448,
+  or fixed-width `r \|\| s` ECDSA as above) followed by the ML-DSA
+  component signature, both over `hash` (with `hash_alg` where
+  applicable), as specified by RFC 9980 and the NIST-bp-comp draft. The
+  total length is the composite signature size for the algorithm.
+
+| SLH-DSA (32-34)
+| Raw SLH-DSA signature computed over `hash` as the message.
+
+| Other algorithms
+| Not supported; the signing operation fails with
+  `RNP_ERROR_NOT_SUPPORTED`.
+|===
+
+Return `RNP_SUCCESS` from the callback on success. Any other
+`rnp_result_t` value aborts signing and is returned by the signing
+operation as its result code. Returning `RNP_SUCCESS` with a NULL or empty
+signature fails with `RNP_ERROR_SIGNING_FAILED`. Using a key marked as
+external when no callback is registered fails with
+`RNP_ERROR_SIGNING_FAILED` as well.
+
+This delegation works for embedded, detached and cleartext signing, as
+well as encrypt-and-sign; the same callback is used for each signature
+operation on the ffi. Version 6 keys, including ML-DSA composite keys,
+produce version 6 signatures in the same way (rnp's cleartext parser
+currently does not verify version 6 cleartext signatures). Key
+certification and key generation operations do not use the external
+signer callback.
+
+=== Trust assumptions and scope
+
+* The callback receives only the fingerprint, public-key and hash
+  algorithm IDs, and the digest — never secret key material.
+* A signer registered on an ffi object may be called for any key marked
+  as external on that ffi object. rnp does not restrict or validate
+  which external key the callback signs for; the application controls
+  the mapping from fingerprint to signer and must return a signature
+  produced by the matching private key.
+* rnp writes the returned signature into a normal OpenPGP signature
+  packet; public-key handling, key selection, subpackets, hashing,
+  armor and verification remain in rnp. The resulting signature is
+  verified by rnp or any OpenPGP implementation like a locally produced
+  signature.
+* Marking a key as external is local to the ffi keyring; the marker is
+  not exported and is lost when the keyring is unloaded or the ffi
+  object is destroyed.
+
 == Composing the patterns
 
 A common application of the three patterns above is the "escrowed

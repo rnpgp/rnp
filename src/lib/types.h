@@ -225,4 +225,23 @@ typedef struct rnp_key_protection_params_t {
     unsigned argon2_m_kib;
 } rnp_key_protection_params_t;
 
+/* External signer callback, internal mirror of rnp_external_signer_cb from the public FFI
+ * header. Called when a signature is created with a key marked as external. */
+typedef rnp_result_t (*pgp_external_signer_cb)(void *         app_ctx,
+                                               const uint8_t *fingerprint,
+                                               size_t         fingerprint_len,
+                                               uint8_t        key_alg,
+                                               uint8_t        hash_alg,
+                                               const uint8_t *hash,
+                                               size_t         hash_len,
+                                               uint8_t **     sig_out,
+                                               size_t *       sig_len_out);
+
+typedef struct rnp_external_signer_t {
+    pgp_external_signer_cb cb;
+    void *                 app_ctx;
+
+    rnp_external_signer_t() : cb(NULL), app_ctx(NULL){};
+} rnp_external_signer_t;
+
 #endif /* TYPES_H_ */

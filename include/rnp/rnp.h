@@ -401,6 +401,84 @@ typedef void (*rnp_key_signatures_cb)(rnp_ffi_t              ffi,
                                       rnp_signature_handle_t sig,
                                       uint32_t *             action);
 
+/**
+ * @brief External signer callback, used to delegate the secret-key signing operation
+ *        for keys marked as external (see rnp_key_set_external() and
+ *        rnp_ffi_set_external_signer()).
+ *
+ * When rnp creates a signature with a key marked as external, it computes the OpenPGP
+ * hash and signature fields exactly as it does for local keys, then calls this callback
+ * instead of using secret key material. The callback receives only public parameters and
+ * the hash to be signed, never secret key material. The returned raw signature is then
+ * written into the signature packet by rnp; the resulting signature is a normal OpenPGP
+ * signature.
+ *
+ * @param app_ctx application context passed to rnp_ffi_set_external_signer()
+ * @param fingerprint binary fingerprint of the signing key (the subkey if a subkey is
+ *        signing), in the form returned by the key packet (20 octets for v4, 32 octets
+ *        for v5/v6)
+ * @param fingerprint_len length of fingerprint, in octets
+ * @param key_alg OpenPGP public key algorithm ID of the signing key (pgp_pubkey_alg_t)
+ * @param hash_alg OpenPGP hash algorithm ID used to compute hash (pgp_hash_alg_t)
+ * @param hash the finished OpenPGP hash digest of the signed data and signature trailer
+ *        (for v6 signatures the salt is already included), which is the same digest rnp
+ *        would pass to the local signing implementation
+ * @param hash_len length of hash, in octets
+ * @param sig_out on success must be set to a buffer allocated with malloc() containing
+ *        the raw signature in the format specific to key_alg, see below. rnp takes
+ *        ownership of the buffer and releases it with free() (rnp_buffer_destroy()).
+ *        On failure the callback must leave sig_out untouched (NULL).
+ * @param sig_len_out on success must be set to the length of the signature in sig_out,
+ *        in octets
+ * @return RNP_SUCCESS on success. Any other rnp_result_t value aborts the signing
+ *         operation and is returned by the operation as its result code. If the callback
+ *         returns RNP_SUCCESS but sig_out is NULL or sig_len_out is zero, the operation
+ *         fails with RNP_ERROR_SIGNING_FAILED.
+ *
+ * Raw signature formats expected by rnp:
+ *  - RSA (PGP_PKA_RSA, PGP_PKA_RSA_SIGN_ONLY): the raw RSA signature value as a
+ *    big-endian unsigned integer of at most the modulus length in octets. The callback
+ *    must apply the PKCS#1 v1.5 DigestInfo encoding for hash_alg to hash before the RSA
+ *    private-key operation (the input to the RSA operation is the DigestInfo-encoded
+ *    hash, as with EVP_PKEY_sign() with RSA_PKCS1_PADDING and the matching signature MD).
+ *  - ECDSA (PGP_PKA_ECDSA): the pair r || s, where r and s are fixed-width big-endian
+ *    integers of ceil(curve_bits / 8) octets each (32 octets each for P-256, 48 for
+ *    P-384, 66 for P-521), computed over hash as the digest.
+ *  - EdDSALegacy (PGP_PKA_EDDSA): the 64-octet Ed25519 signature R || S computed over
+ *    hash as the message (PureEd25519). rnp converts it to the two-MPI OpenPGP wire
+ *    format.
+ *  - Ed25519 (PGP_PKA_ED25519): the 64-octet Ed25519 signature computed over hash as
+ *    the message.
+ *  - Ed448 (PGP_PKA_ED448): the 114-octet Ed448 signature computed over hash as the
+ *    message.
+ *  - ML-DSA composites (PGP_PKA_DILITHIUM*): the concatenation of the ExDSA component
+ *    signature (raw 64-octet Ed25519, 114-octet Ed448, or fixed-width r || s ECDSA
+ *    signature according to the composite algorithm) followed by the ML-DSA component
+ *    signature, both computed over hash (with hash_alg where applicable), as defined by
+ *    RFC 9980 and the draft-ietf-openpgp-nist-bp-comp specification. The total length
+ *    is the composite signature size for key_alg.
+ *  - SLH-DSA (PGP_PKA_SPHINCSPLUS*): the raw SLH-DSA signature computed over hash as the
+ *    message.
+ * Other key algorithms are not supported for external signing and fail with
+ * RNP_ERROR_NOT_SUPPORTED.
+ *
+ * Trust assumptions: the callback is registered for the whole ffi object and may be
+ * invoked for any key marked as external on that ffi. rnp does not restrict which
+ * external key the callback signs for and cannot verify that the signature was made by
+ * the claimed key; the application controls the mapping between keys (fingerprints)
+ * and signers and must implement the callback accordingly. The callback should only
+ * return signatures produced by the private key matching fingerprint and key_alg.
+ */
+typedef rnp_result_t (*rnp_external_signer_cb)(void *         app_ctx,
+                                               const uint8_t *fingerprint,
+                                               size_t         fingerprint_len,
+                                               uint8_t        key_alg,
+                                               uint8_t        hash_alg,
+                                               const uint8_t *hash,
+                                               size_t         hash_len,
+                                               uint8_t **     sig_out,
+                                               size_t *       sig_len_out);
+
 /** create the top-level object used for interacting with the library
  *
  *  @param ffi pointer that will be set to the created ffi object
@@ -446,6 +524,27 @@ RNP_API rnp_result_t rnp_ffi_set_key_provider(rnp_ffi_t      ffi,
 RNP_API rnp_result_t rnp_ffi_set_pass_provider(rnp_ffi_t       ffi,
                                                rnp_password_cb getpasscb,
                                                void *          getpasscb_ctx);
+
+/**
+ * @brief Set external signer callback. The callback is used by signing operations
+ *        (embedded, detached, cleartext, encrypt-and-sign) whenever a signing key has
+ *        been marked as external with rnp_key_set_external().
+ *
+ * A single callback and application context apply to all signing operations using the
+ * ffi object. A key marked as external that is used for signing without a registered
+ * callback fails the operation with RNP_ERROR_SIGNING_FAILED. Keys not marked as
+ * external are signed as usual with their secret key material.
+ *
+ * @param ffi initialized ffi object, cannot be NULL.
+ * @param cb callback function, or NULL to unregister the external signer. See
+ *           rnp_external_signer_cb documentation for the callback contract and signature
+ *           formats.
+ * @param app_ctx implementation-specific context passed to cb on invocation.
+ * @return RNP_SUCCESS on success, or RNP_ERROR_NULL_POINTER if ffi is NULL.
+ */
+RNP_API rnp_result_t rnp_ffi_set_external_signer(rnp_ffi_t              ffi,
+                                                 rnp_external_signer_cb cb,
+                                                 void *                 app_ctx);
 
 /* Operations on key rings */
 
@@ -3122,6 +3221,37 @@ RNP_API rnp_result_t rnp_key_have_secret(rnp_key_handle_t key, bool *result);
  * @return RNP_SUCCESS on success, or RNP_ERROR_NULL_POINTER if key or result is NULL.
  */
 RNP_API rnp_result_t rnp_key_have_public(rnp_key_handle_t key, bool *result);
+
+/**
+ * @brief Mark or unmark a key as external.
+ *
+ * A key marked as external has its signing operation delegated to the callback registered
+ * with rnp_ffi_set_external_signer() instead of secret key material held by rnp. The key
+ * must still be known with its public material (for example a public key imported into
+ * the keyring); a secret key part is not required. The callback receives the hash and
+ * public parameters and returns the raw signature, which rnp writes into a normal
+ * signature packet. Supported for data signing operations (rnp_op_sign_create(),
+ * rnp_op_sign_detached_create(), rnp_op_sign_cleartext_create() and encrypt-and-sign).
+ * The flag is kept only in memory in this ffi keyring; it is not stored in the key
+ * packets, is not exported, and is lost when the keyring is unloaded or the ffi object
+ * is destroyed.
+ *
+ * @param key key handle, cannot be NULL.
+ * @param external true to mark the key as external, false to clear the marker.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key is NULL, or
+ *         RNP_ERROR_NO_SUITABLE_KEY if the handle does not reference a key.
+ */
+RNP_API rnp_result_t rnp_key_set_external(rnp_key_handle_t key, bool external);
+
+/**
+ * @brief Check whether a key is marked as external.
+ *
+ * @param key key handle, cannot be NULL.
+ * @param result true if the key is marked as external, false otherwise.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key or result is NULL, or
+ *         RNP_ERROR_NO_SUITABLE_KEY if the handle does not reference a key.
+ */
+RNP_API rnp_result_t rnp_key_is_external(rnp_key_handle_t key, bool *result);
 
 /** Get the information about key packets in JSON string.
  *  Note: this will not work for G10 keys.

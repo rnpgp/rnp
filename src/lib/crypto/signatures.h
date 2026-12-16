@@ -56,6 +56,25 @@ void signature_calculate(pgp::pkt::Signature &    sig,
                          const pgp_literal_hdr_t *hdr = NULL);
 
 /**
+ * @brief Calculate signature with an external signer callback
+ * @param sig signature to calculate
+ * @param keyfp fingerprint of the signing key, passed to the callback
+ * @param pubkey public key material of the signing key
+ * @param signer external signer callback and application context
+ * @param hash pre-populated with signed data hash context. It is finalized and destroyed
+ *             during the execution. Signature fields and trailer are hashed in this function.
+ * @param ctx security context
+ * @param hdr literal packet header for attached document signatures or NULL otherwise.
+ */
+void signature_calculate_external(pgp::pkt::Signature &        sig,
+                                  const pgp::Fingerprint &     keyfp,
+                                  pgp::KeyMaterial &           pubkey,
+                                  const rnp_external_signer_t &signer,
+                                  rnp::Hash &                  hash,
+                                  rnp::SecurityContext &       ctx,
+                                  const pgp_literal_hdr_t *    hdr = NULL);
+
+/**
  * @brief Validate a signature with pre-populated hash. This method just checks correspondence
  *        between the hash and signature material. Expiration time and other fields are not
  *        checked for validity.
