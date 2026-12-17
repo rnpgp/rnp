@@ -24,56 +24,56 @@
 
 if(MSVC)
   # remove extra ${Configuration} subfolder
-  set(ArchiveOutputDir ${CMAKE_BINARY_DIR}\\src\\rnpsopv)
+  set(ArchiveOutputDir ${CMAKE_BINARY_DIR}\\src\\rnpsop)
   set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY_DEBUG ${ArchiveOutputDir})
   set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY_MINSIZEREL ${ArchiveOutputDir})
   set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY_RELEASE ${ArchiveOutputDir})
   set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY_RELWITHDEBINFO ${ArchiveOutputDir})
 
-  set(RuntimeOutputDir ${CMAKE_BINARY_DIR}\\src\\rnpsopv)
+  set(RuntimeOutputDir ${CMAKE_BINARY_DIR}\\src\\rnpsop)
   set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG ${RuntimeOutputDir})
   set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL ${RuntimeOutputDir})
   set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RuntimeOutputDir})
   set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RuntimeOutputDir})
 endif()
 
-# rnpsopv is a thin stateless CLI built directly on top of the librnp FFI,
+# rnpsop is a thin stateless CLI built directly on top of the librnp FFI,
 # so it does not need the cli helpers shared by rnp and rnpkeys.
-add_executable(rnpsopv
-  rnpsopv.cpp
+add_executable(rnpsop
+  rnpsop.cpp
 )
 
 if(BUILD_SHARED_LIBS)
-  target_sources(rnpsopv PRIVATE ../lib/logging.cpp $<TARGET_OBJECTS:rnp-common>)
+  target_sources(rnpsop PRIVATE ../lib/logging.cpp $<TARGET_OBJECTS:rnp-common>)
 
   if(APPLE)
     # Since cmd line tools version 2397 dyld doesn't look in ../lib
     # See issue #2153 and https://developer.apple.com/forums/thread/737920 for the details.
-    set_target_properties(rnpsopv PROPERTIES
+    set_target_properties(rnpsop PROPERTIES
       INSTALL_RPATH "@executable_path/../lib"
     )
   endif(APPLE)
 endif(BUILD_SHARED_LIBS)
 
-target_include_directories(rnpsopv
+target_include_directories(rnpsop
   PRIVATE
     "${PROJECT_SOURCE_DIR}/src"
     "${PROJECT_SOURCE_DIR}/src/lib"
     "${PROJECT_SOURCE_DIR}/src/lib/nlohmann"
 )
 
-target_link_libraries(rnpsopv
+target_link_libraries(rnpsop
   PRIVATE
     librnp
 )
 if(MINGW)
   # Issue #2288: link the Unicode entry point so wmain is used.
-  target_link_options(rnpsopv PRIVATE -municode)
-  target_link_libraries(rnpsopv PRIVATE shell32)
+  target_link_options(rnpsop PRIVATE -municode)
+  target_link_libraries(rnpsop PRIVATE shell32)
 endif()
 
 include(GNUInstallDirs)
-install(TARGETS rnpsopv
+install(TARGETS rnpsop
   RUNTIME
     DESTINATION "${CMAKE_INSTALL_BINDIR}"
     COMPONENT cli

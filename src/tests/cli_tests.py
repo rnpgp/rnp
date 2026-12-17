@@ -26,7 +26,7 @@ from rnp import Rnp as Rnp
 WORKDIR = ''
 RNP = ''
 RNPK = ''
-RNPSOPV = ''
+RNPSOP = ''
 GPG = ''
 GPGCONF = ''
 RNPDIR = ''
@@ -1132,7 +1132,7 @@ def rnp_check_features():
 
 def setup(loglvl):
     # Setting up directories.
-    global RMWORKDIR, WORKDIR, RNPDIR, RNPDIR2, RNP, RNPK, RNPSOPV, GPG, GPGDIR, GPGHOME, GPGCONF
+    global RMWORKDIR, WORKDIR, RNPDIR, RNPDIR2, RNP, RNPK, RNPSOP, GPG, GPGDIR, GPGHOME, GPGCONF
     logging.basicConfig(stream=sys.stderr, format="%(message)s")
     logging.getLogger().setLevel(loglvl)
     WORKDIR = tempfile.mkdtemp(prefix='rnpctmp')
@@ -1145,7 +1145,7 @@ def setup(loglvl):
     RNPDIR2 = RNPDIR + '2'
     RNP = os.getenv('RNP_TESTS_RNP_PATH') or 'rnp'
     RNPK = os.getenv('RNP_TESTS_RNPKEYS_PATH') or 'rnpkeys'
-    RNPSOPV = os.getenv('RNP_TESTS_RNPSOPV_PATH') or 'rnpsopv'
+    RNPSOP = os.getenv('RNP_TESTS_RNPSOP_PATH') or 'rnpsop'
     shutil.rmtree(RNPDIR, ignore_errors=True)
     os.mkdir(RNPDIR, 0o700)
 
@@ -7351,10 +7351,9 @@ class PkeskV6(unittest.TestCase):
         remove_files(dec)
 
 
-class RnpSopv(unittest.TestCase):
-    '''Tests for the rnpsopv tool, implementing the verification-only subset
-    (sopv) of the Stateless OpenPGP Command Line interface
-    (draft-dkg-openpgp-stateless-cli).
+class RnpSop(unittest.TestCase):
+    '''Tests for the rnpsop tool, implementing the Stateless OpenPGP Command Line
+    interface subset (draft-dkg-openpgp-stateless-cli).
     '''
 
     UID1 = 'sopv-alice@rnp'
@@ -7409,8 +7408,8 @@ class RnpSopv(unittest.TestCase):
             raise_err('rnp signing failed', err)
         return dst
 
-    def sopv_run(self, params, stdin_data=None, extra_env=None):
-        '''Run rnpsopv with byte-safe input/output handling.
+    def sop_run(self, params, stdin_data=None, extra_env=None):
+        '''Run rnpsop with byte-safe input/output handling.
         Returns (exitcode, stdout_text, stderr_text).'''
         import subprocess
         env = dict(os.environ)
@@ -7418,7 +7417,7 @@ class RnpSopv(unittest.TestCase):
             env.update(extra_env)
         if isinstance(stdin_data, str):
             stdin_data = stdin_data.encode(CONSOLE_ENCODING)
-        proc = subprocess.run([RNPSOPV] + params,
+        proc = subprocess.run([RNPSOP] + params,
                               input=stdin_data if stdin_data is not None else b'',
                               stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE,
@@ -7427,56 +7426,157 @@ class RnpSopv(unittest.TestCase):
                 proc.stdout.decode(CONSOLE_ENCODING),
                 proc.stderr.decode(CONSOLE_ENCODING))
 
-    def sopv_verify_lines(self, output):
+    def sop_run_bytes(self, params, stdin_data=None, extra_env=None):
+        '''Run rnpsop and return raw stdout bytes.'''
+        import subprocess
+        env = dict(os.environ)
+        if extra_env:
+            env.update(extra_env)
+        if isinstance(stdin_data, str):
+            stdin_data = stdin_data.encode(CONSOLE_ENCODING)
+        proc = subprocess.run([RNPSOP] + params,
+                              input=stdin_data if stdin_data is not None else b'',
+                              stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE,
+                              env=env)
+        return proc.returncode, proc.stdout, proc.stderr.decode(CONSOLE_ENCODING)
+
+    def sop_verify_lines(self, output):
         lines = [line for line in output.split('\n') if line]
         for line in lines:
             self.assertRegex(line, self.RE_VERIFICATIONS)
         return lines
 
     def test_version(self):
-        ret, out, err = self.sopv_run(['version'])
+        ret, out, err = self.sop_run(['version'])
         self.assertEqual(ret, 0)
         self.assertEqual(err, '')
         plain = out.strip()
         self.assertRegex(plain, r'^RNP \S+$')
-        ret, out, err = self.sopv_run(['version', '--extended'])
+        ret, out, err = self.sop_run(['version', '--extended'])
         self.assertEqual(ret, 0)
         self.assertEqual(out.split('\n')[0].strip(), plain)
         self.assertGreater(len(out.strip().split('\n')), 1)
-        ret, out, err = self.sopv_run(['version', '--backend'])
+        ret, out, err = self.sop_run(['version', '--backend'])
         self.assertEqual(ret, 0)
         self.assertRegex(out.strip(), r'^\S+ \S+$')
-        ret, out, err = self.sopv_run(['version', '--sopv'])
+        ret, out, err = self.sop_run(['version', '--sopv'])
         self.assertEqual(ret, 0)
         self.assertEqual(out.strip(), '1.2')
-        ret, out, err = self.sopv_run(['version', '--sop-spec'])
+        ret, out, err = self.sop_run(['version', '--sop-spec'])
         self.assertEqual(ret, 0)
         self.assertEqual(out.strip(), '~draft-dkg-openpgp-stateless-cli-16')
         # mutually exclusive options
-        ret, _, _ = self.sopv_run(['version', '--extended', '--backend'])
+        ret, _, _ = self.sop_run(['version', '--extended', '--backend'])
         self.assertEqual(ret, 83)
         # unsupported option
-        ret, _, _ = self.sopv_run(['version', '--bogus'])
+        ret, _, _ = self.sop_run(['version', '--bogus'])
         self.assertEqual(ret, 37)
         # no subcommand / unknown subcommand
-        ret, _, _ = self.sopv_run([])
+        ret, _, _ = self.sop_run([])
         self.assertEqual(ret, 19)
-        ret, _, _ = self.sopv_run(['nosuchsubcommand'])
+        ret, _, _ = self.sop_run(['nosuchsubcommand'])
         self.assertEqual(ret, 69)
-        ret, _, _ = self.sopv_run(['extract-certificates'])
+        ret, _, _ = self.sop_run(['extract-certificates'])
         self.assertEqual(ret, 69)
 
     def test_list_profiles(self):
-        ret, _, err = self.sopv_run(['list-profiles', 'verify'])
-        self.assertEqual(ret, 89)
-        ret, _, err = self.sopv_run(['list-profiles', 'inline-verify'])
-        self.assertEqual(ret, 89)
-        ret, _, err = self.sopv_run(['list-profiles', 'validate-userid'])
-        self.assertEqual(ret, 89)
-        ret, _, err = self.sopv_run(['list-profiles'])
+        for sub in ['verify', 'inline-verify', 'validate-userid', 'armor', 'dearmor',
+                    'inline-detach']:
+            ret, _, err = self.sop_run(['list-profiles', sub])
+            self.assertEqual(ret, 89)
+        ret, _, err = self.sop_run(['list-profiles'])
         self.assertEqual(ret, 19)
-        ret, _, err = self.sopv_run(['list-profiles', 'nosuchsubcommand'])
+        ret, _, err = self.sop_run(['list-profiles', 'nosuchsubcommand'])
         self.assertEqual(ret, 69)
+
+    def test_armor_dearmor(self):
+        src, sig, cert = reg_workfiles('armor', '.txt', '.sig', '.cert')
+        random_text(src, 100)
+        with open(cert, 'w+') as f:
+            f.write(self.export_cert(self.UID1))
+        cert_armored = open(cert, 'rb').read()
+        # dearmor armored certificate
+        ret, cert_bin, err = self.sop_run_bytes(['dearmor'], cert_armored)
+        self.assertEqual(ret, 0, err)
+        self.assertTrue(len(cert_bin) > 0)
+        self.assertNotIn(b'-----BEGIN PGP', cert_bin)
+        # armor the binary form back
+        ret, armored, err = self.sop_run_bytes(['armor'], cert_bin)
+        self.assertEqual(ret, 0, err)
+        self.assertIn(b'-----BEGIN PGP PUBLIC KEY BLOCK-----', armored)
+        # idempotent on already-armored input
+        ret, armored2, err = self.sop_run_bytes(['armor'], armored)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(armored2, armored)
+        # idempotent on binary input
+        ret, same, err = self.sop_run_bytes(['dearmor'], cert_bin)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(same, cert_bin)
+        # detached signature round trip
+        self.sign_file(src, sig, self.UID1, detached=True)
+        sig_bin = open(sig, 'rb').read()
+        ret, sig_arm, err = self.sop_run_bytes(['armor'], sig_bin)
+        self.assertEqual(ret, 0, err)
+        self.assertIn(b'-----BEGIN PGP SIGNATURE-----', sig_arm)
+        ret, sig_bin2, err = self.sop_run_bytes(['dearmor'], sig_arm)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(sig_bin2, sig_bin)
+        # invalid data
+        ret, _, err = self.sop_run_bytes(['armor'], b'not openpgp data')
+        self.assertEqual(ret, 41)
+        ret, _, err = self.sop_run_bytes(['dearmor'], b'not openpgp data')
+        self.assertEqual(ret, 41)
+        bad = (b'-----BEGIN PGP MESSAGE-----\n\nnotbase64!!!\n'
+               b'-----END PGP MESSAGE-----\n')
+        ret, _, err = self.sop_run_bytes(['dearmor'], bad)
+        self.assertEqual(ret, 41)
+
+    def test_inline_detach(self):
+        src, msg_arm, msg_bin, msg_csf, cert, out_a, out_b, out_c, out_bin, missing = \
+            reg_workfiles('detach', '.txt', '.asc', '.bin', '.csf', '.cert', '.sig',
+                          '.sig.bin', '.sig.csf', '.noarmor.sig', '.missing')
+        content = 'This is the inline-signed message.\nLine two.\n'
+        with open(src, 'w+') as f:
+            f.write(content)
+        with open(cert, 'w+') as f:
+            f.write(self.export_cert(self.UID1))
+        self.sign_file(src, msg_arm, self.UID1, armor=True)
+        self.sign_file(src, msg_bin, self.UID1)
+        self.sign_file(src, msg_csf, self.UID1, cleartext=True)
+        for signed, out_path in [(msg_arm, out_a), (msg_bin, out_b),
+                                 (msg_csf, out_c)]:
+            data = open(signed, 'rb').read()
+            ret, payload, err = self.sop_run_bytes(
+                ['inline-detach', '--signatures-out=' + out_path], data)
+            self.assertEqual(ret, 0, err)
+            self.assertEqual(payload.replace(b'\r\n', b'\n'), content.encode())
+            self.assertTrue(os.path.isfile(out_path))
+            ret, out, err = self.sop_run(['verify', out_path, cert], payload)
+            self.assertEqual(ret, 0, err)
+            lines = self.sop_verify_lines(out)
+            self.assertEqual(len(lines), 1)
+        # --no-armor outputs a binary detached signature
+        data = open(msg_arm, 'rb').read()
+        ret, payload, err = self.sop_run_bytes(
+            ['inline-detach', '--no-armor', '--signatures-out=' + out_bin], data)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(payload.replace(b'\r\n', b'\n'), content.encode())
+        self.assertNotIn(b'-----BEGIN PGP', open(out_bin, 'rb').read())
+        ret, out, err = self.sop_run(['verify', out_bin, cert], payload)
+        self.assertEqual(ret, 0, err)
+        # existing output file must fail
+        ret, _, err = self.sop_run_bytes(
+            ['inline-detach', '--signatures-out=' + out_a], data)
+        self.assertEqual(ret, 59)
+        # missing --signatures-out
+        ret, _, err = self.sop_run_bytes(['inline-detach'], data)
+        self.assertEqual(ret, 19)
+        # input that is not inline-signed
+        ret, _, err = self.sop_run_bytes(
+            ['inline-detach', '--signatures-out=' + missing], content.encode())
+        self.assertEqual(ret, 41)
+        self.assertFalse(os.path.exists(missing))
 
     def test_verify_detached(self):
         src, sig, cert = reg_workfiles('msg', '.txt', '.txt.sig', '.cert')
@@ -7487,9 +7587,9 @@ class RnpSopv(unittest.TestCase):
         for sign_opts, sig_ext in [({'armor': True}, ''), ({}, '.bin')]:
             sigf = sig + sig_ext
             self.sign_file(src, sigf, self.UID1, detached=True, **sign_opts)
-            ret, out, err = self.sopv_run(['verify', sigf, cert, '--'], data)
+            ret, out, err = self.sop_run(['verify', sigf, cert, '--'], data)
             self.assertEqual(ret, 0)
-            lines = self.sopv_verify_lines(out)
+            lines = self.sop_verify_lines(out)
             self.assertEqual(len(lines), 1)
             # the cert which signed the message must be listed in "signers"
             self.assertIn(json.dumps(cert), lines[0])
@@ -7498,7 +7598,7 @@ class RnpSopv(unittest.TestCase):
             tampered = src + '.tampered'
             with open(tampered, 'w+') as f:
                 f.write(file_text(src) + 'x')
-            ret, out, err = self.sopv_run(['verify', sigf, cert],
+            ret, out, err = self.sop_run(['verify', sigf, cert],
                                           open(tampered, 'rb').read())
             self.assertEqual(ret, 3)
             self.assertEqual(out, '')
@@ -7517,122 +7617,122 @@ class RnpSopv(unittest.TestCase):
         self.sign_file(src, msgbin, self.UID1)
         self.sign_file(src, msgcsf, self.UID1, cleartext=True)
         for signed in [msg, msgcsf]:
-            ret, out, err = self.sopv_run(['inline-verify', '--', cert],
+            ret, out, err = self.sop_run(['inline-verify', '--', cert],
                                           open(signed, 'rb').read())
             self.assertEqual(ret, 0)
             self.assertEqual(out.replace('\r\n', '\n'), content)
         # verifications-out
-        ret, out, err = self.sopv_run(
+        ret, out, err = self.sop_run(
             ['inline-verify', '--verifications-out=' + verifs, '--', cert],
             open(msg, 'rb').read())
         self.assertEqual(ret, 0)
-        lines = self.sopv_verify_lines(file_text(verifs))
+        lines = self.sop_verify_lines(file_text(verifs))
         self.assertEqual(len(lines), 1)
         # output to an existing file must fail
-        ret, out, err = self.sopv_run(
+        ret, out, err = self.sop_run(
             ['inline-verify', '--verifications-out=' + verifs, '--', cert],
             open(msg, 'rb').read())
         self.assertEqual(ret, 59)
         # unsigned input is not an INLINESIGNED message
-        ret, out, err = self.sopv_run(['inline-verify', '--', cert], content.encode())
+        ret, out, err = self.sop_run(['inline-verify', '--', cert], content.encode())
         self.assertEqual(ret, 41)
         self.assertEqual(out, '')
 
     def test_validate_userid(self):
-        bob = data_path('rnpsopv/bob_authority.asc')
-        carol = data_path('rnpsopv/carol_authority.asc')
-        alice = data_path('rnpsopv/alice_certified.asc')
+        bob = data_path('rnpsop/bob_authority.asc')
+        carol = data_path('rnpsop/carol_authority.asc')
+        alice = data_path('rnpsop/alice_certified.asc')
         alice_data = open(alice, 'rb').read()
         bob_data = open(bob, 'rb').read()
         uid = 'Alice Lovelace <alice@openpgp.example>'
 
         # valid authority certification
-        ret, out, err = self.sopv_run(['validate-userid', '--', uid, bob], alice_data)
+        ret, out, err = self.sop_run(['validate-userid', '--', uid, bob], alice_data)
         self.assertEqual(ret, 0, err)
         self.assertEqual(out, '')
         # any one of the authorities is enough
-        ret, out, err = self.sopv_run(['validate-userid', '--', uid, bob, carol],
+        ret, out, err = self.sop_run(['validate-userid', '--', uid, bob, carol],
                                       alice_data)
         self.assertEqual(ret, 0, err)
         # second certified User ID, with comment
         uid2 = 'Alice Work (team) <alice@work.example>'
-        ret, out, err = self.sopv_run(['validate-userid', '--', uid2, bob], alice_data)
+        ret, out, err = self.sop_run(['validate-userid', '--', uid2, bob], alice_data)
         self.assertEqual(ret, 0, err)
         # non-conventional certified User ID matches literally
-        ret, out, err = self.sopv_run(
+        ret, out, err = self.sop_run(
           ['validate-userid', '--', 'Alice NonConventional', bob], alice_data)
         self.assertEqual(ret, 0, err)
         # --addr-spec-only extracts the e-mail address part
-        ret, out, err = self.sopv_run(
+        ret, out, err = self.sop_run(
           ['validate-userid', '--addr-spec-only', '--', 'alice@work.example', bob],
           alice_data)
         self.assertEqual(ret, 0, err)
         # non-conventional User ID does not match with --addr-spec-only
-        ret, out, err = self.sopv_run(
+        ret, out, err = self.sop_run(
           ['validate-userid', '--addr-spec-only', '--', 'Alice NonConventional', bob],
           alice_data)
         self.assertEqual(ret, 107)
         # --validate-at before certification creation time fails
-        ret, out, err = self.sopv_run(
+        ret, out, err = self.sop_run(
           ['validate-userid', '--validate-at=2025-01-01T00:00:00Z', '--', uid, bob],
           alice_data)
         self.assertEqual(ret, 107)
         # --validate-at at the creation time succeeds
-        ret, out, err = self.sopv_run(
+        ret, out, err = self.sop_run(
           ['validate-userid', '--validate-at=2026-01-01T00:00:00Z', '--', uid, bob],
           alice_data)
         self.assertEqual(ret, 0, err)
         # uncertified User ID fails with CERT_USERID_NO_MATCH
-        ret, out, err = self.sopv_run(
+        ret, out, err = self.sop_run(
           ['validate-userid', '--', 'Unbound Alice <unbound@openpgp.example>', bob],
           alice_data)
         self.assertEqual(ret, 107)
         # wrong authority fails
-        ret, out, err = self.sopv_run(['validate-userid', '--', uid, carol], alice_data)
+        ret, out, err = self.sop_run(['validate-userid', '--', uid, carol], alice_data)
         self.assertEqual(ret, 107)
         # every certificate on standard input has to match
-        ret, out, err = self.sopv_run(['validate-userid', '--', uid, bob],
+        ret, out, err = self.sop_run(['validate-userid', '--', uid, bob],
                                       alice_data + bob_data)
         self.assertEqual(ret, 107)
         # invalid input data
-        ret, out, err = self.sopv_run(['validate-userid', '--', uid, bob], b'hello')
+        ret, out, err = self.sop_run(['validate-userid', '--', uid, bob], b'hello')
         self.assertEqual(ret, 41)
         sec = open(data_path('test_stream_key_load/ecc-25519-sec.asc'), 'rb').read()
-        ret, out, err = self.sopv_run(['validate-userid', '--', uid, bob], sec)
+        ret, out, err = self.sop_run(['validate-userid', '--', uid, bob], sec)
         self.assertEqual(ret, 41)
         # --validate-at as a separate argument value
-        ret, out, err = self.sopv_run(
+        ret, out, err = self.sop_run(
           ['validate-userid', '--validate-at', '2026-01-01T00:00:00Z', '--', uid, bob],
           alice_data)
         self.assertEqual(ret, 0, err)
         # expiring authority: valid before expiry, rejected after expiry
         exp_uid = 'Alice Expiring <alice.expiring@openpgp.example>'
-        bob_exp = data_path('rnpsopv/bob_expiring.asc')
-        alice_exp = open(data_path('rnpsopv/alice_expiring.asc'), 'rb').read()
-        ret, out, err = self.sopv_run(
+        bob_exp = data_path('rnpsop/bob_expiring.asc')
+        alice_exp = open(data_path('rnpsop/alice_expiring.asc'), 'rb').read()
+        ret, out, err = self.sop_run(
           ['validate-userid', '--validate-at=2026-06-01T00:00:00Z', '--', exp_uid, bob_exp],
           alice_exp)
         self.assertEqual(ret, 0, err)
-        ret, out, err = self.sopv_run(
+        ret, out, err = self.sop_run(
           ['validate-userid', '--validate-at=2027-06-01T00:00:00Z', '--', exp_uid, bob_exp],
           alice_exp)
         self.assertEqual(ret, 107)
         # argument and option errors
-        ret, out, err = self.sopv_run(['validate-userid'], alice_data)
+        ret, out, err = self.sop_run(['validate-userid'], alice_data)
         self.assertEqual(ret, 19)
-        ret, out, err = self.sopv_run(['validate-userid', '--', uid], alice_data)
+        ret, out, err = self.sop_run(['validate-userid', '--', uid], alice_data)
         self.assertEqual(ret, 19)
-        ret, out, err = self.sopv_run(['validate-userid', '--bogus', uid, bob], alice_data)
+        ret, out, err = self.sop_run(['validate-userid', '--bogus', uid, bob], alice_data)
         self.assertEqual(ret, 37)
-        ret, out, err = self.sopv_run(
+        ret, out, err = self.sop_run(
           ['validate-userid', '--validate-at=bogus', '--', uid, bob], alice_data)
         self.assertEqual(ret, 41)
-        ret, out, err = self.sopv_run(
+        ret, out, err = self.sop_run(
           ['validate-userid', '--validate-at=-', '--', uid, bob], alice_data)
         self.assertEqual(ret, 41)
-        ret, out, err = self.sopv_run(['validate-userid', '--validate-at'], alice_data)
+        ret, out, err = self.sop_run(['validate-userid', '--validate-at'], alice_data)
         self.assertEqual(ret, 19)
-        ret, out, err = self.sopv_run(
+        ret, out, err = self.sop_run(
           ['validate-userid', '--', uid, os.path.join(WORKDIR, 'no-such-cert.asc')],
           alice_data)
         self.assertEqual(ret, 61)
@@ -7647,27 +7747,27 @@ class RnpSopv(unittest.TestCase):
         self.sign_file(src, sig, self.UID1, detached=True, armor=True)
         data = open(src, 'rb').read()
         # signature from an unknown signer
-        ret, out, err = self.sopv_run(['verify', sig, cert2], data)
+        ret, out, err = self.sop_run(['verify', sig, cert2], data)
         self.assertEqual(ret, 3)
         self.assertEqual(out, '')
         # missing certs argument
-        ret, _, err = self.sopv_run(['verify', sig], data)
+        ret, _, err = self.sop_run(['verify', sig], data)
         self.assertEqual(ret, 19)
         # malformed signature
         badsig = reg_workfiles('nover', '.badsig')[0]
         with open(badsig, 'w+') as f:
             f.write('this is not an OpenPGP signature')
-        ret, out, err = self.sopv_run(['verify', badsig, cert], data)
+        ret, out, err = self.sop_run(['verify', badsig, cert], data)
         self.assertEqual(ret, 41)
         # certs where signatures are expected
-        ret, _, err = self.sopv_run(['verify', cert, cert], data)
+        ret, _, err = self.sop_run(['verify', cert, cert], data)
         self.assertEqual(ret, 41)
         # keys where certs are expected
         tsk = self.write_keyfile('nover.tsk', self.UID1, secret=True)
-        ret, _, err = self.sopv_run(['verify', sig, tsk], data)
+        ret, _, err = self.sop_run(['verify', sig, tsk], data)
         self.assertEqual(ret, 41)
         # missing input file
-        ret, _, err = self.sopv_run(['verify', sig + '.nonexistent', cert], data)
+        ret, _, err = self.sop_run(['verify', sig + '.nonexistent', cert], data)
         self.assertEqual(ret, 61)
 
     def test_verify_time_window(self):
@@ -7689,7 +7789,7 @@ class RnpSopv(unittest.TestCase):
                 (['--not-before=20500101T000000Z', '--not-after=20600101T000000Z'], 3),
                 (['--not-before=bogusdate'], 41),
                 (['--not-after=bogusdate'], 41)]:
-            ret, out, err = self.sopv_run(['verify'] + extra + [sig, cert], data)
+            ret, out, err = self.sop_run(['verify'] + extra + [sig, cert], data)
             self.assertEqual(ret, expected, 'options: ' + str(extra) + ' err: ' + err)
 
     def test_verify_multiple_signers(self):
@@ -7709,28 +7809,28 @@ class RnpSopv(unittest.TestCase):
             raise_err('rnp signing failed', err)
         data = open(src, 'rb').read()
         # both signatures against the combined keyring
-        ret, out, err = self.sopv_run(['verify', sig2, ring], data)
+        ret, out, err = self.sop_run(['verify', sig2, ring], data)
         self.assertEqual(ret, 0)
-        lines = self.sopv_verify_lines(out)
+        lines = self.sop_verify_lines(out)
         self.assertEqual(len(lines), 2)
         # single cert verifies one signature only
-        ret, out, err = self.sopv_run(['verify', sig2, cert1], data)
+        ret, out, err = self.sop_run(['verify', sig2, cert1], data)
         self.assertEqual(ret, 0)
-        lines = self.sopv_verify_lines(out)
+        lines = self.sop_verify_lines(out)
         self.assertEqual(len(lines), 1)
         self.assertIn(json.dumps(cert1), lines[0])
         self.assertNotIn(json.dumps(cert2), lines[0])
         # both certificates as separate CERTS arguments
-        ret, out, err = self.sopv_run(['verify', sig2, cert1, cert2], data)
+        ret, out, err = self.sop_run(['verify', sig2, cert1, cert2], data)
         self.assertEqual(ret, 0)
-        self.assertEqual(len(self.sopv_verify_lines(out)), 2)
+        self.assertEqual(len(self.sop_verify_lines(out)), 2)
 
     def test_extract_cert(self):
         tsk1, tsk2, cert = reg_workfiles('extract', '.tsk1', '.tsk2', '.cert')
         with open(tsk1, 'w+') as f:
             f.write(self.export_cert(self.UID1, secret=True))
         self.assertIn('PRIVATE KEY BLOCK', file_text(tsk1))
-        ret, out, err = self.sopv_run(['extract-cert', tsk1])
+        ret, out, err = self.sop_run(['extract-cert', tsk1])
         self.assertEqual(ret, 0)
         self.assertIn('PUBLIC KEY BLOCK', out)
         self.assertNotIn('PRIVATE KEY BLOCK', out)
@@ -7740,25 +7840,25 @@ class RnpSopv(unittest.TestCase):
         src, sig = reg_workfiles('extract', '.txt', '.sig')
         random_text(src, 100)
         self.sign_file(src, sig, self.UID1, detached=True, armor=True)
-        ret, out, err = self.sopv_run(['verify', sig, cert], open(src, 'rb').read())
+        ret, out, err = self.sop_run(['verify', sig, cert], open(src, 'rb').read())
         self.assertEqual(ret, 0)
         # multiple keys, positional arguments
         with open(tsk2, 'w+') as f:
             f.write(self.export_cert(self.UID2, secret=True))
-        ret, out, err = self.sopv_run(['extract-cert', tsk1, tsk2])
+        ret, out, err = self.sop_run(['extract-cert', tsk1, tsk2])
         self.assertEqual(ret, 0)
         self.assertEqual(out.count('BEGIN PGP PUBLIC KEY BLOCK'), 2)
         # multiple keys via standard input
         with open(tsk1) as f1, open(tsk2) as f2:
             keys = f1.read() + f2.read()
-        ret, out, err = self.sopv_run(['extract-cert'], keys)
+        ret, out, err = self.sop_run(['extract-cert'], keys)
         self.assertEqual(ret, 0)
         self.assertEqual(out.count('BEGIN PGP PUBLIC KEY BLOCK'), 2)
         # certificates are not key material
-        ret, _, err = self.sopv_run(['extract-cert', cert])
+        ret, _, err = self.sop_run(['extract-cert', cert])
         self.assertNotEqual(ret, 0)
         # missing input file
-        ret, _, err = self.sopv_run(['extract-cert', tsk1 + '.nonexistent'])
+        ret, _, err = self.sop_run(['extract-cert', tsk1 + '.nonexistent'])
         self.assertEqual(ret, 61)
 
     def test_special_designators(self):
@@ -7768,20 +7868,20 @@ class RnpSopv(unittest.TestCase):
         data = open(src, 'rb').read()
         cert_text = self.export_cert(self.UID1)
         # @ENV: designators for SIGNATURES and CERTS inputs
-        ret, out, err = self.sopv_run(
+        ret, out, err = self.sop_run(
             ['verify', '@ENV:SOPV_TEST_SIG', '@ENV:SOPV_TEST_CERT'], data,
             extra_env={'SOPV_TEST_SIG': file_text(sig), 'SOPV_TEST_CERT': cert_text})
         self.assertEqual(ret, 0)
         self.assertIn('"@ENV:SOPV_TEST_CERT"', out)
         # unset environment variable
-        ret, _, err = self.sopv_run(['verify', sig, '@ENV:SOPV_TEST_CERT'], data,
+        ret, _, err = self.sop_run(['verify', sig, '@ENV:SOPV_TEST_CERT'], data,
                                     extra_env={'SOPV_TEST_SIG': ''})
         self.assertEqual(ret, 61)
         # unknown special prefix
-        ret, _, err = self.sopv_run(['verify', sig, '@BOGUS:xyz'], data)
+        ret, _, err = self.sop_run(['verify', sig, '@BOGUS:xyz'], data)
         self.assertEqual(ret, 71)
         # @ENV: is not valid for output
-        ret, _, err = self.sopv_run(
+        ret, _, err = self.sop_run(
             ['inline-verify', '--verifications-out=@ENV:SOPV_TEST_OUT', '--',
              self.write_keyfile('designator.cert', self.UID1)],
             'no message')
