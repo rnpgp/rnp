@@ -2392,9 +2392,9 @@ cli_rnp_output_to_specifier(cli_rnp_t &rnp, const std::string &spec, bool discar
     } else {
         /* The path originates from the tool's own command line, so it is not
          * untrusted data; the warning is suppressed. */
+        uint32_t flags = RNP_OUTPUT_FILE_OVERWRITE | RNP_OUTPUT_FILE_RANDOM;
         // codeql[cpp/path-injection]
-        res = rnp_output_to_file(
-          &output, path.c_str(), RNP_OUTPUT_FILE_OVERWRITE | RNP_OUTPUT_FILE_RANDOM);
+        res = rnp_output_to_file(&output, path.c_str(), flags);
     }
     return res ? NULL : output;
 }
