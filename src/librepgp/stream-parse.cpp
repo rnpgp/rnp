@@ -143,21 +143,26 @@ typedef struct pgp_source_encrypted_param_t {
 } pgp_source_encrypted_param_t;
 
 typedef struct pgp_source_signed_param_t {
-    pgp_parse_handler_t *handler;         /* parsing handler with callbacks */
-    pgp_source_t *       readsrc;         /* source to read from */
-    bool                 detached;        /* detached signature */
-    bool                 cleartext;       /* source is cleartext signed */
-    bool                 clr_eod;         /* cleartext data is over */
-    bool                 clr_fline;       /* first line of the cleartext */
-    bool                 clr_mline;       /* in the middle of the very long line */
-    bool                 clrError{};      /* invalid dash-escaped line was encountered */
-    uint8_t              out[CT_BUF_LEN]; /* cleartext output cache for easier parsing */
-    size_t               outlen;          /* total bytes in out */
-    size_t               outpos;          /* offset of first available byte in out */
-    bool                 max_line_warn;   /* warning about too long line is already issued */
-    size_t               text_line_len;   /* length of a current line in a text document */
-    long stripped_crs; /* number of trailing CR characters stripped from the end of the last
-                          processed chunk */
+    pgp_parse_handler_t *handler;    /* parsing handler with callbacks */
+    pgp_source_t *       readsrc;    /* source to read from */
+    bool                 detached;   /* detached signature */
+    bool                 cleartext;  /* source is cleartext signed */
+    bool                 clr_eod;    /* cleartext data is over */
+    bool                 clr_fline;  /* first line of the cleartext */
+    bool                 clr_mline;  /* in the middle of the very long line */
+    bool                 clrError{}; /* invalid dash-escaped line was encountered */
+    /* line ending of the last processed cleartext line, held back until the next line
+     * is known to be cleartext too: the line ending right before the signature armor
+     * is the separator and is not part of the signed message */
+    uint8_t clr_pending_eol[2]{};
+    size_t  clr_pending_eollen{};
+    uint8_t out[CT_BUF_LEN + 2]; /* cleartext output cache for easier parsing */
+    size_t  outlen;              /* total bytes in out */
+    size_t  outpos;              /* offset of first available byte in out */
+    bool    max_line_warn;       /* warning about too long line is already issued */
+    size_t  text_line_len;       /* length of a current line in a text document */
+    long    stripped_crs; /* number of trailing CR characters stripped from the end of the last
+                             processed chunk */
     pgp_literal_hdr_t lhdr{};
     bool              has_lhdr = false;
 
@@ -1538,6 +1543,24 @@ cleartext_parse_headers(pgp_source_signed_param_t *param)
 }
 
 static void
+cleartext_flush_pending_eol(pgp_source_signed_param_t *param)
+{
+    if (!param->clr_pending_eollen) {
+        return;
+    }
+    if (param->outlen + param->clr_pending_eollen > sizeof(param->out)) {
+        /* LCOV_EXCL_START */
+        RNP_LOG("wrong state");
+        param->clr_pending_eollen = 0;
+        return;
+        /* LCOV_EXCL_END */
+    }
+    memcpy(param->out + param->outlen, param->clr_pending_eol, param->clr_pending_eollen);
+    param->outlen += param->clr_pending_eollen;
+    param->clr_pending_eollen = 0;
+}
+
+static void
 cleartext_process_line(pgp_source_t *src, const uint8_t *buf, size_t len, bool eol)
 {
     pgp_source_signed_param_t *param = (pgp_source_signed_param_t *) src->param;
@@ -1550,6 +1573,9 @@ cleartext_process_line(pgp_source_t *src, const uint8_t *buf, size_t len, bool e
             len -= 2;
         } else if ((len > 5) && !memcmp(buf, ST_DASHES, 5)) {
             param->clr_eod = true;
+            /* the line ending before the signature armor is the separator, not
+             * part of the cleartext */
+            param->clr_pending_eollen = 0;
             return;
         } else {
             /* RFC 4880/9580 require every line starting with a dash to be
@@ -1559,6 +1585,8 @@ cleartext_process_line(pgp_source_t *src, const uint8_t *buf, size_t len, bool e
             param->clrError = true;
         }
     }
+
+    cleartext_flush_pending_eol(param);
 
     /* hash eol if it is not the first line and we are not in the middle */
     if (!param->clr_fline && !param->clr_mline) {
@@ -1630,6 +1658,19 @@ cleartext_src_read(pgp_source_t *src, void *buf, size_t len, size_t *readres)
         if (!param->readsrc->peek(srcb, sizeof(srcb), &read)) {
             return false;
         } else if (!read) {
+            /* no signature armor: keep the last line ending in the output */
+            if (param->clr_pending_eollen) {
+                cleartext_flush_pending_eol(param);
+                read = param->outlen > len ? len : param->outlen;
+                memcpy(buf, param->out, read);
+                buf = (uint8_t *) buf + read;
+                len -= read;
+                if (read == param->outlen) {
+                    param->outlen = 0;
+                } else {
+                    param->outpos = read;
+                }
+            }
             break;
         }
 
@@ -1646,13 +1687,14 @@ cleartext_src_read(pgp_source_t *src, void *buf, size_t len, size_t *readres)
                     break;
                 }
 
-                /* processing eol */
+                /* defer the eol: it is dropped if the next line is the signature armor */
                 param->clr_fline = false;
                 param->clr_mline = false;
+                param->clr_pending_eollen = 0;
                 if (*cur == CH_CR) {
-                    param->out[param->outlen++] = *cur++;
+                    param->clr_pending_eol[param->clr_pending_eollen++] = *cur++;
                 }
-                param->out[param->outlen++] = *cur;
+                param->clr_pending_eol[param->clr_pending_eollen++] = *cur;
                 bg = cur + 1;
             }
         }

@@ -4772,12 +4772,22 @@ TEST_F(rnp_tests, test_ffi_op_verify_sig_count)
     sigcount = 255;
     assert_rnp_success(
       rnp_input_from_path(&input, "data/test_messages/message.txt.cleartext-signed"));
-    assert_rnp_success(rnp_output_to_null(&output));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
     assert_rnp_success(rnp_op_verify_create(&verify, ffi, input, output));
     assert_rnp_success(rnp_op_verify_execute(verify));
     assert_rnp_success(rnp_op_verify_get_signature_count(verify, &sigcount));
     assert_int_equal(sigcount, 1);
     assert_true(check_signature(verify, 0, RNP_SUCCESS));
+    {
+        /* the line ending before the signature armor is not part of the message */
+        std::string expected = file_to_str("data/test_messages/message.txt");
+        uint8_t *   body = NULL;
+        size_t      body_len = 0;
+        assert_rnp_success(rnp_output_memory_get_buf(output, &body, &body_len, true));
+        assert_int_equal(body_len, expected.size());
+        assert_int_equal(memcmp(body, expected.data(), body_len), 0);
+        rnp_buffer_destroy(body);
+    }
     rnp_op_verify_destroy(verify);
     rnp_input_destroy(input);
     rnp_output_destroy(output);
@@ -8289,4 +8299,33 @@ TEST_F(rnp_tests, test_ffi_dump_strip_confidential_unknown_subpacket)
     assert_true(tstr.find("issuer key ID: hidden-keyid-1", keyid_line_pos + 1) !=
                 std::string::npos);
     assert_true(tstr.find("hidden-keyid-2") == std::string::npos);
+}
+
+TEST_F(rnp_tests, test_ffi_cleartext_output_trailing_newlines)
+{
+    /* Regression test for #2735: the separator line ending immediately before the
+     * signature armor is not part of the cleartext message. */
+    rnp_ffi_t       ffi = NULL;
+    rnp_input_t     input = NULL;
+    rnp_output_t    output = NULL;
+    rnp_op_verify_t verify = NULL;
+
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_true(load_keys_gpg(ffi, "data/test_key_validity/case8/pubring.gpg"));
+    assert_rnp_success(
+      rnp_input_from_path(&input, "data/test_key_validity/case8/message.txt.asc"));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_op_verify_create(&verify, ffi, input, output));
+    assert_rnp_success(rnp_op_verify_execute(verify));
+    std::string expected = file_to_str("data/test_key_validity/case8/message.txt");
+    uint8_t *   body = NULL;
+    size_t      body_len = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &body, &body_len, true));
+    assert_int_equal(body_len, expected.size());
+    assert_int_equal(memcmp(body, expected.data(), body_len), 0);
+    rnp_buffer_destroy(body);
+    rnp_op_verify_destroy(verify);
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+    rnp_ffi_destroy(ffi);
 }
