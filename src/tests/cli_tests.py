@@ -1356,6 +1356,24 @@ class Keystore(unittest.TestCase):
         self.assertRegex(out, r'(?s)^.*pub.*RSA.*primary_only@rnp.*')
         self.assertNotRegex(out, r'(?s)^.*ssb.*')
 
+    def test_generate_sign_only_expert(self):
+        '''
+        Expert mode can generate a signing-only key: option 18 is ECDSA
+        without an encryption subkey, option 20 is EdDSA without a subkey.
+        '''
+        clear_keyrings()
+        rnp_genkey_pqc('sign_only_ecdsa@rnp', 18, RNPDIR, '1')
+        ret, out, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--list-keys'])
+        self.assertEqual(ret, 0, KEY_LIST_FAILED)
+        self.assertRegex(out, r'(?s)^.*pub.*ECDSA.*sign_only_ecdsa@rnp.*')
+        self.assertNotRegex(out, r'(?s)^.*ssb.*')
+        clear_keyrings()
+        rnp_genkey_pqc('sign_only_eddsa@rnp', 20, RNPDIR)
+        ret, out, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--list-keys'])
+        self.assertEqual(ret, 0, KEY_LIST_FAILED)
+        self.assertRegex(out, r'(?s)^.*pub.*EdDSA.*sign_only_eddsa@rnp.*')
+        self.assertNotRegex(out, r'(?s)^.*ssb.*')
+
     def test_generate_persistent_symmetric_key(self):
         '''
         rnpkeys --alg "Persistent Symmetric" generates a standalone v6
