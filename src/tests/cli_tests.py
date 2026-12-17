@@ -7482,9 +7482,12 @@ class RnpSop(unittest.TestCase):
 
     def test_list_profiles(self):
         for sub in ['verify', 'inline-verify', 'validate-userid', 'armor', 'dearmor',
-                    'inline-detach']:
+                    'inline-detach', 'sign', 'inline-sign', 'revoke-key', 'certify-userid']:
             ret, _, err = self.sop_run(['list-profiles', sub])
             self.assertEqual(ret, 89)
+        ret, out, err = self.sop_run(['list-profiles', 'generate-key'])
+        self.assertEqual(ret, 0, err)
+        self.assertTrue(out.startswith('default:'))
         ret, _, err = self.sop_run(['list-profiles'])
         self.assertEqual(ret, 19)
         ret, _, err = self.sop_run(['list-profiles', 'nosuchsubcommand'])
@@ -7709,6 +7712,132 @@ class RnpSop(unittest.TestCase):
         self.assertEqual(ret, 0, err)
         ret, _, err = self.sop_run_bytes(['inline-sign'], data)
         self.assertEqual(ret, 19)
+
+    def test_generate_key(self):
+        tsk, tsk2, cert, sig, tsk2dump = reg_workfiles(
+            'gkey', '.tsk', '.tsk2', '.cert', '.sig', '.dump')
+        ret, out, err = self.sop_run_bytes(
+            ['generate-key', 'Generated Test <gen@rnp>', 'Generated Two <gen2@rnp>'])
+        self.assertEqual(ret, 0, err)
+        self.assertIn(b'-----BEGIN PGP PRIVATE KEY BLOCK-----', out)
+        with open(tsk, 'wb') as f:
+            f.write(out)
+        ret, certbytes, err = self.sop_run_bytes(['extract-cert'], out)
+        self.assertEqual(ret, 0, err)
+        self.assertIn(b'-----BEGIN PGP PUBLIC KEY BLOCK-----', certbytes)
+        with open(cert, 'wb') as f:
+            f.write(certbytes)
+        # both user IDs are self-signed and valid
+        for uid in ['Generated Test <gen@rnp>', 'Generated Two <gen2@rnp>']:
+            ret, _, err = self.sop_run(['validate-userid', '--', uid, cert], certbytes)
+            self.assertEqual(ret, 0, err)
+        # sign and verify with the generated key
+        payload = b'generated key test\n'
+        ret, sigbytes, err = self.sop_run_bytes(['sign', tsk], payload)
+        self.assertEqual(ret, 0, err)
+        with open(sig, 'wb') as f:
+            f.write(sigbytes)
+        ret, _, verr = self.sop_run(['verify', sig, cert], payload)
+        self.assertEqual(ret, 0, verr)
+        # the default profile generates a primary key with an encryption subkey
+        ret, dump, _ = run_proc(RNP, ['--homedir', RNPDIR, '--list-packets', tsk])
+        self.assertEqual(ret, 0)
+        self.assertIn('Secret subkey', dump)
+        # signing-only and unarmored output
+        ret, out2, err = self.sop_run_bytes(
+            ['generate-key', '--no-armor', '--signing-only', '--profile=security',
+             'Sign Only <signonly@rnp>'])
+        self.assertEqual(ret, 0, err)
+        self.assertNotIn(b'-----BEGIN PGP', out2)
+        with open(tsk2, 'wb') as f:
+            f.write(out2)
+        ret, dump, _ = run_proc(RNP, ['--homedir', RNPDIR, '--list-packets', tsk2])
+        self.assertEqual(ret, 0)
+        self.assertNotIn('Secret subkey', dump)
+        # password-protected key requires the password for signing
+        pw = reg_workfiles('gkey', '.pw')[0]
+        with open(pw, 'w+') as f:
+            f.write(PASSWORD + '\n')
+        ret, tsk3, err = self.sop_run_bytes(
+            ['generate-key', '--with-key-password=' + pw, 'Locked <locked@rnp>'])
+        self.assertEqual(ret, 0, err)
+        tsk3_path = reg_workfiles('gkey', '.locked.tsk')[0]
+        with open(tsk3_path, 'wb') as f:
+            f.write(tsk3)
+        ret, _, _ = self.sop_run_bytes(['sign', tsk3_path], payload)
+        self.assertEqual(ret, 67)
+        ret, _, err = self.sop_run_bytes(
+            ['sign', '--with-key-password=' + pw, tsk3_path], payload)
+        self.assertEqual(ret, 0, err)
+        # error cases
+        ret, _, _ = self.sop_run_bytes(['generate-key', '--profile=bogus', 'X <x@rnp>'])
+        self.assertEqual(ret, 89)
+        ret, _, _ = self.sop_run_bytes(['generate-key'])
+        self.assertEqual(ret, 41)
+
+    def test_revoke_key(self):
+        tsk = self.write_keyfile('rev.tsk', self.UID1, secret=True)
+        pw = reg_workfiles('rev', '.pw')[0]
+        with open(pw, 'w+') as f:
+            f.write(PASSWORD + '\n')
+        data = open(tsk, 'rb').read()
+        ret, _, err = self.sop_run_bytes(['revoke-key'], data)
+        self.assertEqual(ret, 67)
+        ret, out, err = self.sop_run_bytes(['revoke-key', '--with-key-password=' + pw], data)
+        self.assertEqual(ret, 0, err)
+        self.assertIn(b'-----BEGIN PGP PUBLIC KEY BLOCK-----', out)
+        ret, outbin, err = self.sop_run_bytes(
+            ['revoke-key', '--no-armor', '--with-key-password=' + pw], data)
+        self.assertEqual(ret, 0, err)
+        self.assertNotIn(b'-----BEGIN PGP', outbin)
+        ret, _, err = self.sop_run_bytes(['revoke-key'], b'not a key')
+        self.assertEqual(ret, 41)
+
+    def test_certify_userid(self):
+        alice_cert = self.write_keyfile('ctl.alice.cert', self.UID1)
+        bob_cert = self.write_keyfile('ctl.bob.cert', self.UID2)
+        bob_tsk = self.write_keyfile('ctl.bob.tsk', self.UID2, secret=True)
+        out_cert = reg_workfiles('ctl', '.cert')[0]
+        pw = reg_workfiles('ctl', '.pw')[0]
+        with open(pw, 'w+') as f:
+            f.write(PASSWORD + '\n')
+        alice_data = open(alice_cert, 'rb').read()
+        # locked certification key without a password
+        ret, _, err = self.sop_run_bytes(
+            ['certify-userid', '--userid=' + self.UID1, bob_tsk], alice_data)
+        self.assertEqual(ret, 67)
+        # certify Alice's user ID with Bob's key
+        ret, out, err = self.sop_run_bytes(
+            ['certify-userid', '--userid=' + self.UID1, '--with-key-password=' + pw,
+             bob_tsk], alice_data)
+        self.assertEqual(ret, 0, err)
+        with open(out_cert, 'wb') as f:
+            f.write(out)
+        ret, _, err = self.sop_run(['validate-userid', '--', self.UID1, bob_cert], out)
+        self.assertEqual(ret, 0, err)
+        # --no-require-self-sig accepts an existing user ID as well
+        ret, out2, err = self.sop_run_bytes(
+            ['certify-userid', '--no-require-self-sig', '--userid=' + self.UID1,
+             '--with-key-password=' + pw, bob_tsk], alice_data)
+        self.assertEqual(ret, 0, err)
+        ret, _, err = self.sop_run(['validate-userid', '--', self.UID1, bob_cert], out2)
+        self.assertEqual(ret, 0, err)
+        # a user ID that is not on the certificate
+        ret, _, _ = self.sop_run_bytes(
+            ['certify-userid', '--userid=No Such <no@rnp>',
+             '--with-key-password=' + pw, bob_tsk], alice_data)
+        self.assertEqual(ret, 107)
+        # missing arguments
+        ret, _, _ = self.sop_run_bytes(
+            ['certify-userid', '--with-key-password=' + pw, bob_tsk], alice_data)
+        self.assertEqual(ret, 19)
+        ret, _, _ = self.sop_run_bytes(
+            ['certify-userid', '--userid=' + self.UID1], alice_data)
+        self.assertEqual(ret, 19)
+        # public certificate where a secret key is expected
+        ret, _, _ = self.sop_run_bytes(
+            ['certify-userid', '--userid=' + self.UID1, alice_cert], alice_data)
+        self.assertEqual(ret, 41)
 
     def test_verify_detached(self):
         src, sig, cert = reg_workfiles('msg', '.txt', '.txt.sig', '.cert')
