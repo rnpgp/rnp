@@ -3313,8 +3313,8 @@ TEST_F(rnp_tests, test_ffi_import_non_key_permissive)
       file_to_str("data/test_stream_key_load/ecc-25519-pub.asc") + "garbage";
     assert_rnp_success(
       rnp_input_from_memory(&input, (const uint8_t *) keydata.data(), keydata.size(), false));
-    assert_rnp_failure(rnp_import_keys(
-      ffi, input, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_PERMISSIVE, NULL));
+    assert_rnp_failure(
+      rnp_import_keys(ffi, input, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_PERMISSIVE, NULL));
     rnp_input_destroy(input);
 
     /* single-key import path also rejects non-key input */
