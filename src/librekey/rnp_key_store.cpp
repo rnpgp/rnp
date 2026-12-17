@@ -42,6 +42,7 @@
 #include <errno.h>
 #include <algorithm>
 #include <stdexcept>
+#include <system_error>
 
 #include <rekey/rnp_key_store.h>
 #include <librepgp/stream-packet.h>
@@ -67,7 +68,9 @@ KeyStore::load(const KeyProvider *key_provider, bool skiperrors)
     if (format == KeyFormat::G10) {
         auto dir = rnp_opendir(path.c_str());
         if (!dir) {
-            RNP_LOG("Can't open G10 directory %s: %s", path.c_str(), strerror(errno));
+            RNP_LOG("Can't open G10 directory %s: %s",
+                    path.c_str(),
+                    std::error_code(errno, std::generic_category()).message().c_str());
             return false;
         }
 
@@ -134,11 +137,15 @@ KeyStore::write()
             }
         } else {
             if (errno != ENOENT) {
-                RNP_LOG("stat(%s): %s", path.c_str(), strerror(errno));
+                RNP_LOG("stat(%s): %s",
+                        path.c_str(),
+                        std::error_code(errno, std::generic_category()).message().c_str());
                 return false;
             }
             if (RNP_MKDIR(path.c_str(), S_IRWXU) != 0) {
-                RNP_LOG("mkdir(%s, S_IRWXU): %s", path.c_str(), strerror(errno));
+                RNP_LOG("mkdir(%s, S_IRWXU): %s",
+                        path.c_str(),
+                        std::error_code(errno, std::generic_category()).message().c_str());
                 return false;
             }
         }

@@ -886,6 +886,8 @@ jobs:
 
   tests-tsan:
     # ThreadSanitizer build running the multithreaded tests (issue #2731).
+    # The build is a single fast target, so unlike the full matrix it runs on
+    # every event including pull requests as part of the smoke tier.
     # pinned: ubuntu-latest migrated to 26.04, whose apt dropped botan2
     runs-on: ubuntu-24.04
     if: "!contains(github.event.head_commit.message, 'skip ci')"
@@ -905,7 +907,10 @@ jobs:
 
       - name: Lower ASLR entropy for ThreadSanitizer
         # high ASLR entropy breaks the ThreadSanitizer shadow mapping on 24.04
-        run: sudo sysctl -w vm.mmap_rnd_bits=28 || true
+        run: |
+          if ! sudo sysctl -w vm.mmap_rnd_bits=28; then
+            echo "::warning::could not lower vm.mmap_rnd_bits; ThreadSanitizer may fail on high-ASLR kernels"
+          fi
 
       - name: Configure
         run: |
@@ -928,7 +933,7 @@ jobs:
           mkdir -p "build/Testing/Temporary"
           cp "cmake/CTestCostData.txt" "build/Testing/Temporary" || true
           export PATH="$PWD/build/src/lib:$PATH"
-          ctest --parallel 1 --test-dir build -R 'multithread' --output-on-failure
+          ctest --parallel 1 --test-dir build -R 'multithread' --no-tests=error --output-on-failure
 
   # Aggregates the per-leg JUnit results into one summary table (per-suite
   # status and durations) on the run page.
