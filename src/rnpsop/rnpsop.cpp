@@ -25,23 +25,24 @@
  */
 
 /*
- * rnpsopv : verification-only subset of the Stateless OpenPGP Command Line
- * interface, known as `sopv`.
+ * rnpsop : Stateless OpenPGP Command Line interface tool.
  *
- * Implements the `sopv` subset of draft-dkg-openpgp-stateless-cli:
+ * Implements a subset of draft-dkg-openpgp-stateless-cli, including the
+ * complete `sopv` verification subset:
  *
- *   rnpsopv version [--extended|--backend|--sop-spec|--sopv]
- *   rnpsopv list-profiles SUBCOMMAND
- *   rnpsopv verify [--not-before=DATE] [--not-after=DATE] [--]
- *                  SIGNATURES CERTS [CERTS...]
- *   rnpsopv inline-verify [--not-before=DATE] [--not-after=DATE]
- *                         [--verifications-out=VERIFICATIONS] [--]
- *                         CERTS [CERTS...]
- *   rnpsopv validate-userid [--addr-spec-only] [--validate-at=DATE] [--]
- *                           USERID CERTS [CERTS...]
- *
- * plus the `extract-cert` helper subcommand which splits
- * Transferable Secret Keys into the corresponding OpenPGP certificates.
+ *   rnpsop version [--extended|--backend|--sop-spec|--sopv]
+ *   rnpsop list-profiles SUBCOMMAND
+ *   rnpsop verify [--not-before=DATE] [--not-after=DATE] [--]
+ *                 SIGNATURES CERTS [CERTS...]
+ *   rnpsop inline-verify [--not-before=DATE] [--not-after=DATE]
+ *                        [--verifications-out=VERIFICATIONS] [--]
+ *                        CERTS [CERTS...]
+ *   rnpsop validate-userid [--addr-spec-only] [--validate-at=DATE] [--]
+ *                          USERID CERTS [CERTS...]
+ *   rnpsop extract-cert [--no-armor] [--] [KEYS...]
+ *   rnpsop armor
+ *   rnpsop dearmor
+ *   rnpsop inline-detach [--no-armor] --signatures-out=SIGNATURES
  *
  * The tool is fully stateless: it reads all OpenPGP material from the
  * files (or @ENV:/@FD: designators) named on the command line and never
@@ -76,7 +77,7 @@
 
 #include "str-utils.h"
 
-namespace rnpsopv {
+namespace rnpsop {
 
 /* SOP failure modes, see section 8 of the Stateless OpenPGP CLI draft. */
 enum sop_err : int {
@@ -86,17 +87,21 @@ enum sop_err : int {
     SOP_MISSING_ARG = 19,
     SOP_UNSUPPORTED_OPTION = 37,
     SOP_BAD_DATA = 41,
+    SOP_EXPECTED_TEXT = 53,
     SOP_OUTPUT_EXISTS = 59,
     SOP_MISSING_INPUT = 61,
+    SOP_KEY_IS_PROTECTED = 67,
     SOP_UNSUPPORTED_SUBCOMMAND = 69,
     SOP_UNSUPPORTED_SPECIAL_PREFIX = 71,
     SOP_AMBIGUOUS_INPUT = 73,
+    SOP_KEY_CANNOT_SIGN = 79,
     SOP_INCOMPATIBLE_OPTIONS = 83,
     SOP_UNSUPPORTED_PROFILE = 89,
     SOP_CERT_USERID_NO_MATCH = 107,
+    SOP_KEY_CANNOT_CERTIFY = 109,
 };
 
-static const char *PROGRAM_NAME = "rnpsopv";
+static const char *PROGRAM_NAME = "rnpsop";
 /* highest version of the sopv interface which is covered completely */
 static const char *SOPV_VERSION = "1.2";
 static const char *SOP_SPEC = "~draft-dkg-openpgp-stateless-cli-16";
@@ -135,7 +140,7 @@ print_usage(FILE *fp)
       fp,
       "Usage: %s <subcommand> [options]\n"
       "\n"
-      "Verification-only subset of the Stateless OpenPGP Command Line interface.\n"
+      "Stateless OpenPGP Command Line interface tool.\n"
       "\n"
       "Subcommands:\n"
       "  version [--extended|--backend|--sop-spec|--sopv]\n"
@@ -154,6 +159,13 @@ print_usage(FILE *fp)
       "      a valid signature from one of the authority CERTS.\n"
       "  extract-cert [--no-armor] [--] [KEYS...]\n"
       "      Split Transferable Secret Keys into OpenPGP certificates.\n"
+      "  armor\n"
+      "      ASCII-armor an OpenPGP packet stream read from standard input.\n"
+      "  dearmor\n"
+      "      Remove ASCII armor from an OpenPGP stream read from standard input.\n"
+      "  inline-detach [--no-armor] --signatures-out=SIGNATURES\n"
+      "      Split an inline-signed message into its payload (on standard output)\n"
+      "      and detached signature(s).\n"
       "\n"
       "DATE is an ISO-8601 timestamp, `now`, or `-` for no limit.\n"
       "Indirect inputs may use the @ENV:NAME and @FD:NUMBER designators.\n",
@@ -603,6 +615,94 @@ class RnpSigHandle {
         rnp_signature_handle_destroy(sig);
     }
 };
+
+static int
+read_stdin(std::vector<uint8_t> &out)
+{
+    if (!read_all(stdin, out)) {
+        warn_msg("failed to read standard input");
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    return SOP_OK;
+}
+
+static int
+write_stdout(const std::vector<uint8_t> &data)
+{
+    if (!data.empty() && (fwrite(data.data(), 1, data.size(), stdout) != data.size())) {
+        warn_msg("failed to write standard output");
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    if (fflush(stdout)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    return SOP_OK;
+}
+
+/* Finalize a memory output and copy its contents out. */
+static bool
+output_get_bytes(rnp_output_t out, std::vector<uint8_t> &data)
+{
+    data.clear();
+    if (rnp_output_finish(out)) {
+        warn_msg("failed to finalize output");
+        return false;
+    }
+    uint8_t *buf = NULL;
+    size_t   len = 0;
+    if (rnp_output_memory_get_buf(out, &buf, &len, false)) {
+        return false;
+    }
+    try {
+        data.assign(buf, buf + len);
+    } catch (const std::exception &e) {
+        warn_msg("failed to buffer output: %s", e.what());
+        return false;
+    }
+    return true;
+}
+
+/* Check that the data is a well-formed OpenPGP packet stream. */
+static bool
+validate_openpgp_stream(const std::vector<uint8_t> &blob)
+{
+    if (blob.empty()) {
+        return false;
+    }
+    RnpInput in;
+    if (rnp_input_from_memory(&in.in, blob.data(), blob.size(), true)) {
+        return false;
+    }
+    RnpOutput out;
+    if (rnp_output_to_null(&out.out)) {
+        return false;
+    }
+    return !rnp_dump_packets_to_output(in.in, out.out, 0);
+}
+
+static bool
+starts_with_armor_header(const std::vector<uint8_t> &blob)
+{
+    size_t pos = 0;
+    while (pos < blob.size() && isspace((unsigned char) blob[pos])) {
+        pos++;
+    }
+    static const char hdr[] = "-----BEGIN PGP ";
+    size_t            len = sizeof(hdr) - 1;
+    return (blob.size() - pos >= len) && !memcmp(blob.data() + pos, hdr, len);
+}
+
+static bool
+is_cleartext_signed(const std::vector<uint8_t> &blob)
+{
+    size_t pos = 0;
+    while (pos < blob.size() && isspace((unsigned char) blob[pos])) {
+        pos++;
+    }
+    static const char hdr[] = "-----BEGIN PGP SIGNED MESSAGE-----";
+    size_t            len = sizeof(hdr) - 1;
+    return (blob.size() - pos >= len) && !memcmp(blob.data() + pos, hdr, len);
+}
 
 /*
  * Import OpenPGP material into the FFI key store. Fails with SOP_BAD_DATA
@@ -1104,7 +1204,8 @@ static bool
 is_known_subcommand(const std::string &sub)
 {
     return (sub == "version") || (sub == "list-profiles") || (sub == "verify") ||
-           (sub == "inline-verify") || (sub == "validate-userid") || (sub == "extract-cert");
+           (sub == "inline-verify") || (sub == "validate-userid") || (sub == "extract-cert") ||
+           (sub == "armor") || (sub == "dearmor") || (sub == "inline-detach");
 }
 
 static int
@@ -1128,7 +1229,7 @@ cmd_list_profiles(int argc, char **argv)
         warn_msg("unsupported subcommand '%s'", argv[first]);
         return SOP_UNSUPPORTED_SUBCOMMAND;
     }
-    /* none of the rnpsopv subcommands accepts a --profile option */
+    /* none of the rnpsop subcommands accepts a --profile option */
     warn_msg("subcommand '%s' does not accept a --profile option", argv[first]);
     return SOP_UNSUPPORTED_PROFILE;
 }
@@ -1221,6 +1322,258 @@ static void
 report_no_signature()
 {
     warn_msg("No valid signatures found");
+}
+
+static int
+cmd_armor(int argc, char **argv)
+{
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--debug") == 0) {
+            g_debug = true;
+            continue;
+        }
+        if (argv[i][0] == '-') {
+            warn_msg("unsupported option '%s'", argv[i]);
+        } else {
+            warn_msg("unexpected argument '%s'", argv[i]);
+        }
+        return SOP_UNSUPPORTED_OPTION;
+    }
+    std::vector<uint8_t> blob;
+    int                  err = read_stdin(blob);
+    if (err != SOP_OK) {
+        return err;
+    }
+    if (starts_with_armor_header(blob)) {
+        if (is_cleartext_signed(blob)) {
+            return write_stdout(blob);
+        }
+        /* Already armored input is left unchanged, after validating it. */
+        RnpInput  in;
+        RnpOutput out;
+        if (rnp_input_from_memory(&in.in, blob.data(), blob.size(), true) ||
+            rnp_output_to_memory(&out.out, 0)) {
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+        if (rnp_dearmor(in.in, out.out)) {
+            warn_msg("invalid ASCII armor");
+            return SOP_BAD_DATA;
+        }
+        std::vector<uint8_t> bin;
+        if (!output_get_bytes(out.out, bin)) {
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+        if (!validate_openpgp_stream(bin)) {
+            warn_msg("invalid OpenPGP data");
+            return SOP_BAD_DATA;
+        }
+        return write_stdout(blob);
+    }
+    if (!validate_openpgp_stream(blob)) {
+        warn_msg("invalid OpenPGP data");
+        return SOP_BAD_DATA;
+    }
+    RnpInput  in;
+    RnpOutput out;
+    if (rnp_input_from_memory(&in.in, blob.data(), blob.size(), true) ||
+        rnp_output_to_memory(&out.out, 0)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    if (rnp_enarmor(in.in, out.out, NULL)) {
+        warn_msg("failed to ASCII-armor the input");
+        return SOP_BAD_DATA;
+    }
+    std::vector<uint8_t> armored;
+    if (!output_get_bytes(out.out, armored)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    return write_stdout(armored);
+}
+
+static int
+cmd_dearmor(int argc, char **argv)
+{
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--debug") == 0) {
+            g_debug = true;
+            continue;
+        }
+        if (argv[i][0] == '-') {
+            warn_msg("unsupported option '%s'", argv[i]);
+        } else {
+            warn_msg("unexpected argument '%s'", argv[i]);
+        }
+        return SOP_UNSUPPORTED_OPTION;
+    }
+    std::vector<uint8_t> blob;
+    int                  err = read_stdin(blob);
+    if (err != SOP_OK) {
+        return err;
+    }
+    if (!starts_with_armor_header(blob) || is_cleartext_signed(blob)) {
+        if (!validate_openpgp_stream(blob)) {
+            warn_msg("invalid OpenPGP data");
+            return SOP_BAD_DATA;
+        }
+        return write_stdout(blob);
+    }
+    RnpInput  in;
+    RnpOutput out;
+    if (rnp_input_from_memory(&in.in, blob.data(), blob.size(), true) ||
+        rnp_output_to_memory(&out.out, 0)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    if (rnp_dearmor(in.in, out.out)) {
+        warn_msg("invalid ASCII armor");
+        return SOP_BAD_DATA;
+    }
+    std::vector<uint8_t> bin;
+    if (!output_get_bytes(out.out, bin)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    if (!validate_openpgp_stream(bin)) {
+        warn_msg("invalid OpenPGP data");
+        return SOP_BAD_DATA;
+    }
+    return write_stdout(bin);
+}
+
+static int
+cmd_inline_detach(int argc, char **argv)
+{
+    bool        armor = true;
+    bool        dashdash = false;
+    bool        has_sigout = false;
+    std::string sigout;
+    for (int i = 2; i < argc; i++) {
+        std::string arg = argv[i];
+        if (!dashdash) {
+            if (arg == "--") {
+                dashdash = true;
+                continue;
+            }
+            if (arg == "--debug") {
+                g_debug = true;
+                continue;
+            }
+            if (arg == "--no-armor") {
+                armor = false;
+                continue;
+            }
+            std::string value;
+            int         res = option_value(argc, argv, i, argv[i], "--signatures-out", value);
+            if (res == 1) {
+                sigout = value;
+                has_sigout = true;
+                continue;
+            }
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (arg.compare(0, 2, "--") == 0) {
+                warn_msg("unsupported option '%s'", argv[i]);
+                return SOP_UNSUPPORTED_OPTION;
+            }
+        }
+        warn_msg("unexpected argument '%s'", argv[i]);
+        return SOP_UNSUPPORTED_OPTION;
+    }
+    if (!has_sigout) {
+        warn_msg("inline-detach requires --signatures-out");
+        return SOP_MISSING_ARG;
+    }
+    int err = check_output_target(sigout);
+    if (err != SOP_OK) {
+        return err;
+    }
+    std::vector<uint8_t> blob;
+    err = read_stdin(blob);
+    if (err != SOP_OK) {
+        return err;
+    }
+    if (blob.empty()) {
+        warn_msg("input is not an inline-signed message");
+        return SOP_BAD_DATA;
+    }
+    RnpFfi ffi;
+    if (!ffi.ok()) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    RnpInput  in;
+    RnpOutput out;
+    if (rnp_input_from_memory(&in.in, blob.data(), blob.size(), true) ||
+        rnp_output_to_memory(&out.out, 0)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    rnp_op_verify_t op = NULL;
+    if (rnp_op_verify_create(&op, ffi.get(), in.in, out.out)) {
+        warn_msg("input is not an inline-signed message");
+        return SOP_BAD_DATA;
+    }
+    int    ret = rnp_op_verify_execute(op);
+    size_t sigcount = 0;
+    if (rnp_op_verify_get_signature_count(op, &sigcount)) {
+        sigcount = 0;
+    }
+    if (!sigcount) {
+        rnp_op_verify_destroy(op);
+        warn_msg("input is not an inline-signed message");
+        debug_msg("verification result: %s", rnp_result_to_string(ret));
+        return SOP_BAD_DATA;
+    }
+    std::vector<uint8_t> sigs;
+    for (size_t i = 0; i < sigcount; i++) {
+        rnp_op_verify_signature_t vsig = NULL;
+        if (rnp_op_verify_get_signature_at(op, i, &vsig)) {
+            continue;
+        }
+        RnpSigHandle handle;
+        if (rnp_op_verify_signature_get_handle(vsig, &handle.sig) || !handle.sig) {
+            continue;
+        }
+        RnpOutput sigmem;
+        if (rnp_output_to_memory(&sigmem.out, 0) ||
+            rnp_signature_export(handle.sig, sigmem.out, 0)) {
+            continue;
+        }
+        std::vector<uint8_t> sigbytes;
+        if (!output_get_bytes(sigmem.out, sigbytes)) {
+            rnp_op_verify_destroy(op);
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+        sigs.insert(sigs.end(), sigbytes.begin(), sigbytes.end());
+    }
+    rnp_op_verify_destroy(op);
+    if (sigs.empty()) {
+        warn_msg("no signatures found in the inline-signed message");
+        return SOP_BAD_DATA;
+    }
+    std::vector<uint8_t> payload;
+    if (!output_get_bytes(out.out, payload)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    std::vector<uint8_t> sigdata;
+    if (armor) {
+        RnpInput  sigin;
+        RnpOutput sigmem;
+        if (rnp_input_from_memory(&sigin.in, sigs.data(), sigs.size(), true) ||
+            rnp_output_to_memory(&sigmem.out, 0) ||
+            rnp_enarmor(sigin.in, sigmem.out, "signature")) {
+            warn_msg("failed to armor the signature(s)");
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+        if (!output_get_bytes(sigmem.out, sigdata)) {
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+    } else {
+        sigdata = sigs;
+    }
+    std::string sigstr((const char *) sigdata.data(), sigdata.size());
+    err = write_output(sigout, sigstr);
+    if (err != SOP_OK) {
+        return err;
+    }
+    return write_stdout(payload);
 }
 
 static int
@@ -1737,16 +2090,16 @@ cmd_validate_userid(int argc, char **argv)
 
 /* ---------- main ---------- */
 
-} // namespace rnpsopv
+} // namespace rnpsop
 
 static int
-rnpsopv_main(int argc, char **argv)
+rnpsop_main(int argc, char **argv)
 {
 #ifdef _WIN32
     _setmode(_fileno(stdout), _O_BINARY);
     _setmode(_fileno(stdin), _O_BINARY);
 #endif
-    using namespace rnpsopv;
+    using namespace rnpsop;
     if (argc < 2) {
         print_usage(stderr);
         return SOP_MISSING_ARG;
@@ -1769,6 +2122,12 @@ rnpsopv_main(int argc, char **argv)
         res = cmd_extract_cert(argc, argv);
     } else if (sub == "validate-userid") {
         res = cmd_validate_userid(argc, argv);
+    } else if (sub == "armor") {
+        res = cmd_armor(argc, argv);
+    } else if (sub == "dearmor") {
+        res = cmd_dearmor(argc, argv);
+    } else if (sub == "inline-detach") {
+        res = cmd_inline_detach(argc, argv);
     } else {
         warn_msg("unsupported subcommand '%s'", argv[1]);
         print_usage(stderr);
@@ -1783,7 +2142,7 @@ rnpsopv_main(int argc, char **argv)
 int
 main(int argc, char **argv)
 {
-    return rnpsopv_main(argc, argv);
+    return rnpsop_main(argc, argv);
 }
 #else
 /* Issue #2288: enter through wmain so the process receives UTF-16
@@ -1805,10 +2164,10 @@ wmain(int argc, wchar_t *wargv[])
             argv_vec.push_back(&s[0]);
         }
         argv_vec.push_back(nullptr);
-        return rnpsopv_main(argc, argv_vec.data());
+        return rnpsop_main(argc, argv_vec.data());
     } catch (std::exception &ex) {
         fprintf(stderr, "Error converting arguments ('%s')\n", ex.what());
-        return rnpsopv::SOP_UNSPECIFIED_FAILURE;
+        return rnpsop::SOP_UNSPECIFIED_FAILURE;
     }
 }
 #endif

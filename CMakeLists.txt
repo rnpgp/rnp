@@ -374,7 +374,7 @@ endif ()
 add_subdirectory(src/lib)
 add_subdirectory(src/rnp)
 add_subdirectory(src/rnpkeys)
-add_subdirectory(src/rnpsopv)
+add_subdirectory(src/rnpsop)
 
 # Capability-matrix and CBOM generators (issues #2645 / #2646).
 # Opt-in developer/release targets: nothing depends on them, so a default
