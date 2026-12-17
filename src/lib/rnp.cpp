@@ -9387,11 +9387,16 @@ rnp_dump_src_to_json(pgp_source_t &src, uint32_t flags, char **result, rnp_ffi_t
     rnp::DumpContextJson   dumpctx(src, &jso);
 
     dumpctx.set_dump_mpi(extract_flag(flags, RNP_JSON_DUMP_MPI));
-    dumpctx.set_dump_packets(extract_flag(flags, RNP_JSON_DUMP_RAW));
+    bool raw = extract_flag(flags, RNP_JSON_DUMP_RAW);
+    dumpctx.set_dump_packets(raw);
     dumpctx.set_dump_grips(extract_flag(flags, RNP_JSON_DUMP_GRIP));
-    dumpctx.set_strip_confidential(extract_flag(flags, RNP_JSON_DUMP_STRIP_CONFIDENTIAL));
+    bool strip = extract_flag(flags, RNP_JSON_DUMP_STRIP_CONFIDENTIAL);
+    dumpctx.set_strip_confidential(strip);
     bool decrypt = extract_flag(flags, RNP_JSON_DUMP_DECRYPT);
     if (decrypt && !ffi) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    if (raw && strip) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
     if (flags) {
@@ -9457,11 +9462,16 @@ rnp_dump_src_to_output(rnp_input_t input, rnp_output_t output, uint32_t flags, r
 {
     rnp::DumpContextDst dumpctx(input->src, output->dst);
     dumpctx.set_dump_mpi(extract_flag(flags, RNP_JSON_DUMP_MPI));
-    dumpctx.set_dump_packets(extract_flag(flags, RNP_JSON_DUMP_RAW));
+    bool raw = extract_flag(flags, RNP_JSON_DUMP_RAW);
+    dumpctx.set_dump_packets(raw);
     dumpctx.set_dump_grips(extract_flag(flags, RNP_JSON_DUMP_GRIP));
-    dumpctx.set_strip_confidential(extract_flag(flags, RNP_JSON_DUMP_STRIP_CONFIDENTIAL));
+    bool strip = extract_flag(flags, RNP_JSON_DUMP_STRIP_CONFIDENTIAL);
+    dumpctx.set_strip_confidential(strip);
     bool decrypt = extract_flag(flags, RNP_JSON_DUMP_DECRYPT);
     if (decrypt && !ffi) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    if (raw && strip) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
     if (flags) {

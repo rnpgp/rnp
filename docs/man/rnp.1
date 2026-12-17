@@ -294,21 +294,29 @@ print out key fingerprints and grips
 .sp
 \fB\-\-mpi\fP
 .RS 4
-print out all MPI values
+print out all MPI values (key material is not masked by
+\f(CR\-\-strip\-confidential\fP)
 .RE
 .sp
 \fB\-\-raw\fP
 .RS 4
-print raw, hex\-encoded packets too
+print raw, hex\-encoded packets too. Cannot be combined with
+\f(CR\-\-strip\-confidential\fP).
 .RE
 .sp
 \fB\-\-strip\-confidential\fP
 .RS 4
-mask confidential values in the output. User IDs are
-replaced with \f(CRhidden\fP, and key IDs, fingerprints and key grips are replaced with
-consistent placeholder tokens (such as \f(CRhidden\-keyid\-1\fP) so that occurrences of
-the same key can still be matched up without revealing the original values. The
-literal data filename is left unchanged.
+mask confidential values in the output. User IDs and
+user attributes are replaced with \f(CRhidden\fP, and key IDs, fingerprints and key
+grips are replaced with consistent placeholder tokens (such as
+\f(CRhidden\-keyid\-1\fP) so that occurrences of the same key can still be matched up
+without revealing the original values. Unknown or unparsed signature subpackets
+are not emitted raw; their contents are masked as \f(CRhidden\fP (user attribute byte
+lengths are omitted as well). In JSON output, masked values are placeholder
+strings (\f(CRhidden\fP, \f(CRhidden\-keyid\-N\fP, \f(CRhidden\-fingerprint\-N\fP, \f(CRhidden\-grip\-N\fP,
+\f(CRhidden\-imprint\-N\fP)) rather than hexadecimal. \f(CR\-\-raw\fP cannot be combined with
+\f(CR\-\-strip\-confidential\fP). Note that \f(CR\-\-mpi\fP prints key material, which
+is not masked. The literal data filename is left unchanged.
 .RE
 .RE
 .sp

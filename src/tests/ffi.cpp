@@ -7938,6 +7938,7 @@ TEST_F(rnp_tests, test_ffi_dump_strip_confidential)
     assert_non_null(json);
     std::string jstr(json);
     rnp_buffer_destroy(json);
+    json = NULL;
     assert_true(jstr.find("ecc-p256") == std::string::npos);
     assert_true(jstr.find("23674f21b2441527") == std::string::npos);
     assert_true(jstr.find("b54fdebbb673423a5d0aa54423674f21b2441527") == std::string::npos);
@@ -7969,4 +7970,188 @@ TEST_F(rnp_tests, test_ffi_dump_strip_confidential)
     assert_true(tstr.find("keyid: hidden-keyid-1") != std::string::npos);
     assert_true(tstr.find("fingerprint: hidden-fingerprint-1") != std::string::npos);
     assert_true(tstr.find("grip: hidden-grip-1") != std::string::npos);
+
+    /* --raw dumps raw packet and subpacket bytes, so it must be rejected together
+     * with confidential stripping (both JSON and text APIs) */
+    assert_rnp_success(rnp_input_from_path(&input, "data/test_list_packets/ecc-p256-pub.asc"));
+    assert_rnp_failure(rnp_dump_packets_to_json(
+      input, RNP_JSON_DUMP_RAW | RNP_JSON_DUMP_STRIP_CONFIDENTIAL, &json));
+    rnp_input_destroy(input);
+    input = NULL;
+    assert_null(json);
+    assert_rnp_success(rnp_input_from_path(&input, "data/test_list_packets/ecc-p256-pub.asc"));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_failure(
+      rnp_dump_packets_to_output(input, output, RNP_DUMP_RAW | RNP_DUMP_STRIP_CONFIDENTIAL));
+    rnp_input_destroy(input);
+    input = NULL;
+    rnp_output_destroy(output);
+    output = NULL;
+
+    /* --mpi prints key material but does not leak identifiers, which stay masked */
+    assert_rnp_success(rnp_input_from_path(&input, "data/test_list_packets/ecc-p256-pub.asc"));
+    assert_rnp_success(rnp_dump_packets_to_json(
+      input, RNP_JSON_DUMP_MPI | RNP_JSON_DUMP_STRIP_CONFIDENTIAL, &json));
+    rnp_input_destroy(input);
+    input = NULL;
+    jstr = json;
+    rnp_buffer_destroy(json);
+    json = NULL;
+    assert_true(jstr.find("ecc-p256") == std::string::npos);
+    assert_true(jstr.find("23674f21b2441527") == std::string::npos);
+    assert_true(jstr.find("\"userid\":\"hidden\"") != std::string::npos);
+    assert_true(jstr.find("\"keyid\":\"hidden-keyid-1\"") != std::string::npos);
+    assert_true(jstr.find("\"p.raw\":\"") != std::string::npos);
+
+    /* user attribute (photo) masks the data and its length in both formats */
+    assert_rnp_success(
+      rnp_input_from_path(&input, "data/test_stream_key_load/ecc-25519-photo-pub.asc"));
+    assert_rnp_success(
+      rnp_dump_packets_to_json(input, RNP_JSON_DUMP_STRIP_CONFIDENTIAL, &json));
+    rnp_input_destroy(input);
+    input = NULL;
+    jstr = json;
+    rnp_buffer_destroy(json);
+    json = NULL;
+    assert_true(jstr.find("ecc-25519") == std::string::npos);
+    assert_true(jstr.find("cc786278981b0728") == std::string::npos);
+    assert_true(jstr.find("\"userattr\":\"hidden\"") != std::string::npos);
+    assert_rnp_success(
+      rnp_input_from_path(&input, "data/test_stream_key_load/ecc-25519-photo-pub.asc"));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_dump_packets_to_output(input, output, RNP_DUMP_STRIP_CONFIDENTIAL));
+    rnp_input_destroy(input);
+    input = NULL;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+    tstr.assign((const char *) buf, len);
+    rnp_output_destroy(output);
+    output = NULL;
+    assert_true(tstr.find("ecc-25519") == std::string::npos);
+    assert_true(tstr.find("cc786278981b0728") == std::string::npos);
+    assert_true(tstr.find("bytes of data") == std::string::npos);
+    assert_true(tstr.find("userattr: hidden") != std::string::npos);
+
+    /* replacement-key (type 100) subpacket carries target fingerprints: they must
+     * not leak in either text or JSON dumps when stripping confidential values */
+    const char *rk_fixture = "data/replacementkey/draft-ietf-openpgp-replacementkey-09-e1.asc";
+    assert_rnp_success(rnp_input_from_path(&input, rk_fixture));
+    assert_rnp_success(
+      rnp_dump_packets_to_json(input, RNP_JSON_DUMP_STRIP_CONFIDENTIAL, &json));
+    rnp_input_destroy(input);
+    input = NULL;
+    jstr = json;
+    rnp_buffer_destroy(json);
+    json = NULL;
+    assert_true(jstr.find("0f0bfb42") == std::string::npos);
+    assert_true(jstr.find("cb186c4f") == std::string::npos);
+    assert_true(jstr.find("\"type.str\":\"replacement key\"") != std::string::npos);
+    assert_true(jstr.find("\"fingerprint\":\"hidden-fingerprint-") != std::string::npos);
+    assert_rnp_success(rnp_input_from_path(&input, rk_fixture));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_dump_packets_to_output(input, output, RNP_DUMP_STRIP_CONFIDENTIAL));
+    rnp_input_destroy(input);
+    input = NULL;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+    tstr.assign((const char *) buf, len);
+    rnp_output_destroy(output);
+    output = NULL;
+    assert_true(tstr.find("0f0bfb42") == std::string::npos);
+    assert_true(tstr.find("cb186c4f") == std::string::npos);
+    assert_true(tstr.find("replacement key:") != std::string::npos);
+    assert_true(tstr.find("target fingerprint: hidden-fingerprint-") != std::string::npos);
+    /* without stripping the fixture does expose both fingerprints */
+    assert_rnp_success(rnp_input_from_path(&input, rk_fixture));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_dump_packets_to_output(input, output, 0));
+    rnp_input_destroy(input);
+    input = NULL;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+    tstr.assign((const char *) buf, len);
+    rnp_output_destroy(output);
+    output = NULL;
+    assert_true(tstr.find("0f0bfb42") != std::string::npos);
+    assert_true(tstr.find("cb186c4f") != std::string::npos);
+}
+
+TEST_F(rnp_tests, test_ffi_dump_strip_confidential_unknown_subpacket)
+{
+    /* Build a signature with an unknown (private) subpacket whose data looks like a
+     * fingerprint; under strip-confidential its raw bytes must not be emitted. */
+    const std::vector<uint8_t> marker = {0xcb, 0x18, 0x6c, 0x4f, 0x06, 0x09, 0xa6,
+                                         0x97, 0xe4, 0xd5, 0x2d, 0xfa, 0x6c, 0x72,
+                                         0x2b, 0x0c, 0x1f, 0x1e, 0x27, 0xc1};
+    auto make_subpkt = [](uint8_t type, const std::vector<uint8_t> &data) {
+        std::vector<uint8_t> res;
+        res.push_back((uint8_t)(data.size() + 1));
+        res.push_back(type);
+        res.insert(res.end(), data.begin(), data.end());
+        return res;
+    };
+    std::vector<uint8_t>       hashed = make_subpkt(2, {0x70, 0x00, 0x00, 0x00});
+    auto                       unknown = make_subpkt(101, marker);
+    const std::vector<uint8_t> keyid = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88};
+    auto                       issuer = make_subpkt(16, keyid);
+    hashed.insert(hashed.end(), issuer.begin(), issuer.end());
+    hashed.insert(hashed.end(), unknown.begin(), unknown.end());
+
+    pgp_packet_body_t body(PGP_PKT_SIGNATURE);
+    body.add_byte(4);               /* version */
+    body.add_byte(PGP_SIG_BINARY);  /* signature type */
+    body.add_byte(PGP_PKA_RSA);     /* public key algorithm */
+    body.add_byte(PGP_HASH_SHA256); /* hash algorithm */
+    body.add_uint16(hashed.size());
+    body.add(hashed);
+    body.add_uint16(issuer.size());
+    body.add(issuer);
+    body.add_uint16(0); /* left two octets of the hash */
+    body.add_uint16(8); /* a one-octet MPI */
+    body.add_byte(0x80);
+
+    pgp_dest_t dst = {};
+    assert_rnp_success(init_mem_dest(&dst, NULL, 0));
+    body.write(dst);
+    auto *               mem = static_cast<uint8_t *>(mem_dest_get_memory(&dst));
+    std::vector<uint8_t> sigbytes(mem, mem + dst.writeb);
+    dst_close(&dst, true);
+
+    rnp_input_t input = NULL;
+    char *      json = NULL;
+    assert_rnp_success(rnp_input_from_memory(&input, sigbytes.data(), sigbytes.size(), true));
+    assert_rnp_success(
+      rnp_dump_packets_to_json(input, RNP_JSON_DUMP_STRIP_CONFIDENTIAL, &json));
+    rnp_input_destroy(input);
+    input = NULL;
+    std::string jstr(json);
+    rnp_buffer_destroy(json);
+    assert_true(jstr.find("cb186c4f0609a697e4d52dfa6c722b0c1f1e27c1") == std::string::npos);
+    assert_true(jstr.find("\"raw\":\"hidden\"") != std::string::npos);
+    assert_true(jstr.find("\"type\":101") != std::string::npos);
+    /* same value in hashed and unhashed subpackets maps to the same token */
+    auto keyid_token_pos = jstr.find("\"issuer keyid\":\"hidden-keyid-1\"");
+    assert_true(keyid_token_pos != std::string::npos);
+    assert_true(jstr.find("\"issuer keyid\":\"hidden-keyid-1\"", keyid_token_pos + 1) !=
+                std::string::npos);
+    assert_true(jstr.find("hidden-keyid-2") == std::string::npos);
+
+    rnp_output_t output = NULL;
+    assert_rnp_success(rnp_input_from_memory(&input, sigbytes.data(), sigbytes.size(), true));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_dump_packets_to_output(input, output, RNP_DUMP_STRIP_CONFIDENTIAL));
+    rnp_input_destroy(input);
+    input = NULL;
+    uint8_t *buf = NULL;
+    size_t   len = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+    std::string tstr((const char *) buf, len);
+    rnp_output_destroy(output);
+    output = NULL;
+    assert_true(tstr.find("cb 18 6c 4f") == std::string::npos);
+    assert_true(tstr.find("Unknown: hidden") != std::string::npos);
+    assert_true(tstr.find(":type 101, len 20") != std::string::npos);
+    /* same value in hashed and unhashed subpackets maps to the same token */
+    auto keyid_line_pos = tstr.find("issuer key ID: hidden-keyid-1");
+    assert_true(keyid_line_pos != std::string::npos);
+    assert_true(tstr.find("issuer key ID: hidden-keyid-1", keyid_line_pos + 1) !=
+                std::string::npos);
+    assert_true(tstr.find("hidden-keyid-2") == std::string::npos);
 }

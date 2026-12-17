@@ -71,7 +71,12 @@ typedef uint32_t rnp_result_t;
 #define RNP_JSON_DUMP_GRIP (1U << 2)
 /** try to decrypt the encrypted packets, dumping their decrypted contents */
 #define RNP_JSON_DUMP_DECRYPT (1U << 3)
-/** mask confidential values: user IDs, key IDs, fingerprints and key grips */
+/** Mask confidential values: user IDs and user attributes are replaced with "hidden",
+ *  and key IDs, fingerprints and key grips are replaced with consistent placeholder
+ *  strings (hidden-keyid-N, hidden-fingerprint-N, hidden-grip-N, hidden-imprint-N)
+ *  rather than hex. Unknown or unparsed signature subpackets are masked as "hidden";
+ *  user attribute lengths are omitted. Cannot be combined with RNP_JSON_DUMP_RAW.
+ *  Note that RNP_JSON_DUMP_MPI prints key material, which is not masked. */
 #define RNP_JSON_DUMP_STRIP_CONFIDENTIAL (1U << 4)
 
 #define RNP_DUMP_MPI (1U << 0)
@@ -79,7 +84,12 @@ typedef uint32_t rnp_result_t;
 #define RNP_DUMP_GRIP (1U << 2)
 /** try to decrypt the encrypted packets, dumping their decrypted contents */
 #define RNP_DUMP_DECRYPT (1U << 3)
-/** mask confidential values: user IDs, key IDs, fingerprints and key grips */
+/** Mask confidential values: user IDs and user attributes are replaced with "hidden",
+ *  and key IDs, fingerprints and key grips are replaced with consistent placeholder
+ *  strings (hidden-keyid-N, hidden-fingerprint-N, hidden-grip-N, hidden-imprint-N).
+ *  Unknown or unparsed signature subpackets are masked as "hidden". Cannot be
+ *  combined with RNP_DUMP_RAW. Note that RNP_DUMP_MPI prints key material, which is
+ *  not masked. */
 #define RNP_DUMP_STRIP_CONFIDENTIAL (1U << 4)
 
 /**
@@ -3180,6 +3190,15 @@ RNP_API rnp_result_t rnp_key_packets_to_json(rnp_key_handle_t key,
  *         You can see examples of complete JSON dumps by running the `rnp`
  *         program with `--list-packets --json` command line options.
  *
+ *         When a RNP_JSON_DUMP_STRIP_CONFIDENTIAL flag is used, confidential fields
+ *         are emitted as placeholder strings rather than hex: "hidden" for user IDs,
+ *         user attributes, unknown signature subpacket raw data and masked raw byte
+ *         fields, and "hidden-keyid-N", "hidden-fingerprint-N", "hidden-grip-N" or
+ *         "hidden-imprint-N" for key identifiers, with the same value always mapping
+ *         to the same placeholder within the dump and its nested layers.
+ *         RNP_JSON_DUMP_RAW cannot be combined with RNP_JSON_DUMP_STRIP_CONFIDENTIAL.
+ *         RNP_JSON_DUMP_MPI prints key material which is not masked.
+ *
  * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if input or result is NULL,
  *         RNP_ERROR_BAD_PARAMETERS if the flags are invalid, RNP_ERROR_BAD_FORMAT if the data
  *         is malformed, or RNP_ERROR_READ if the input could not be read.
@@ -3198,6 +3217,8 @@ RNP_API rnp_result_t rnp_dump_packets_to_json(rnp_input_t input,
  *              encrypted packets using secret keys and/or passwords available via
  *              the ffi, dumping the decrypted packet sequence in the "contents"
  *              member of the packet object, recursively for the nested layers.
+ *              RNP_JSON_DUMP_STRIP_CONFIDENTIAL masks values in all nested layers
+ *              and cannot be combined with RNP_JSON_DUMP_RAW.
  * @param result resulting JSON string will be stored here. You must free it using the
  *         rnp_buffer_destroy() function. See rnp_dump_packets_to_json()
  *         for detailed JSON format description.
@@ -3215,6 +3236,9 @@ RNP_API rnp_result_t rnp_dump_packets_to_json_ex(rnp_ffi_t   ffi,
  * @param input source with OpenPGP data
  * @param output text, describing packet sequence, will be written here
  * @param flags see RNP_DUMP_MPI and other RNP_DUMP_* constants.
+ *              RNP_DUMP_STRIP_CONFIDENTIAL masks confidential values and cannot be
+ *              combined with RNP_DUMP_RAW. RNP_DUMP_MPI prints key material which is
+ *              not masked.
  * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if input or output is NULL,
  *         RNP_ERROR_BAD_PARAMETERS if the flags are invalid, RNP_ERROR_BAD_FORMAT if the data
  *         is malformed, or RNP_ERROR_READ or RNP_ERROR_WRITE if the data could not be read or
@@ -3233,7 +3257,8 @@ RNP_API rnp_result_t rnp_dump_packets_to_output(rnp_input_t  input,
  * @param flags see RNP_DUMP_MPI and other RNP_DUMP_* constants. RNP_DUMP_DECRYPT
  *        tries to decrypt the encrypted packets using secret keys and/or passwords
  *        available via the ffi, dumping the decrypted packets as well, recursively
- *        for the nested layers.
+ *        for the nested layers. RNP_DUMP_STRIP_CONFIDENTIAL masks values in all
+ *        nested layers and cannot be combined with RNP_DUMP_RAW.
  * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if input or output is NULL,
  *         RNP_ERROR_BAD_PARAMETERS if the flags are invalid or decryption was requested
  *         without an ffi object, RNP_ERROR_BAD_FORMAT if the data is malformed, or

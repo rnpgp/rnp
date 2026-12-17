@@ -3089,6 +3089,63 @@ class Misc(unittest.TestCase):
             self.assertNotIn(secret, out)
         self.assertIn('"signer":"hidden-keyid-1"', out)
         self.assertIn('"fingerprint":"hidden-fingerprint-1"', out)
+        # --mpi with --strip-confidential: key material is shown, identifiers stay hidden
+        p256_secrets = ['ecc-p256',
+                        '23674f21b2441527', 'b54fdebbb673423a5d0aa54423674f21b2441527',
+                        'fc81aece90bce6e54d0d637d266109783ac8dac0',
+                        '37e285e9e9851491', '40e608afbc8d62cdcc08904f37e285e9e9851491',
+                        'a56dc8db8355747a809037459b4258b8a743eab5']
+        params = ['--mpi', '--list-packets', KEY_P256, '--strip-confidential']
+        ret, out, _ = run_proc(RNP, params)
+        self.assertEqual(ret, 0, 'mpi packet listing with stripped values failed')
+        for secret in p256_secrets:
+            self.assertNotIn(secret, out)
+        self.assertIn('ecc p: 515 bits, 0412e46e', out)
+        self.assertRegex(out, r'(?m)^    keyid: hidden-keyid-1$')
+        params = ['--json', '--mpi', '--list-packets', KEY_P256, '--strip-confidential']
+        ret, out, _ = run_proc(RNP, params)
+        self.assertEqual(ret, 0, 'json mpi listing with stripped values failed')
+        for secret in p256_secrets:
+            self.assertNotIn(secret, out)
+        self.assertIn('"p.raw":"0412e46e', out)
+        self.assertIn('"keyid":"hidden-keyid-1"', out)
+        # --raw leaks raw bytes and cannot be combined with --strip-confidential
+        params = ['--list-packets', KEY_P256, '--raw', '--strip-confidential']
+        ret, out, err = run_proc(RNP, params)
+        self.assertNotEqual(ret, 0, 'raw listing with stripped values must fail')
+        self.assertIn('cannot be used together with --raw', err)
+        params = ['--json', '--list-packets', KEY_P256, '--raw', '--strip-confidential']
+        ret, out, err = run_proc(RNP, params)
+        self.assertNotEqual(ret, 0, 'json raw listing with stripped values must fail')
+        self.assertIn('cannot be used together with --raw', err)
+        # user attribute (photo) is masked in both text and JSON output
+        PHOTO = data_path('test_stream_key_load/ecc-25519-photo-pub.asc')
+        params = ['--list-packets', PHOTO, '--strip-confidential']
+        ret, out, _ = run_proc(RNP, params)
+        self.assertEqual(ret, 0, 'photo packet listing with stripped values failed')
+        self.assertNotIn('ecc-25519', out)
+        self.assertNotIn('bytes of data', out)
+        self.assertIn('userattr: hidden', out)
+        params = ['--json', '--list-packets', PHOTO, '--strip-confidential']
+        ret, out, _ = run_proc(RNP, params)
+        self.assertEqual(ret, 0, 'photo json listing with stripped values failed')
+        self.assertNotIn('ecc-25519', out)
+        self.assertIn('"userattr":"hidden"', out)
+        # replacement-key (type 100) subpacket target fingerprints are masked
+        RK = data_path('replacementkey/draft-ietf-openpgp-replacementkey-09-e1.asc')
+        params = ['--list-packets', RK, '--strip-confidential']
+        ret, out, _ = run_proc(RNP, params)
+        self.assertEqual(ret, 0, 'replacement key listing with stripped values failed')
+        self.assertNotIn('0f0bfb42', out)
+        self.assertNotIn('cb186c4f', out)
+        self.assertIn('replacement key:', out)
+        self.assertIn('target fingerprint: hidden-fingerprint-', out)
+        params = ['--json', '--list-packets', RK, '--strip-confidential']
+        ret, out, _ = run_proc(RNP, params)
+        self.assertEqual(ret, 0, 'replacement key json listing with stripped values failed')
+        self.assertNotIn('0f0bfb42', out)
+        self.assertNotIn('cb186c4f', out)
+        self.assertIn('"type.str":"replacement key"', out)
         # List packets with notations
         params = ['--list-packets', data_path('test_key_edge_cases/key-critical-notations.pgp')]
         ret, out, _ = run_proc(RNP, params)
@@ -4174,6 +4231,35 @@ class Misc(unittest.TestCase):
         self.assertGreaterEqual(out.count('"contents"'), 2, 'both layers must be dumped')
         self.assertIn('"tag.str":"Literal Data"', out)
         remove_files(src, enc1, enc2)
+
+    def test_dump_decrypt_nested_strip_confidential(self):
+        # Confidential values inside decrypted nested packets must be masked too
+        MSG_SIGNED = data_path('test_messages/message-signed-rsae.txt.pgp')
+        enc, = reg_workfiles('dumpdecstrip', '.pgp')
+        ret, _, err = run_proc(
+            RNP, ['--homedir', RNPDIR, '--encrypt', '-r', escape_regex(KEY_ENCRYPT),
+                  '--no-wrap', MSG_SIGNED, '--output', enc])
+        self.assertEqual(ret, 0, 'rnp encryption failed: ' + err)
+        secrets = ['cd4e184c0db4f372', 'd4d641aae55d758399b7bff6cd4e184c0db4f372']
+        params = ['--homedir', RNPDIR, '--password', PASSWORD, '--list-packets',
+                  '--decrypt', '--strip-confidential', enc]
+        ret, out, _ = run_proc(RNP, params)
+        self.assertEqual(ret, 0, PKT_LIST_FAILED)
+        self.assertIn('Decrypted contents:', out)
+        self.assertIn('Signature packet', out)
+        for secret in secrets:
+            self.assertNotIn(secret, out)
+        self.assertRegex(out, r'signing key id: hidden-keyid-')
+        self.assertRegex(out, r'issuer fingerprint: hidden-fingerprint-')
+        ret, out, _ = run_proc(RNP, params[:4] + ['--json'] + params[4:])
+        self.assertEqual(ret, 0, PKT_LIST_FAILED)
+        self.assertIn('"contents"', out)
+        self.assertIn('"tag.str":"Signature"', out)
+        for secret in secrets:
+            self.assertNotIn(secret, out)
+        self.assertRegex(out, r'"signer":"hidden-keyid-')
+        self.assertRegex(out, r'"fingerprint":"hidden-fingerprint-')
+        remove_files(enc)
 
     def test_dump_decrypt_aead(self):
         # Dump the contents of the AEAD-encrypted packets

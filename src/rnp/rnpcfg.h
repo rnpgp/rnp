@@ -86,7 +86,7 @@
 #define CFG_JSON "json"           /* list packets with JSON output */
 #define CFG_GRIPS "grips"         /* dump grips when dumping key packets */
 #define CFG_MPIS "mpis"           /* dump MPI values when dumping packets */
-#define CFG_RAW "raw"             /* dump raw packet contents */
+#define CFG_RAW "raw"             /* dump raw packet contents (not with strip-confidential) */
 #define CFG_STRIP_CONFIDENTIAL "strip-confidential" /* mask confidential dump values */
 #define CFG_DUMP_DECRYPT "dump-decrypt" /* decrypt encrypted packets when dumping them */
 #define CFG_REV_TYPE "rev-type"         /* revocation reason code */

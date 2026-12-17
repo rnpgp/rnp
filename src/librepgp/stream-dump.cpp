@@ -133,6 +133,7 @@ static const id_str_pair sig_subpkt_type_map[] = {
 #if defined(ENABLE_CRYPTO_REFRESH)
   {PGP_SIG_SUBPKT_INTENDED_RECIPIENT_FP, "intended recipient fingerprint"},
 #endif
+  {PGP_SIG_SUBPKT_PRIVATE_100, "replacement key"},
   {0x00, NULL},
 };
 
@@ -467,6 +468,8 @@ dst_print_fp(pgp_dest_t &            dst,
 
 /* Placeholder substituted for a user ID when confidential values are stripped */
 static const char *const HIDDEN_UID = "hidden";
+/* Placeholder substituted for raw/unknown binary data when stripped */
+static const char *const HIDDEN_RAW = "hidden";
 
 void
 rnp::DumpContextDst::print_keyid(const std::string &name, const pgp::KeyID &keyid)
@@ -1096,8 +1099,60 @@ DumpContextDst::dump_signature_subpacket(const pkt::sigsub::Raw &subpkt)
         dst_print_algs(dst, "preferred aead algorithms", sub.algs(), aead_alg_map);
         break;
     }
+    case pkt::sigsub::Type::Private_100: {
+        /* The replacement-key subpacket carries target key fingerprints. */
+        auto &sub = dynamic_cast<const pkt::sigsub::ReplacementKey &>(subpkt);
+        dst_printf(dst,
+                   "%s: class 0x%02x%s\n",
+                   sname,
+                   sub.raw_class(),
+                   sub.backward_references() ? " (backward references)" : "");
+        for (const auto &target : sub.targets()) {
+            dst_printf(dst, "target key version: %" PRIu8 "\n", target.version);
+            if (!target.fingerprint.empty()) {
+                if (strip_confidential) {
+                    auto token = confidential_token(
+                      "fingerprint", target.fingerprint.data(), target.fingerprint.size());
+                    dst_printf(dst,
+                               "target fingerprint: %s (%zu bytes)\n",
+                               token.c_str(),
+                               target.fingerprint.size());
+                } else {
+                    dst_print_hex(dst,
+                                  "target fingerprint",
+                                  target.fingerprint.data(),
+                                  target.fingerprint.size(),
+                                  true);
+                }
+            }
+            if (!target.imprint.empty()) {
+                if (strip_confidential) {
+                    auto token = confidential_token(
+                      "imprint", target.imprint.data(), target.imprint.size());
+                    dst_printf(dst, "target imprint: %s\n", token.c_str());
+                } else {
+                    dst_print_hex(dst,
+                                  "target imprint",
+                                  target.imprint.data(),
+                                  target.imprint.size(),
+                                  true);
+                }
+            }
+            if (!target.raw.empty()) {
+                if (strip_confidential) {
+                    dst_printf(dst, "target data: %s\n", HIDDEN_RAW);
+                } else {
+                    dst_print_hex(
+                      dst, "target data", target.raw.data(), target.raw.size(), true);
+                }
+            }
+        }
+        break;
+    }
     default:
-        if (!dump_packets) {
+        if (strip_confidential) {
+            dst_printf(dst, "%s: %s\n", sname, HIDDEN_RAW);
+        } else if (!dump_packets) {
             indent_dest_increase(dst);
             dst_hexdump(dst, subpkt.data());
             indent_dest_decrease(dst);
@@ -1118,7 +1173,7 @@ DumpContextDst::dump_signature_subpackets(const pkt::Signature &sig, bool hashed
         dst_printf(
           dst, ":type %" PRIu8 ", len %zu", subpkt->raw_type(), subpkt->data().size());
         dst_printf(dst, "%s\n", subpkt->critical() ? ", critical" : "");
-        if (dump_packets) {
+        if (dump_packets && !strip_confidential) {
             dst_printf(dst, ":subpacket contents:\n");
             indent_dest_increase(dst);
             dst_hexdump(dst, subpkt->data());
@@ -1512,7 +1567,11 @@ DumpContextDst::dump_userid()
         dst_printf(dst, "\n");
         break;
     case PGP_PKT_USER_ATTR:
-        dst_printf(dst, "id: (%zu bytes of data)\n", uid.uid.size());
+        if (strip_confidential) {
+            dst_printf(dst, "userattr: %s\n", HIDDEN_UID);
+        } else {
+            dst_printf(dst, "id: (%zu bytes of data)\n", uid.uid.size());
+        }
         break;
     default:;
     }
@@ -2416,7 +2475,61 @@ DumpContextJson::dump_signature_subpacket(const pkt::sigsub::Raw &subpkt,
         }
         return rnp::json::add_hex(obj, "value", sub.value());
     }
+    case pkt::sigsub::Type::Private_100: {
+        /* The replacement-key subpacket carries target key fingerprints. */
+        auto &sub = dynamic_cast<const pkt::sigsub::ReplacementKey &>(subpkt);
+        if (!rnp::json::add(obj, "class", (int) sub.raw_class()) ||
+            !rnp::json::add(obj, "backward references", sub.backward_references())) {
+            return false; // LCOV_EXCL_LINE
+        }
+        auto &targets = obj["targets"] = nlohmann::ordered_json::array();
+        for (const auto &target : sub.targets()) {
+            auto &jtarget = targets.emplace_back(nlohmann::ordered_json::object());
+            if (!rnp::json::add(jtarget, "version", (int) target.version)) {
+                return false; // LCOV_EXCL_LINE
+            }
+            if (!target.fingerprint.empty()) {
+                if (strip_confidential) {
+                    if (!rnp::json::add(jtarget,
+                                        "fingerprint",
+                                        confidential_token("fingerprint",
+                                                           target.fingerprint.data(),
+                                                           target.fingerprint.size()))) {
+                        return false; // LCOV_EXCL_LINE
+                    }
+                } else if (!rnp::json::add_hex(jtarget, "fingerprint", target.fingerprint)) {
+                    return false; // LCOV_EXCL_LINE
+                }
+            }
+            if (!target.imprint.empty()) {
+                if (strip_confidential) {
+                    if (!rnp::json::add(jtarget,
+                                        "imprint",
+                                        confidential_token("imprint",
+                                                           target.imprint.data(),
+                                                           target.imprint.size()))) {
+                        return false; // LCOV_EXCL_LINE
+                    }
+                } else if (!rnp::json::add_hex(jtarget, "imprint", target.imprint)) {
+                    return false; // LCOV_EXCL_LINE
+                }
+            }
+            if (!target.raw.empty()) {
+                if (strip_confidential) {
+                    if (!rnp::json::add(jtarget, "raw", HIDDEN_RAW)) {
+                        return false; // LCOV_EXCL_LINE
+                    }
+                } else if (!rnp::json::add_hex(jtarget, "raw", target.raw)) {
+                    return false; // LCOV_EXCL_LINE
+                }
+            }
+        }
+        return true;
+    }
     default:
+        if (strip_confidential) {
+            return rnp::json::add(obj, "raw", HIDDEN_RAW);
+        }
         if (!dump_packets) {
             return rnp::json::add_hex(obj, "raw", subpkt.data());
         }
@@ -2446,7 +2559,8 @@ DumpContextJson::dump_signature_subpackets(const pkt::Signature &sig)
         if (!rnp::json::add(jso_subpkt, "critical", subpkt->critical())) {
             return nlohmann::ordered_json(); // LCOV_EXCL_LINE
         }
-        if (dump_packets && !rnp::json::add_hex(jso_subpkt, "raw", subpkt->data())) {
+        if (dump_packets && !strip_confidential &&
+            !rnp::json::add_hex(jso_subpkt, "raw", subpkt->data())) {
             return nlohmann::ordered_json(); // LCOV_EXCL_LINE
         }
         if (!dump_signature_subpacket(*subpkt, jso_subpkt)) {

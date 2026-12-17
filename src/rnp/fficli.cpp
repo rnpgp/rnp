@@ -2690,6 +2690,10 @@ cli_rnp_dump_file(cli_rnp_t *rnp)
     uint32_t     flags = 0;
     uint32_t     jflags = 0;
 
+    if (rnp->cfg().get_bool(CFG_STRIP_CONFIDENTIAL) && rnp->cfg().get_bool(CFG_RAW)) {
+        ERR_MSG("--strip-confidential cannot be used together with --raw");
+        return false;
+    }
     if (rnp->cfg().get_bool(CFG_GRIPS)) {
         flags |= RNP_DUMP_GRIP;
         jflags |= RNP_JSON_DUMP_GRIP;
