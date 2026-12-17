@@ -1532,14 +1532,10 @@ TEST_F(rnp_tests, test_ffi_verify_v2_seipd_cleartext_test_vector)
     assert_rnp_success(rnp_op_verify_create(&verify, ffi, input, output));
     assert_rnp_success(rnp_op_verify_execute(verify));
 
-    /* dash-escaped. The sample's cleartext ends after "noodles\n"; the extra
-     * trailing newline is currently emitted as the pre-armor separator newline
-     * (issue #2735). Once PR #2737 drops that separator, the expected output
-     * here becomes "What we need from the grocery store:\n\n- tofu\n- "
-     * "vegetables\n- noodles\n". */
+    /* dash-escaped */
     assert_string_equal(
       file_to_str("decrypted").c_str(),
-      "What we need from the grocery store:\n\n- tofu\n- vegetables\n- noodles\n\n");
+      "What we need from the grocery store:\n\n- tofu\n- vegetables\n- noodles\n");
 
     // cleanup
     rnp_input_destroy(input);
