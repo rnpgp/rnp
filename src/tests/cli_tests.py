@@ -50,6 +50,14 @@ TESTS_SUCCEEDED = []
 TESTS_FAILED = []
 TEST_WORKFILES = []
 
+
+def write_password_file(path, password=PASSWORD):
+    '''Write a throwaway test password to a fixture file.'''
+    with open(path, 'w+') as f:
+        # Test fixture only: PASSWORD is a fixed dummy value, not a credential.
+        # codeql[py/clear-text-storage-sensitive-data]
+        f.write(password + '\n')
+
 # Supported features
 RNP_TWOFISH = True
 RNP_BRAINPOOL = True
@@ -7589,8 +7597,7 @@ class RnpSop(unittest.TestCase):
         sig, sig_text, sig_bin, sig_multi, micalg, micalg2, pw, badpw = reg_workfiles(
             'sign', '.sig', '.tsig', '.binsig', '.multi.sig', '.micalg', '.micalg2',
             '.pw', '.badpw')
-        with open(pw, 'w+') as f:
-            f.write(PASSWORD + '\n')
+        write_password_file(pw)
         with open(badpw, 'w+') as f:
             f.write('not-the-password\n')
         content = 'We all ♥ OpenPGP!\nline two\n'
@@ -7668,8 +7675,7 @@ class RnpSop(unittest.TestCase):
         cert1 = self.write_keyfile('isctl.cert1', self.UID1)
         tsk1 = self.write_keyfile('isctl.tsk1', self.UID1, secret=True)
         pw = reg_workfiles('isign', '.pw')[0]
-        with open(pw, 'w+') as f:
-            f.write(PASSWORD)
+        write_password_file(pw)
         content = 'This is the message.\nSecond line.\n'
         data = content.encode()
         for extra in [[], ['--as=binary'], ['--as=text']]:
@@ -7756,8 +7762,7 @@ class RnpSop(unittest.TestCase):
         self.assertNotIn('Secret subkey', dump)
         # password-protected key requires the password for signing
         pw = reg_workfiles('gkey', '.pw')[0]
-        with open(pw, 'w+') as f:
-            f.write(PASSWORD + '\n')
+        write_password_file(pw)
         ret, tsk3, err = self.sop_run_bytes(
             ['generate-key', '--with-key-password=' + pw, 'Locked <locked@rnp>'])
         self.assertEqual(ret, 0, err)
@@ -7778,8 +7783,7 @@ class RnpSop(unittest.TestCase):
     def test_revoke_key(self):
         tsk = self.write_keyfile('rev.tsk', self.UID1, secret=True)
         pw = reg_workfiles('rev', '.pw')[0]
-        with open(pw, 'w+') as f:
-            f.write(PASSWORD + '\n')
+        write_password_file(pw)
         data = open(tsk, 'rb').read()
         ret, _, err = self.sop_run_bytes(['revoke-key'], data)
         self.assertEqual(ret, 67)
@@ -7799,8 +7803,7 @@ class RnpSop(unittest.TestCase):
         bob_tsk = self.write_keyfile('ctl.bob.tsk', self.UID2, secret=True)
         out_cert = reg_workfiles('ctl', '.cert')[0]
         pw = reg_workfiles('ctl', '.pw')[0]
-        with open(pw, 'w+') as f:
-            f.write(PASSWORD + '\n')
+        write_password_file(pw)
         alice_data = open(alice_cert, 'rb').read()
         # locked certification key without a password
         ret, _, err = self.sop_run_bytes(
