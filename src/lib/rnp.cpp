@@ -2778,12 +2778,16 @@ rnp_op_add_signature(rnp_ffi_t                 ffi,
         extkey = key->pub;
     } else if (key->sec && key->sec->external()) {
         extkey = key->sec;
+    } else {
+        extkey = get_key_require_secret(key);
+        if (!extkey && key->pub) {
+            /* a public-only key may have external-marked subkeys; let
+             * find_suitable_key() discover them */
+            extkey = key->pub;
+        }
     }
-    auto *signkey = find_suitable_key(PGP_OP_SIGN,
-                                      extkey ? extkey : get_key_require_secret(key),
-                                      &key->ffi->key_provider,
-                                      false,
-                                      pref_pqc_sign);
+    auto *signkey = find_suitable_key(
+      PGP_OP_SIGN, extkey, &key->ffi->key_provider, false, pref_pqc_sign, true);
     if (!signkey) {
         return RNP_ERROR_NO_SUITABLE_KEY;
     }

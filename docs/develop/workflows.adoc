@@ -138,6 +138,20 @@ normally imported public key); its secret key packet is not required.
 ----
 #include <rnp/rnp.h>
 
+/* Application-defined callback, described by rnp_external_signer_cb(). */
+rnp_result_t my_signer(void *         app_ctx,
+                       const uint8_t *fingerprint,
+                       size_t         fingerprint_len,
+                       uint8_t        key_alg,
+                       uint8_t        hash_alg,
+                       const uint8_t *hash,
+                       size_t         hash_len,
+                       uint8_t **     sig_out,
+                       size_t *       sig_len_out);
+
+/* Application-defined context passed back to my_signer(). */
+extern void *my_app_ctx;
+
 rnp_result_t
 sign_with_external_key(rnp_ffi_t ffi, rnp_key_handle_t key,
                        rnp_input_t input, rnp_output_t output)
@@ -228,10 +242,12 @@ external when no callback is registered fails with
 This delegation works for embedded, detached and cleartext signing, as
 well as encrypt-and-sign; the same callback is used for each signature
 operation on the ffi. Version 6 keys, including ML-DSA composite keys,
-produce version 6 signatures in the same way (rnp's cleartext parser
-currently does not verify version 6 cleartext signatures). Key
-certification and key generation operations do not use the external
-signer callback.
+produce version 6 signatures in the same way. Key certification and key
+generation operations do not use the external signer callback.
+
+The external marker can be set on a subkey handle; when the primary key
+handle is passed to a signing operation, the external-marked subkey is
+selected and the callback receives the subkey's fingerprint.
 
 === Trust assumptions and scope
 
