@@ -176,10 +176,16 @@ jobs:
         shell: msys2 {0}
         run: |
           echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
+          gpg_win="/c/Program Files/Git/usr/bin"
+          gpg_opt=()
+          if [ -x "$gpg_win/gpg.exe" ] && [ -x "$gpg_win/gpgconf.exe" ]; then
+            gpg_opt=(-DGPG_EXECUTABLE="C:/Program Files/Git/usr/bin/gpg.exe"
+                     -DGPGCONF_EXECUTABLE="C:/Program Files/Git/usr/bin/gpgconf.exe")
+          fi
           cmake -B build   -DBUILD_SHARED_LIBS=on          \
                            -DCRYPTO_BACKEND=openssl        \
                            -DDOWNLOAD_GTEST=OFF            \
-                           -DCMAKE_BUILD_TYPE=Debug .
+                           -DCMAKE_BUILD_TYPE=Debug "${gpg_opt[@]}" .
 
       # Linux control job: the same test on a platform where the failure has
       # never been reported, so a red Windows job can be told apart from a

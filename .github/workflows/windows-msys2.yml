@@ -208,11 +208,21 @@ jobs:
           if command -v sccache >/dev/null 2>&1; then
             cache_opt+=(-DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache)
           fi
+          # Issue #1432: use the standard GnuPG from Git for Windows instead of the
+          # MSYS2 build, which GnuPG upstream does not support (dev.gnupg.org T5309).
+          gpg_win="/c/Program Files/Git/usr/bin"
+          if [ ! -x "$gpg_win/gpg.exe" ] || [ ! -x "$gpg_win/gpgconf.exe" ]; then
+            echo "GnuPG from Git for Windows not found under $gpg_win" >&2
+            exit 1
+          fi
+          gpg_opt=(-DGPG_EXECUTABLE="C:/Program Files/Git/usr/bin/gpg.exe"
+                   -DGPGCONF_EXECUTABLE="C:/Program Files/Git/usr/bin/gpgconf.exe")
           cmake -B build   -DBUILD_SHARED_LIBS=${{ matrix.shared_libs }} \
                            -DCRYPTO_BACKEND=${{ matrix.backend_name }}   \
                            -DCMAKE_INSTALL_PREFIX=${{ env.RNP_INSTALL }} \
                            -DDOWNLOAD_GTEST=OFF                          \
-                           -DCMAKE_BUILD_TYPE=Debug "${cache_opt[@]}" $cov_opt .
+                           -DCMAKE_BUILD_TYPE=Debug "${cache_opt[@]}" $cov_opt \
+                           "${gpg_opt[@]}" .
 
       - name: Build
         run: cmake --build build --config "Release" --parallel ${CORES}
