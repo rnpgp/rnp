@@ -31,6 +31,8 @@
 #ifndef _WIN32
 #include <signal.h>
 #include <sys/resource.h>
+#include <pwd.h>
+#include <unistd.h>
 #endif
 
 TEST_F(rnp_tests, test_rnp_mkstemp)
@@ -155,6 +157,43 @@ TEST_F(rnp_tests, test_path_home_env)
         setenv("HOMEPATH", saved_homepath.c_str(), 1);
     } else {
         unsetenv("HOMEPATH");
+    }
+}
+
+TEST_F(rnp_tests, test_path_expand_tilde)
+{
+    std::string saved_home;
+    bool        had_home = rnp::getenv_utf8("HOME", saved_home);
+#ifdef _WIN32
+    assert_int_equal(0, setenv("HOME", "C:\\rnp-test-home", 1));
+    assert_string_equal(rnp::path::expand_tilde("~").c_str(), "C:\\rnp-test-home");
+    assert_string_equal(rnp::path::expand_tilde("~/sub").c_str(), "C:\\rnp-test-home/sub");
+    assert_string_equal(rnp::path::expand_tilde("~\\sub").c_str(), "C:\\rnp-test-home\\sub");
+    assert_string_equal(rnp::path::expand_tilde("~unknownuser\\sub").c_str(),
+                        "~unknownuser\\sub");
+#else
+    assert_int_equal(0, setenv("HOME", "/rnp-test-home", 1));
+    assert_string_equal(rnp::path::expand_tilde("~").c_str(), "/rnp-test-home");
+    assert_string_equal(rnp::path::expand_tilde("~/").c_str(), "/rnp-test-home/");
+    assert_string_equal(rnp::path::expand_tilde("~/sub").c_str(), "/rnp-test-home/sub");
+    assert_string_equal(rnp::path::expand_tilde("~/sub/dir").c_str(),
+                        "/rnp-test-home/sub/dir");
+    assert_string_equal(rnp::path::expand_tilde("/abs/path").c_str(), "/abs/path");
+    assert_string_equal(rnp::path::expand_tilde("rel/~/path").c_str(), "rel/~/path");
+    struct passwd *pwd = getpwuid(getuid());
+    assert_non_null(pwd);
+    std::string tilde_user = std::string("~") + pwd->pw_name;
+    std::string user_home = pwd->pw_dir;
+    assert_string_equal(rnp::path::expand_tilde(tilde_user).c_str(), user_home.c_str());
+    assert_string_equal(rnp::path::expand_tilde(tilde_user + "/keyring").c_str(),
+                        (user_home + "/keyring").c_str());
+    assert_string_equal(rnp::path::expand_tilde("~rnp-no-such-user/x").c_str(),
+                        "~rnp-no-such-user/x");
+#endif
+    if (had_home) {
+        setenv("HOME", saved_home.c_str(), 1);
+    } else {
+        unsetenv("HOME");
     }
 }
 

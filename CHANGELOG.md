@@ -100,6 +100,11 @@
   in rnp 0.19.0, both in the `rnp --list-packets` output and in the log. The key cannot be
   read and must be generated again, see "Post-quantum keys made with rnp 0.18.x" in
   `docs/crypto-backends.adoc`.
+* Expand a leading tilde in the `--homedir` path (`~`, `~/...`, and `~user/...`),
+  as GnuPG does, instead of looking for a directory literally named `~`. (#110)
+* Write CLI output through a temporary file in the target directory and rename it
+  when the operation succeeds, so a failed verification, decryption, signing or
+  encryption no longer leaves a truncated output file behind. (#573)
 
 #### Changed
 
