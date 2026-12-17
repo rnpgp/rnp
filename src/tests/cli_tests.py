@@ -7377,7 +7377,7 @@ class RnpSopv(unittest.TestCase):
         self.assertRegex(out.strip(), r'^\S+ \S+$')
         ret, out, err = self.sopv_run(['version', '--sopv'])
         self.assertEqual(ret, 0)
-        self.assertEqual(out.strip(), '1.1')
+        self.assertEqual(out.strip(), '1.2')
         ret, out, err = self.sopv_run(['version', '--sop-spec'])
         self.assertEqual(ret, 0)
         self.assertEqual(out.strip(), '~draft-dkg-openpgp-stateless-cli-16')
@@ -7399,6 +7399,8 @@ class RnpSopv(unittest.TestCase):
         ret, _, err = self.sopv_run(['list-profiles', 'verify'])
         self.assertEqual(ret, 89)
         ret, _, err = self.sopv_run(['list-profiles', 'inline-verify'])
+        self.assertEqual(ret, 89)
+        ret, _, err = self.sopv_run(['list-profiles', 'validate-userid'])
         self.assertEqual(ret, 89)
         ret, _, err = self.sopv_run(['list-profiles'])
         self.assertEqual(ret, 19)
@@ -7447,11 +7449,7 @@ class RnpSopv(unittest.TestCase):
             ret, out, err = self.sopv_run(['inline-verify', '--', cert],
                                           open(signed, 'rb').read())
             self.assertEqual(ret, 0)
-            # the cleartext framework form carries a trailing newline
-            # separating the message from the signature armor
-            self.assertEqual(
-                out.replace('\r', '').rstrip('\n'),
-                content.replace('\r', '').rstrip('\n'))
+            self.assertEqual(out, content)
         # verifications-out
         ret, out, err = self.sopv_run(
             ['inline-verify', '--verifications-out=' + verifs, '--', cert],
@@ -7468,6 +7466,83 @@ class RnpSopv(unittest.TestCase):
         ret, out, err = self.sopv_run(['inline-verify', '--', cert], content.encode())
         self.assertEqual(ret, 41)
         self.assertEqual(out, '')
+
+    def test_validate_userid(self):
+        bob = data_path('rnpsopv/bob_authority.asc')
+        carol = data_path('rnpsopv/carol_authority.asc')
+        alice = data_path('rnpsopv/alice_certified.asc')
+        alice_data = open(alice, 'rb').read()
+        bob_data = open(bob, 'rb').read()
+        uid = 'Alice Lovelace <alice@openpgp.example>'
+
+        # valid authority certification
+        ret, out, err = self.sopv_run(['validate-userid', '--', uid, bob], alice_data)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(out, '')
+        # any one of the authorities is enough
+        ret, out, err = self.sopv_run(['validate-userid', '--', uid, bob, carol],
+                                      alice_data)
+        self.assertEqual(ret, 0, err)
+        # second certified User ID, with comment
+        uid2 = 'Alice Work (team) <alice@work.example>'
+        ret, out, err = self.sopv_run(['validate-userid', '--', uid2, bob], alice_data)
+        self.assertEqual(ret, 0, err)
+        # non-conventional certified User ID matches literally
+        ret, out, err = self.sopv_run(
+          ['validate-userid', '--', 'Alice NonConventional', bob], alice_data)
+        self.assertEqual(ret, 0, err)
+        # --addr-spec-only extracts the e-mail address part
+        ret, out, err = self.sopv_run(
+          ['validate-userid', '--addr-spec-only', '--', 'alice@work.example', bob],
+          alice_data)
+        self.assertEqual(ret, 0, err)
+        # non-conventional User ID does not match with --addr-spec-only
+        ret, out, err = self.sopv_run(
+          ['validate-userid', '--addr-spec-only', '--', 'Alice NonConventional', bob],
+          alice_data)
+        self.assertEqual(ret, 107)
+        # --validate-at before certification creation time fails
+        ret, out, err = self.sopv_run(
+          ['validate-userid', '--validate-at=2025-01-01T00:00:00Z', '--', uid, bob],
+          alice_data)
+        self.assertEqual(ret, 107)
+        # --validate-at at the creation time succeeds
+        ret, out, err = self.sopv_run(
+          ['validate-userid', '--validate-at=2026-01-01T00:00:00Z', '--', uid, bob],
+          alice_data)
+        self.assertEqual(ret, 0, err)
+        # uncertified User ID fails with CERT_USERID_NO_MATCH
+        ret, out, err = self.sopv_run(
+          ['validate-userid', '--', 'Unbound Alice <unbound@openpgp.example>', bob],
+          alice_data)
+        self.assertEqual(ret, 107)
+        # wrong authority fails
+        ret, out, err = self.sopv_run(['validate-userid', '--', uid, carol], alice_data)
+        self.assertEqual(ret, 107)
+        # every certificate on standard input has to match
+        ret, out, err = self.sopv_run(['validate-userid', '--', uid, bob],
+                                      alice_data + bob_data)
+        self.assertEqual(ret, 107)
+        # invalid input data
+        ret, out, err = self.sopv_run(['validate-userid', '--', uid, bob], b'hello')
+        self.assertEqual(ret, 41)
+        sec = open(data_path('test_stream_key_load/ecc-25519-sec.asc'), 'rb').read()
+        ret, out, err = self.sopv_run(['validate-userid', '--', uid, bob], sec)
+        self.assertEqual(ret, 41)
+        # argument and option errors
+        ret, out, err = self.sopv_run(['validate-userid'], alice_data)
+        self.assertEqual(ret, 19)
+        ret, out, err = self.sopv_run(['validate-userid', '--', uid], alice_data)
+        self.assertEqual(ret, 19)
+        ret, out, err = self.sopv_run(['validate-userid', '--bogus', uid, bob], alice_data)
+        self.assertEqual(ret, 37)
+        ret, out, err = self.sopv_run(
+          ['validate-userid', '--validate-at=bogus', '--', uid, bob], alice_data)
+        self.assertEqual(ret, 41)
+        ret, out, err = self.sopv_run(
+          ['validate-userid', '--', uid, os.path.join(WORKDIR, 'no-such-cert.asc')],
+          alice_data)
+        self.assertEqual(ret, 61)
 
     def test_verify_no_signature(self):
         src, sig, cert, cert2 = reg_workfiles('nover', '.txt', '.sig', '.cert', '.cert2')

@@ -37,6 +37,8 @@
  *   rnpsopv inline-verify [--not-before=DATE] [--not-after=DATE]
  *                         [--verifications-out=VERIFICATIONS] [--]
  *                         CERTS [CERTS...]
+ *   rnpsopv validate-userid [--addr-spec-only] [--validate-at=DATE] [--]
+ *                           USERID CERTS [CERTS...]
  *
  * plus the `extract-cert` helper subcommand which splits
  * Transferable Secret Keys into the corresponding OpenPGP certificates.
@@ -91,11 +93,12 @@ enum sop_err : int {
     SOP_AMBIGUOUS_INPUT = 73,
     SOP_INCOMPATIBLE_OPTIONS = 83,
     SOP_UNSUPPORTED_PROFILE = 89,
+    SOP_CERT_USERID_NO_MATCH = 107,
 };
 
 static const char *PROGRAM_NAME = "rnpsopv";
 /* highest version of the sopv interface which is covered completely */
-static const char *SOPV_VERSION = "1.1";
+static const char *SOPV_VERSION = "1.2";
 static const char *SOP_SPEC = "~draft-dkg-openpgp-stateless-cli-16";
 
 static bool g_debug = false;
@@ -145,6 +148,10 @@ print_usage(FILE *fp)
       "                [--verifications-out=VERIFICATIONS] [--] CERTS [CERTS...]\n"
       "      Verify an inline-signed message read from standard input and emit\n"
       "      the message body on standard output.\n"
+      "  validate-userid [--addr-spec-only] [--validate-at=DATE] [--]\n"
+      "                  USERID CERTS [CERTS...]\n"
+      "      Validate that each standard input certificate has USERID bound by\n"
+      "      a valid signature from one of the authority CERTS.\n"
       "  extract-cert [--no-armor] [--] [KEYS...]\n"
       "      Split Transferable Secret Keys into OpenPGP certificates.\n"
       "\n"
@@ -629,6 +636,161 @@ import_certs(rnp_ffi_t ffi, const std::vector<uint8_t> &blob)
 }
 
 /*
+ * Import OpenPGP certificates and return the primary key fingerprints found in
+ * the material. Rejects secret key material and inputs without a certificate.
+ */
+static int
+import_certs_fprs(rnp_ffi_t                   ffi,
+                  const std::vector<uint8_t> &blob,
+                  std::vector<std::string> &  primary_fprs)
+{
+    primary_fprs.clear();
+    if (blob.empty()) {
+        warn_msg("empty certificate input");
+        return SOP_BAD_DATA;
+    }
+    RnpInput in;
+    if (rnp_input_from_memory(&in.in, blob.data(), blob.size(), true)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    size_t sec_before = 0, sec_after = 0;
+    if (rnp_get_secret_key_count(ffi, &sec_before)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    char *results = NULL;
+    if (rnp_import_keys(
+          ffi, in.in, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SECRET_KEYS, &results)) {
+        rnp_buffer_destroy(results);
+        warn_msg("failed to import OpenPGP certificates");
+        return SOP_BAD_DATA;
+    }
+    if (rnp_get_secret_key_count(ffi, &sec_after)) {
+        rnp_buffer_destroy(results);
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    if (sec_after > sec_before) {
+        rnp_buffer_destroy(results);
+        warn_msg("certificate input contains secret key material");
+        return SOP_BAD_DATA;
+    }
+    if (!results) {
+        return SOP_BAD_DATA;
+    }
+    int err = SOP_OK;
+    try {
+        auto parsed = nlohmann::json::parse(results);
+        if (!parsed.is_object() || !parsed.contains("keys") || !parsed["keys"].is_array()) {
+            err = SOP_BAD_DATA;
+        } else {
+            for (const auto &item : parsed["keys"]) {
+                if (!item.is_object() || !item.contains("fingerprint") ||
+                    !item["fingerprint"].is_string()) {
+                    continue;
+                }
+                std::string fpr = item["fingerprint"].get<std::string>();
+                RnpKey      key;
+                if (rnp_locate_key(ffi, "fingerprint", fpr.c_str(), &key.key) || !key.key) {
+                    continue;
+                }
+                bool is_sub = false;
+                if (!rnp_key_is_sub(key.key, &is_sub) && is_sub) {
+                    continue;
+                }
+                bool known = false;
+                for (const auto &existing : primary_fprs) {
+                    if (existing == fpr) {
+                        known = true;
+                        break;
+                    }
+                }
+                if (!known) {
+                    primary_fprs.push_back(fpr);
+                }
+            }
+            if (primary_fprs.empty()) {
+                warn_msg("no OpenPGP certificates found in input");
+                err = SOP_BAD_DATA;
+            }
+        }
+    } catch (const std::exception &e) {
+        warn_msg("failed to parse import results: %s", e.what());
+        err = SOP_UNSPECIFIED_FAILURE;
+    }
+    rnp_buffer_destroy(results);
+    return err;
+}
+
+/* Extract the addr-spec from a conventional OpenPGP User ID ("Name <addr>"). */
+static bool
+uid_addr_spec(const std::string &uid, std::string &addr)
+{
+    size_t end = uid.size();
+    while (end && isspace((unsigned char) uid[end - 1])) {
+        end--;
+    }
+    if (!end || (uid[end - 1] != '>')) {
+        return false;
+    }
+    size_t lt = uid.rfind('<', end - 1);
+    if ((lt == std::string::npos) || (lt + 1 >= end - 1)) {
+        return false;
+    }
+    std::string candidate = uid.substr(lt + 1, end - 1 - (lt + 1));
+    size_t      at = candidate.find('@');
+    if ((at == std::string::npos) || !at || (at + 1 >= candidate.size()) ||
+        (candidate.find('@', at + 1) != std::string::npos)) {
+        return false;
+    }
+    for (unsigned char c : candidate) {
+        if (isspace(c) || (c == '<') || (c == '>') || (c < 0x20) || (c == 0x7f)) {
+            return false;
+        }
+    }
+    addr = candidate;
+    return true;
+}
+
+static bool
+is_certification_type(const char *type)
+{
+    return type && (!strcmp(type, "certification (generic)") ||
+                    !strcmp(type, "certification (persona)") ||
+                    !strcmp(type, "certification (casual)") ||
+                    !strcmp(type, "certification (positive)"));
+}
+
+static bool
+signer_in_authorities(rnp_signature_handle_t          sig,
+                      const std::vector<std::string> &authority_fprs)
+{
+    RnpKey signer;
+    if (rnp_signature_get_signer(sig, &signer.key) || !signer.key) {
+        return false;
+    }
+    bool is_sub = false;
+    if (rnp_key_is_sub(signer.key, &is_sub)) {
+        return false;
+    }
+    char *fpr = NULL;
+    if (is_sub) {
+        if (rnp_key_get_primary_fprint(signer.key, &fpr) || !fpr) {
+            return false;
+        }
+    } else if (rnp_key_get_fprint(signer.key, &fpr) || !fpr) {
+        return false;
+    }
+    bool found = false;
+    for (const auto &authority : authority_fprs) {
+        if (rnp::str_case_eq(authority, fpr)) {
+            found = true;
+            break;
+        }
+    }
+    rnp_buffer_destroy(fpr);
+    return found;
+}
+
+/*
  * Import Transferable Secret Keys (or certificates) for
  * extract-cert. Returns the list of primary key fingerprints
  * found in the imported material.
@@ -943,7 +1105,8 @@ static bool
 is_known_subcommand(const std::string &sub)
 {
     return (sub == "version") || (sub == "list-profiles") || (sub == "verify") ||
-           (sub == "inline-verify") || (sub == "extract-cert");
+           (sub == "inline-verify") || (sub == "validate-userid") ||
+           (sub == "extract-cert");
 }
 
 static int
@@ -1383,6 +1546,183 @@ cmd_extract_cert(int argc, char **argv)
     return SOP_OK;
 }
 
+static int
+cmd_validate_userid(int argc, char **argv)
+{
+    bool                     addr_spec_only = false;
+    bool                     dashdash = false;
+    bool                     has_validate_at = false;
+    bool                     validate_at_none = false;
+    uint64_t                 validate_at = 0;
+    std::vector<std::string> positional;
+
+    for (int i = 2; i < argc; i++) {
+        std::string arg = argv[i];
+        if (!dashdash) {
+            if (arg == "--") {
+                dashdash = true;
+                continue;
+            }
+            if (arg == "--debug") {
+                g_debug = true;
+                continue;
+            }
+            if (arg == "--addr-spec-only") {
+                addr_spec_only = true;
+                continue;
+            }
+            std::string value;
+            int         res = option_value(argc, argv, i, argv[i], "--validate-at", value);
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (res == 1) {
+                if (!parse_sop_date(value, validate_at_none, validate_at)) {
+                    warn_msg("invalid --validate-at value '%s'", value.c_str());
+                    return SOP_BAD_DATA;
+                }
+                has_validate_at = true;
+                continue;
+            }
+            if (arg.compare(0, 2, "--") == 0) {
+                warn_msg("unsupported option '%s'", argv[i]);
+                return SOP_UNSUPPORTED_OPTION;
+            }
+        }
+        positional.push_back(arg);
+    }
+    /* USERID CERTS [CERTS...] */
+    if (positional.empty()) {
+        warn_msg("validate-userid requires a USERID argument");
+        return SOP_MISSING_ARG;
+    }
+    if (positional.size() < 2) {
+        warn_msg("validate-userid requires at least one CERTS argument");
+        return SOP_MISSING_ARG;
+    }
+    if (!has_validate_at || validate_at_none) {
+        bool none = false;
+        if (!parse_sop_date("now", none, validate_at)) {
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+    }
+
+    RnpFfi ffi;
+    if (!ffi.ok()) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    if (rnp_set_timestamp(ffi.get(), validate_at)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+
+    std::vector<std::string> authority_fprs;
+    for (size_t i = 1; i < positional.size(); i++) {
+        std::vector<uint8_t> blob;
+        int                  err = read_input(positional[i], blob);
+        if (err != SOP_OK) {
+            return err;
+        }
+        std::vector<std::string> fprs;
+        err = import_certs_fprs(ffi.get(), blob, fprs);
+        if (err != SOP_OK) {
+            return err;
+        }
+        for (const auto &fpr : fprs) {
+            bool known = false;
+            for (const auto &existing : authority_fprs) {
+                if (existing == fpr) {
+                    known = true;
+                    break;
+                }
+            }
+            if (!known) {
+                authority_fprs.push_back(fpr);
+            }
+        }
+    }
+
+    /* the certificates to validate are read from standard input */
+    std::vector<uint8_t> stdin_blob;
+    if (!read_all(stdin, stdin_blob)) {
+        warn_msg("failed to read CERTS from standard input");
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    std::vector<std::string> target_fprs;
+    int                      err = import_certs_fprs(ffi.get(), stdin_blob, target_fprs);
+    if (err != SOP_OK) {
+        return err;
+    }
+
+    const std::string &userid = positional[0];
+    for (const auto &fpr : target_fprs) {
+        RnpKey key;
+        if (rnp_locate_key(ffi.get(), "fingerprint", fpr.c_str(), &key.key) || !key.key) {
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+        bool   matched = false;
+        size_t uid_count = 0;
+        if (rnp_key_get_uid_count(key.key, &uid_count)) {
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+        for (size_t ui = 0; (ui < uid_count) && !matched; ui++) {
+            rnp_uid_handle_t uid = NULL;
+            if (rnp_key_get_uid_handle_at(key.key, ui, &uid) || !uid) {
+                continue;
+            }
+            uint32_t type = 0;
+            if (!rnp_uid_get_type(uid, &type) && (type == RNP_USER_ID)) {
+                void * data = NULL;
+                size_t size = 0;
+                if (!rnp_uid_get_data(uid, &data, &size) && data) {
+                    bool uid_match = false;
+                    if (!addr_spec_only) {
+                        uid_match =
+                          (size == userid.size()) && !memcmp(data, userid.data(), size);
+                    } else {
+                        std::string uid_str((const char *) data, size);
+                        std::string addr;
+                        if (uid_addr_spec(uid_str, addr)) {
+                            uid_match = (addr == userid);
+                        }
+                    }
+                    rnp_buffer_destroy(data);
+                    size_t sig_count = 0;
+                    if (uid_match && !rnp_uid_get_signature_count(uid, &sig_count)) {
+                        for (size_t si = 0; (si < sig_count) && !matched; si++) {
+                            RnpSigHandle sig;
+                            if (rnp_uid_get_signature_at(uid, si, &sig.sig)) {
+                                continue;
+                            }
+                            char *sigtype = NULL;
+                            if (rnp_signature_get_type(sig.sig, &sigtype)) {
+                                continue;
+                            }
+                            bool is_cert = is_certification_type(sigtype);
+                            rnp_buffer_destroy(sigtype);
+                            if (!is_cert) {
+                                continue;
+                            }
+                            if (rnp_signature_is_valid(sig.sig, RNP_SIGNATURE_REVALIDATE) !=
+                                RNP_SUCCESS) {
+                                continue;
+                            }
+                            if (signer_in_authorities(sig.sig, authority_fprs)) {
+                                matched = true;
+                            }
+                        }
+                    }
+                }
+            }
+            rnp_uid_handle_destroy(uid);
+        }
+        if (!matched) {
+            warn_msg("certificate %s has no matching valid user id", fpr.c_str());
+            return SOP_CERT_USERID_NO_MATCH;
+        }
+    }
+    return SOP_OK;
+}
+
 /* ---------- main ---------- */
 
 } // namespace rnpsopv
@@ -1415,6 +1755,8 @@ rnpsopv_main(int argc, char **argv)
         res = cmd_inline_verify(argc, argv);
     } else if (sub == "extract-cert") {
         res = cmd_extract_cert(argc, argv);
+    } else if (sub == "validate-userid") {
+        res = cmd_validate_userid(argc, argv);
     } else {
         warn_msg("unsupported subcommand '%s'", argv[1]);
         print_usage(stderr);
