@@ -642,7 +642,8 @@ import_certs(rnp_ffi_t ffi, const std::vector<uint8_t> &blob)
 static int
 import_certs_fprs(rnp_ffi_t                   ffi,
                   const std::vector<uint8_t> &blob,
-                  std::vector<std::string> &  primary_fprs)
+                  std::vector<std::string> &  primary_fprs,
+                  bool                        include_subkeys)
 {
     primary_fprs.clear();
     if (blob.empty()) {
@@ -693,7 +694,7 @@ import_certs_fprs(rnp_ffi_t                   ffi,
                     continue;
                 }
                 bool is_sub = false;
-                if (!rnp_key_is_sub(key.key, &is_sub) && is_sub) {
+                if (!include_subkeys && !rnp_key_is_sub(key.key, &is_sub) && is_sub) {
                     continue;
                 }
                 bool known = false;
@@ -767,16 +768,14 @@ signer_in_authorities(rnp_signature_handle_t          sig,
     if (rnp_signature_get_signer(sig, &signer.key) || !signer.key) {
         return false;
     }
-    bool is_sub = false;
-    if (rnp_key_is_sub(signer.key, &is_sub)) {
+    /* the signer must be valid at the evaluation time: not expired, revoked or, for a
+     * subkey, without a valid binding to its primary */
+    bool valid = false;
+    if (rnp_key_is_valid(signer.key, &valid) || !valid) {
         return false;
     }
     char *fpr = NULL;
-    if (is_sub) {
-        if (rnp_key_get_primary_fprint(signer.key, &fpr) || !fpr) {
-            return false;
-        }
-    } else if (rnp_key_get_fprint(signer.key, &fpr) || !fpr) {
+    if (rnp_key_get_fprint(signer.key, &fpr) || !fpr) {
         return false;
     }
     bool found = false;
@@ -1600,7 +1599,11 @@ cmd_validate_userid(int argc, char **argv)
         warn_msg("validate-userid requires at least one CERTS argument");
         return SOP_MISSING_ARG;
     }
-    if (!has_validate_at || validate_at_none) {
+    if (has_validate_at && validate_at_none) {
+        warn_msg("invalid --validate-at value '-'");
+        return SOP_BAD_DATA;
+    }
+    if (!has_validate_at) {
         bool none = false;
         if (!parse_sop_date("now", none, validate_at)) {
             return SOP_UNSPECIFIED_FAILURE;
@@ -1623,7 +1626,7 @@ cmd_validate_userid(int argc, char **argv)
             return err;
         }
         std::vector<std::string> fprs;
-        err = import_certs_fprs(ffi.get(), blob, fprs);
+        err = import_certs_fprs(ffi.get(), blob, fprs, true);
         if (err != SOP_OK) {
             return err;
         }
@@ -1648,7 +1651,7 @@ cmd_validate_userid(int argc, char **argv)
         return SOP_UNSPECIFIED_FAILURE;
     }
     std::vector<std::string> target_fprs;
-    int                      err = import_certs_fprs(ffi.get(), stdin_blob, target_fprs);
+    int err = import_certs_fprs(ffi.get(), stdin_blob, target_fprs, false);
     if (err != SOP_OK) {
         return err;
     }
@@ -1658,6 +1661,11 @@ cmd_validate_userid(int argc, char **argv)
         RnpKey key;
         if (rnp_locate_key(ffi.get(), "fingerprint", fpr.c_str(), &key.key) || !key.key) {
             return SOP_UNSPECIFIED_FAILURE;
+        }
+        bool key_valid = false;
+        if (rnp_key_is_valid(key.key, &key_valid) || !key_valid) {
+            warn_msg("certificate %s is not valid", fpr.c_str());
+            return SOP_CERT_USERID_NO_MATCH;
         }
         bool   matched = false;
         size_t uid_count = 0;
@@ -1671,6 +1679,11 @@ cmd_validate_userid(int argc, char **argv)
             }
             uint32_t type = 0;
             if (!rnp_uid_get_type(uid, &type) && (type == RNP_USER_ID)) {
+                bool revoked = false;
+                if (!rnp_uid_is_revoked(uid, &revoked) && revoked) {
+                    rnp_uid_handle_destroy(uid);
+                    continue;
+                }
                 void * data = NULL;
                 size_t size = 0;
                 if (!rnp_uid_get_data(uid, &data, &size) && data) {
