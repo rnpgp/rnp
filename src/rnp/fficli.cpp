@@ -2442,6 +2442,9 @@ cli_rnp_export_keys(cli_rnp_t *rnp, const char *filter)
         }
     }
     result = !rnp_output_finish(armor);
+    if (result && rnp_output_finish(output)) {
+        result = false;
+    }
 done:
     rnp_output_destroy(armor);
     rnp_output_destroy(output);
@@ -2517,7 +2520,7 @@ cli_rnp_export_autocrypt_key(cli_rnp_t *rnp, const char *filter)
             goto done;
         }
     }
-    result = true;
+    result = !rnp_output_finish(output);
 done:
     rnp_output_destroy(output);
     clear_key_handles(keys);
@@ -2551,6 +2554,9 @@ cli_rnp_export_revocation(cli_rnp_t *rnp, const char *key)
                                         rnp->cfg().get_cstr(CFG_HASH),
                                         rnp->cfg().get_cstr(CFG_REV_TYPE),
                                         rnp->cfg().get_cstr(CFG_REV_REASON));
+    if (result) {
+        result = !rnp_output_finish(output);
+    }
 done:
     rnp_output_destroy(output);
     clear_key_handles(keys);
@@ -2882,6 +2888,9 @@ cli_rnp_dump_file(cli_rnp_t *rnp)
     } else {
         ret = rnp_dump_packets_to_output_ex(rnp->ffi, input, output, flags);
     }
+    if (!ret) {
+        ret = rnp_output_finish(output);
+    }
     rnp_input_destroy(input);
     rnp_output_destroy(output);
 done:
@@ -2899,6 +2908,9 @@ cli_rnp_armor_file(cli_rnp_t *rnp)
         return false;
     }
     rnp_result_t ret = rnp_enarmor(input, output, rnp->cfg().get_cstr(CFG_ARMOR_DATA_TYPE));
+    if (!ret) {
+        ret = rnp_output_finish(output);
+    }
     rnp_input_destroy(input);
     rnp_output_destroy(output);
     return !ret;
@@ -2916,6 +2928,9 @@ cli_rnp_dearmor_file(cli_rnp_t *rnp)
     }
 
     rnp_result_t ret = rnp_dearmor(input, output);
+    if (!ret) {
+        ret = rnp_output_finish(output);
+    }
     rnp_input_destroy(input);
     rnp_output_destroy(output);
     return !ret;
@@ -3285,6 +3300,9 @@ cli_rnp_protect_file(cli_rnp_t *rnp)
         ERR_MSG("No operation specified");
     }
 
+    if (res && rnp_output_finish(output)) {
+        res = false;
+    }
     rnp_input_destroy(input);
     rnp_output_destroy(output);
     return res;
@@ -3563,6 +3581,9 @@ cli_rnp_process_file(cli_rnp_t *rnp)
     }
     cli_rnp_print_signatures(rnp, sigs);
 done:
+    if (res && output && rnp_output_finish(output)) {
+        res = false;
+    }
     rnp_buffer_destroy(contents);
     rnp_input_destroy(input);
     rnp_input_destroy(source);
