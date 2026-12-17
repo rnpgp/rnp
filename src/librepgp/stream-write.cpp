@@ -155,10 +155,11 @@ typedef struct pgp_dest_signed_param_t {
     rnp_ctx_t *              ctx;      /* rnp operation context with additional parameters */
     pgp_password_provider_t *password_provider;   /* password provider from write handler */
     std::vector<pgp_dest_signer_info_t> siginfos; /* list of  pgp_dest_signer_info_t */
-    rnp::HashList hashes;              /* hashes to pass raw data through and then sign */
-    bool          clr_start;           /* we are on the start of the line */
-    uint8_t       clr_buf[CT_BUF_LEN]; /* buffer to hold partial line data */
-    size_t        clr_buflen;          /* number of bytes in buffer */
+    rnp::HashList        hashes;    /* hashes to pass raw data through and then sign */
+    std::vector<uint8_t> txt_line;  /* pending line for canonical text signatures */
+    bool                 clr_start; /* we are on the start of the line */
+    uint8_t              clr_buf[CT_BUF_LEN]; /* buffer to hold partial line data */
+    size_t               clr_buflen;          /* number of bytes in buffer */
 
     pgp_literal_hdr_t lhdr{}; /* literal packet header, needed for v5 sigs */
     bool              has_lhdr = false;
@@ -1522,6 +1523,65 @@ signed_fill_signature(pgp_dest_signed_param_t &param,
       sig, *signer.key->pkt().material, *listh->clone(), param.ctx->sec_ctx, hdr);
 }
 
+static void
+signed_text_hash_line(pgp_dest_signed_param_t *param,
+                      const uint8_t *          line,
+                      size_t                   len,
+                      bool                     eol)
+{
+    size_t end = len;
+    while (end && ((line[end - 1] == CH_CR) || (line[end - 1] == CH_LF))) {
+        end--;
+    }
+    try {
+        if (end) {
+            param->hashes.add(line, end);
+        }
+        if (eol) {
+            param->hashes.add(ST_CRLF, 2);
+        }
+    } catch (const std::exception &e) {
+        RNP_LOG("%s", e.what()); // LCOV_EXCL_LINE
+    }
+}
+
+static void
+signed_text_update(pgp_dest_signed_param_t *param, const void *buf, size_t len)
+{
+    const uint8_t *data = (const uint8_t *) buf;
+    size_t         start = 0;
+    for (size_t idx = 0; idx < len; idx++) {
+        if (data[idx] != CH_LF) {
+            continue;
+        }
+        try {
+            param->txt_line.insert(param->txt_line.end(), data + start, data + idx + 1);
+        } catch (const std::exception &e) {
+            RNP_LOG("%s", e.what()); // LCOV_EXCL_LINE
+            return;
+        }
+        signed_text_hash_line(param, param->txt_line.data(), param->txt_line.size(), true);
+        param->txt_line.clear();
+        start = idx + 1;
+    }
+    if (start < len) {
+        try {
+            param->txt_line.insert(param->txt_line.end(), data + start, data + len);
+        } catch (const std::exception &e) {
+            RNP_LOG("%s", e.what()); // LCOV_EXCL_LINE
+        }
+    }
+}
+
+static void
+signed_text_finalize(pgp_dest_signed_param_t *param)
+{
+    if (!param->txt_line.empty()) {
+        signed_text_hash_line(param, param->txt_line.data(), param->txt_line.size(), false);
+        param->txt_line.clear();
+    }
+}
+
 static rnp_result_t
 signed_write_signature(pgp_dest_signed_param_t *param,
                        pgp_dest_signer_info_t * signer,
@@ -1550,7 +1610,8 @@ signed_write_signature(pgp_dest_signed_param_t *param,
                                    param->ctx->sec_ctx.time(),
                                    signer->key->version());
             /* line below should be checked */
-            sig.set_type(param->ctx->detached ? PGP_SIG_BINARY : PGP_SIG_TEXT);
+            sig.set_type((param->ctx->clearsign || param->ctx->sig_text) ? PGP_SIG_TEXT :
+                                                                           PGP_SIG_BINARY);
         }
         signed_fill_signature(*param, sig, *signer);
         sig.write(*writedst);
@@ -1571,6 +1632,9 @@ signed_dst_finish(pgp_dest_t *dst)
     rnp_result_t             ret;
     pgp_dest_signed_param_t *param = (pgp_dest_signed_param_t *) dst->param;
 
+    if (param->ctx->sig_text && !param->ctx->clearsign) {
+        signed_text_finalize(param);
+    }
     /* attached signature, we keep onepasses in order of signatures */
     for (auto &sinfo : param->siginfos) {
         if ((ret = signed_write_signature(param, &sinfo, param->writedst))) {
@@ -1588,6 +1652,9 @@ signed_detached_dst_finish(pgp_dest_t *dst)
     rnp_result_t             ret;
     pgp_dest_signed_param_t *param = (pgp_dest_signed_param_t *) dst->param;
 
+    if (param->ctx->sig_text && !param->ctx->clearsign) {
+        signed_text_finalize(param);
+    }
     /* just calculating and writing signatures to the output */
     for (auto &sinfo : param->siginfos) {
         if ((ret = signed_write_signature(param, &sinfo, param->writedst))) {
@@ -1645,7 +1712,11 @@ static void
 signed_dst_update(pgp_dest_t *dst, const void *buf, size_t len)
 {
     pgp_dest_signed_param_t *param = (pgp_dest_signed_param_t *) dst->param;
-    param->hashes.add(buf, len);
+    if (param->ctx->sig_text && !param->ctx->clearsign) {
+        signed_text_update(param, buf, len);
+    } else {
+        param->hashes.add(buf, len);
+    }
 }
 
 static void
@@ -1721,7 +1792,7 @@ signed_add_signer(pgp_dest_signed_param_t &param,
 
     // Setup and add onepass
     sinfo.onepass.version = 3;
-    sinfo.onepass.type = PGP_SIG_BINARY;
+    sinfo.onepass.type = param.ctx->sig_text ? PGP_SIG_TEXT : PGP_SIG_BINARY;
     sinfo.onepass.halg = sinfo.halg;
     sinfo.onepass.palg = sinfo.key->alg();
     sinfo.onepass.keyid = sinfo.key->keyid();
