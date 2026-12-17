@@ -7449,7 +7449,7 @@ class RnpSopv(unittest.TestCase):
             ret, out, err = self.sopv_run(['inline-verify', '--', cert],
                                           open(signed, 'rb').read())
             self.assertEqual(ret, 0)
-            self.assertEqual(out, content)
+            self.assertEqual(out.replace('\r\n', '\n'), content)
         # verifications-out
         ret, out, err = self.sopv_run(
             ['inline-verify', '--verifications-out=' + verifs, '--', cert],
