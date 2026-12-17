@@ -3307,6 +3307,25 @@ TEST_F(rnp_tests, test_ffi_import_non_key_permissive)
         ffi, RNP_KEYSTORE_GPG, input, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_PERMISSIVE),
       RNP_ERROR_BAD_FORMAT);
     rnp_input_destroy(input);
+
+    /* a valid key followed by non-key data still fails */
+    std::string keydata =
+      file_to_str("data/test_stream_key_load/ecc-25519-pub.asc") + "garbage";
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) keydata.data(), keydata.size(), false));
+    assert_rnp_failure(rnp_import_keys(
+      ffi, input, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_PERMISSIVE, NULL));
+    rnp_input_destroy(input);
+
+    /* single-key import path also rejects non-key input */
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) data, strlen(data), false));
+    assert_rnp_failure(rnp_import_keys(ffi,
+                                       input,
+                                       RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_PERMISSIVE |
+                                         RNP_LOAD_SAVE_SINGLE,
+                                       NULL));
+    rnp_input_destroy(input);
     rnp_ffi_destroy(ffi);
 }
 

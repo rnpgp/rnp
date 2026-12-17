@@ -7529,6 +7529,23 @@ class RnpSopv(unittest.TestCase):
         sec = open(data_path('test_stream_key_load/ecc-25519-sec.asc'), 'rb').read()
         ret, out, err = self.sopv_run(['validate-userid', '--', uid, bob], sec)
         self.assertEqual(ret, 41)
+        # --validate-at as a separate argument value
+        ret, out, err = self.sopv_run(
+          ['validate-userid', '--validate-at', '2026-01-01T00:00:00Z', '--', uid, bob],
+          alice_data)
+        self.assertEqual(ret, 0, err)
+        # expiring authority: valid before expiry, rejected after expiry
+        exp_uid = 'Alice Expiring <alice.expiring@openpgp.example>'
+        bob_exp = data_path('rnpsopv/bob_expiring.asc')
+        alice_exp = open(data_path('rnpsopv/alice_expiring.asc'), 'rb').read()
+        ret, out, err = self.sopv_run(
+          ['validate-userid', '--validate-at=2026-06-01T00:00:00Z', '--', exp_uid, bob_exp],
+          alice_exp)
+        self.assertEqual(ret, 0, err)
+        ret, out, err = self.sopv_run(
+          ['validate-userid', '--validate-at=2027-06-01T00:00:00Z', '--', exp_uid, bob_exp],
+          alice_exp)
+        self.assertEqual(ret, 107)
         # argument and option errors
         ret, out, err = self.sopv_run(['validate-userid'], alice_data)
         self.assertEqual(ret, 19)
@@ -7539,6 +7556,11 @@ class RnpSopv(unittest.TestCase):
         ret, out, err = self.sopv_run(
           ['validate-userid', '--validate-at=bogus', '--', uid, bob], alice_data)
         self.assertEqual(ret, 41)
+        ret, out, err = self.sopv_run(
+          ['validate-userid', '--validate-at=-', '--', uid, bob], alice_data)
+        self.assertEqual(ret, 41)
+        ret, out, err = self.sopv_run(['validate-userid', '--validate-at'], alice_data)
+        self.assertEqual(ret, 19)
         ret, out, err = self.sopv_run(
           ['validate-userid', '--', uid, os.path.join(WORKDIR, 'no-such-cert.asc')],
           alice_data)
