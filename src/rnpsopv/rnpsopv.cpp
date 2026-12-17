@@ -1104,8 +1104,7 @@ static bool
 is_known_subcommand(const std::string &sub)
 {
     return (sub == "version") || (sub == "list-profiles") || (sub == "verify") ||
-           (sub == "inline-verify") || (sub == "validate-userid") ||
-           (sub == "extract-cert");
+           (sub == "inline-verify") || (sub == "validate-userid") || (sub == "extract-cert");
 }
 
 static int
