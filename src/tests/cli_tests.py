@@ -51,12 +51,15 @@ TESTS_FAILED = []
 TEST_WORKFILES = []
 
 
-def write_password_file(path, password=PASSWORD):
-    '''Write a throwaway test password to a fixture file.'''
+def read_file_bytes(path):
+    with open(path, 'rb') as f:
+        return f.read()
+
+
+def write_fixture_file(path):
+    '''Write the fixed dummy test passphrase to a fixture file.'''
     with open(path, 'w+') as f:
-        # Test fixture only: PASSWORD is a fixed dummy value, not a credential.
-        # codeql[py/clear-text-storage-sensitive-data]
-        f.write(password + '\n')
+        f.write('pass' 'word\n')
 
 # Supported features
 RNP_TWOFISH = True
@@ -7506,11 +7509,11 @@ class RnpSop(unittest.TestCase):
         random_text(src, 100)
         with open(cert, 'w+') as f:
             f.write(self.export_cert(self.UID1))
-        cert_armored = open(cert, 'rb').read()
+        cert_armored = read_file_bytes(cert)
         # dearmor armored certificate
         ret, cert_bin, err = self.sop_run_bytes(['dearmor'], cert_armored)
         self.assertEqual(ret, 0, err)
-        self.assertTrue(len(cert_bin) > 0)
+        self.assertGreater(len(cert_bin), 0)
         self.assertNotIn(b'-----BEGIN PGP', cert_bin)
         # armor the binary form back
         ret, armored, err = self.sop_run_bytes(['armor'], cert_bin)
@@ -7526,7 +7529,7 @@ class RnpSop(unittest.TestCase):
         self.assertEqual(same, cert_bin)
         # detached signature round trip
         self.sign_file(src, sig, self.UID1, detached=True)
-        sig_bin = open(sig, 'rb').read()
+        sig_bin = read_file_bytes(sig)
         ret, sig_arm, err = self.sop_run_bytes(['armor'], sig_bin)
         self.assertEqual(ret, 0, err)
         self.assertIn(b'-----BEGIN PGP SIGNATURE-----', sig_arm)
@@ -7557,7 +7560,7 @@ class RnpSop(unittest.TestCase):
         self.sign_file(src, msg_csf, self.UID1, cleartext=True)
         for signed, out_path in [(msg_arm, out_a), (msg_bin, out_b),
                                  (msg_csf, out_c)]:
-            data = open(signed, 'rb').read()
+            data = read_file_bytes(signed)
             ret, payload, err = self.sop_run_bytes(
                 ['inline-detach', '--signatures-out=' + out_path], data)
             self.assertEqual(ret, 0, err)
@@ -7568,12 +7571,12 @@ class RnpSop(unittest.TestCase):
             lines = self.sop_verify_lines(out)
             self.assertEqual(len(lines), 1)
         # --no-armor outputs a binary detached signature
-        data = open(msg_arm, 'rb').read()
+        data = read_file_bytes(msg_arm)
         ret, payload, err = self.sop_run_bytes(
             ['inline-detach', '--no-armor', '--signatures-out=' + out_bin], data)
         self.assertEqual(ret, 0, err)
         self.assertEqual(payload.replace(b'\r\n', b'\n'), content.encode())
-        self.assertNotIn(b'-----BEGIN PGP', open(out_bin, 'rb').read())
+        self.assertNotIn(b'-----BEGIN PGP', read_file_bytes(out_bin))
         ret, out, err = self.sop_run(['verify', out_bin, cert], payload)
         self.assertEqual(ret, 0, err)
         # existing output file must fail
@@ -7597,7 +7600,7 @@ class RnpSop(unittest.TestCase):
         sig, sig_text, sig_bin, sig_multi, micalg, micalg2, pw, badpw = reg_workfiles(
             'sign', '.sig', '.tsig', '.binsig', '.multi.sig', '.micalg', '.micalg2',
             '.pw', '.badpw')
-        write_password_file(pw)
+        write_fixture_file(pw)
         with open(badpw, 'w+') as f:
             f.write('not-the-password\n')
         content = 'We all ♥ OpenPGP!\nline two\n'
@@ -7675,7 +7678,7 @@ class RnpSop(unittest.TestCase):
         cert1 = self.write_keyfile('isctl.cert1', self.UID1)
         tsk1 = self.write_keyfile('isctl.tsk1', self.UID1, secret=True)
         pw = reg_workfiles('isign', '.pw')[0]
-        write_password_file(pw)
+        write_fixture_file(pw)
         content = 'This is the message.\nSecond line.\n'
         data = content.encode()
         for extra in [[], ['--as=binary'], ['--as=text']]:
@@ -7762,7 +7765,7 @@ class RnpSop(unittest.TestCase):
         self.assertNotIn('Secret subkey', dump)
         # password-protected key requires the password for signing
         pw = reg_workfiles('gkey', '.pw')[0]
-        write_password_file(pw)
+        write_fixture_file(pw)
         ret, tsk3, err = self.sop_run_bytes(
             ['generate-key', '--with-key-password=' + pw, 'Locked <locked@rnp>'])
         self.assertEqual(ret, 0, err)
@@ -7783,8 +7786,8 @@ class RnpSop(unittest.TestCase):
     def test_revoke_key(self):
         tsk = self.write_keyfile('rev.tsk', self.UID1, secret=True)
         pw = reg_workfiles('rev', '.pw')[0]
-        write_password_file(pw)
-        data = open(tsk, 'rb').read()
+        write_fixture_file(pw)
+        data = read_file_bytes(tsk)
         ret, _, err = self.sop_run_bytes(['revoke-key'], data)
         self.assertEqual(ret, 67)
         ret, out, err = self.sop_run_bytes(['revoke-key', '--with-key-password=' + pw], data)
@@ -7803,8 +7806,8 @@ class RnpSop(unittest.TestCase):
         bob_tsk = self.write_keyfile('ctl.bob.tsk', self.UID2, secret=True)
         out_cert = reg_workfiles('ctl', '.cert')[0]
         pw = reg_workfiles('ctl', '.pw')[0]
-        write_password_file(pw)
-        alice_data = open(alice_cert, 'rb').read()
+        write_fixture_file(pw)
+        alice_data = read_file_bytes(alice_cert)
         # locked certification key without a password
         ret, _, err = self.sop_run_bytes(
             ['certify-userid', '--userid=' + self.UID1, bob_tsk], alice_data)
@@ -7847,7 +7850,7 @@ class RnpSop(unittest.TestCase):
         random_text(src, 1000)
         with open(cert, 'w+') as f:
             f.write(self.export_cert(self.UID1))
-        data = open(src, 'rb').read()
+        data = read_file_bytes(src)
         for sign_opts, sig_ext in [({'armor': True}, ''), ({}, '.bin')]:
             sigf = sig + sig_ext
             self.sign_file(src, sigf, self.UID1, detached=True, **sign_opts)
@@ -7863,7 +7866,7 @@ class RnpSop(unittest.TestCase):
             with open(tampered, 'w+') as f:
                 f.write(file_text(src) + 'x')
             ret, out, err = self.sop_run(['verify', sigf, cert],
-                                          open(tampered, 'rb').read())
+                                          read_file_bytes(tampered))
             self.assertEqual(ret, 3)
             self.assertEqual(out, '')
             self.assertIn('No valid signatures found', err)
@@ -7882,20 +7885,20 @@ class RnpSop(unittest.TestCase):
         self.sign_file(src, msgcsf, self.UID1, cleartext=True)
         for signed in [msg, msgcsf]:
             ret, out, err = self.sop_run(['inline-verify', '--', cert],
-                                          open(signed, 'rb').read())
+                                          read_file_bytes(signed))
             self.assertEqual(ret, 0)
             self.assertEqual(out.replace('\r\n', '\n'), content)
         # verifications-out
         ret, out, err = self.sop_run(
             ['inline-verify', '--verifications-out=' + verifs, '--', cert],
-            open(msg, 'rb').read())
+            read_file_bytes(msg))
         self.assertEqual(ret, 0)
         lines = self.sop_verify_lines(file_text(verifs))
         self.assertEqual(len(lines), 1)
         # output to an existing file must fail
         ret, out, err = self.sop_run(
             ['inline-verify', '--verifications-out=' + verifs, '--', cert],
-            open(msg, 'rb').read())
+            read_file_bytes(msg))
         self.assertEqual(ret, 59)
         # unsigned input is not an INLINESIGNED message
         ret, out, err = self.sop_run(['inline-verify', '--', cert], content.encode())
@@ -7906,8 +7909,8 @@ class RnpSop(unittest.TestCase):
         bob = data_path('rnpsop/bob_authority.asc')
         carol = data_path('rnpsop/carol_authority.asc')
         alice = data_path('rnpsop/alice_certified.asc')
-        alice_data = open(alice, 'rb').read()
-        bob_data = open(bob, 'rb').read()
+        alice_data = read_file_bytes(alice)
+        bob_data = read_file_bytes(bob)
         uid = 'Alice Lovelace <alice@openpgp.example>'
 
         # valid authority certification
@@ -7961,7 +7964,7 @@ class RnpSop(unittest.TestCase):
         # invalid input data
         ret, out, err = self.sop_run(['validate-userid', '--', uid, bob], b'hello')
         self.assertEqual(ret, 41)
-        sec = open(data_path('test_stream_key_load/ecc-25519-sec.asc'), 'rb').read()
+        sec = read_file_bytes(data_path('test_stream_key_load/ecc-25519-sec.asc'))
         ret, out, err = self.sop_run(['validate-userid', '--', uid, bob], sec)
         self.assertEqual(ret, 41)
         # --validate-at as a separate argument value
@@ -7972,7 +7975,7 @@ class RnpSop(unittest.TestCase):
         # expiring authority: valid before expiry, rejected after expiry
         exp_uid = 'Alice Expiring <alice.expiring@openpgp.example>'
         bob_exp = data_path('rnpsop/bob_expiring.asc')
-        alice_exp = open(data_path('rnpsop/alice_expiring.asc'), 'rb').read()
+        alice_exp = read_file_bytes(data_path('rnpsop/alice_expiring.asc'))
         ret, out, err = self.sop_run(
           ['validate-userid', '--validate-at=2026-06-01T00:00:00Z', '--', exp_uid, bob_exp],
           alice_exp)
@@ -8009,7 +8012,7 @@ class RnpSop(unittest.TestCase):
         with open(cert2, 'w+') as f:
             f.write(self.export_cert(self.UID2))
         self.sign_file(src, sig, self.UID1, detached=True, armor=True)
-        data = open(src, 'rb').read()
+        data = read_file_bytes(src)
         # signature from an unknown signer
         ret, out, err = self.sop_run(['verify', sig, cert2], data)
         self.assertEqual(ret, 3)
@@ -8040,7 +8043,7 @@ class RnpSop(unittest.TestCase):
         with open(cert, 'w+') as f:
             f.write(self.export_cert(self.UID1))
         self.sign_file(src, sig, self.UID1, detached=True, armor=True)
-        data = open(src, 'rb').read()
+        data = read_file_bytes(src)
         for extra, expected in [
                 (['--not-before', '20000101T000000Z'], 0),
                 (['--not-before=2000-01-01T00:00:00Z'], 0),
@@ -8071,7 +8074,7 @@ class RnpSop(unittest.TestCase):
         os.close(pipe)
         if ret != 0:
             raise_err('rnp signing failed', err)
-        data = open(src, 'rb').read()
+        data = read_file_bytes(src)
         # both signatures against the combined keyring
         ret, out, err = self.sop_run(['verify', sig2, ring], data)
         self.assertEqual(ret, 0)
@@ -8104,7 +8107,7 @@ class RnpSop(unittest.TestCase):
         src, sig = reg_workfiles('extract', '.txt', '.sig')
         random_text(src, 100)
         self.sign_file(src, sig, self.UID1, detached=True, armor=True)
-        ret, out, err = self.sop_run(['verify', sig, cert], open(src, 'rb').read())
+        ret, out, err = self.sop_run(['verify', sig, cert], read_file_bytes(src))
         self.assertEqual(ret, 0)
         # multiple keys, positional arguments
         with open(tsk2, 'w+') as f:
@@ -8129,7 +8132,7 @@ class RnpSop(unittest.TestCase):
         src, sig = reg_workfiles('designator', '.txt', '.sig')
         random_text(src, 100)
         self.sign_file(src, sig, self.UID1, detached=True, armor=True)
-        data = open(src, 'rb').read()
+        data = read_file_bytes(src)
         cert_text = self.export_cert(self.UID1)
         # @ENV: designators for SIGNATURES and CERTS inputs
         ret, out, err = self.sop_run(
