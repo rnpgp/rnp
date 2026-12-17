@@ -1984,8 +1984,22 @@ RNP_API rnp_result_t rnp_key_get_revocation_signature(rnp_key_handle_t        ke
  * The current subpacket is taken from the most recent valid Key Revocation
  * signature when the primary key is revoked with the "Key is superseded"
  * reason, or from the most recent valid Direct Key signature when the key is
- * not revoked. Target records with an unknown key version or a malformed body
- * are ignored and are not counted.
+ * not revoked. Revocation signature expiration is ignored, following rnp's
+ * validation of revocation signatures; Direct Key signature expiration is
+ * enforced by normal signature validation. If several valid signatures share
+ * the newest creation time, selection is deterministic: a signature carrying
+ * a usable Replacement Key subpacket is preferred, then the lexicographically
+ * greater signature ID.
+ *
+ * Malformed Replacement Key subpackets (including an empty body, zero target
+ * records, an unexpected number of records for the class octet, or a
+ * truncated/overrunning record) are ignored entirely. Target records with an
+ * unknown key version or a malformed body are ignored and are not counted.
+ * For keys of version 4, 5 and 6, the fingerprint length and SHA3-256 imprint
+ * must match the key version (section 4.1.1).
+ *
+ * For a non-primary key handle (including a subkey handle), this function
+ * succeeds with *count = 0 and *backward = false.
  *
  * @param key key handle, cannot be NULL.
  * @param backward if not NULL, receives true when the current subpacket carries
@@ -2005,8 +2019,17 @@ RNP_API rnp_result_t rnp_key_get_replacement_key_count(rnp_key_handle_t key,
  * @brief Get the fingerprint of a target record in the key's current
  *        Replacement Key subpacket.
  *
+ * Target records are indexed by the order of understood records in the
+ * subpacket; unknown-version and malformed records are skipped and do not
+ * occupy an index. The fingerprint is returned as an uppercase hexadecimal
+ * string, matching the other rnp fingerprint APIs.
+ *
+ * Returns RNP_ERROR_BAD_PARAMETERS when idx is out of range, or when the key
+ * has no current Replacement Key subpacket or is not a primary key. On
+ * failure *fprint is set to NULL when fprint itself is non-NULL.
+ *
  * @param key key handle, cannot be NULL.
- * @param idx zero-based index of the target record.
+ * @param idx zero-based index of the understood target record.
  * @param fprint on success the hex-encoded fingerprint of the target key will
  *               be stored here. Must be freed via rnp_buffer_destroy().
  * @return RNP_SUCCESS or error code if failed.
@@ -2021,6 +2044,10 @@ RNP_API rnp_result_t rnp_key_get_replacement_key_at(rnp_key_handle_t key,
  *
  * The candidate's key version, fingerprint and SHA3-256 imprint are verified
  * against the target record (draft-ietf-openpgp-replacementkey, section 4.1.1).
+ * Both key and candidate must be primary keys; for a non-primary handle
+ * (including a subkey) the function succeeds with *result = false. An error is
+ * returned when the imprint cannot be computed (for example, SHA3-256 is
+ * unavailable); only a verified mismatch yields *result = false.
  *
  * @param key key handle, cannot be NULL.
  * @param candidate candidate primary key handle, cannot be NULL.
@@ -2039,7 +2066,26 @@ RNP_API rnp_result_t rnp_key_matches_replacement_target(rnp_key_handle_t key,
  * The binding requires a matching pair of forward- and backward-reference
  * Replacement Key subpackets on the most recent valid direct self-signatures
  * or key revocations over the two primary keys, each referring to the other
- * primary key (version, fingerprint and SHA3-256 imprint verified).
+ * primary key (version, fingerprint and SHA3-256 imprint verified). Both
+ * arguments must be primary keys; for any non-primary handle (including a
+ * subkey) the function succeeds with *result = false.
+ *
+ * This is a pairwise direct-binding check only: draft section 5.1 makes
+ * Identity Equivalence transitive across an Identity Equivalence Set, but
+ * this function does not compute the transitive closure; callers may follow
+ * chains of pairwise bindings themselves.
+ *
+ * The binding is invalidated if either primary key is revoked with a reason
+ * other than "Key is superseded", or if either signature forming the binding
+ * has expired (expiration is evaluated at the FFI context time, including
+ * revocation signatures, as section 5.1 requires).
+ *
+ * Pointer lifetime: signature and subpacket data referenced by the library's
+ * internal accessors (and by signature/subpacket handles derived from key
+ * storage) borrows the owning keyring entry's storage and remains valid only
+ * while that key is alive and unmodified; callers must not free such storage.
+ * The functions in this block return only copied values (with strings freed
+ * via rnp_buffer_destroy()) and do not expose borrowed pointers directly.
  *
  * @param key primary key handle, cannot be NULL.
  * @param other other primary key handle, cannot be NULL.

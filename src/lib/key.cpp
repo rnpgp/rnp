@@ -881,7 +881,8 @@ signature_replacement_key(const pgp::pkt::Signature &sig)
      * Section 4.2: "A given signature MUST contain at most one Replacement
      * Key subpacket in its hashed subpacket area. If a signature contains
      * more than one such subpacket, even if malformed, a receiving
-     * implementation MUST disregard them all." */
+     * implementation MUST disregard them all." A single malformed subpacket
+     * is also ignored (draft section 4). */
     const pgp::pkt::sigsub::ReplacementKey *res = nullptr;
     size_t                                  count = 0;
     for (const auto &sub : sig.subpkts.items) {
@@ -892,7 +893,10 @@ signature_replacement_key(const pgp::pkt::Signature &sig)
         count++;
         res = dynamic_cast<const pgp::pkt::sigsub::ReplacementKey *>(sub.get());
     }
-    return count == 1 ? res : nullptr;
+    if ((count != 1) || !res || res->malformed()) {
+        return nullptr;
+    }
+    return res;
 }
 
 const Signature *
@@ -909,7 +913,15 @@ Key::current_replacement_key_sig() const
      * valid Key Revocation or Direct Key signature does not contain a
      * Replacement Key subpacket, or the primary key is revoked with any other
      * Reason for Revocation, then there is no current Replacement Key
-     * subpacket." */
+     * subpacket."
+     *
+     * Revocation signature expiration is ignored, consistent with rnp's
+     * validation of revocation signatures (validate_sig sets
+     * ignore_sig_expiry for revocations), so an expired revocation still
+     * provides the current subpacket. Direct Key signature expiration is
+     * enforced by the normal signature validity check. Equivalence binding
+     * expiry is handled separately in replacement_key_bound(), as required
+     * by section 5.1. */
     bool revocation = false;
     if (revoked()) {
         if (revocation_.code != PGP_REVOCATION_SUPERSEDED) {
@@ -933,9 +945,21 @@ Key::current_replacement_key_sig() const
             continue;
         }
         uint32_t creation = sig.sig.creation();
-        if (!latest || (creation >= latest_creation)) {
+        if (!latest || (creation > latest_creation)) {
             latest = &sig;
             latest_creation = creation;
+        } else if (creation == latest_creation) {
+            /* Equal creation times are a tie in the draft. Stay deterministic
+             * independently of packet order: prefer a signature carrying a
+             * usable Replacement Key subpacket, then the lexicographically
+             * greater signature ID. */
+            bool latest_rk = signature_replacement_key(latest->sig) != nullptr;
+            bool sig_rk = signature_replacement_key(sig.sig) != nullptr;
+            if ((sig_rk != latest_rk && sig_rk) ||
+                (sig_rk == latest_rk && sig.sigid > latest->sigid)) {
+                latest = &sig;
+                latest_creation = creation;
+            }
         }
     }
     if (!latest) {
@@ -988,14 +1012,13 @@ replacement_key_target_matches(const Key &                                     c
     if (target.fingerprint != candidate.fp().vec()) {
         return false;
     }
-    try {
-        /* Section 4.1.1: "A receiving implementation MAY use the fingerprint to
-         * locate a target key, but MUST verify that the imprint matches." */
-        return replacement_key_imprint(candidate) == target.imprint;
-    } catch (const std::exception &e) {
-        RNP_LOG("%s", e.what());
-        return false;
-    }
+    /* Section 4.1.1: "A receiving implementation MAY use the fingerprint to
+     * locate a target key, but MUST verify that the imprint matches."
+     * replacement_key_imprint() throws rnp_exception when SHA3-256 is
+     * unavailable or the key packet cannot be hashed; let that propagate so
+     * callers can report an error rather than mistaking it for a mismatch.
+     * FFI callers are wrapped in FFI_GUARD, which maps the exception. */
+    return replacement_key_imprint(candidate) == target.imprint;
 }
 
 bool
@@ -1019,6 +1042,10 @@ Key::replacement_key_refers_to(const Key &candidate) const
 bool
 Key::replacement_key_bound(const Key &other, uint64_t now) const
 {
+    /* Pairwise identity equivalence binding only. Draft section 5.1 makes
+     * Identity Equivalence transitive through an Identity Equivalence Set,
+     * but this predicate checks only the direct forward/backward pair;
+     * callers may follow chains of pairwise bindings. */
     if ((this == &other) || !is_primary() || !other.is_primary()) {
         return false;
     }

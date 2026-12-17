@@ -42,8 +42,11 @@
 #include "key.hpp"
 #include "keygen.hpp"
 #include "sig_subpacket.hpp"
+#include "crypto/mem.h"
+#include "crypto/signatures.h"
 #include "librepgp/stream-sig.h"
 #include "librepgp/stream-ctx.h"
+#include "librepgp/stream-common.h"
 #include "ffi-priv-types.h"
 
 using ReplacementKey = pgp::pkt::sigsub::ReplacementKey;
@@ -99,6 +102,27 @@ make_replacement_key(const std::vector<const rnp::Key *> &targets,
     }
     rk->set_targets(records);
     return rk;
+}
+
+static ReplacementRawPtr
+make_raw_replacement_key(const std::vector<uint8_t> &body)
+{
+    auto sub = pgp::pkt::sigsub::Raw::create(100, true, false);
+    if (!sub || !sub->parse(body.data(), body.size())) {
+        return nullptr;
+    }
+    return sub;
+}
+
+static rnp_key_handle_t
+locate_key_by_fp(rnp_ffi_t ffi, const rnp::Key &key)
+{
+    auto             hex = rnp::bin_to_hex(key.fp().data(), key.fp().size());
+    rnp_key_handle_t handle = NULL;
+    if (rnp_locate_key(ffi, "fingerprint", hex.c_str(), &handle) != RNP_SUCCESS) {
+        return NULL;
+    }
+    return handle;
 }
 
 static pgp::pkt::Signature
@@ -258,6 +282,8 @@ TEST_F(rnp_tests, replacement_key_draft_vector_complex)
     assert_true(bob->replacement_key_bound(*david, global_ctx.time()));
     assert_true(david->replacement_key_bound(*alice, global_ctx.time()));
     assert_true(david->replacement_key_bound(*bob, global_ctx.time()));
+    /* Binding checks only direct pairs: Alice and Bob are each bound to David
+     * but not to each other; callers may follow chains for transitivity. */
     assert_false(alice->replacement_key_bound(*bob, global_ctx.time()));
 
     auto resolved = rnp::resolve_replacement_keys(ring, *alice);
@@ -272,6 +298,269 @@ TEST_F(rnp_tests, replacement_key_draft_vector_complex)
     assert_true(resolved[0] == alice);
     assert_true(resolved[1] == bob);
 #endif
+}
+
+TEST_F(rnp_tests, replacement_key_v4_fixed_imprint_kat)
+{
+    /* Fixed v4 Ed25519 key fixture: the SHA3-256 imprint over the normalized
+     * public key packet sequence is an independently computed constant. */
+    rnp::KeyStore ring("data/test_stream_key_load/ecc-25519-pub.asc", global_ctx);
+    assert_true(ring.load());
+    const rnp::Key *key = nullptr;
+    for (const auto &k : ring.keys) {
+        if (k.is_primary()) {
+            key = &k;
+            break;
+        }
+    }
+    assert_non_null(key);
+    assert_int_equal(key->version(), PGP_V4);
+    auto fphex = rnp::bin_to_hex(key->fp().data(), key->fp().size());
+    assert_string_equal(fphex.c_str(), "21FC68274AAE3B5DE39A4277CC786278981B0728");
+    auto imprint = rnp::replacement_key_imprint(*key);
+    auto imhex = rnp::bin_to_hex(imprint);
+    assert_string_equal(imhex.c_str(),
+                        "85935BBF73ACF7B77CBBBD56AB275923C3C312A3593F2D0BA4AEAFA86D7642B2");
+
+    /* Fixed Replacement Key subpacket bytes: forward reference with one v4
+     * target record carrying the above fingerprint and imprint. */
+    uint8_t fpbin[20];
+    uint8_t imbin[32];
+    assert_int_equal(
+      rnp::hex_decode("21FC68274AAE3B5DE39A4277CC786278981B0728", fpbin, sizeof(fpbin)),
+      sizeof(fpbin));
+    assert_int_equal(
+      rnp::hex_decode("85935BBF73ACF7B77CBBBD56AB275923C3C312A3593F2D0BA4AEAFA86D7642B2",
+                      imbin,
+                      sizeof(imbin)),
+      sizeof(imbin));
+    std::vector<uint8_t> bytes = {0x00, 1 + 20 + 32, 4};
+    bytes.insert(bytes.end(), fpbin, fpbin + sizeof(fpbin));
+    bytes.insert(bytes.end(), imbin, imbin + sizeof(imbin));
+    auto sub = pgp::pkt::sigsub::Raw::create(100, true, false);
+    assert_non_null(sub);
+    assert_true(sub->parse(bytes.data(), bytes.size()));
+    const auto *rk = dynamic_cast<const ReplacementKey *>(sub.get());
+    assert_non_null(rk);
+    assert_false(rk->malformed());
+    assert_int_equal(rk->targets().size(), 1);
+    assert_true(rk->targets()[0].understood());
+    assert_true(rnp::replacement_key_target_matches(*key, rk->targets()[0]));
+}
+
+TEST_F(rnp_tests, replacement_key_v5_target)
+{
+    ScopedContextTime clock(global_ctx, 1780000000);
+    rnp::KeyStore     v5ring("data/test_stream_key_load/v5-rsa-pub.asc", global_ctx);
+    assert_true(v5ring.load());
+    rnp::Key *v5 = nullptr;
+    for (auto &k : v5ring.keys) {
+        if (k.is_primary()) {
+            v5 = &k;
+            break;
+        }
+    }
+    assert_non_null(v5);
+    assert_int_equal(v5->version(), PGP_V5);
+    assert_int_equal(v5->fp().size(), ReplacementKey::V5_FINGERPRINT_LEN);
+
+    ReplacementTarget target;
+    target.version = static_cast<uint8_t>(PGP_V5);
+    target.fingerprint = v5->fp().vec();
+    target.imprint = rnp::replacement_key_imprint(*v5);
+    assert_true(target.understood());
+    assert_true(rnp::replacement_key_target_matches(*v5, target));
+    target.imprint[0] ^= 1;
+    assert_false(rnp::replacement_key_target_matches(*v5, target));
+    target.imprint[0] ^= 1;
+
+    /* A v4 key's forward reference may target a v5 replacement key. */
+    rnp::Key secA;
+    rnp::Key pubA;
+    assert_true(generate_eddsa_key(global_ctx, "A <a@example>", secA, pubA));
+    clock.set(1780000500);
+    std::unique_ptr<ReplacementKey> rk(new ReplacementKey(true, false));
+    rk->set_targets({target});
+    std::vector<ReplacementRawPtr> subs;
+    subs.push_back(std::move(rk));
+    auto sig = make_direct_sig(global_ctx, secA, pubA, 1780000100, std::move(subs));
+    pubA.add_sig(sig, UserID::None);
+    assert_true(pubA.refresh_data(global_ctx));
+    assert_true(pubA.replacement_key_refers_to(*v5));
+
+    rnp::KeyStore ring(global_ctx);
+    assert_non_null(ring.add_key(pubA));
+    assert_non_null(ring.add_key(*v5));
+    auto resolved = rnp::resolve_replacement_keys(ring, *ring.get_key(pubA.fp()));
+    assert_int_equal(resolved.size(), 1);
+    assert_true(resolved[0]->fp() == v5->fp());
+}
+
+TEST_F(rnp_tests, replacement_key_malformed_subpacket_ignored_by_signature)
+{
+    ScopedContextTime clock(global_ctx, 1780000000);
+    rnp::Key          secA;
+    rnp::Key          pubA;
+    assert_true(generate_eddsa_key(global_ctx, "A <a@example>", secA, pubA));
+    clock.set(1780000500);
+
+    std::vector<ReplacementRawPtr> subs;
+    subs.push_back(make_raw_replacement_key({0x00})); /* zero target records */
+    assert_non_null(subs.back());
+    auto sig = make_direct_sig(global_ctx, secA, pubA, 1780000100, std::move(subs));
+
+    /* The signature parses from the wire and still verifies. */
+    auto         bytes = sig.write();
+    pgp_source_t src;
+    assert_rnp_success(init_mem_src(&src, bytes.data(), bytes.size(), false));
+    pgp::pkt::Signature parsed;
+    assert_rnp_success(parsed.parse(src));
+    src.close();
+    auto hash = signature_hash_direct(parsed, pubA.pkt());
+    auto validity = signature_validate(parsed, *pubA.material(), *hash, global_ctx);
+    assert_true(validity.errors().empty());
+    auto *sub = parsed.get_subpkt(pgp::pkt::sigsub::Type::Private_100, true);
+    assert_non_null(sub);
+    const auto *rk = dynamic_cast<const ReplacementKey *>(sub);
+    assert_non_null(rk);
+    assert_true(rk->malformed());
+
+    /* Malformed subpackets are ignored for replacement-key interpretation. */
+    pubA.add_sig(parsed, UserID::None);
+    assert_true(pubA.refresh_data(global_ctx));
+    assert_null(pubA.current_replacement_key());
+
+    /* Mixed valid and malformed duplicate subpackets are all disregarded
+     * (section 4.2), regardless of order. */
+    rnp::Key secB;
+    rnp::Key pubB;
+    assert_true(generate_eddsa_key(global_ctx, "B <b@example>", secB, pubB));
+    for (bool malformed_first : {false, true}) {
+        std::vector<ReplacementRawPtr> dup;
+        if (malformed_first) {
+            dup.push_back(make_raw_replacement_key({0x00}));
+            dup.push_back(make_replacement_key({&pubB}, false));
+        } else {
+            dup.push_back(make_replacement_key({&pubB}, false));
+            dup.push_back(make_raw_replacement_key({0x00}));
+        }
+        auto dup_sig = make_direct_sig(
+          global_ctx, secA, pubA, malformed_first ? 1780000140 : 1780000120, std::move(dup));
+        pubA.add_sig(dup_sig, UserID::None);
+        assert_true(pubA.refresh_data(global_ctx));
+        assert_null(pubA.current_replacement_key());
+        assert_false(pubA.replacement_key_refers_to(pubB));
+    }
+}
+
+TEST_F(rnp_tests, replacement_key_equal_creation_tie_break)
+{
+    ScopedContextTime clock(global_ctx, 1780000000);
+    rnp::Key          secA;
+    rnp::Key          pubA;
+    rnp::Key          secB;
+    rnp::Key          pubB;
+    assert_true(generate_eddsa_key(global_ctx, "A <a@example>", secA, pubA));
+    assert_true(generate_eddsa_key(global_ctx, "B <b@example>", secB, pubB));
+    clock.set(1780000500);
+
+    std::vector<ReplacementRawPtr> subs;
+    subs.push_back(make_replacement_key({&pubB}, false));
+    auto sig_with = make_direct_sig(global_ctx, secA, pubA, 1780000100, std::move(subs));
+    auto sig_without = make_direct_sig(global_ctx, secA, pubA, 1780000100);
+
+    /* Equal creation times prefer the signature carrying the Replacement Key
+     * subpacket, independently of packet order. */
+    rnp::Key pubA_rev = pubA;
+    pubA.add_sig(sig_without, UserID::None);
+    pubA.add_sig(sig_with, UserID::None);
+    assert_true(pubA.refresh_data(global_ctx));
+    assert_non_null(pubA.current_replacement_key());
+    assert_true(pubA.replacement_key_refers_to(pubB));
+
+    pubA_rev.add_sig(sig_with, UserID::None);
+    pubA_rev.add_sig(sig_without, UserID::None);
+    assert_true(pubA_rev.refresh_data(global_ctx));
+    assert_non_null(pubA_rev.current_replacement_key());
+    assert_true(pubA_rev.replacement_key_refers_to(pubB));
+}
+
+TEST_F(rnp_tests, replacement_key_binding_overridden_by_newer_direct_sig)
+{
+    ScopedContextTime clock(global_ctx, 1780000000);
+    rnp::Key          secA;
+    rnp::Key          pubA;
+    rnp::Key          secB;
+    rnp::Key          pubB;
+    rnp::Key          secC;
+    rnp::Key          pubC;
+    assert_true(generate_eddsa_key(global_ctx, "A <a@example>", secA, pubA));
+    assert_true(generate_eddsa_key(global_ctx, "B <b@example>", secB, pubB));
+    assert_true(generate_eddsa_key(global_ctx, "C <c@example>", secC, pubC));
+    clock.set(1780000500);
+
+    std::vector<ReplacementRawPtr> subs;
+    subs.push_back(make_replacement_key({&pubB}, false));
+    auto sig = make_direct_sig(global_ctx, secA, pubA, 1780000100, std::move(subs));
+    pubA.add_sig(sig, UserID::None);
+    assert_true(pubA.refresh_data(global_ctx));
+    subs.clear();
+    subs.push_back(make_replacement_key({&pubA}, true));
+    sig = make_direct_sig(global_ctx, secB, pubB, 1780000100, std::move(subs));
+    pubB.add_sig(sig, UserID::None);
+    assert_true(pubB.refresh_data(global_ctx));
+    assert_true(pubA.replacement_key_bound(pubB, global_ctx.time()));
+    assert_true(pubB.replacement_key_bound(pubA, global_ctx.time()));
+
+    /* A newer direct self-signature without a Replacement Key subpacket
+     * overrides the binding. */
+    sig = make_direct_sig(global_ctx, secB, pubB, 1780000200);
+    pubB.add_sig(sig, UserID::None);
+    assert_true(pubB.refresh_data(global_ctx));
+    assert_null(pubB.current_replacement_key());
+    assert_false(pubA.replacement_key_bound(pubB, global_ctx.time()));
+    assert_false(pubB.replacement_key_bound(pubA, global_ctx.time()));
+
+    /* Restore the binding with a newer backward reference. */
+    subs.clear();
+    subs.push_back(make_replacement_key({&pubA}, true));
+    sig = make_direct_sig(global_ctx, secB, pubB, 1780000300, std::move(subs));
+    pubB.add_sig(sig, UserID::None);
+    assert_true(pubB.refresh_data(global_ctx));
+    assert_true(pubA.replacement_key_bound(pubB, global_ctx.time()));
+
+    /* A newer direct self-signature referring elsewhere overrides it too. */
+    subs.clear();
+    subs.push_back(make_replacement_key({&pubC}, true));
+    sig = make_direct_sig(global_ctx, secB, pubB, 1780000400, std::move(subs));
+    pubB.add_sig(sig, UserID::None);
+    assert_true(pubB.refresh_data(global_ctx));
+    assert_true(pubB.replacement_key_refers_to(pubC));
+    assert_false(pubB.replacement_key_refers_to(pubA));
+    assert_false(pubA.replacement_key_bound(pubB, global_ctx.time()));
+    assert_false(pubB.replacement_key_bound(pubA, global_ctx.time()));
+}
+
+TEST_F(rnp_tests, replacement_key_non_primary_keys_ignored)
+{
+    rnp::KeyStore ring("data/test_stream_key_load/ecc-p256-pub.asc", global_ctx);
+    assert_true(ring.load());
+    const rnp::Key *primary = nullptr;
+    const rnp::Key *subkey = nullptr;
+    for (const auto &k : ring.keys) {
+        if (k.is_primary()) {
+            primary = &k;
+        } else {
+            subkey = &k;
+        }
+    }
+    assert_non_null(primary);
+    assert_non_null(subkey);
+    assert_null(subkey->current_replacement_key());
+    assert_false(subkey->replacement_key_refers_to(*primary));
+    assert_false(primary->replacement_key_refers_to(*subkey));
+    assert_false(subkey->replacement_key_bound(*primary, global_ctx.time()));
+    assert_false(primary->replacement_key_bound(*subkey, global_ctx.time()));
 }
 
 TEST_F(rnp_tests, replacement_key_selects_most_recent_direct_sig)
@@ -544,9 +833,12 @@ TEST_F(rnp_tests, replacement_key_binding_signature_expiry)
 
     /* A superseded revocation carrying the forward reference, with a signature
      * expiration of one second. Revocation signature expiration is ignored by
-     * ordinary validation, so the binding check must reject it explicitly
-     * (section 5.1: invalidated "if either signature that forms the equivalence
-     * binding has expired"). */
+     * rnp's ordinary validation (validate_sig sets ignore_sig_expiry for
+     * revocations), so this expired revocation still supplies the current
+     * Replacement Key subpacket (section 4.2). However, section 5.1
+     * explicitly invalidates the equivalence binding "if either signature
+     * that forms the equivalence binding has expired", so the binding check
+     * rejects the pair at the current time. */
     std::vector<ReplacementRawPtr> subs;
     subs.push_back(make_replacement_key({&pubB}, false));
     auto rev = make_revocation_sig(
@@ -559,10 +851,115 @@ TEST_F(rnp_tests, replacement_key_binding_signature_expiry)
     pubB.add_sig(sig, UserID::None);
     assert_true(pubB.refresh_data(global_ctx));
     assert_non_null(pubA.current_replacement_key());
+    assert_true(pubA.replacement_key_refers_to(pubB));
     assert_false(pubA.replacement_key_bound(pubB, global_ctx.time()));
     assert_false(pubB.replacement_key_bound(pubA, global_ctx.time()));
     /* Without a time, the explicit signature-expiration check is skipped. */
     assert_true(pubA.replacement_key_bound(pubB));
+}
+
+TEST_F(rnp_tests, replacement_key_ffi_unknown_targets)
+{
+    ScopedContextTime clock(global_ctx, 1780000000);
+    rnp::Key          secA;
+    rnp::Key          pubA;
+    rnp::Key          secB;
+    rnp::Key          pubB;
+    rnp::Key          secC;
+    rnp::Key          pubC;
+    assert_true(generate_eddsa_key(global_ctx, "A <a@example>", secA, pubA));
+    assert_true(generate_eddsa_key(global_ctx, "B <b@example>", secB, pubB));
+    assert_true(generate_eddsa_key(global_ctx, "C <c@example>", secC, pubC));
+    clock.set(1780000500);
+
+    /* A has a backward RKSP with an unknown-version record and a valid one. */
+    ReplacementTarget unknown;
+    unknown.version = 7;
+    unknown.fingerprint.assign(20, 0xAA);
+    unknown.imprint.assign(ReplacementKey::IMPRINT_LEN, 0xAA);
+    ReplacementTarget validB;
+    validB.version = static_cast<uint8_t>(pubB.version());
+    validB.fingerprint = pubB.fp().vec();
+    validB.imprint = rnp::replacement_key_imprint(pubB);
+    std::unique_ptr<ReplacementKey> rkA(new ReplacementKey(true, false));
+    rkA->set_raw_class(ReplacementKey::FLAG_BACKWARD_REFERENCES);
+    rkA->set_targets({unknown, validB});
+    std::vector<ReplacementRawPtr> subs;
+    subs.push_back(std::move(rkA));
+    auto sig = make_direct_sig(global_ctx, secA, pubA, 1780000100, std::move(subs));
+    pubA.add_sig(sig, UserID::None);
+    assert_true(pubA.refresh_data(global_ctx));
+    const auto *ark = pubA.current_replacement_key();
+    assert_non_null(ark);
+    assert_int_equal(ark->targets().size(), 2);
+    assert_false(ark->targets()[0].understood());
+    assert_true(ark->targets()[1].understood());
+
+    /* B forward-references A, forming a binding with A's understood target. */
+    subs.clear();
+    subs.push_back(make_replacement_key({&pubA}, false));
+    sig = make_direct_sig(global_ctx, secB, pubB, 1780000100, std::move(subs));
+    pubB.add_sig(sig, UserID::None);
+    assert_true(pubB.refresh_data(global_ctx));
+
+    /* C carries a malformed Replacement Key subpacket. */
+    subs.clear();
+    subs.push_back(make_raw_replacement_key({0x00}));
+    assert_non_null(subs.back());
+    sig = make_direct_sig(global_ctx, secC, pubC, 1780000100, std::move(subs));
+    pubC.add_sig(sig, UserID::None);
+    assert_true(pubC.refresh_data(global_ctx));
+
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_non_null(ffi->pubring->add_key(pubA));
+    assert_non_null(ffi->pubring->add_key(pubB));
+    assert_non_null(ffi->pubring->add_key(pubC));
+    rnp_key_handle_t keyA = locate_key_by_fp(ffi, pubA);
+    rnp_key_handle_t keyB = locate_key_by_fp(ffi, pubB);
+    rnp_key_handle_t keyC = locate_key_by_fp(ffi, pubC);
+    assert_non_null(keyA);
+    assert_non_null(keyB);
+    assert_non_null(keyC);
+
+    bool   backward = false;
+    size_t count = 0;
+    assert_rnp_success(rnp_key_get_replacement_key_count(keyA, &backward, &count));
+    assert_true(backward);
+    assert_int_equal(count, 1);
+    char *fprint = NULL;
+    assert_rnp_success(rnp_key_get_replacement_key_at(keyA, 0, &fprint));
+    auto fpB = rnp::bin_to_hex(pubB.fp().data(), pubB.fp().size());
+    assert_string_equal(fprint, fpB.c_str());
+    rnp_buffer_destroy(fprint);
+    fprint = NULL;
+    assert_rnp_failure(rnp_key_get_replacement_key_at(keyA, 1, &fprint));
+    assert_null(fprint);
+
+    bool result = false;
+    assert_rnp_success(rnp_key_matches_replacement_target(keyA, keyB, &result));
+    assert_true(result);
+    result = false;
+    assert_rnp_success(rnp_key_is_identity_equivalent(keyA, keyB, &result));
+    assert_true(result);
+
+    /* Resolution skips the unknown-version record and preserves order. */
+    auto resolved = rnp::resolve_replacement_keys(*ffi->pubring, *keyA->pub);
+    assert_int_equal(resolved.size(), 1);
+    assert_true(resolved[0]->fp() == pubB.fp());
+
+    /* The malformed-only key reports no targets. */
+    assert_rnp_success(rnp_key_get_replacement_key_count(keyC, &backward, &count));
+    assert_false(backward);
+    assert_int_equal(count, 0);
+    fprint = NULL;
+    assert_rnp_failure(rnp_key_get_replacement_key_at(keyC, 0, &fprint));
+    assert_null(fprint);
+
+    rnp_key_handle_destroy(keyA);
+    rnp_key_handle_destroy(keyB);
+    rnp_key_handle_destroy(keyC);
+    rnp_ffi_destroy(ffi);
 }
 
 TEST_F(rnp_tests, replacement_key_ffi)
@@ -582,7 +979,8 @@ TEST_F(rnp_tests, replacement_key_ffi)
     assert_int_equal(count, 0);
     assert_rnp_success(rnp_key_get_replacement_key_count(key, NULL, &count));
     assert_int_equal(count, 0);
-    char *fprint = NULL;
+    char  fbuf[1] = {0};
+    char *fprint = fbuf;
     assert_rnp_failure(rnp_key_get_replacement_key_at(key, 0, &fprint));
     assert_null(fprint);
     bool result = true;
@@ -590,6 +988,32 @@ TEST_F(rnp_tests, replacement_key_ffi)
     assert_false(result);
     assert_rnp_success(rnp_key_is_identity_equivalent(key, key, &result));
     assert_false(result);
+
+    /* A non-primary (subkey) handle reports no Replacement Key targets. */
+    rnp_key_handle_t sub = NULL;
+    assert_rnp_success(rnp_key_get_subkey_at(key, 0, &sub));
+    assert_non_null(sub);
+    bool   subbackward = true;
+    size_t subcount = 1;
+    assert_rnp_success(rnp_key_get_replacement_key_count(sub, &subbackward, &subcount));
+    assert_false(subbackward);
+    assert_int_equal(subcount, 0);
+    fprint = NULL;
+    assert_rnp_failure(rnp_key_get_replacement_key_at(sub, 0, &fprint));
+    assert_null(fprint);
+    result = true;
+    assert_rnp_success(rnp_key_matches_replacement_target(key, sub, &result));
+    assert_false(result);
+    result = true;
+    assert_rnp_success(rnp_key_matches_replacement_target(sub, key, &result));
+    assert_false(result);
+    result = true;
+    assert_rnp_success(rnp_key_is_identity_equivalent(key, sub, &result));
+    assert_false(result);
+    result = true;
+    assert_rnp_success(rnp_key_is_identity_equivalent(sub, key, &result));
+    assert_false(result);
+    rnp_key_handle_destroy(sub);
 
     /* Error handling. */
     assert_rnp_failure(rnp_key_get_replacement_key_count(NULL, &backward, &count));

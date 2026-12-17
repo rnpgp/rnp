@@ -7004,7 +7004,11 @@ FFI_GUARD
 rnp_result_t
 rnp_key_get_replacement_key_at(rnp_key_handle_t handle, size_t idx, char **fprint)
 try {
-    if (!handle || !fprint) {
+    if (!fprint) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    *fprint = NULL;
+    if (!handle) {
         return RNP_ERROR_NULL_POINTER;
     }
     auto *key = get_key_prefer_public(handle);

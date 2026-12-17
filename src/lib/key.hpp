@@ -148,7 +148,19 @@ class Key {
      * most recent valid Direct Key signature." A signature carrying more than
      * one Replacement Key subpacket in its hashed area contributes none, and
      * section 5.3 requires ignoring any Replacement Key subpacket in a Key
-     * Revocation signature whose reason is not "Key is superseded".
+     * Revocation signature whose reason is not "Key is superseded". A single
+     * malformed Replacement Key subpacket is ignored as well.
+     *
+     * Revocation signature expiration is ignored following rnp's validation of
+     * revocation signatures (validate_sig sets ignore_sig_expiry for
+     * revocations); Direct Key signature expiration is enforced through normal
+     * signature validity. Section 5.1 binding expiry is checked separately by
+     * replacement_key_bound(). Equal creation times are resolved
+     * deterministically: a signature carrying a usable Replacement Key
+     * subpacket is preferred, then the lexicographically greater signature ID.
+     *
+     * The returned pointer borrows the key's signature storage and is valid
+     * only while the key is alive and unmodified.
      *
      * @return pointer to the signature, or nullptr if there is no current
      *         Replacement Key subpacket.
@@ -158,6 +170,12 @@ class Key {
     /**
      * @brief Get the key's current Replacement Key subpacket (draft section 4.2).
      *
+     * Unknown-version and malformed target records are still present in
+     * targets() but have Target::understood() == false; a malformed subpacket
+     * (empty body, zero or unexpected record count, truncated record) yields
+     * nullptr. The returned pointer borrows the key's signature storage and is
+     * valid only while the key is alive and unmodified.
+     *
      * @return pointer to the subpacket, or nullptr if there is no current one.
      */
     const pgp::pkt::sigsub::ReplacementKey *current_replacement_key() const;
@@ -166,6 +184,8 @@ class Key {
      * @brief Check whether the key's current Replacement Key subpacket targets
      *        the given primary key, verifying the target record's version,
      *        fingerprint and SHA3-256 imprint (sections 4.1.1 and 4.2).
+     *        Unknown-version and malformed target records never match. May
+     *        throw rnp_exception if the imprint cannot be computed.
      */
     bool replacement_key_refers_to(const Key &candidate) const;
 
@@ -175,6 +195,10 @@ class Key {
      *        backward-reference Replacement Key subpackets on their most recent
      *        valid direct self-signatures or key revocations, each referring
      *        to the other primary key.
+     *
+     * This is a pairwise direct-binding check only; transitivity across an
+     * Identity Equivalence Set is not computed and callers may follow chains
+     * of pairwise bindings.
      *
      * @param other other primary key.
      * @param now current time used to reject expired binding signatures; 0
@@ -627,7 +651,7 @@ std::vector<uint8_t> replacement_key_imprint(const Key &key);
  *        must equal the record's, and the SHA3-256 imprint must match
  *        (draft section 4.1.1: "A receiving implementation MAY use the
  *        fingerprint to locate a target key, but MUST verify that the imprint
- *        matches.").
+ *        matches."). Throws rnp_exception if the imprint cannot be computed.
  */
 bool replacement_key_target_matches(const Key &                                     candidate,
                                     const pgp::pkt::sigsub::ReplacementKey::Target &target);
@@ -637,7 +661,8 @@ bool replacement_key_target_matches(const Key &                                 
  *        keyring. Candidate keys are looked up by fingerprint and verified by
  *        imprint; unknown-version, malformed, or missing targets are skipped.
  *        The result preserves the target record order (decreasing preference
- *        for backward references, draft section 4.2).
+ *        for backward references, draft section 4.2). Throws rnp_exception if
+ *        an imprint cannot be computed.
  */
 std::vector<const Key *> resolve_replacement_keys(const KeyStore &keyring, const Key &key);
 

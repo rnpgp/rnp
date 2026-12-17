@@ -973,6 +973,7 @@ class ReplacementKey : public Raw {
     enum : size_t {
         IMPRINT_LEN = 32,
         V4_FINGERPRINT_LEN = 20, /* v4 fingerprint length of a target key */
+        V5_FINGERPRINT_LEN = 32, /* v5 fingerprint length of a target key */
         V6_FINGERPRINT_LEN = 32  /* v6 fingerprint length of a target key */
     };
 
@@ -984,18 +985,24 @@ class ReplacementKey : public Raw {
          * interpret (unknown version, or malformed and skipped per the
          * draft), so a round-trip preserves the subpacket byte-for-byte. */
         std::vector<uint8_t> raw;
+        /* True when raw holds the verbatim record body, including the empty
+         * body of a zero-length malformed record. */
+        bool raw_present{};
 
         /* True when this implementation understood the target record: the
-         * version is one we accept, its fingerprint has the corresponding
-         * length, and the SHA3-256 imprint is present. Unknown-version and
-         * malformed records are kept only in raw and must be ignored. */
+         * version is one we accept (4, 5 or 6, as draft section 4.1.1 covers
+         * target keys of version 6 or less), its fingerprint has the
+         * corresponding length, and the SHA3-256 imprint is present.
+         * Unknown-version and malformed records are kept only in raw and must
+         * be ignored. */
         bool
         understood() const noexcept
         {
-            if (!raw.empty() || (imprint.size() != IMPRINT_LEN)) {
+            if (!raw.empty() || raw_present || (imprint.size() != IMPRINT_LEN)) {
                 return false;
             }
             return ((version == 4) && (fingerprint.size() == V4_FINGERPRINT_LEN)) ||
+                   ((version == 5) && (fingerprint.size() == V5_FINGERPRINT_LEN)) ||
                    ((version == 6) && (fingerprint.size() == V6_FINGERPRINT_LEN));
         }
     };
@@ -1004,10 +1011,20 @@ class ReplacementKey : public Raw {
     uint8_t             class_{};
     std::vector<Target> targets_;
     size_t              record_count_{};
+    /* The subpacket body is malformed (empty, zero records, an unexpected
+     * number of records for its class, or a truncated/overrunning record).
+     * The object is kept so the enclosing signature still parses; callers
+     * must ignore the subpacket's contents, as required by the draft. */
+    bool malformed_{};
+    /* True for a subpacket parsed from an empty body, which must round-trip
+     * to an empty body rather than synthesizing a class octet. */
+    bool empty_body_{};
+    /* Raw bytes from the first malformed/overrunning record length onwards,
+     * preserved verbatim for write_data(). */
+    std::vector<uint8_t> raw_tail_;
 
   protected:
     void write_data() override;
-    bool check_size(size_t size) const noexcept override;
     bool parse_data(const uint8_t *data, size_t size) override;
 
   public:
@@ -1027,6 +1044,13 @@ class ReplacementKey : public Raw {
     {
         class_ = value;
         data_.clear();
+        empty_body_ = false;
+    }
+
+    bool
+    malformed() const noexcept
+    {
+        return malformed_;
     }
 
     bool
@@ -1046,6 +1070,9 @@ class ReplacementKey : public Raw {
     {
         targets_ = targets;
         record_count_ = targets.size();
+        malformed_ = false;
+        empty_body_ = false;
+        raw_tail_.clear();
         data_.clear();
     }
 
