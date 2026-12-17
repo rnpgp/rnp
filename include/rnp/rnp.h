@@ -496,9 +496,9 @@ typedef rnp_result_t (*rnp_external_signer_cb)(void *         app_ctx,
 /** create the top-level object used for interacting with the library
  *
  *  Thread safety: separate rnp_ffi_t objects may be used concurrently from different
- *  threads. A single rnp_ffi_t object, and the key, uid, signature, recipient and operation
- *  handles created from it, must not be used concurrently from multiple threads without
- *  external synchronization.
+ *  threads. A single rnp_ffi_t object, and the key, uid, signature, recipient, symenc,
+ *  input, output and operation handles created from it, must not be used concurrently from
+ *  multiple threads without external synchronization.
  *
  *  @param ffi pointer that will be set to the created ffi object
  *  @param pub_format the format of the public keyring, RNP_KEYSTORE_GPG or other
@@ -4784,6 +4784,8 @@ RNP_API rnp_result_t rnp_output_armor_set_line_length(rnp_output_t output, size_
 /**
  * @brief Return cryptographic backend library name.
  *
+ * May be called concurrently from multiple threads.
+ *
  * @return Backend name string. Currently supported
  * backends are "Botan" and "OpenSSL".
  */
@@ -4791,6 +4793,8 @@ RNP_API const char *rnp_backend_string();
 
 /**
  * @brief Return cryptographic backend library version.
+ *
+ * May be called concurrently from multiple threads.
  *
  * @return Version string.
  */

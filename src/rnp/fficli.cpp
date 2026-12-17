@@ -35,6 +35,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <string>
+#include <system_error>
 #include <vector>
 #include <iterator>
 #include <cassert>
@@ -1678,11 +1679,15 @@ cli_rnp_save_keyrings(cli_rnp_t *rnp)
             }
         } else {
             if (errno != ENOENT) {
-                ERR_MSG("stat(%s): %s", spath.c_str(), strerror(errno));
+                ERR_MSG("stat(%s): %s",
+                        spath.c_str(),
+                        std::error_code(errno, std::generic_category()).message().c_str());
                 return false;
             }
             if (RNP_MKDIR(spath.c_str(), S_IRWXU) != 0) {
-                ERR_MSG("mkdir(%s, S_IRWXU): %s", spath.c_str(), strerror(errno));
+                ERR_MSG("mkdir(%s, S_IRWXU): %s",
+                        spath.c_str(),
+                        std::error_code(errno, std::generic_category()).message().c_str());
                 return false;
             }
         }

@@ -71,46 +71,55 @@ backend_version()
 #if defined(CRYPTO_BACKEND_BOTAN)
     /* Function-local static initialization is thread-safe since C++11 */
     static const std::string version = [] {
-        char buf[32];
-        snprintf(buf,
-                 sizeof(buf),
-                 "%u.%u.%u",
-                 botan_version_major(),
-                 botan_version_minor(),
-                 botan_version_patch());
-        return std::string(buf);
+        try {
+            char buf[32];
+            snprintf(buf,
+                     sizeof(buf),
+                     "%u.%u.%u",
+                     botan_version_major(),
+                     botan_version_minor(),
+                     botan_version_patch());
+            return std::string(buf);
+        } catch (...) {
+            return std::string("unknown");
+        }
     }();
     return version.c_str();
 #elif defined(CRYPTO_BACKEND_OPENSSL)
     /* Use regexp to retrieve version (second word) from version string
      * like "OpenSSL 1.1.1l  24 Aug 2021" or "LibreSSL 4.3.2". */
     static const std::string version = []() -> std::string {
-        const char *reg = "(OpenSSL|LibreSSL) (([0-9]+\\.[0-9]+\\.[0-9]+)[a-z]*(-[a-z0-9]+)*)";
-        const char *ver = OpenSSL_version(OPENSSL_VERSION);
+        try {
+            const char *reg =
+              "(OpenSSL|LibreSSL) (([0-9]+\\.[0-9]+\\.[0-9]+)[a-z]*(-[a-z0-9]+)*)";
+            const char *ver = OpenSSL_version(OPENSSL_VERSION);
 #ifndef RNP_USE_STD_REGEX
-        regex_t     r;
-        if (regcomp(&r, reg, REG_EXTENDED) != 0) {
-            RNP_LOG("failed to compile regexp");
-            return "unknown";
-        }
-        regmatch_t matches[5];
-        int        res = regexec(&r, ver, 5, matches, 0);
-        regfree(&r);
-        if (res != 0) {
-            RNP_LOG("regexec() failed on %s: %d", ver, res);
-            return "unknown";
-        }
-        return std::string(ver + matches[2].rm_so, matches[2].rm_eo - matches[2].rm_so);
+            regex_t     r;
+            if (regcomp(&r, reg, REG_EXTENDED) != 0) {
+                RNP_LOG("failed to compile regexp");
+                return "unknown";
+            }
+            regmatch_t matches[5];
+            int        res = regexec(&r, ver, 5, matches, 0);
+            regfree(&r);
+            if (res != 0) {
+                RNP_LOG("regexec() failed on %s: %d", ver, res);
+                return "unknown";
+            }
+            return std::string(ver + matches[2].rm_so, matches[2].rm_eo - matches[2].rm_so);
 #else
-        std::regex  re(reg, std::regex_constants::extended);
-        std::smatch result;
-        std::string v = ver;
-        if (!std::regex_search(v, result, re)) {
-            RNP_LOG("std::regex_search failed on \"%s\"", v.c_str());
+            std::regex  re(reg, std::regex_constants::extended);
+            std::smatch result;
+            std::string v = ver;
+            if (!std::regex_search(v, result, re)) {
+                RNP_LOG("std::regex_search failed on \"%s\"", v.c_str());
+                return "unknown";
+            }
+            return result[2].str();
+#endif
+        } catch (...) {
             return "unknown";
         }
-        return result[2].str();
-#endif
     }();
     return version.c_str();
 #else

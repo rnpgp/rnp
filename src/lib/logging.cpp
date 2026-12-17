@@ -46,7 +46,7 @@ static const int8_t _rnp_log_switch_default = 1; /* always on in debug build */
 static std::atomic<int8_t> _rnp_log_switch(_rnp_log_switch_default);
 
 /* Temporary disable logging */
-static std::atomic<size_t> _rnp_log_disable(0);
+static thread_local std::atomic<size_t> _rnp_log_disable(0);
 
 void
 set_rnp_log_switch(int8_t value)
