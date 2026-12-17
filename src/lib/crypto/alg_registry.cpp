@@ -67,7 +67,7 @@ static const uint32_t G_AEAD_GCM = GateAeadGcm;
 static const uint32_t G_REFRESH = GateCryptoRefresh;
 static const uint32_t G_PQC = GatePQC;
 static const uint32_t G_PQC_REFRESH = GatePQC | GateCryptoRefresh;
-static const uint32_t G_PSK = GatePersistentSymmetricKeys | GateCryptoRefresh;
+static const uint32_t G_PSK = GatePersistentSymmetricKeys | GateCryptoRefresh | GateAead;
 
 /* Backend-set shorthands. */
 static const uint32_t B_ALL = BackendBotan | BackendOpenSSL | BackendLibreSSL;

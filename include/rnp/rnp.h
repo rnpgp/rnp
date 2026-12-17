@@ -1101,11 +1101,14 @@ RNP_API rnp_result_t rnp_generate_key_ex(rnp_ffi_t         ffi,
 /** Create key generation context for the primary key.
  *  To generate a subkey use function rnp_op_generate_subkey_create() instead.
  *  Note: pass provider is required if generated key needs protection.
- *  Note: with ENABLE_PERSISTENT_SYMMETRIC_KEYS, 'persistent symmetric'
- *        (RNP_ALGNAME_PERSISTENT_SYMMETRIC) generates a standalone v6
- *        persistent symmetric key stored only in the secret keyring (no
- *        public key, userid or subkey is produced); rnp_op_generate_set_bits()
- *        selects AES-128/192/256 (default 256).
+ *  Note: the 'Persistent Symmetric' algorithm (RNP_ALGNAME_PERSISTENT_SYMMETRIC),
+ *        when supported by the build, generates a standalone v6 persistent
+ *        symmetric key stored only in the secret keyring (no public key, userid
+ *        or subkey is produced); rnp_op_generate_set_bits() selects
+ *        AES-128/192/256 (default 256). Other primary-key generation parameters
+ *        (userid, usage, expiration, hash, curve and preferences) do not apply
+ *        to persistent symmetric keys and are rejected with
+ *        RNP_ERROR_BAD_PARAMETERS.
  *
  * @param op pointer to opaque key generation context.
  * @param ffi

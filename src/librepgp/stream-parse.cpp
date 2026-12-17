@@ -167,7 +167,11 @@ typedef struct pgp_source_signed_param_t {
     rnp::HashList                   hashes;     /* hash contexts */
     rnp::HashList                   txt_hashes; /* hash contexts for text-mode sigs */
 #if defined(ENABLE_CRYPTO_REFRESH)
-    std::vector<uint8_t> clr_data; /* canonical cleartext hash input */
+    /* canonical cleartext hash input, buffered for v6 cleartext signatures */
+    std::vector<uint8_t> clr_data;
+    /* set once clr_data exceeds MAXIMUM_CLEARTEXT_BUFFER_SIZE; the buffer is
+     * dropped and v6 cleartext signature verification will fail */
+    bool clr_data_overflow{};
 #endif
 
     size_t skipped_onepasses{}; /* one-pass signatures which failed to parse */
@@ -1148,12 +1152,20 @@ signed_src_update(pgp_source_t *src, const void *buf, size_t len)
     pgp_source_signed_param_t *param = (pgp_source_signed_param_t *) src->param;
     try {
 #if defined(ENABLE_CRYPTO_REFRESH)
-        if (param->cleartext) {
+        if (param->cleartext && !param->clr_data_overflow) {
             /* v6 cleartext signatures carry their salt in the signature packet,
              * which follows the text: keep the canonical text so it can be
              * hashed once the signature is known */
-            const uint8_t *begin = (const uint8_t *) buf;
-            param->clr_data.insert(param->clr_data.end(), begin, begin + len);
+            if ((len > MAXIMUM_CLEARTEXT_BUFFER_SIZE) ||
+                (param->clr_data.size() > MAXIMUM_CLEARTEXT_BUFFER_SIZE - len)) {
+                std::vector<uint8_t>().swap(param->clr_data);
+                param->clr_data_overflow = true;
+                RNP_LOG("Cleartext message is too large to buffer for v6 signature "
+                        "verification");
+            } else {
+                const uint8_t *begin = (const uint8_t *) buf;
+                param->clr_data.insert(param->clr_data.end(), begin, begin + len);
+            }
         }
 #endif
         param->hashes.add(buf, len);
@@ -1393,6 +1405,12 @@ signed_src_finish(pgp_source_t *src)
         }
 #if defined(ENABLE_CRYPTO_REFRESH)
         if (sinfo.sig->version == PGP_V6 && param->cleartext) {
+            if (param->clr_data_overflow) {
+                RNP_LOG("Cannot verify v6 cleartext signature: cleartext message exceeds "
+                        "the buffering limit");
+                sinfo.validity.mark_validated(RNP_ERROR_SIG_ERROR);
+                continue;
+            }
             try {
                 param->hashes.add_alg(sinfo.sig->halg, sinfo.sig->salt, param->clr_data);
             } catch (const std::exception &e) {
@@ -1418,6 +1436,10 @@ signed_src_finish(pgp_source_t *src)
     }
 
     /* call the callback with signature infos */
+#if defined(ENABLE_CRYPTO_REFRESH)
+    /* v6 cleartext signatures have been validated: release the buffered text */
+    std::vector<uint8_t>().swap(param->clr_data);
+#endif
     if (param->handler->on_signatures) {
         param->handler->on_signatures(param->siginfos, param->handler->param);
     }

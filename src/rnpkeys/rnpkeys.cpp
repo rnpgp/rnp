@@ -579,8 +579,11 @@ setoption(rnp_cfg &cfg, optdefs_t *cmd, int val, const char *arg)
         cfg.set_str(CFG_HOMEDIR, arg);
         return true;
     case OPT_NUMBITS: {
-        int bits = 0;
-        if (!rnp::str_to_int(arg, bits) || (bits < 1024) || (bits > 16384)) {
+        int  bits = 0;
+        bool valid =
+          rnp::str_to_int(arg, bits) && (((bits >= 1024) && (bits <= 16384)) ||
+                                         (bits == 128) || (bits == 192) || (bits == 256));
+        if (!valid) {
             ERR_MSG("wrong bits value: %s", arg);
             return false;
         }
@@ -719,6 +722,12 @@ rnpkeys_init(cli_rnp_t &rnp, const rnp_cfg &cfg)
     rnp_cfg rnpcfg;
     rnpcfg.load_defaults();
     rnpcfg.set_int(CFG_NUMBITS, DEFAULT_RSA_NUMBITS);
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    if ((cfg.get_str(CFG_KG_PRIMARY_ALG) == RNP_ALGNAME_PERSISTENT_SYMMETRIC) &&
+        !cfg.has(CFG_NUMBITS)) {
+        rnpcfg.set_int(CFG_NUMBITS, 256);
+    }
+#endif
     rnpcfg.set_str(CFG_IO_RESS, "<stdout>");
     rnpcfg.copy(cfg);
 

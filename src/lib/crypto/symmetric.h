@@ -193,6 +193,11 @@ size_t pgp_cipher_aead_tag_len(pgp_aead_alg_t aalg);
  */
 size_t pgp_cipher_aead_nonce_len(pgp_aead_alg_t aalg);
 
+/** @brief Return the default AEAD algorithm enabled in this build
+ *  @return OCB when available, otherwise GCM/EAX, or PGP_AEAD_NONE
+ */
+pgp_aead_alg_t pgp_cipher_aead_default(void);
+
 #if defined(ENABLE_AEAD)
 /** @brief Set associated data
  *  @param crypt initialized AEAD crypto

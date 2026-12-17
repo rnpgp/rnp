@@ -1119,6 +1119,28 @@ TEST_F(rnp_tests, rnpkeys_generatekey_nonInteractiveAlgFlags)
         assert_true(ops.get_bool(CFG_KG_V6_KEY));
     }
 #endif
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* Preset PSK primary uses the configured 128/192/256 bit size */
+    {
+        rnp_cfg ops;
+        ops.set_int(CFG_NUMBITS, 128);
+        ops.set_int(CFG_S2K_ITER, 1);
+        ops.set_str(CFG_KG_PRIMARY_ALG, RNP_ALGNAME_PERSISTENT_SYMMETRIC);
+        assert_true(cli_rnp_set_generate_params(ops));
+        assert_true(
+          check_cfg_props(ops, RNP_ALGNAME_PERSISTENT_SYMMETRIC, "", NULL, NULL, 128, 0));
+        assert_false(ops.has(CFG_KG_SUBKEY_ALG));
+        assert_true(ops.get_bool(CFG_KG_V6_KEY));
+    }
+    /* other bit sizes are rejected for persistent symmetric keys */
+    {
+        rnp_cfg ops;
+        ops.set_int(CFG_NUMBITS, 1024);
+        ops.set_int(CFG_S2K_ITER, 1);
+        ops.set_str(CFG_KG_PRIMARY_ALG, RNP_ALGNAME_PERSISTENT_SYMMETRIC);
+        assert_false(cli_rnp_set_generate_params(ops));
+    }
+#endif
 }
 
 /* This tests some of the mid-level key generation functions and their

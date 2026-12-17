@@ -585,8 +585,30 @@ rnpkeys_ask_generate_params_subkey(rnp_cfg &cfg, FILE *input_fp)
 static bool
 key_alg_uses_bits(const std::string &alg)
 {
-    return (alg == RNP_ALGNAME_RSA) || (alg == RNP_ALGNAME_DSA) ||
-           (alg == RNP_ALGNAME_ELGAMAL);
+    return (alg == RNP_ALGNAME_RSA) || (alg == RNP_ALGNAME_DSA) || (alg == RNP_ALGNAME_ELGAMAL)
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+           || (alg == RNP_ALGNAME_PERSISTENT_SYMMETRIC)
+#endif
+      ;
+}
+
+static bool
+key_alg_bits_valid(const std::string &alg, int bits)
+{
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    if (alg == RNP_ALGNAME_PERSISTENT_SYMMETRIC) {
+        if ((bits == 128) || (bits == 192) || (bits == 256)) {
+            return true;
+        }
+        ERR_MSG("wrong bits value: %d", bits);
+        return false;
+    }
+#endif
+    if ((bits >= 1024) && (bits <= 16384)) {
+        return true;
+    }
+    ERR_MSG("wrong bits value: %d", bits);
+    return false;
 }
 
 #if defined(ENABLE_CRYPTO_REFRESH)
@@ -630,20 +652,38 @@ cli_rnp_set_generate_params(rnp_cfg &cfg, bool subkey)
     if (!cfg.get_bool(CFG_EXPERT)) {
         bool primary_preset = cfg.has(CFG_KG_PRIMARY_ALG);
         if (primary_preset) {
-            if (key_alg_uses_bits(cfg.get_str(CFG_KG_PRIMARY_ALG))) {
-                cfg.set_int(CFG_KG_PRIMARY_BITS, cfg.get_int(CFG_NUMBITS));
+            const std::string &alg = cfg.get_str(CFG_KG_PRIMARY_ALG);
+            if (key_alg_uses_bits(alg)) {
+                int bits = cfg.get_int(CFG_NUMBITS);
+                if (!key_alg_bits_valid(alg, bits)) {
+                    return false;
+                }
+                cfg.set_int(CFG_KG_PRIMARY_BITS, bits);
             }
         } else {
             cfg.set_str(CFG_KG_PRIMARY_ALG, RNP_ALGNAME_RSA);
-            cfg.set_int(CFG_KG_PRIMARY_BITS, cfg.get_int(CFG_NUMBITS));
+            int bits = cfg.get_int(CFG_NUMBITS);
+            if (!key_alg_bits_valid(RNP_ALGNAME_RSA, bits)) {
+                return false;
+            }
+            cfg.set_int(CFG_KG_PRIMARY_BITS, bits);
         }
         if (cfg.has(CFG_KG_SUBKEY_ALG)) {
-            if (key_alg_uses_bits(cfg.get_str(CFG_KG_SUBKEY_ALG))) {
-                cfg.set_int(CFG_KG_SUBKEY_BITS, cfg.get_int(CFG_NUMBITS));
+            const std::string &alg = cfg.get_str(CFG_KG_SUBKEY_ALG);
+            if (key_alg_uses_bits(alg)) {
+                int bits = cfg.get_int(CFG_NUMBITS);
+                if (!key_alg_bits_valid(alg, bits)) {
+                    return false;
+                }
+                cfg.set_int(CFG_KG_SUBKEY_BITS, bits);
             }
         } else if (!primary_preset) {
             cfg.set_str(CFG_KG_SUBKEY_ALG, RNP_ALGNAME_RSA);
-            cfg.set_int(CFG_KG_SUBKEY_BITS, cfg.get_int(CFG_NUMBITS));
+            int bits = cfg.get_int(CFG_NUMBITS);
+            if (!key_alg_bits_valid(RNP_ALGNAME_RSA, bits)) {
+                return false;
+            }
+            cfg.set_int(CFG_KG_SUBKEY_BITS, bits);
         }
 #if defined(ENABLE_CRYPTO_REFRESH)
         if (!cfg.get_bool(CFG_KG_V6_KEY) &&

@@ -349,3 +349,17 @@ pgp_cipher_aead_tag_len(pgp_aead_alg_t aalg)
         return 0;
     }
 }
+
+pgp_aead_alg_t
+pgp_cipher_aead_default(void)
+{
+#if defined(ENABLE_AEAD_OCB)
+    return PGP_AEAD_OCB;
+#elif defined(ENABLE_AEAD_GCM)
+    return PGP_AEAD_GCM;
+#elif defined(ENABLE_AEAD_EAX)
+    return PGP_AEAD_EAX;
+#else
+    return PGP_AEAD_NONE;
+#endif
+}

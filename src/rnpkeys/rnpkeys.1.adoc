@@ -111,7 +111,8 @@ Without additional options, an RSA primary key pair with an RSA sub-key pair wil
 Additional options:
 
 *--numbits*:::
-Overrides the default key size. For RSA it is *3072* bits.
+Overrides the default key size. For RSA it is *3072* bits; for a persistent
+symmetric key it selects *128*, *192* or *256* bits (default *256*).
 
 *--alg* _ALGORITHM_:::
 Set the primary key algorithm, for example _RSA_, _ECDSA_, _EdDSA_,
@@ -300,7 +301,8 @@ key-searching operations.
 Specify size in bits for the generated key and subkey. +
 +
 _bits_ may be in range *1024*-*16384*, as long as the public key algorithm
-does not place additional limits.
+does not place additional limits. For persistent symmetric keys only *128*,
+*192* or *256* are accepted, defaulting to *256*.
 
 *--alg* _ALGORITHM_::
 Set the primary key algorithm used in key generation. +

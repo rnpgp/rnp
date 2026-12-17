@@ -65,6 +65,7 @@ RNP_SHA3 = True
 RNP_SM2 = True
 RNP_SM4 = True
 RNP_BZIP2 = True
+RNP_PERSISTENT_SYMMETRIC_KEYS = False
 # Botan may cause AV during OCB decryption in certain cases, see https://github.com/randombit/botan/issues/3812
 RNP_BOTAN_OCB_AV = False
 RNP_BACKEND = ''
@@ -1065,7 +1066,7 @@ def gpg_check_features():
     print('GPG_BRAINPOOL: ' + str(GPG_BRAINPOOL))
 
 def rnp_check_features():
-    global RNP_TWOFISH, RNP_BRAINPOOL, RNP_AEAD, RNP_AEAD_EAX, RNP_AEAD_OCB, RNP_AEAD_GCM, RNP_IDEA, RNP_BLOWFISH, RNP_CAST5, RNP_RIPEMD160, RNP_SHA3, RNP_PQC, RNP_SM2, RNP_SM4, RNP_CRYPTO_REFRESH, RNP_BZIP2
+    global RNP_TWOFISH, RNP_BRAINPOOL, RNP_AEAD, RNP_AEAD_EAX, RNP_AEAD_OCB, RNP_AEAD_GCM, RNP_IDEA, RNP_BLOWFISH, RNP_CAST5, RNP_RIPEMD160, RNP_SHA3, RNP_PQC, RNP_SM2, RNP_SM4, RNP_CRYPTO_REFRESH, RNP_BZIP2, RNP_PERSISTENT_SYMMETRIC_KEYS
     global RNP_BOTAN_OCB_AV
     global RNP_BACKEND
     ret, out, _ = run_proc(RNP, ['--version'])
@@ -1113,6 +1114,7 @@ def rnp_check_features():
     RNP_PQC = any([re.match('(?s)^.*Public key:.*' + scheme + '.*', out) is not None for scheme in pqc_strs])
     crypto_refresh_strs = ['ED25519', 'ED448', 'X448']
     RNP_CRYPTO_REFRESH = any([re.match('(?s)^.*Public key:.*' + scheme + '.*', out) is not None for scheme in crypto_refresh_strs])
+    RNP_PERSISTENT_SYMMETRIC_KEYS = re.match(r'(?s)^.*Public key:.*Persistent Symmetric.*', out) is not None
     print('RNP_TWOFISH: ' + str(RNP_TWOFISH))
     print('RNP_BLOWFISH: ' + str(RNP_BLOWFISH))
     print('RNP_IDEA: ' + str(RNP_IDEA))
@@ -1353,6 +1355,40 @@ class Keystore(unittest.TestCase):
         self.assertEqual(ret, 0, KEY_LIST_FAILED)
         self.assertRegex(out, r'(?s)^.*pub.*RSA.*primary_only@rnp.*')
         self.assertNotRegex(out, r'(?s)^.*ssb.*')
+
+    def test_generate_persistent_symmetric_key(self):
+        '''
+        rnpkeys --alg "Persistent Symmetric" generates a standalone v6
+        persistent symmetric key; --numbits selects 128/192/256 and defaults
+        to 256, while other bit sizes are rejected.
+        '''
+        if not (RNP_CRYPTO_REFRESH and RNP_PERSISTENT_SYMMETRIC_KEYS):
+            self.skipTest('No persistent symmetric keys support')
+        clear_keyrings()
+        params = ['--homedir', RNPDIR, '--notty', '--password=', '--alg',
+                  'Persistent Symmetric', '--generate-key']
+        ret, out, err = run_proc(RNPK, params)
+        self.assertEqual(ret, 0, KEY_GEN_FAILED + ': ' + err)
+        ret, out, err = run_proc(RNPK, ['--homedir', RNPDIR, '--list-keys', '--secret'])
+        self.assertEqual(ret, 0, KEY_LIST_FAILED + ': ' + err)
+        self.assertRegex(out, r'(?s)^.*256/Persistent Symmetric.*')
+        self.assertNotRegex(out, r'(?s).*\bpub\s+\d+/')
+
+        clear_keyrings()
+        params = ['--homedir', RNPDIR, '--notty', '--password=', '--alg',
+                  'Persistent Symmetric', '--numbits', '128', '--generate-key']
+        ret, _, err = run_proc(RNPK, params)
+        self.assertEqual(ret, 0, KEY_GEN_FAILED + ': ' + err)
+        ret, out, err = run_proc(RNPK, ['--homedir', RNPDIR, '--list-keys', '--secret'])
+        self.assertEqual(ret, 0, KEY_LIST_FAILED + ': ' + err)
+        self.assertRegex(out, r'(?s)^.*128/Persistent Symmetric.*')
+
+        clear_keyrings()
+        params = ['--homedir', RNPDIR, '--notty', '--password=', '--alg',
+                  'Persistent Symmetric', '--numbits', '1024', '--generate-key']
+        ret, _, err = run_proc(RNPK, params)
+        self.assertNotEqual(ret, 0)
+        self.assertRegex(err, r'(?s)^.*wrong bits value: 1024.*')
 
     def test_ed448_x448_key_usage(self):
         '''

@@ -240,10 +240,11 @@ TEST_F(rnp_tests, psk_pkesk_draft_vector)
     rnp::secure_bytes   sesskey(32, 0x42);
     pgp::PSKEncMaterial enc2;
     enc2.version = PGP_PKSK_V6;
-    enc2.aead_alg = PGP_AEAD_OCB;
+    enc2.aead_alg = pgp_cipher_aead_default();
+    assert_int_not_equal(enc2.aead_alg, PGP_AEAD_NONE);
     assert_rnp_success(mat->encrypt(global_ctx, enc2, sesskey));
     EXPECT_EQ(enc2.salt.size(), pgp::PSKEncMaterial::SALT_LEN);
-    EXPECT_EQ(enc2.ct.size(), sesskey.size() + pgp_cipher_aead_tag_len(PGP_AEAD_OCB));
+    EXPECT_EQ(enc2.ct.size(), sesskey.size() + pgp_cipher_aead_tag_len(enc2.aead_alg));
     rnp::secure_bytes back;
     assert_rnp_success(mat->decrypt(global_ctx, back, enc2));
     EXPECT_EQ(back, sesskey);
@@ -276,7 +277,7 @@ TEST_F(rnp_tests, psk_signature_roundtrip)
     pgp::PSKSigMaterial     sig(PGP_HASH_SHA256);
     assert_rnp_success(mat->sign(global_ctx, sig, digest));
     EXPECT_EQ(sig.salt.size(), pgp::PSKSigMaterial::SALT_LEN);
-    EXPECT_EQ(sig.tag.size(), pgp_cipher_aead_tag_len(PGP_AEAD_OCB));
+    EXPECT_EQ(sig.tag.size(), pgp_cipher_aead_tag_len(sig.aead_alg));
     assert_rnp_success(mat->verify(global_ctx, sig, digest));
 
     /* a different digest must not verify */
@@ -450,6 +451,9 @@ decrypt_draft_message(const std::string &armor)
 
 TEST_F(rnp_tests, psk_decrypt_draft_a2_v6_pkesk)
 {
+    if (!ocb_mode_supported()) {
+        GTEST_SKIP() << "draft vector requires OCB";
+    }
     /* Appendix A.2: v6 PKESK (AES-128/OCB KEK) + v2 SEIPD (AES-256/GCM) */
     static const std::string msg =
       "-----BEGIN PGP MESSAGE-----\n"
@@ -464,6 +468,9 @@ TEST_F(rnp_tests, psk_decrypt_draft_a2_v6_pkesk)
 
 TEST_F(rnp_tests, psk_decrypt_draft_a3_v3_pkesk)
 {
+    if (!ocb_mode_supported()) {
+        GTEST_SKIP() << "draft vector requires OCB";
+    }
     /* Appendix A.3: v3 PKESK (AES-128/OCB KEK) + v1 SEIPD */
     static const std::string msg =
       "-----BEGIN PGP MESSAGE-----\n"
@@ -1267,6 +1274,517 @@ TEST_F(rnp_tests, psk_encrypt_v6_pkesk_and_wrong_key)
     rnp_output_destroy(encrypted);
     rnp_key_handle_destroy(key);
     rnp_ffi_destroy(ffi2);
+    rnp_ffi_destroy(ffi);
+}
+
+static void
+psk_set_pass_provider(rnp_ffi_t ffi, const char *password)
+{
+    if (password) {
+        assert_rnp_success(
+          rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) password));
+    } else {
+        assert_rnp_success(rnp_ffi_set_pass_provider(ffi, NULL, NULL));
+    }
+}
+
+static void
+psk_encrypt_attempt(rnp_ffi_t             ffi,
+                    rnp_key_handle_t      key,
+                    const std::string &   msg,
+                    const char *          password,
+                    rnp_result_t &        result,
+                    std::vector<uint8_t> &encrypted)
+{
+    psk_set_pass_provider(ffi, password);
+    rnp_input_t      input = NULL;
+    rnp_output_t     output = NULL;
+    rnp_op_encrypt_t op = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) msg.data(), msg.size(), false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_op_encrypt_create(&op, ffi, input, output));
+    assert_rnp_success(rnp_op_encrypt_add_recipient(op, key));
+    result = rnp_op_encrypt_execute(op);
+    rnp_op_encrypt_destroy(op);
+    rnp_input_destroy(input);
+    encrypted.clear();
+    if (result == RNP_SUCCESS) {
+        uint8_t *buf = NULL;
+        size_t   len = 0;
+        assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+        encrypted.assign(buf, buf + len);
+    }
+    rnp_output_destroy(output);
+}
+
+static void
+psk_decrypt_attempt(rnp_ffi_t                   ffi,
+                    const std::vector<uint8_t> &encrypted,
+                    const char *                password,
+                    rnp_result_t &              result,
+                    std::string &               plain)
+{
+    psk_set_pass_provider(ffi, password);
+    rnp_input_t  input = NULL;
+    rnp_output_t output = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&input, encrypted.data(), encrypted.size(), false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    result = rnp_decrypt(ffi, input, output);
+    rnp_input_destroy(input);
+    plain.clear();
+    if (result == RNP_SUCCESS) {
+        uint8_t *buf = NULL;
+        size_t   len = 0;
+        assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+        plain.assign((const char *) buf, len);
+    }
+    rnp_output_destroy(output);
+}
+
+static void
+psk_sign_attempt(rnp_ffi_t             ffi,
+                 rnp_key_handle_t      key,
+                 const std::string &   msg,
+                 const char *          password,
+                 rnp_result_t &        result,
+                 std::vector<uint8_t> &signedmsg)
+{
+    psk_set_pass_provider(ffi, password);
+    rnp_input_t   input = NULL;
+    rnp_output_t  output = NULL;
+    rnp_op_sign_t op = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) msg.data(), msg.size(), false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_op_sign_create(&op, ffi, input, output));
+    result = rnp_op_sign_add_signature(op, key, NULL);
+    if (result == RNP_SUCCESS) {
+        result = rnp_op_sign_execute(op);
+    }
+    rnp_op_sign_destroy(op);
+    rnp_input_destroy(input);
+    signedmsg.clear();
+    if (result == RNP_SUCCESS) {
+        uint8_t *buf = NULL;
+        size_t   len = 0;
+        assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+        signedmsg.assign(buf, buf + len);
+    }
+    rnp_output_destroy(output);
+}
+
+static void
+psk_verify_attempt(rnp_ffi_t                   ffi,
+                   const std::vector<uint8_t> &signedmsg,
+                   const char *                password,
+                   rnp_result_t &              result)
+{
+    psk_set_pass_provider(ffi, password);
+    rnp_input_t     input = NULL;
+    rnp_output_t    output = NULL;
+    rnp_op_verify_t verify = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&input, signedmsg.data(), signedmsg.size(), false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_op_verify_create(&verify, ffi, input, output));
+    result = rnp_op_verify_execute(verify);
+    rnp_op_verify_destroy(verify);
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+}
+
+static void
+psk_cleartext_sign(rnp_ffi_t                            ffi,
+                   const std::vector<rnp_key_handle_t> &keys,
+                   const std::string &                  msg,
+                   std::vector<uint8_t> &               signedmsg)
+{
+    rnp_input_t   input = NULL;
+    rnp_output_t  output = NULL;
+    rnp_op_sign_t op = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) msg.data(), msg.size(), false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_op_sign_cleartext_create(&op, ffi, input, output));
+    for (auto key : keys) {
+        assert_rnp_success(rnp_op_sign_add_signature(op, key, NULL));
+    }
+    assert_rnp_success(rnp_op_sign_execute(op));
+    rnp_op_sign_destroy(op);
+    rnp_input_destroy(input);
+    uint8_t *buf = NULL;
+    size_t   len = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+    signedmsg.assign(buf, buf + len);
+    rnp_output_destroy(output);
+}
+
+static void
+psk_cleartext_verify(rnp_ffi_t                   ffi,
+                     const std::vector<uint8_t> &signedmsg,
+                     rnp_result_t &              result,
+                     size_t &                    sigcount,
+                     bool &                      all_valid)
+{
+    rnp_input_t     input = NULL;
+    rnp_output_t    output = NULL;
+    rnp_op_verify_t verify = NULL;
+    sigcount = 0;
+    all_valid = false;
+    assert_rnp_success(
+      rnp_input_from_memory(&input, signedmsg.data(), signedmsg.size(), false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_op_verify_create(&verify, ffi, input, output));
+    result = rnp_op_verify_execute(verify);
+    if (result == RNP_SUCCESS) {
+        assert_rnp_success(rnp_op_verify_get_signature_count(verify, &sigcount));
+        all_valid = true;
+        for (size_t i = 0; i < sigcount; i++) {
+            rnp_op_verify_signature_t sig = NULL;
+            assert_rnp_success(rnp_op_verify_get_signature_at(verify, i, &sig));
+            if (rnp_op_verify_signature_get_status(sig) != RNP_SUCCESS) {
+                all_valid = false;
+            }
+        }
+    }
+    rnp_op_verify_destroy(verify);
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+}
+
+TEST_F(rnp_tests, psk_generate_key_json_protected)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    psk_set_pass_provider(ffi, "password");
+
+    char *results = NULL;
+    assert_rnp_success(rnp_generate_key_json(
+      ffi,
+      "{\"primary\":{\"type\":\"Persistent Symmetric\",\"length\":256,"
+      "\"protection\":{\"argon2_t\":1,\"argon2_p\":1,\"argon2_m_kib\":64}}}",
+      &results));
+    ASSERT_NE(results, nullptr);
+    auto jso = nlohmann::ordered_json::parse(results);
+    rnp_buffer_destroy(results);
+    ASSERT_TRUE(jso.contains("primary"));
+    ASSERT_TRUE(jso["primary"].contains("grip"));
+    std::string grip = jso["primary"]["grip"].get<std::string>();
+    ASSERT_FALSE(grip.empty());
+
+    rnp_key_handle_t key = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "grip", grip.c_str(), &key));
+    ASSERT_NE(key, nullptr);
+    bool protected_flag = false;
+    assert_rnp_success(rnp_key_is_protected(key, &protected_flag));
+    EXPECT_TRUE(protected_flag);
+    assert_rnp_failure(rnp_key_unlock(key, "wrong"));
+    assert_rnp_success(rnp_key_unlock(key, "password"));
+    assert_rnp_success(rnp_key_lock(key));
+
+    rnp_output_t sec = NULL;
+    assert_rnp_success(rnp_output_to_memory(&sec, 0));
+    assert_rnp_success(rnp_key_export(key, sec, RNP_KEY_EXPORT_SECRET));
+    uint8_t *buf = NULL;
+    size_t   len = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(sec, &buf, &len, false));
+    ASSERT_GT(len, 0);
+    pgp_source_t src;
+    assert_rnp_success(init_mem_src(&src, buf, len, false));
+    pgp_transferable_key_t tk;
+    assert_rnp_success(process_pgp_key_auto(src, tk, false, false));
+    EXPECT_EQ(tk.key.sec_protection.s2k.usage, PGP_S2KU_AEAD);
+    auto *mat = dynamic_cast<pgp::PersistentSymmetricKeyMaterial *>(tk.key.material.get());
+    ASSERT_NE(mat, nullptr);
+    assert_rnp_success(decrypt_secret_key(&tk.key, "password"));
+    EXPECT_TRUE(mat->secret());
+    EXPECT_EQ(mat->symm_alg(), PGP_SA_AES_256);
+
+    rnp_output_destroy(sec);
+    rnp_key_handle_destroy(key);
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, psk_generate_key_save_load_roundtrip)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    rnp_op_generate_t op = NULL;
+    assert_rnp_success(rnp_op_generate_create(&op, ffi, RNP_ALGNAME_PERSISTENT_SYMMETRIC));
+    assert_rnp_success(rnp_op_generate_set_bits(op, 192));
+    assert_rnp_success(rnp_op_generate_set_protection_password(op, "password"));
+    assert_rnp_success(rnp_op_generate_execute(op));
+    rnp_key_handle_t key = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(op, &key));
+    rnp_op_generate_destroy(op);
+    ASSERT_NE(key, nullptr);
+    char *fp = NULL;
+    assert_rnp_success(rnp_key_get_fprint(key, &fp));
+    ASSERT_NE(fp, nullptr);
+
+    rnp_output_t out = NULL;
+    assert_rnp_success(rnp_output_to_memory(&out, 0));
+    assert_rnp_success(rnp_save_keys(ffi, "GPG", out, RNP_LOAD_SAVE_SECRET_KEYS));
+    uint8_t *buf = NULL;
+    size_t   len = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(out, &buf, &len, false));
+    ASSERT_GT(len, 0);
+
+    rnp_ffi_t ffi2 = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi2, "GPG", "GPG"));
+    psk_set_pass_provider(ffi2, "password");
+    rnp_input_t in = NULL;
+    assert_rnp_success(rnp_input_from_memory(&in, buf, len, false));
+    assert_rnp_success(rnp_load_keys(ffi2, "GPG", in, RNP_LOAD_SAVE_SECRET_KEYS));
+    rnp_input_destroy(in);
+    rnp_output_destroy(out);
+
+    size_t count = 0;
+    assert_rnp_success(rnp_get_public_key_count(ffi2, &count));
+    EXPECT_EQ(count, 0);
+    assert_rnp_success(rnp_get_secret_key_count(ffi2, &count));
+    EXPECT_EQ(count, 1);
+
+    rnp_key_handle_t loaded = NULL;
+    assert_rnp_success(rnp_locate_key(ffi2, "fingerprint", fp, &loaded));
+    rnp_buffer_destroy(fp);
+    ASSERT_NE(loaded, nullptr);
+    uint32_t bits = 0;
+    assert_rnp_success(rnp_key_get_bits(loaded, &bits));
+    EXPECT_EQ(bits, 192);
+    bool protected_flag = false;
+    assert_rnp_success(rnp_key_is_protected(loaded, &protected_flag));
+    EXPECT_TRUE(protected_flag);
+    assert_rnp_failure(rnp_key_unlock(loaded, "wrong"));
+    assert_rnp_success(rnp_key_unlock(loaded, "password"));
+
+    const std::string    msg = "PSK save/load roundtrip";
+    std::vector<uint8_t> signedmsg;
+    rnp_result_t         result = RNP_ERROR_GENERIC;
+    psk_sign_attempt(ffi2, loaded, msg, "password", result, signedmsg);
+    assert_rnp_success(result);
+    ASSERT_FALSE(signedmsg.empty());
+    psk_verify_attempt(ffi2, signedmsg, "password", result);
+    assert_rnp_success(result);
+
+    rnp_key_handle_destroy(loaded);
+    rnp_ffi_destroy(ffi2);
+    rnp_key_handle_destroy(key);
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, psk_protected_key_wrong_passphrase)
+{
+    const std::string pass = "correct-password";
+    rnp_ffi_t         ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    rnp_op_generate_t op = NULL;
+    assert_rnp_success(rnp_op_generate_create(&op, ffi, RNP_ALGNAME_PERSISTENT_SYMMETRIC));
+    assert_rnp_success(rnp_op_generate_set_bits(op, 256));
+    assert_rnp_success(rnp_op_generate_set_protection_password(op, pass.c_str()));
+    assert_rnp_success(rnp_op_generate_execute(op));
+    rnp_key_handle_t key = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(op, &key));
+    rnp_op_generate_destroy(op);
+    ASSERT_NE(key, nullptr);
+    assert_rnp_success(rnp_key_unlock(key, pass.c_str()));
+    assert_rnp_success(rnp_key_lock(key));
+
+    const std::string    msg = "protected PSK passphrase checks";
+    rnp_result_t         result = RNP_SUCCESS;
+    std::vector<uint8_t> encrypted;
+    std::string          plain;
+
+    psk_encrypt_attempt(ffi, key, msg, "wrong", result, encrypted);
+    EXPECT_NE(result, RNP_SUCCESS);
+    EXPECT_TRUE(encrypted.empty());
+    psk_encrypt_attempt(ffi, key, msg, NULL, result, encrypted);
+    EXPECT_NE(result, RNP_SUCCESS);
+    EXPECT_TRUE(encrypted.empty());
+    psk_encrypt_attempt(ffi, key, msg, pass.c_str(), result, encrypted);
+    assert_rnp_success(result);
+    ASSERT_FALSE(encrypted.empty());
+
+    assert_rnp_success(rnp_key_lock(key));
+    psk_decrypt_attempt(ffi, encrypted, "wrong", result, plain);
+    EXPECT_NE(result, RNP_SUCCESS);
+    psk_decrypt_attempt(ffi, encrypted, NULL, result, plain);
+    EXPECT_NE(result, RNP_SUCCESS);
+    psk_decrypt_attempt(ffi, encrypted, pass.c_str(), result, plain);
+    assert_rnp_success(result);
+    EXPECT_EQ(plain, msg);
+
+    std::vector<uint8_t> signedmsg;
+    assert_rnp_success(rnp_key_lock(key));
+    psk_sign_attempt(ffi, key, msg, pass.c_str(), result, signedmsg);
+    assert_rnp_success(result);
+    ASSERT_FALSE(signedmsg.empty());
+
+    assert_rnp_success(rnp_key_lock(key));
+    psk_verify_attempt(ffi, signedmsg, "wrong", result);
+    EXPECT_NE(result, RNP_SUCCESS);
+    psk_verify_attempt(ffi, signedmsg, NULL, result);
+    EXPECT_NE(result, RNP_SUCCESS);
+    psk_verify_attempt(ffi, signedmsg, pass.c_str(), result);
+    assert_rnp_success(result);
+
+    rnp_key_handle_destroy(key);
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, psk_generate_key_rejects_parameters)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    rnp_op_generate_t op = NULL;
+    assert_rnp_success(rnp_op_generate_create(&op, ffi, RNP_ALGNAME_PERSISTENT_SYMMETRIC));
+    assert_rnp_failure(rnp_op_generate_set_userid(op, "uid"));
+    assert_rnp_failure(rnp_op_generate_add_usage(op, "sign"));
+    assert_rnp_failure(rnp_op_generate_clear_usage(op));
+    assert_rnp_failure(rnp_op_generate_set_expiration(op, 100));
+    assert_rnp_failure(rnp_op_generate_set_hash(op, "SHA256"));
+    assert_rnp_failure(rnp_op_generate_clear_pref_hashes(op));
+    assert_rnp_failure(rnp_op_generate_add_pref_hash(op, "SHA256"));
+    assert_rnp_failure(rnp_op_generate_clear_pref_compression(op));
+    assert_rnp_failure(rnp_op_generate_add_pref_compression(op, "ZLIB"));
+    assert_rnp_failure(rnp_op_generate_clear_pref_ciphers(op));
+    assert_rnp_failure(rnp_op_generate_add_pref_cipher(op, "AES256"));
+    assert_rnp_failure(rnp_op_generate_set_pref_keyserver(op, "hkps://example"));
+    assert_rnp_failure(rnp_op_generate_set_curve(op, "NIST P-256"));
+    assert_rnp_failure(rnp_op_generate_set_dsa_qbits(op, 256));
+    assert_rnp_success(rnp_op_generate_set_bits(op, 128));
+    assert_rnp_success(rnp_op_generate_execute(op));
+    rnp_key_handle_t key = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(op, &key));
+    rnp_op_generate_destroy(op);
+    ASSERT_NE(key, nullptr);
+    uint32_t bits = 0;
+    assert_rnp_success(rnp_key_get_bits(key, &bits));
+    EXPECT_EQ(bits, 128);
+    rnp_key_handle_destroy(key);
+    rnp_ffi_destroy(ffi);
+
+    /* the generic rnp_generate_key_ex path still works for a PSK */
+    rnp_ffi_t        ffi2 = NULL;
+    rnp_key_handle_t key2 = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi2, "GPG", "GPG"));
+    assert_rnp_success(rnp_generate_key_ex(ffi2,
+                                           RNP_ALGNAME_PERSISTENT_SYMMETRIC,
+                                           NULL,
+                                           128,
+                                           0,
+                                           NULL,
+                                           NULL,
+                                           "ignored-userid",
+                                           "password",
+                                           &key2));
+    ASSERT_NE(key2, nullptr);
+    assert_rnp_success(rnp_key_unlock(key2, "password"));
+    assert_rnp_success(rnp_key_get_bits(key2, &bits));
+    EXPECT_EQ(bits, 128);
+    rnp_key_handle_destroy(key2);
+    rnp_ffi_destroy(ffi2);
+}
+
+TEST_F(rnp_tests, psk_cleartext_edge_cases)
+{
+    rnp_key_handle_t key = NULL;
+    rnp_ffi_t        ffi = NULL;
+    ffi_with_draft_key(&ffi, &key);
+    ASSERT_NE(key, nullptr);
+
+    const std::vector<std::string> messages = {
+      "",
+      "line one\r\nline two\r\n",
+      "trailing spaces   \nline with tab\t\n",
+      "single line without newline",
+    };
+    for (const auto &msg : messages) {
+        std::vector<uint8_t> signedmsg;
+        psk_cleartext_sign(ffi, {key}, msg, signedmsg);
+        ASSERT_FALSE(signedmsg.empty());
+        rnp_result_t result = RNP_ERROR_GENERIC;
+        size_t       sigcount = 0;
+        bool         all_valid = false;
+        psk_cleartext_verify(ffi, signedmsg, result, sigcount, all_valid);
+        assert_rnp_success(result);
+        EXPECT_EQ(sigcount, 1);
+        EXPECT_TRUE(all_valid);
+    }
+
+    /* tampered text must fail verification */
+    const std::string    msg = "original message for tampering";
+    std::vector<uint8_t> signedmsg;
+    psk_cleartext_sign(ffi, {key}, msg, signedmsg);
+    std::string text(signedmsg.begin(), signedmsg.end());
+    auto        pos = text.find("original");
+    ASSERT_NE(pos, std::string::npos);
+    text[pos] = 'X';
+    signedmsg.assign(text.begin(), text.end());
+    rnp_result_t result = RNP_SUCCESS;
+    size_t       sigcount = 0;
+    bool         all_valid = true;
+    psk_cleartext_verify(ffi, signedmsg, result, sigcount, all_valid);
+    assert_rnp_failure(result);
+
+    /* trailing spaces/tabs are stripped from the signed canonical text */
+    const std::string wsmsg = "line with spaces   \t\n";
+    psk_cleartext_sign(ffi, {key}, wsmsg, signedmsg);
+    text.assign(signedmsg.begin(), signedmsg.end());
+    const std::string trailing = "line with spaces   \t";
+    pos = text.find(trailing);
+    ASSERT_NE(pos, std::string::npos);
+    text.replace(pos, trailing.size(), "line with spaces \t");
+    signedmsg.assign(text.begin(), text.end());
+    psk_cleartext_verify(ffi, signedmsg, result, sigcount, all_valid);
+    assert_rnp_success(result);
+    EXPECT_EQ(sigcount, 1);
+    EXPECT_TRUE(all_valid);
+
+    rnp_key_handle_destroy(key);
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, psk_cleartext_mixed_v4_v6_signers)
+{
+    rnp_key_handle_t psk = NULL;
+    rnp_ffi_t        ffi = NULL;
+    ffi_with_draft_key(&ffi, &psk);
+    ASSERT_NE(psk, nullptr);
+
+    rnp_op_generate_t gen = NULL;
+    assert_rnp_success(rnp_op_generate_create(&gen, ffi, "ECDSA"));
+    assert_rnp_success(rnp_op_generate_set_curve(gen, "NIST P-256"));
+    assert_rnp_success(rnp_op_generate_set_userid(gen, "v4 signer <v4@rnp>"));
+    assert_rnp_success(rnp_op_generate_execute(gen));
+    rnp_key_handle_t v4 = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(gen, &v4));
+    rnp_op_generate_destroy(gen);
+    ASSERT_NE(v4, nullptr);
+
+    const std::string    msg = "signed by v6 PSK and v4 ECDSA";
+    std::vector<uint8_t> signedmsg;
+    psk_cleartext_sign(ffi, {psk, v4}, msg, signedmsg);
+    rnp_result_t result = RNP_ERROR_GENERIC;
+    size_t       sigcount = 0;
+    bool         all_valid = false;
+    psk_cleartext_verify(ffi, signedmsg, result, sigcount, all_valid);
+    assert_rnp_success(result);
+    EXPECT_EQ(sigcount, 2);
+    EXPECT_TRUE(all_valid);
+
+    std::string text(signedmsg.begin(), signedmsg.end());
+    auto        pos = text.find("signed by");
+    ASSERT_NE(pos, std::string::npos);
+    text[pos] = 'X';
+    signedmsg.assign(text.begin(), text.end());
+    psk_cleartext_verify(ffi, signedmsg, result, sigcount, all_valid);
+    assert_rnp_failure(result);
+
+    rnp_key_handle_destroy(v4);
+    rnp_key_handle_destroy(psk);
     rnp_ffi_destroy(ffi);
 }
 
