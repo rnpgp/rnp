@@ -780,34 +780,57 @@ IntendedRecipientFingerprint::clone() const
 /* Replacement key signature subpacket (draft-ietf-openpgp-replacementkey) */
 
 bool
-ReplacementKey::check_size(size_t size) const noexcept
-{
-    return size >= 1;
-}
-
-bool
 ReplacementKey::parse_data(const uint8_t *data, size_t size)
 {
-    class_ = data[0];
     targets_.clear();
     record_count_ = 0;
+    malformed_ = false;
+    empty_body_ = false;
+    raw_tail_.clear();
+    if (!size) {
+        /* No class octet. Type 100 is the TEMPORARY code point and remains
+         * available to private uses, so an empty or malformed body must not
+         * fail parsing of the enclosing signature; keep the subpacket as
+         * malformed instead. */
+        class_ = 0;
+        malformed_ = true;
+        empty_body_ = true;
+        return true;
+    }
+    class_ = data[0];
     const bool backward = class_ & FLAG_BACKWARD_REFERENCES;
     size_t     off = 1;
     while (off < size) {
         const uint8_t reclen = data[off];
-        /* The record length octet is authoritative; a record that overruns
-         * the subpacket body is malformed and fails the whole subpacket. */
-        if (!reclen || off + 1 + reclen > size) {
+        if (static_cast<size_t>(reclen) > size - off - 1) {
+            /* An overrunning record length leaves the remaining body
+             * unparseable. The record length is authoritative (draft section
+             * 4), so keep the remaining bytes verbatim and mark the subpacket
+             * malformed rather than failing the signature. */
             RNP_LOG("malformed replacement-key target record (length %" PRIu8 ")", reclen);
-            return false;
+            malformed_ = true;
+            raw_tail_.assign(data + off, data + size);
+            break;
         }
         record_count_++;
         const uint8_t *rec = data + off + 1;
-        const uint8_t  version = rec[0];
-        size_t         fplen = 0;
+        if (!reclen) {
+            /* Zero-length record: malformed target record, ignored per the
+             * draft. Kept verbatim as an empty body for round-tripping. */
+            Target target;
+            target.raw_present = true;
+            targets_.push_back(std::move(target));
+            off += 1;
+            continue;
+        }
+        const uint8_t version = rec[0];
+        size_t        fplen = 0;
         switch (version) {
         case 4:
             fplen = V4_FINGERPRINT_LEN;
+            break;
+        case 5:
+            fplen = V5_FINGERPRINT_LEN;
             break;
         case 6:
             fplen = V6_FINGERPRINT_LEN;
@@ -826,18 +849,21 @@ ReplacementKey::parse_data(const uint8_t *data, size_t size)
             /* Unknown version, or a record too short for the known layout:
              * keep the body verbatim so a round-trip preserves the octets. */
             target.raw.assign(rec, rec + reclen);
+            target.raw_present = true;
         }
         targets_.push_back(std::move(target));
         off += 1 + reclen;
     }
     if (!record_count_) {
-        return false;
-    }
-    /* Forward references name exactly one replacement primary key; only
-     * backward references may carry multiple target records. */
-    if (!backward && record_count_ != 1) {
+        /* Either the class octet alone or a trailing byte that could not be
+         * parsed as a record length: the subpacket has no target records. */
+        RNP_LOG("replacement-key subpacket carries no target records");
+        malformed_ = true;
+    } else if (!backward && record_count_ != 1) {
+        /* Forward references name exactly one replacement primary key; only
+         * backward references may carry multiple target records. */
         RNP_LOG("replacement-key forward reference must carry exactly one record");
-        return false;
+        malformed_ = true;
     }
     return true;
 }
@@ -846,9 +872,12 @@ void
 ReplacementKey::write_data()
 {
     data_.clear();
+    if (empty_body_) {
+        return;
+    }
     data_.push_back(class_);
     for (const auto &target : targets_) {
-        if (target.raw.empty()) {
+        if (target.raw.empty() && !target.raw_present) {
             const size_t reclen = 1 + target.fingerprint.size() + target.imprint.size();
             if (reclen > UINT8_MAX) {
                 throw std::invalid_argument("replacement-key target record too long");
@@ -865,6 +894,7 @@ ReplacementKey::write_data()
             data_.insert(data_.end(), target.raw.begin(), target.raw.end());
         }
     }
+    data_.insert(data_.end(), raw_tail_.begin(), raw_tail_.end());
 }
 
 RawPtr

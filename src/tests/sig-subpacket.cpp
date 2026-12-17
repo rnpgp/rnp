@@ -47,9 +47,10 @@ make_target(uint8_t version, uint8_t seed)
 {
     ReplacementKey::Target target;
     target.version = version;
-    target.fingerprint.assign(version == 6 ? ReplacementKey::V6_FINGERPRINT_LEN :
-                                             ReplacementKey::V4_FINGERPRINT_LEN,
-                              seed);
+    const size_t fplen = version == 4 ? ReplacementKey::V4_FINGERPRINT_LEN :
+                         version == 5 ? ReplacementKey::V5_FINGERPRINT_LEN :
+                                        ReplacementKey::V6_FINGERPRINT_LEN;
+    target.fingerprint.assign(fplen, seed);
     target.imprint.assign(ReplacementKey::IMPRINT_LEN, seed);
     return target;
 }
@@ -135,6 +136,94 @@ TEST_F(rnp_tests, sig_unhashed_malformed_subpacket_skipped)
     src.close();
 }
 
+/* Build a v4 RSA/SHA256 signature packet carrying a creation-time subpacket
+ * and a Replacement Key subpacket (type 100) with the specified body in the
+ * hashed area. */
+static std::vector<uint8_t>
+build_sig_with_hashed_rksp(const std::vector<uint8_t> &rksp_body)
+{
+    pgp_packet_body_t body(PGP_PKT_SIGNATURE);
+    body.add_byte(4);
+    body.add_byte(PGP_SIG_BINARY);
+    body.add_byte(PGP_PKA_RSA);
+    body.add_byte(PGP_HASH_SHA256);
+    std::vector<uint8_t> hashed = {5, 2, 0x70, 0x00, 0x00, 0x00};
+    hashed.push_back(static_cast<uint8_t>(1 + rksp_body.size()));
+    hashed.push_back(100); /* Replacement Key subpacket type */
+    hashed.insert(hashed.end(), rksp_body.begin(), rksp_body.end());
+    body.add_uint16(hashed.size());
+    body.add(hashed);
+    body.add_uint16(0); /* unhashed subpackets length */
+    body.add_uint16(0); /* left two octets of the hash */
+    body.add_uint16(8); /* a one-octet MPI */
+    body.add_byte(0x80);
+
+    pgp_dest_t dst;
+    (void) init_mem_dest(&dst, NULL, 0);
+    body.write(dst);
+    auto *               mem = static_cast<uint8_t *>(mem_dest_get_memory(&dst));
+    std::vector<uint8_t> out(mem, mem + dst.writeb);
+    dst_close(&dst, true);
+    return out;
+}
+
+TEST_F(rnp_tests, sig_hashed_malformed_replacement_key_subpacket_parsed)
+{
+    /* Type 100 is TEMPORARY in the private/experimental range: a malformed
+     * Replacement Key subpacket must not fail parsing of the enclosing
+     * signature, and the malformed subpacket is kept for inspection. */
+    auto         bytes = build_sig_with_hashed_rksp({0x00}); /* zero records */
+    pgp_source_t src;
+    assert_rnp_success(init_mem_src(&src, bytes.data(), bytes.size(), false));
+    pgp::pkt::Signature sig;
+    assert_rnp_success(sig.parse(src));
+    src.close();
+    auto *sub = sig.get_subpkt(Type::Private_100, true);
+    assert_non_null(sub);
+    auto *rk = dynamic_cast<const ReplacementKey *>(sub);
+    assert_non_null(rk);
+    assert_true(rk->malformed());
+    assert_true(rk->targets().empty());
+
+    /* Record overrun in the hashed area parses as a malformed subpacket too. */
+    bytes = build_sig_with_hashed_rksp({0x00, 200, 4, 1, 2, 3});
+    assert_rnp_success(init_mem_src(&src, bytes.data(), bytes.size(), false));
+    pgp::pkt::Signature sig2;
+    assert_rnp_success(sig2.parse(src));
+    src.close();
+    sub = sig2.get_subpkt(Type::Private_100, true);
+    assert_non_null(sub);
+    rk = dynamic_cast<const ReplacementKey *>(sub);
+    assert_non_null(rk);
+    assert_true(rk->malformed());
+    assert_true(rk->targets().empty());
+
+    /* A malformed target record inside an otherwise well-formed backward
+     * subpacket is ignored while the valid record remains understood. */
+    std::vector<uint8_t> body;
+    body.push_back(ReplacementKey::FLAG_BACKWARD_REFERENCES);
+    body.push_back(10); /* short v4 record: version + 9 octets */
+    body.push_back(4);
+    body.insert(body.end(), 9, 0x99);
+    body.push_back(1 + ReplacementKey::V4_FINGERPRINT_LEN + ReplacementKey::IMPRINT_LEN);
+    body.push_back(4);
+    body.insert(body.end(), ReplacementKey::V4_FINGERPRINT_LEN, 0xAA);
+    body.insert(body.end(), ReplacementKey::IMPRINT_LEN, 0xAA);
+    bytes = build_sig_with_hashed_rksp(body);
+    assert_rnp_success(init_mem_src(&src, bytes.data(), bytes.size(), false));
+    pgp::pkt::Signature sig3;
+    assert_rnp_success(sig3.parse(src));
+    src.close();
+    sub = sig3.get_subpkt(Type::Private_100, true);
+    assert_non_null(sub);
+    rk = dynamic_cast<const ReplacementKey *>(sub);
+    assert_non_null(rk);
+    assert_false(rk->malformed());
+    assert_int_equal(rk->targets().size(), 2);
+    assert_false(rk->targets()[0].understood());
+    assert_true(rk->targets()[1].understood());
+}
+
 TEST_F(rnp_tests, replacement_key_forward_single_target_roundtrip)
 {
     ReplacementKey sub;
@@ -176,7 +265,7 @@ TEST_F(rnp_tests, replacement_key_backward_multiple_targets)
     EXPECT_EQ(rk->targets()[1].fingerprint.size(), ReplacementKey::V6_FINGERPRINT_LEN);
 }
 
-TEST_F(rnp_tests, replacement_key_forward_rejects_multiple_records)
+TEST_F(rnp_tests, replacement_key_forward_multiple_records_malformed)
 {
     std::vector<uint8_t> bytes;
     bytes.push_back(0x00); /* forward reference */
@@ -190,19 +279,28 @@ TEST_F(rnp_tests, replacement_key_forward_rejects_multiple_records)
                 4,
                 filled(ReplacementKey::V4_FINGERPRINT_LEN, 2),
                 filled(ReplacementKey::IMPRINT_LEN, 2));
+    expect_roundtrip(bytes);
     auto parsed = Raw::create(100, true, false);
     ASSERT_NE(parsed, nullptr);
-    /* Forward references MUST carry exactly one target record. */
-    EXPECT_FALSE(parsed->parse(bytes.data(), bytes.size()));
+    /* Forward references MUST carry exactly one target record, so the
+     * subpacket is malformed and its records are ignored, but it still
+     * parses and round-trips. */
+    ASSERT_TRUE(parsed->parse(bytes.data(), bytes.size()));
+    const auto *rk = dynamic_cast<const ReplacementKey *>(parsed.get());
+    ASSERT_NE(rk, nullptr);
+    EXPECT_TRUE(rk->malformed());
+    ASSERT_EQ(rk->targets().size(), 2);
+    EXPECT_TRUE(rk->targets()[0].understood());
+    EXPECT_TRUE(rk->targets()[1].understood());
 }
 
 TEST_F(rnp_tests, replacement_key_unknown_version_record_preserved)
 {
     std::vector<uint8_t> bytes;
     bytes.push_back(ReplacementKey::FLAG_BACKWARD_REFERENCES);
-    /* Version 5 is not understood: the record length is authoritative and
+    /* Version 7 is not understood: the record length is authoritative and
      * the record must survive a round-trip byte-for-byte. */
-    push_record(bytes, 1 + 20 + 32, 5, filled(20, 0x55), filled(32, 0x55));
+    push_record(bytes, 1 + 20 + 32, 7, filled(20, 0x55), filled(32, 0x55));
     push_record(bytes,
                 1 + ReplacementKey::V6_FINGERPRINT_LEN + ReplacementKey::IMPRINT_LEN,
                 6,
@@ -215,9 +313,32 @@ TEST_F(rnp_tests, replacement_key_unknown_version_record_preserved)
     const auto *rk = dynamic_cast<const ReplacementKey *>(parsed.get());
     ASSERT_NE(rk, nullptr);
     ASSERT_EQ(rk->targets().size(), 2);
+    EXPECT_FALSE(rk->targets()[0].understood());
     EXPECT_TRUE(rk->targets()[0].fingerprint.empty());
     EXPECT_EQ(rk->targets()[0].raw.size(), 1 + 20 + 32);
+    EXPECT_TRUE(rk->targets()[1].understood());
     EXPECT_EQ(rk->targets()[1].fingerprint.size(), ReplacementKey::V6_FINGERPRINT_LEN);
+}
+
+TEST_F(rnp_tests, replacement_key_v5_target_record)
+{
+    ReplacementKey                      sub;
+    std::vector<ReplacementKey::Target> targets;
+    targets.push_back(make_target(5, 0x55));
+    sub.set_targets(targets);
+    const auto bytes = sub.write();
+    expect_roundtrip(bytes);
+
+    auto parsed = Raw::create(100, true, false);
+    ASSERT_TRUE(parsed->parse(bytes.data(), bytes.size()));
+    const auto *rk = dynamic_cast<const ReplacementKey *>(parsed.get());
+    ASSERT_NE(rk, nullptr);
+    ASSERT_EQ(rk->targets().size(), 1);
+    EXPECT_FALSE(rk->malformed());
+    EXPECT_TRUE(rk->targets()[0].understood());
+    EXPECT_EQ(rk->targets()[0].version, 5);
+    EXPECT_EQ(rk->targets()[0].fingerprint.size(), ReplacementKey::V5_FINGERPRINT_LEN);
+    EXPECT_EQ(rk->targets()[0].imprint.size(), ReplacementKey::IMPRINT_LEN);
 }
 
 TEST_F(rnp_tests, replacement_key_short_record_is_skipped)
@@ -232,13 +353,17 @@ TEST_F(rnp_tests, replacement_key_short_record_is_skipped)
                 4,
                 filled(ReplacementKey::V4_FINGERPRINT_LEN, 0xAA),
                 filled(ReplacementKey::IMPRINT_LEN, 0xAA));
+    expect_roundtrip(bytes);
     auto parsed = Raw::create(100, true, false);
     ASSERT_NE(parsed, nullptr);
     ASSERT_TRUE(parsed->parse(bytes.data(), bytes.size()));
     const auto *rk = dynamic_cast<const ReplacementKey *>(parsed.get());
     ASSERT_NE(rk, nullptr);
+    EXPECT_FALSE(rk->malformed());
     ASSERT_EQ(rk->targets().size(), 2);
+    EXPECT_FALSE(rk->targets()[0].understood());
     EXPECT_FALSE(rk->targets()[0].raw.empty());
+    EXPECT_TRUE(rk->targets()[1].understood());
     EXPECT_EQ(rk->targets()[1].version, 4);
 }
 
@@ -253,33 +378,81 @@ TEST_F(rnp_tests, replacement_key_trailing_octets_ignored)
                 4,
                 filled(ReplacementKey::V4_FINGERPRINT_LEN, 0x77),
                 filled(ReplacementKey::IMPRINT_LEN + 5, 0x77));
+    expect_roundtrip(bytes);
     auto parsed = Raw::create(100, true, false);
     ASSERT_NE(parsed, nullptr);
     ASSERT_TRUE(parsed->parse(bytes.data(), bytes.size()));
     const auto *rk = dynamic_cast<const ReplacementKey *>(parsed.get());
     ASSERT_NE(rk, nullptr);
+    EXPECT_FALSE(rk->malformed());
     ASSERT_EQ(rk->targets().size(), 1);
+    EXPECT_TRUE(rk->targets()[0].understood());
     EXPECT_EQ(rk->targets()[0].imprint.size(), ReplacementKey::IMPRINT_LEN);
 }
 
-TEST_F(rnp_tests, replacement_key_overrun_record_rejected)
+TEST_F(rnp_tests, replacement_key_overrun_record_malformed)
 {
     std::vector<uint8_t> bytes;
     bytes.push_back(0x00);
     /* The record length claims more octets than the body holds. */
     push_record(bytes, 200, 4, filled(30, 1), {});
+    expect_roundtrip(bytes);
     auto parsed = Raw::create(100, true, false);
     ASSERT_NE(parsed, nullptr);
-    EXPECT_FALSE(parsed->parse(bytes.data(), bytes.size()));
+    ASSERT_TRUE(parsed->parse(bytes.data(), bytes.size()));
+    const auto *rk = dynamic_cast<const ReplacementKey *>(parsed.get());
+    ASSERT_NE(rk, nullptr);
+    EXPECT_TRUE(rk->malformed());
+    EXPECT_TRUE(rk->targets().empty());
 }
 
-TEST_F(rnp_tests, replacement_key_zero_records_rejected)
+TEST_F(rnp_tests, replacement_key_zero_records_malformed)
 {
     std::vector<uint8_t> bytes;
     bytes.push_back(0x00);
+    expect_roundtrip(bytes);
     auto parsed = Raw::create(100, true, false);
     ASSERT_NE(parsed, nullptr);
-    EXPECT_FALSE(parsed->parse(bytes.data(), bytes.size()));
+    ASSERT_TRUE(parsed->parse(bytes.data(), bytes.size()));
+    const auto *rk = dynamic_cast<const ReplacementKey *>(parsed.get());
+    ASSERT_NE(rk, nullptr);
+    EXPECT_TRUE(rk->malformed());
+    EXPECT_TRUE(rk->targets().empty());
+}
+
+TEST_F(rnp_tests, replacement_key_empty_body_malformed)
+{
+    std::vector<uint8_t> bytes;
+    auto                 parsed = Raw::create(100, true, false);
+    ASSERT_NE(parsed, nullptr);
+    ASSERT_TRUE(parsed->parse(bytes.data(), bytes.size()));
+    const auto *rk = dynamic_cast<const ReplacementKey *>(parsed.get());
+    ASSERT_NE(rk, nullptr);
+    EXPECT_TRUE(rk->malformed());
+    EXPECT_TRUE(rk->targets().empty());
+    EXPECT_TRUE(parsed->write().empty());
+}
+
+TEST_F(rnp_tests, replacement_key_zero_length_record_ignored)
+{
+    std::vector<uint8_t> bytes;
+    bytes.push_back(ReplacementKey::FLAG_BACKWARD_REFERENCES);
+    bytes.push_back(0); /* zero-length record: malformed and ignored */
+    push_record(bytes,
+                1 + ReplacementKey::V4_FINGERPRINT_LEN + ReplacementKey::IMPRINT_LEN,
+                4,
+                filled(ReplacementKey::V4_FINGERPRINT_LEN, 0xAA),
+                filled(ReplacementKey::IMPRINT_LEN, 0xAA));
+    expect_roundtrip(bytes);
+    auto parsed = Raw::create(100, true, false);
+    ASSERT_NE(parsed, nullptr);
+    ASSERT_TRUE(parsed->parse(bytes.data(), bytes.size()));
+    const auto *rk = dynamic_cast<const ReplacementKey *>(parsed.get());
+    ASSERT_NE(rk, nullptr);
+    EXPECT_FALSE(rk->malformed());
+    ASSERT_EQ(rk->targets().size(), 2);
+    EXPECT_FALSE(rk->targets()[0].understood());
+    EXPECT_TRUE(rk->targets()[1].understood());
 }
 
 TEST_F(rnp_tests, replacement_key_unknown_class_bits_preserved)
