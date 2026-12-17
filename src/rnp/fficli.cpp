@@ -73,6 +73,12 @@
 #include <regex>
 #endif
 
+/* CLI output files are written through a temporary file in the target
+ * directory and renamed when the operation succeeds, so a failed operation
+ * does not leave a partial output file at the requested path. */
+#undef RNP_OUTPUT_FILE_OVERWRITE
+#define RNP_OUTPUT_FILE_OVERWRITE ((1U << 0) | RNP_OUTPUT_FILE_RANDOM)
+
 #ifdef HAVE_SYS_RESOURCE_H
 /* When system resource consumption limit controls are available this
  * can be used to attempt to disable core dumps which may leak
@@ -2392,9 +2398,8 @@ cli_rnp_output_to_specifier(cli_rnp_t &rnp, const std::string &spec, bool discar
     } else {
         /* The path originates from the tool's own command line, so it is not
          * untrusted data; the warning is suppressed. */
-        uint32_t flags = RNP_OUTPUT_FILE_OVERWRITE | RNP_OUTPUT_FILE_RANDOM;
         // codeql[cpp/path-injection]
-        res = rnp_output_to_file(&output, path.c_str(), flags);
+        res = rnp_output_to_file(&output, path.c_str(), RNP_OUTPUT_FILE_OVERWRITE);
     }
     return res ? NULL : output;
 }
