@@ -3409,6 +3409,17 @@ try {
 FFI_GUARD
 
 rnp_result_t
+rnp_op_sign_set_text(rnp_op_sign_t op, bool text)
+try {
+    if (!op) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    op->rnpctx.sig_text = text;
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
 rnp_op_sign_set_compression(rnp_op_sign_t op, const char *compression, int level)
 try {
     if (!op) {

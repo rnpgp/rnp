@@ -7578,6 +7578,138 @@ class RnpSop(unittest.TestCase):
         self.assertEqual(ret, 41)
         self.assertFalse(os.path.exists(missing))
 
+    def test_sign(self):
+        cert1 = self.write_keyfile('sctl.cert1', self.UID1)
+        cert2 = self.write_keyfile('sctl.cert2', self.UID2)
+        tsk1 = self.write_keyfile('sctl.tsk1', self.UID1, secret=True)
+        tsk2 = self.write_keyfile('sctl.tsk2', self.UID2, secret=True)
+        sig, sig_text, sig_bin, sig_multi, micalg, micalg2, pw, badpw = reg_workfiles(
+            'sign', '.sig', '.tsig', '.binsig', '.multi.sig', '.micalg', '.micalg2',
+            '.pw', '.badpw')
+        with open(pw, 'w+') as f:
+            f.write(PASSWORD + '\n')
+        with open(badpw, 'w+') as f:
+            f.write('not-the-password\n')
+        content = 'We all ♥ OpenPGP!\nline two\n'
+        data = content.encode()
+        # missing password
+        ret, out, err = self.sop_run_bytes(['sign', tsk1], data)
+        self.assertEqual(ret, 67)
+        # wrong password
+        ret, out, err = self.sop_run_bytes(
+            ['sign', '--with-key-password=' + badpw, tsk1], data)
+        self.assertEqual(ret, 67)
+        # correct password (file ends with a newline)
+        ret, out, err = self.sop_run_bytes(['sign', '--with-key-password=' + pw, tsk1], data)
+        self.assertEqual(ret, 0, err)
+        self.assertIn(b'-----BEGIN PGP SIGNATURE-----', out)
+        with open(sig, 'wb') as f:
+            f.write(out)
+        ret, vout, verr = self.sop_run(['verify', sig, cert1], data)
+        self.assertEqual(ret, 0, verr)
+        lines = self.sop_verify_lines(vout)
+        self.assertEqual(len(lines), 1)
+        self.assertIn('mode:binary', lines[0])
+        # text-mode signature
+        ret, out, err = self.sop_run_bytes(
+            ['sign', '--as=text', '--with-key-password=' + pw, tsk1], data)
+        self.assertEqual(ret, 0, err)
+        with open(sig_text, 'wb') as f:
+            f.write(out)
+        ret, vout, verr = self.sop_run(['verify', sig_text, cert1], data)
+        self.assertEqual(ret, 0, verr)
+        lines = self.sop_verify_lines(vout)
+        self.assertIn('mode:text', lines[0])
+        # binary (unarmored) signature
+        ret, out, err = self.sop_run_bytes(
+            ['sign', '--no-armor', '--with-key-password=' + pw, tsk1], data)
+        self.assertEqual(ret, 0, err)
+        self.assertNotIn(b'-----BEGIN PGP', out)
+        with open(sig_bin, 'wb') as f:
+            f.write(out)
+        ret, _, verr = self.sop_run(['verify', sig_bin, cert1], data)
+        self.assertEqual(ret, 0, verr)
+        # multiple signing keys -> one signature each
+        ret, out, err = self.sop_run_bytes(
+            ['sign', '--with-key-password=' + pw, tsk1, tsk2], data)
+        self.assertEqual(ret, 0, err)
+        with open(sig_multi, 'wb') as f:
+            f.write(out)
+        ret, vout, verr = self.sop_run(['verify', sig_multi, cert1, cert2], data)
+        self.assertEqual(ret, 0, verr)
+        self.assertEqual(len(self.sop_verify_lines(vout)), 2)
+        # --micalg-out and canonical text requirement
+        canon = b'hello\r\nworld\r\n'
+        ret, out, err = self.sop_run_bytes(
+            ['sign', '--with-key-password=' + pw, '--micalg-out=' + micalg, tsk1], canon)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(file_text(micalg), 'pgp-sha256')
+        ret, out, err = self.sop_run_bytes(
+            ['sign', '--with-key-password=' + pw, '--micalg-out=' + micalg2, tsk1],
+            b'hello\nworld\n')
+        self.assertEqual(ret, 53)
+        ret, out, err = self.sop_run_bytes(
+            ['sign', '--with-key-password=' + pw, '--micalg-out=' + micalg, tsk1], canon)
+        self.assertEqual(ret, 59)
+        # error cases
+        ret, _, err = self.sop_run_bytes(['sign', cert1], data)
+        self.assertEqual(ret, 41)
+        ret, _, err = self.sop_run_bytes(['sign'], data)
+        self.assertEqual(ret, 19)
+        ret, _, err = self.sop_run_bytes(['sign', '--bogus', tsk1], data)
+        self.assertEqual(ret, 37)
+        ret, _, err = self.sop_run_bytes(['sign', '--as=bogus', tsk1], data)
+        self.assertEqual(ret, 41)
+
+    def test_inline_sign(self):
+        cert1 = self.write_keyfile('isctl.cert1', self.UID1)
+        tsk1 = self.write_keyfile('isctl.tsk1', self.UID1, secret=True)
+        pw = reg_workfiles('isign', '.pw')[0]
+        with open(pw, 'w+') as f:
+            f.write(PASSWORD)
+        content = 'This is the message.\nSecond line.\n'
+        data = content.encode()
+        for extra in [[], ['--as=binary'], ['--as=text']]:
+            ret, out, err = self.sop_run_bytes(
+                ['inline-sign', '--with-key-password=' + pw] + extra + [tsk1], data)
+            self.assertEqual(ret, 0, err)
+            self.assertIn(b'-----BEGIN PGP MESSAGE-----', out)
+            ret, verify_out, verr = self.sop_run(['inline-verify', '--', cert1], out)
+            self.assertEqual(ret, 0, verr)
+            self.assertEqual(verify_out.replace('\r\n', '\n'), content)
+        # unarmored binary inline-signed message
+        ret, out, err = self.sop_run_bytes(
+            ['inline-sign', '--no-armor', '--with-key-password=' + pw, tsk1], data)
+        self.assertEqual(ret, 0, err)
+        self.assertNotIn(b'-----BEGIN PGP', out)
+        ret, verify_out, verr = self.sop_run(['inline-verify', '--', cert1], out)
+        self.assertEqual(ret, 0, verr)
+        self.assertEqual(verify_out.replace('\r\n', '\n'), content)
+        # clearsigned message
+        ret, out, err = self.sop_run_bytes(
+            ['inline-sign', '--as=clearsigned', '--with-key-password=' + pw, tsk1], data)
+        self.assertEqual(ret, 0, err)
+        self.assertTrue(out.startswith(b'-----BEGIN PGP SIGNED MESSAGE-----'))
+        ret, verify_out, verr = self.sop_run(['inline-verify', '--', cert1], out)
+        self.assertEqual(ret, 0, verr)
+        self.assertEqual(verify_out.replace('\r\n', '\n'), content)
+        # --no-armor and --as=clearsigned are incompatible
+        ret, _, err = self.sop_run_bytes(
+            ['inline-sign', '--no-armor', '--as=clearsigned',
+             '--with-key-password=' + pw, tsk1], data)
+        self.assertEqual(ret, 83)
+        # non-UTF-8 data requires binary signatures
+        bad = b'\xff\xfe\n'
+        for asopt in ['--as=text', '--as=clearsigned']:
+            ret, _, err = self.sop_run_bytes(
+                ['inline-sign', asopt, '--with-key-password=' + pw, tsk1], bad)
+            self.assertEqual(ret, 53)
+        ret, out, err = self.sop_run_bytes(
+            ['inline-sign', '--with-key-password=' + pw, tsk1], bad)
+        self.assertEqual(ret, 0, err)
+        ret, _, err = self.sop_run_bytes(['inline-sign'], data)
+        self.assertEqual(ret, 19)
+
     def test_verify_detached(self):
         src, sig, cert = reg_workfiles('msg', '.txt', '.txt.sig', '.cert')
         random_text(src, 1000)

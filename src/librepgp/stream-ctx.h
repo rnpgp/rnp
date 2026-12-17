@@ -92,6 +92,8 @@ typedef struct rnp_symmetric_pass_info_t {
  *  For signing of any kind (attached, detached, cleartext):
  *  - clearsign, detached : controls kind of the signed data. Both are mutually-exclusive.
  *    If both are false then attached signing is used.
+ *  - sig_text : create canonical text document signatures (type 0x01) for attached and
+ *    detached signatures.
  *  - halg : hash algorithm used to calculate signature(s)
  *  - signers : list of rnp_signer_info_t structures describing signing key and parameters
  *  - sigcreate, sigexpire : default signature(s) creation and expiration times
@@ -109,6 +111,7 @@ typedef struct rnp_ctx_t {
     uint64_t       sigexpire{}; /* signature expiration time */
     bool           clearsign{}; /* cleartext signature */
     bool           detached{};  /* detached signature */
+    bool           sig_text{};  /* canonical text document signature */
     pgp_hash_alg_t halg;        /* hash algorithm */
     pgp_symm_alg_t ealg;        /* encryption algorithm */
     int            zalg{};      /* compression algorithm used */

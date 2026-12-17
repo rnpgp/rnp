@@ -43,6 +43,10 @@
  *   rnpsop armor
  *   rnpsop dearmor
  *   rnpsop inline-detach [--no-armor] --signatures-out=SIGNATURES
+ *   rnpsop sign [--no-armor] [--micalg-out=MICALG]
+ *               [--with-key-password=PASSWORD...] [--as={binary|text}] [--] KEYS [KEYS...]
+ *   rnpsop inline-sign [--no-armor] [--with-key-password=PASSWORD...]
+ *                      [--as={binary|text|clearsigned}] [--] KEYS [KEYS...]
  *
  * The tool is fully stateless: it reads all OpenPGP material from the
  * files (or @ENV:/@FD: designators) named on the command line and never
@@ -166,6 +170,12 @@ print_usage(FILE *fp)
       "  inline-detach [--no-armor] --signatures-out=SIGNATURES\n"
       "      Split an inline-signed message into its payload (on standard output)\n"
       "      and detached signature(s).\n"
+      "  sign [--no-armor] [--micalg-out=MICALG]\n"
+      "       [--with-key-password=PASSWORD...] [--as={binary|text}] [--] KEYS [KEYS...]\n"
+      "      Create detached signatures over the DATA read from standard input.\n"
+      "  inline-sign [--no-armor] [--with-key-password=PASSWORD...]\n"
+      "              [--as={binary|text|clearsigned}] [--] KEYS [KEYS...]\n"
+      "      Create an inline-signed message from the DATA read from standard input.\n"
       "\n"
       "DATE is an ISO-8601 timestamp, `now`, or `-` for no limit.\n"
       "Indirect inputs may use the @ENV:NAME and @FD:NUMBER designators.\n",
@@ -704,6 +714,198 @@ is_cleartext_signed(const std::vector<uint8_t> &blob)
     return (blob.size() - pos >= len) && !memcmp(blob.data() + pos, hdr, len);
 }
 
+static int
+input_from_bytes(RnpInput &in, const std::vector<uint8_t> &data)
+{
+    static const uint8_t empty = 0;
+    const uint8_t *      ptr = data.empty() ? &empty : data.data();
+    return rnp_input_from_memory(&in.in, ptr, data.size(), true) ? SOP_UNSPECIFIED_FAILURE :
+                                                                   SOP_OK;
+}
+
+static bool
+is_valid_utf8(const std::vector<uint8_t> &data)
+{
+    size_t idx = 0;
+    while (idx < data.size()) {
+        uint8_t c = data[idx];
+        if (c < 0x80) {
+            idx++;
+            continue;
+        }
+        size_t   extra = 0;
+        uint32_t cp = 0;
+        if ((c & 0xE0) == 0xC0) {
+            extra = 1;
+            cp = c & 0x1F;
+        } else if ((c & 0xF0) == 0xE0) {
+            extra = 2;
+            cp = c & 0x0F;
+        } else if ((c & 0xF8) == 0xF0) {
+            extra = 3;
+            cp = c & 0x07;
+        } else {
+            return false;
+        }
+        if (idx + extra >= data.size()) {
+            return false;
+        }
+        for (size_t j = 1; j <= extra; j++) {
+            uint8_t cc = data[idx + j];
+            if ((cc & 0xC0) != 0x80) {
+                return false;
+            }
+            cp = (cp << 6) | (cc & 0x3F);
+        }
+        if (((extra == 1) && (cp < 0x80)) || ((extra == 2) && (cp < 0x800)) ||
+            ((extra == 3) && (cp < 0x10000)) || (cp > 0x10FFFF) ||
+            ((cp >= 0xD800) && (cp <= 0xDFFF))) {
+            return false;
+        }
+        idx += extra + 1;
+    }
+    return true;
+}
+
+/* Canonical text for PGP/MIME (RFC 3156): 7-bit clean, CRLF line endings,
+ * no trailing whitespace. */
+static bool
+is_canonical_text(const std::vector<uint8_t> &data)
+{
+    for (size_t idx = 0; idx < data.size(); idx++) {
+        uint8_t c = data[idx];
+        if (c >= 0x80) {
+            return false;
+        }
+        if (c == '\r') {
+            if ((idx + 1 >= data.size()) || (data[idx + 1] != '\n')) {
+                return false;
+            }
+            if (idx && ((data[idx - 1] == ' ') || (data[idx - 1] == '\t'))) {
+                return false;
+            }
+            idx++;
+            continue;
+        }
+        if (c == '\n') {
+            return false;
+        }
+    }
+    if (data.size() &&
+        ((data.size() < 2) || (data[data.size() - 2] != '\r') || (data.back() != '\n'))) {
+        return false;
+    }
+    return true;
+}
+
+static int
+read_password_option(const std::string &arg, std::vector<std::string> &passwords)
+{
+    std::vector<uint8_t> blob;
+    int                  err = read_input(arg, blob);
+    if (err != SOP_OK) {
+        return err;
+    }
+    try {
+        passwords.emplace_back((const char *) blob.data(), blob.size());
+    } catch (const std::exception &e) {
+        warn_msg("failed to buffer password: %s", e.what());
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    return SOP_OK;
+}
+
+static bool
+unlock_key_with_passwords(rnp_key_handle_t key, const std::vector<std::string> &passwords)
+{
+    if (!key) {
+        return false;
+    }
+    bool locked = false;
+    if (rnp_key_is_locked(key, &locked) || !locked) {
+        return true;
+    }
+    for (const auto &pw : passwords) {
+        if (!rnp_key_unlock(key, pw.c_str())) {
+            return true;
+        }
+        std::string trimmed = pw;
+        while (!trimmed.empty() && ((trimmed.back() == ' ') || (trimmed.back() == '\t') ||
+                                    (trimmed.back() == '\r') || (trimmed.back() == '\n'))) {
+            trimmed.pop_back();
+        }
+        if ((trimmed != pw) && !rnp_key_unlock(key, trimmed.c_str())) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void
+unlock_signing_keys(rnp_key_handle_t primary, const std::vector<std::string> &passwords)
+{
+    if (!primary) {
+        return;
+    }
+    unlock_key_with_passwords(primary, passwords);
+    size_t count = 0;
+    if (rnp_key_get_subkey_count(primary, &count)) {
+        return;
+    }
+    for (size_t i = 0; i < count; i++) {
+        RnpKey sub;
+        if (!rnp_key_get_subkey_at(primary, i, &sub.key) && sub.key) {
+            unlock_key_with_passwords(sub.key, passwords);
+        }
+    }
+}
+
+static int import_keys(rnp_ffi_t                   ffi,
+                       const std::vector<uint8_t> &blob,
+                       std::vector<std::string> &  primary_fprs);
+
+static int
+add_signatures_from_keys(rnp_op_sign_t                   op,
+                         rnp_ffi_t                       ffi,
+                         const std::vector<std::string> &key_args,
+                         const std::vector<std::string> &passwords)
+{
+    for (const auto &arg : key_args) {
+        std::vector<uint8_t> blob;
+        int                  err = read_input(arg, blob);
+        if (err != SOP_OK) {
+            return err;
+        }
+        if (blob.empty()) {
+            warn_msg("invalid KEYS input");
+            return SOP_BAD_DATA;
+        }
+        std::vector<std::string> fprs;
+        err = import_keys(ffi, blob, fprs);
+        if (err != SOP_OK) {
+            return err;
+        }
+        for (const auto &fpr : fprs) {
+            RnpKey primary;
+            if (rnp_locate_key(ffi, "fingerprint", fpr.c_str(), &primary.key) ||
+                !primary.key) {
+                return SOP_UNSPECIFIED_FAILURE;
+            }
+            bool have_secret = false;
+            if (rnp_key_have_secret(primary.key, &have_secret) || !have_secret) {
+                warn_msg("no secret key material found in KEYS input");
+                return SOP_BAD_DATA;
+            }
+            unlock_signing_keys(primary.key, passwords);
+            if (rnp_op_sign_add_signature(op, primary.key, NULL)) {
+                warn_msg("key %s cannot be used for signing", fpr.c_str());
+                return SOP_KEY_CANNOT_SIGN;
+            }
+        }
+    }
+    return SOP_OK;
+}
+
 /*
  * Import OpenPGP material into the FFI key store. Fails with SOP_BAD_DATA
  * if the material cannot be parsed or if it contains secret key material
@@ -1205,7 +1407,8 @@ is_known_subcommand(const std::string &sub)
 {
     return (sub == "version") || (sub == "list-profiles") || (sub == "verify") ||
            (sub == "inline-verify") || (sub == "validate-userid") || (sub == "extract-cert") ||
-           (sub == "armor") || (sub == "dearmor") || (sub == "inline-detach");
+           (sub == "armor") || (sub == "dearmor") || (sub == "inline-detach") ||
+           (sub == "sign") || (sub == "inline-sign");
 }
 
 static int
@@ -1574,6 +1777,273 @@ cmd_inline_detach(int argc, char **argv)
         return err;
     }
     return write_stdout(payload);
+}
+
+static int
+cmd_sign(int argc, char **argv)
+{
+    bool                     armor = true;
+    bool                     dashdash = false;
+    bool                     has_micalg = false;
+    std::string              micalg_out;
+    std::string              as = "binary";
+    std::vector<std::string> key_args;
+    std::vector<std::string> passwords;
+    for (int i = 2; i < argc; i++) {
+        std::string arg = argv[i];
+        if (!dashdash) {
+            if (arg == "--") {
+                dashdash = true;
+                continue;
+            }
+            if (arg == "--debug") {
+                g_debug = true;
+                continue;
+            }
+            if (arg == "--no-armor") {
+                armor = false;
+                continue;
+            }
+            std::string value;
+            int         res = option_value(argc, argv, i, argv[i], "--micalg-out", value);
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (res == 1) {
+                micalg_out = value;
+                has_micalg = true;
+                continue;
+            }
+            res = option_value(argc, argv, i, argv[i], "--with-key-password", value);
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (res == 1) {
+                int err = read_password_option(value, passwords);
+                if (err != SOP_OK) {
+                    return err;
+                }
+                continue;
+            }
+            res = option_value(argc, argv, i, argv[i], "--as", value);
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (res == 1) {
+                if ((value != "binary") && (value != "text")) {
+                    warn_msg("invalid --as value '%s'", value.c_str());
+                    return SOP_BAD_DATA;
+                }
+                as = value;
+                continue;
+            }
+            if (arg.compare(0, 2, "--") == 0) {
+                warn_msg("unsupported option '%s'", argv[i]);
+                return SOP_UNSUPPORTED_OPTION;
+            }
+        }
+        key_args.push_back(arg);
+    }
+    if (key_args.empty()) {
+        warn_msg("sign requires at least one KEYS argument");
+        return SOP_MISSING_ARG;
+    }
+    if (has_micalg) {
+        int err = check_output_target(micalg_out);
+        if (err != SOP_OK) {
+            return err;
+        }
+    }
+    std::vector<uint8_t> data;
+    int                  err = read_stdin(data);
+    if (err != SOP_OK) {
+        return err;
+    }
+    if ((as == "text") && !is_valid_utf8(data)) {
+        warn_msg("input data is not valid UTF-8");
+        return SOP_EXPECTED_TEXT;
+    }
+    if (has_micalg && !is_canonical_text(data)) {
+        warn_msg("input data is not in canonical text form");
+        return SOP_EXPECTED_TEXT;
+    }
+    RnpFfi ffi;
+    if (!ffi.ok()) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    RnpInput in;
+    err = input_from_bytes(in, data);
+    if (err != SOP_OK) {
+        return err;
+    }
+    RnpOutput out;
+    if (rnp_output_to_stdout(&out.out)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    rnp_op_sign_t op = NULL;
+    if (rnp_op_sign_detached_create(&op, ffi.get(), in.in, out.out)) {
+        warn_msg("failed to initialize the signing operation");
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    if (rnp_op_sign_set_armor(op, armor) || rnp_op_sign_set_hash(op, "SHA256") ||
+        ((as == "text") && rnp_op_sign_set_text(op, true))) {
+        rnp_op_sign_destroy(op);
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    err = add_signatures_from_keys(op, ffi.get(), key_args, passwords);
+    if (err != SOP_OK) {
+        rnp_op_sign_destroy(op);
+        return err;
+    }
+    rnp_result_t ret = rnp_op_sign_execute(op);
+    rnp_op_sign_destroy(op);
+    if (ret) {
+        debug_msg("signing failed: %s", rnp_result_to_string(ret));
+        if (ret == RNP_ERROR_BAD_PASSWORD) {
+            return SOP_KEY_IS_PROTECTED;
+        }
+        if (ret == RNP_ERROR_NO_SUITABLE_KEY) {
+            return SOP_KEY_CANNOT_SIGN;
+        }
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    if (rnp_output_finish(out.out)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    if (has_micalg) {
+        err = write_output(micalg_out, "pgp-sha256");
+        if (err != SOP_OK) {
+            return err;
+        }
+    }
+    return SOP_OK;
+}
+
+static int
+cmd_inline_sign(int argc, char **argv)
+{
+    bool                     armor = true;
+    bool                     dashdash = false;
+    std::string              as = "binary";
+    std::vector<std::string> key_args;
+    std::vector<std::string> passwords;
+    for (int i = 2; i < argc; i++) {
+        std::string arg = argv[i];
+        if (!dashdash) {
+            if (arg == "--") {
+                dashdash = true;
+                continue;
+            }
+            if (arg == "--debug") {
+                g_debug = true;
+                continue;
+            }
+            if (arg == "--no-armor") {
+                armor = false;
+                continue;
+            }
+            std::string value;
+            int res = option_value(argc, argv, i, argv[i], "--with-key-password", value);
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (res == 1) {
+                int err = read_password_option(value, passwords);
+                if (err != SOP_OK) {
+                    return err;
+                }
+                continue;
+            }
+            res = option_value(argc, argv, i, argv[i], "--as", value);
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (res == 1) {
+                if ((value != "binary") && (value != "text") && (value != "clearsigned")) {
+                    warn_msg("invalid --as value '%s'", value.c_str());
+                    return SOP_BAD_DATA;
+                }
+                as = value;
+                continue;
+            }
+            if (arg.compare(0, 2, "--") == 0) {
+                warn_msg("unsupported option '%s'", argv[i]);
+                return SOP_UNSUPPORTED_OPTION;
+            }
+        }
+        key_args.push_back(arg);
+    }
+    if (key_args.empty()) {
+        warn_msg("inline-sign requires at least one KEYS argument");
+        return SOP_MISSING_ARG;
+    }
+    if (!armor && (as == "clearsigned")) {
+        warn_msg("--no-armor cannot be used with --as=clearsigned");
+        return SOP_INCOMPATIBLE_OPTIONS;
+    }
+    std::vector<uint8_t> data;
+    int                  err = read_stdin(data);
+    if (err != SOP_OK) {
+        return err;
+    }
+    if (((as == "text") || (as == "clearsigned")) && !is_valid_utf8(data)) {
+        warn_msg("input data is not valid UTF-8");
+        return SOP_EXPECTED_TEXT;
+    }
+    RnpFfi ffi;
+    if (!ffi.ok()) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    RnpInput in;
+    err = input_from_bytes(in, data);
+    if (err != SOP_OK) {
+        return err;
+    }
+    RnpOutput out;
+    if (rnp_output_to_stdout(&out.out)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    rnp_op_sign_t op = NULL;
+    rnp_result_t  cret = (as == "clearsigned") ?
+                           rnp_op_sign_cleartext_create(&op, ffi.get(), in.in, out.out) :
+                           rnp_op_sign_create(&op, ffi.get(), in.in, out.out);
+    if (cret) {
+        warn_msg("failed to initialize the signing operation");
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    bool setres = false;
+    if (as != "clearsigned") {
+        setres = rnp_op_sign_set_armor(op, armor) ||
+                 ((as == "text") && rnp_op_sign_set_text(op, true));
+    }
+    if (!setres) {
+        setres = rnp_op_sign_set_hash(op, "SHA256") != 0;
+    }
+    if (setres) {
+        rnp_op_sign_destroy(op);
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    err = add_signatures_from_keys(op, ffi.get(), key_args, passwords);
+    if (err != SOP_OK) {
+        rnp_op_sign_destroy(op);
+        return err;
+    }
+    rnp_result_t ret = rnp_op_sign_execute(op);
+    rnp_op_sign_destroy(op);
+    if (ret) {
+        debug_msg("signing failed: %s", rnp_result_to_string(ret));
+        if (ret == RNP_ERROR_BAD_PASSWORD) {
+            return SOP_KEY_IS_PROTECTED;
+        }
+        if (ret == RNP_ERROR_NO_SUITABLE_KEY) {
+            return SOP_KEY_CANNOT_SIGN;
+        }
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    if (rnp_output_finish(out.out)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    return SOP_OK;
 }
 
 static int
@@ -2128,6 +2598,10 @@ rnpsop_main(int argc, char **argv)
         res = cmd_dearmor(argc, argv);
     } else if (sub == "inline-detach") {
         res = cmd_inline_detach(argc, argv);
+    } else if (sub == "sign") {
+        res = cmd_sign(argc, argv);
+    } else if (sub == "inline-sign") {
+        res = cmd_inline_sign(argc, argv);
     } else {
         warn_msg("unsupported subcommand '%s'", argv[1]);
         print_usage(stderr);

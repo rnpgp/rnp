@@ -3682,6 +3682,15 @@ RNP_API rnp_result_t rnp_op_sign_set_compression(rnp_op_sign_t op,
  */
 RNP_API rnp_result_t rnp_op_sign_set_armor(rnp_op_sign_t op, bool armored);
 
+/** @brief Create canonical text document signatures (type 0x01).
+ *         Input data is canonicalized to CRLF line endings for hashing.
+ *  @param op opaque signing context. Must be initialized with rnp_op_sign_create or
+ *         rnp_op_sign_detached_create function.
+ *  @param text true to create canonical text document signatures (type 0x01)
+ *  @return RNP_SUCCESS or error code if failed
+ */
+RNP_API rnp_result_t rnp_op_sign_set_text(rnp_op_sign_t op, bool text);
+
 /** @brief Set hash algorithm used during signature calculation. This will set hash function
  *         for all signature. To change it for a single signature use
  *         rnp_op_sign_signature_set_hash function.
