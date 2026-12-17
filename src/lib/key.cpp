@@ -2424,11 +2424,13 @@ Key::add_uid_pkt_cert(pgp_userid_pkt_t &uid,
         RNP_LOG("Failed to certify: %s", e.what());
         throw;
     }
-    /* add uid/attr and signature to the key and pubkey, if non-NULL */
+    /* add uid/attr and signature to the key and pubkey, if non-NULL.
+     * pubkey may be the same key as this (e.g. secret-only keyring), in
+     * which case the uid/attr and signature were already added above. */
     uids_.emplace_back(uid);
     add_sig(sig, uid_count() - 1);
     refresh_data(ctx);
-    if (!pubkey) {
+    if (!pubkey || pubkey == this) {
         return;
     }
     pubkey->uids_.emplace_back(uid);

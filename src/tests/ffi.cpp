@@ -3191,6 +3191,12 @@ TEST_F(rnp_tests, test_ffi_add_photo)
     assert_rnp_failure(rnp_key_add_photo(NULL, jpeg, sizeof(jpeg), NULL, 0, 0, false));
     assert_rnp_failure(rnp_key_add_photo(key, NULL, sizeof(jpeg), NULL, 0, 0, false));
     assert_rnp_failure(rnp_key_add_photo(key, jpeg, 0, NULL, 0, 0, false));
+    assert_int_equal(rnp_key_add_photo(key, jpeg, sizeof(jpeg), "NOSUCHHASH", 0, 0, false),
+                     RNP_ERROR_BAD_PARAMETERS);
+    // unknown image format must be rejected with BAD_PARAMETERS
+    const uint8_t bmp[] = {0x42, 0x4D, 0x00, 0x00, 'B', 'M'};
+    assert_int_equal(rnp_key_add_photo(key, bmp, sizeof(bmp), "SHA256", 0, 0, false),
+                     RNP_ERROR_BAD_PARAMETERS);
 
     // add a JPEG photo
     assert_rnp_success(rnp_key_add_photo(key, jpeg, sizeof(jpeg), "SHA256", 0, 0, false));
@@ -3237,6 +3243,46 @@ TEST_F(rnp_tests, test_ffi_add_photo)
     assert_memory_equal(photo, png, sizeof(png));
     rnp_buffer_destroy(photo);
     assert_rnp_success(rnp_uid_handle_destroy(uid_handle));
+
+    // regression: with only the secret key loaded (no public key counterpart),
+    // get_key_prefer_public() returns the secret key itself; the photo and its
+    // self-certification must still be added exactly once.
+    assert_rnp_success(rnp_ffi_set_key_provider(ffi, NULL, NULL));
+    assert_rnp_success(rnp_unload_keys(ffi, RNP_KEY_UNLOAD_PUBLIC));
+    rnp_key_handle_t sec_key = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "userid", "test0", &sec_key));
+    assert_non_null(sec_key);
+    assert_null(sec_key->pub);
+    assert_non_null(sec_key->sec);
+    size_t sec_count = 0;
+    assert_rnp_success(rnp_key_get_uid_count(sec_key, &sec_count));
+    assert_int_equal(sec_count, 3);
+    const uint8_t jpeg2[] = {
+      0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x10, 'E', 'x', 'i', 'f', 0x00, 0x00, 0xFF, 0xD9};
+    assert_rnp_success(
+      rnp_key_add_photo(sec_key, jpeg2, sizeof(jpeg2), "SHA256", 0, 0, false));
+    assert_rnp_success(rnp_key_get_uid_count(sec_key, &sec_count));
+    assert_int_equal(sec_count, 4);
+    uid = NULL;
+    assert_rnp_success(rnp_key_get_uid_at(sec_key, 3, &uid));
+    assert_non_null(uid);
+    assert_string_equal(uid, "(photo)");
+    rnp_buffer_destroy(uid);
+    assert_rnp_success(rnp_key_get_uid_handle_at(sec_key, 3, &uid_handle));
+    assert_rnp_success(rnp_uid_get_type(uid_handle, &type));
+    assert_int_equal(type, RNP_USER_ATTR);
+    assert_rnp_success(rnp_uid_is_valid(uid_handle, &valid));
+    assert_true(valid);
+    format = 0;
+    photo = NULL;
+    photo_size = 0;
+    assert_rnp_success(rnp_uid_get_photo(uid_handle, &format, &photo, &photo_size));
+    assert_int_equal(format, RNP_PHOTO_FORMAT_JPEG);
+    assert_int_equal(photo_size, sizeof(jpeg2));
+    assert_memory_equal(photo, jpeg2, sizeof(jpeg2));
+    rnp_buffer_destroy(photo);
+    assert_rnp_success(rnp_uid_handle_destroy(uid_handle));
+    assert_rnp_success(rnp_key_handle_destroy(sec_key));
 
     assert_rnp_success(rnp_key_handle_destroy(key));
     rnp_ffi_destroy(ffi);

@@ -2558,7 +2558,7 @@ class Keystore(unittest.TestCase):
         self.assertRegex(err, r'Failed to open photo file')
         # Add a JPEG photo
         photo = (b'\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00'
-                 b'\xff\xd9')
+                 b'\n\xff\xd9')
         photo_in, photo_out = reg_workfiles('photo-add', '.jpg', '.out.jpg')
         with open(photo_in, 'wb') as f:
             f.write(photo)
@@ -2575,6 +2575,28 @@ class Keystore(unittest.TestCase):
                                       '--overwrite', 'photo_test@rnp'])
         self.assertEqual(ret, 0, err)
         with open(photo_out, 'rb') as f:
+            self.assertEqual(f.read(), photo)
+        # Extract to stdout byte-for-byte in binary mode (the image contains
+        # 0x0A, which must not be translated to CRLF on Windows)
+        import subprocess
+        proc = subprocess.run([RNPK, '--homedir', RNPDIR, '--showphoto', 'photo_test@rnp'],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode(CONSOLE_ENCODING))
+        self.assertEqual(proc.stdout, photo)
+        # Export and reimport the key with the photo
+        ret, exported, err = run_proc(RNPK, ['--homedir', RNPDIR, '--export-key',
+                                             'photo_test@rnp'])
+        self.assertEqual(ret, 0, err)
+        clear_keyrings()
+        export_file, reimport_out = reg_workfiles('photo-export', '.asc', '.jpg')
+        with open(export_file, 'w') as f:
+            f.write(exported)
+        ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--import', export_file])
+        self.assertEqual(ret, 0, err)
+        ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--showphoto', '--output',
+                                      reimport_out, '--overwrite', 'photo_test@rnp'])
+        self.assertEqual(ret, 0, err)
+        with open(reimport_out, 'rb') as f:
             self.assertEqual(f.read(), photo)
         # Extract the photo from a key carrying one in a fixture
         clear_keyrings()

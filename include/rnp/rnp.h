@@ -2654,21 +2654,37 @@ RNP_API rnp_result_t rnp_key_add_uid(rnp_key_handle_t key,
  *
  *  The photo is stored as a User Attribute packet (tag 17) containing an
  *  Image Attribute subpacket (type 1). The encoding is detected from the
- *  image data's magic header (JPEG: FF D8 FF, PNG: 89 50 4E 47). The new
- *  User Attribute is self-certified with the same parameters as a user
- *  identifier.
+ *  image data's magic header (JPEG: FF D8 FF, PNG: 89 50 4E 47); images of
+ *  any other format are rejected. The new User Attribute is added to the
+ *  key and self-certified with the same parameters as a user identifier.
+ *  PNG is stored with encoding 2, a GnuPG extension (RFC 9580 Table 15
+ *  defines only 0 for Reserved and 1 for JPEG). If only the secret key is
+ *  available
+ *  (no public key counterpart), the User Attribute and its self-certification
+ *  are added to the secret key once.
  *
  *  @param key the key to add the photo to - must be a secret primary key
- *  @param photo pointer to the image bytes, cannot be NULL
+ *  @param photo pointer to the image bytes (JPEG or PNG), cannot be NULL
  *  @param photo_size size of the image data in bytes, must be non-zero
- *  @param hash name of the hash function to use for the photo binding
- *         signature (eg "SHA256"). If NULL, default hash algorithm
+ *  @param hash name of the hash function to use for the photo
+ *         self-certification (eg "SHA256"). If NULL, default hash algorithm
  *         will be used.
  *  @param expiration time when this photo expires
  *  @param key_flags usage flags, see section 5.2.3.21 of RFC 4880
  *         or just provide zero to indicate no special handling.
- *  @param primary indicates if this is the primary UID
- *  @return RNP_SUCCESS or error code if failed.
+ *  @param primary if true, mark this photo as the primary User ID (same
+ *         primary User ID flag semantics as rnp_key_add_uid()). Changing the
+ *         primary User ID is currently not supported, so this fails if the
+ *         key already has a primary User ID.
+ *  @return RNP_SUCCESS or error code if failed. RNP_ERROR_NULL_POINTER if key
+ *          or photo is NULL. RNP_ERROR_BAD_PARAMETERS if photo_size is zero,
+ *          the hash algorithm is invalid, the image is not JPEG or PNG, or
+ *          the key already has the same photo. RNP_ERROR_NO_SUITABLE_KEY if
+ *          no usable secret primary key is available. RNP_ERROR_BAD_PASSWORD
+ *          if the secret key is locked and cannot be unlocked.
+ *          RNP_ERROR_BAD_STATE if the key is stored in G10 format, is a
+ *          version 2/3 key, or already has a primary User ID when primary is
+ *          true.
  */
 RNP_API rnp_result_t rnp_key_add_photo(rnp_key_handle_t key,
                                        const void *     photo,

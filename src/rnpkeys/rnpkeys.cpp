@@ -76,7 +76,7 @@ const char *usage =
   "  --remove-key            Remove a key specified.\n"
   "  --edit-key              Edit key properties.\n"
   "    --add-subkey          Add new subkey.\n"
-  "    --add-photo           Add photo ID to the key.\n"
+  "    --add-photo FILE      Add photo ID to the key.\n"
   "    --check-cv25519-bits  Check whether Cv25519 subkey bits are correct.\n"
   "    --fix-cv25519-bits    Fix Cv25519 subkey bits.\n"
   "    --set-expire          Set key expiration time.\n"
