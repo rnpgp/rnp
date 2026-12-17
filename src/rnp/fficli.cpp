@@ -55,6 +55,8 @@
 
 #ifdef _WIN32
 #include <crtdbg.h>
+#include <fcntl.h>
+#include <io.h>
 #endif
 
 #include "fficli.h"
@@ -1230,8 +1232,16 @@ cli_rnp_t::show_photo(const std::string &key)
         return false;
     }
 
-    bool         res = false;
-    rnp_output_t output = cli_rnp_output_to_specifier(*this, cfg().get_str(CFG_OUTFILE));
+    bool               res = false;
+    const std::string &outspec = cfg().get_str(CFG_OUTFILE);
+#ifdef _WIN32
+    /* Image bytes written to stdout must not undergo text-mode newline
+     * translation (0x0A -> 0x0D 0x0A), which would corrupt the image. */
+    if (outspec.empty() || (outspec == "-")) {
+        _setmode(_fileno(stdout), _O_BINARY);
+    }
+#endif
+    rnp_output_t output = cli_rnp_output_to_specifier(*this, outspec);
     if (output) {
         size_t written = 0;
         if (!rnp_output_write(output, photo, photo_size, &written) &&

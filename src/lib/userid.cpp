@@ -107,21 +107,18 @@ skip_subpacket_length(const std::vector<uint8_t> &buf, size_t &pos, size_t &len)
     uint8_t b0 = buf[pos++];
     if (b0 < 192) {
         len = b0;
-    } else if (b0 < 224) {
+    } else if (b0 < 255) {
         if (pos >= buf.size()) {
             return false;
         }
         len = ((size_t)(b0 - 192) << 8) + buf[pos++] + 192;
-    } else if (b0 == 255) {
+    } else {
         if (pos + 4 > buf.size()) {
             return false;
         }
         len = ((size_t) buf[pos] << 24) | ((size_t) buf[pos + 1] << 16) |
               ((size_t) buf[pos + 2] << 8) | (size_t) buf[pos + 3];
         pos += 4;
-    } else {
-        /* 224-254: partial-length, not valid for UserAttr subpackets */
-        return false;
     }
     return true;
 }
@@ -167,7 +164,7 @@ parse_photo_attribute(const std::vector<uint8_t> &uid,
              * the 2-octet little-endian image header length counts itself,
              * so the image starts hdr_len bytes after the length field. */
             size_t hdr_len = (size_t) uid[pos + 1] | ((size_t) uid[pos + 2] << 8);
-            if (hdr_len < 4 || hdr_len + 1 > sub_len) {
+            if (hdr_len < 16 || hdr_len + 1 > sub_len) {
                 return false;
             }
             img = uid.data() + pos + 1 + hdr_len;
@@ -195,11 +192,14 @@ build_photo_attribute(const std::vector<uint8_t> &image, std::vector<uint8_t> &u
         return false;
     }
     PhotoFormat format = detect_photo_format(image.data(), image.size());
+    if (format == PhotoFormat::Unknown) {
+        return false;
+    }
 
     size_t sub_len = 1 + header_len + image.size();
     if (sub_len < 192) {
         uid.push_back((uint8_t) sub_len);
-    } else if (sub_len <= 8383) {
+    } else if (sub_len <= 16319) {
         uid.push_back((uint8_t)(((sub_len - 192) >> 8) + 192));
         uid.push_back((uint8_t)((sub_len - 192) & 0xff));
     } else {

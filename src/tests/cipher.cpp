@@ -1984,21 +1984,31 @@ TEST_F(rnp_tests, test_parse_photo_attribute)
     using namespace rnp;
 
     auto build_userattr = [](uint8_t                     subpacket_type,
-                             uint8_t                     header_len,
+                             uint16_t                    header_len,
                              const std::vector<uint8_t> &header_tail,
                              const std::vector<uint8_t> &image) -> std::vector<uint8_t> {
         /* Build a UserAttr body containing exactly one subpacket of the
-         * requested shape. Subpacket body = type + hdr_len + header_tail + image. */
-        size_t               sub_body = 1 + 1 + header_tail.size() + image.size();
+         * requested shape. Subpacket body = type + 2-octet little-endian
+         * image header length + header_tail + image. Per RFC 9580 5.2.3.1,
+         * first octets 192..254 encode a two-octet length and 255 a
+         * five-octet length. */
+        size_t               sub_body = 1 + 2 + header_tail.size() + image.size();
         std::vector<uint8_t> body;
         if (sub_body < 192) {
             body.push_back((uint8_t) sub_body);
-        } else {
+        } else if (sub_body <= 16319) {
             body.push_back((uint8_t)(((sub_body - 192) >> 8) + 192));
             body.push_back((uint8_t)((sub_body - 192) & 0xff));
+        } else {
+            body.push_back(0xFF);
+            body.push_back((uint8_t)((sub_body >> 24) & 0xff));
+            body.push_back((uint8_t)((sub_body >> 16) & 0xff));
+            body.push_back((uint8_t)((sub_body >> 8) & 0xff));
+            body.push_back((uint8_t)(sub_body & 0xff));
         }
         body.push_back(subpacket_type);
-        body.push_back(header_len);
+        body.push_back((uint8_t)(header_len & 0xff));
+        body.push_back((uint8_t)((header_len >> 8) & 0xff));
         body.insert(body.end(), header_tail.begin(), header_tail.end());
         body.insert(body.end(), image.begin(), image.end());
         return body;
@@ -2008,7 +2018,7 @@ TEST_F(rnp_tests, test_parse_photo_attribute)
     {
         std::vector<uint8_t> image = {
           0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01};
-        std::vector<uint8_t> header_tail(15, 0x00);
+        std::vector<uint8_t> header_tail(14, 0x00);
         auto                 body = build_userattr(1, 16, header_tail, image);
         std::vector<uint8_t> out;
         PhotoFormat          fmt = PhotoFormat::Unknown;
@@ -2022,7 +2032,7 @@ TEST_F(rnp_tests, test_parse_photo_attribute)
     {
         std::vector<uint8_t> image = {
           0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 'P', 'N', 'G'};
-        std::vector<uint8_t> header_tail(15, 0x00);
+        std::vector<uint8_t> header_tail(14, 0x00);
         auto                 body = build_userattr(1, 16, header_tail, image);
         std::vector<uint8_t> out;
         PhotoFormat          fmt = PhotoFormat::Unknown;
@@ -2034,7 +2044,7 @@ TEST_F(rnp_tests, test_parse_photo_attribute)
     /* Unknown image format — bytes returned, format = Unknown */
     {
         std::vector<uint8_t> image = {0x42, 0x4D, 0x00, 0x00, 'B', 'M'}; // BMP magic
-        std::vector<uint8_t> header_tail(15, 0x00);
+        std::vector<uint8_t> header_tail(14, 0x00);
         auto                 body = build_userattr(1, 16, header_tail, image);
         std::vector<uint8_t> out;
         PhotoFormat          fmt = PhotoFormat::JPEG;
@@ -2055,26 +2065,44 @@ TEST_F(rnp_tests, test_parse_photo_attribute)
      * so return false. */
     {
         std::vector<uint8_t> image = {0xFF, 0xD8, 0xFF, 0xE0};
-        std::vector<uint8_t> header_tail(15, 0x00);
+        std::vector<uint8_t> header_tail(14, 0x00);
         auto                 body = build_userattr(2 /*unknown type*/, 16, header_tail, image);
         std::vector<uint8_t> out;
         PhotoFormat          fmt = PhotoFormat::Unknown;
         assert_false(parse_photo_attribute(body, out, fmt));
     }
 
-    /* Image header length 0 — must reject (RFC says it must be >= 16) */
+    /* Image header length < 16 — must reject (RFC 9580 version 1 header is
+     * 16 octets). */
     {
-        std::vector<uint8_t> image = {0xFF, 0xD8, 0xFF};
-        auto                 body = build_userattr(1, 0, {}, image);
+        std::vector<uint8_t> image = {0xFF, 0xD8, 0xFF, 0xE0};
+        for (uint16_t hdr : {(uint16_t) 0, (uint16_t) 4, (uint16_t) 15}) {
+            std::vector<uint8_t> header_tail(hdr >= 2 ? hdr - 2 : 0, 0x00);
+            auto                 body = build_userattr(1, hdr, header_tail, image);
+            std::vector<uint8_t> out;
+            PhotoFormat          fmt = PhotoFormat::Unknown;
+            assert_false(parse_photo_attribute(body, out, fmt));
+        }
+    }
+
+    /* Image header length > 255 (two-octet little-endian field): a 256-octet
+     * header must be accepted and skipped correctly. */
+    {
+        std::vector<uint8_t> image = {0xFF, 0xD8, 0xFF, 0xE0, 'J', 'F', 'I', 'F'};
+        std::vector<uint8_t> header_tail(254, 0x00);
+        auto                 body = build_userattr(1, 256, header_tail, image);
         std::vector<uint8_t> out;
         PhotoFormat          fmt = PhotoFormat::Unknown;
-        assert_false(parse_photo_attribute(body, out, fmt));
+        assert_true(parse_photo_attribute(body, out, fmt));
+        assert_int_equal((int) fmt, (int) PhotoFormat::JPEG);
+        assert_int_equal(out.size(), image.size());
+        assert_true(memcmp(out.data(), image.data(), image.size()) == 0);
     }
 
     /* Image too small (< 3 bytes) — must fail since magic can't be checked */
     {
         std::vector<uint8_t> image = {0xFF, 0xD8};
-        std::vector<uint8_t> header_tail(15, 0x00);
+        std::vector<uint8_t> header_tail(14, 0x00);
         auto                 body = build_userattr(1, 16, header_tail, image);
         std::vector<uint8_t> out;
         PhotoFormat          fmt = PhotoFormat::Unknown;
@@ -2084,20 +2112,20 @@ TEST_F(rnp_tests, test_parse_photo_attribute)
     /* 5-byte subpacket length form (b0 == 255) — exercised separately from
      * the 2-byte form, which is what the existing fixture happens to use. */
     {
-        std::vector<uint8_t> image(400,
-                                   0xAA); // > 192 to force 5-byte form? actually need >8383
+        std::vector<uint8_t> image(400, 0xAA);
         image[0] = 0xFF;
         image[1] = 0xD8;
         image[2] = 0xFF;
-        std::vector<uint8_t> header_tail(15, 0x00);
-        size_t               sub_body = 1 + 1 + header_tail.size() + image.size();
+        std::vector<uint8_t> header_tail(14, 0x00);
+        size_t               sub_body = 1 + 2 + header_tail.size() + image.size();
         std::vector<uint8_t> body = {0xFF,
                                      (uint8_t)((sub_body >> 24) & 0xff),
                                      (uint8_t)((sub_body >> 16) & 0xff),
                                      (uint8_t)((sub_body >> 8) & 0xff),
                                      (uint8_t)(sub_body & 0xff)};
-        body.push_back(1); // subpacket type
-        body.push_back(16);
+        body.push_back(1);  // subpacket type
+        body.push_back(16); // image header length (2 octets LE)
+        body.push_back(0);
         body.insert(body.end(), header_tail.begin(), header_tail.end());
         body.insert(body.end(), image.begin(), image.end());
         std::vector<uint8_t> out;
@@ -2106,20 +2134,30 @@ TEST_F(rnp_tests, test_parse_photo_attribute)
         assert_int_equal((int) fmt, (int) PhotoFormat::JPEG);
     }
 
-    /* Partial-length encoding (b0 in 224-254) — not valid for UserAttr
-     * subpackets, must reject. */
+    /* Two-octet subpacket length with first octet in 224..254 (RFC 9580
+     * 5.2.3.1): a ~9000-byte image gives sub_len 9017 and b0 == 226, which
+     * must be accepted (it is not a partial-length octet). */
     {
-        std::vector<uint8_t> body = {0xE0, 0x01, 0x10, 0xFF, 0xD8, 0xFF};
+        std::vector<uint8_t> image(9000, 0xAA);
+        image[0] = 0xFF;
+        image[1] = 0xD8;
+        image[2] = 0xFF;
+        std::vector<uint8_t> header_tail(14, 0x00);
+        auto                 body = build_userattr(1, 16, header_tail, image);
+        assert_int_equal(body[0], 226);
         std::vector<uint8_t> out;
         PhotoFormat          fmt = PhotoFormat::Unknown;
-        assert_false(parse_photo_attribute(body, out, fmt));
+        assert_true(parse_photo_attribute(body, out, fmt));
+        assert_int_equal((int) fmt, (int) PhotoFormat::JPEG);
+        assert_int_equal(out.size(), image.size());
+        assert_true(memcmp(out.data(), image.data(), image.size()) == 0);
     }
 
     /* Multiple subpackets: first one is unknown type, second is the image.
      * The walker must skip past the first and find the image. */
     {
         std::vector<uint8_t> image = {0xFF, 0xD8, 0xFF, 0xE0, 'J', 'F', 'I', 'F'};
-        std::vector<uint8_t> header_tail(15, 0x00);
+        std::vector<uint8_t> header_tail(14, 0x00);
 
         /* First subpacket: type 99, body just 4 bytes of filler */
         std::vector<uint8_t> body;
@@ -2131,10 +2169,11 @@ TEST_F(rnp_tests, test_parse_photo_attribute)
         body.push_back(4);
 
         /* Second subpacket: real image */
-        size_t sub_body = 1 + 1 + header_tail.size() + image.size();
+        size_t sub_body = 1 + 2 + header_tail.size() + image.size();
         body.push_back((uint8_t) sub_body);
         body.push_back(1);
-        body.push_back(16);
+        body.push_back(16); // image header length (2 octets LE)
+        body.push_back(0);
         body.insert(body.end(), header_tail.begin(), header_tail.end());
         body.insert(body.end(), image.begin(), image.end());
 
@@ -2185,6 +2224,49 @@ TEST_F(rnp_tests, test_parse_photo_attribute)
         std::vector<uint8_t> empty;
         assert_false(build_photo_attribute(empty, body));
         assert_true(body.empty());
+
+        /* Unknown image formats are rejected by the builder (encoding 0 is
+         * reserved in RFC 9580 Table 15). */
+        std::vector<uint8_t> bmp = {0x42, 0x4D, 0x00, 0x00, 'B', 'M'};
+        assert_false(build_photo_attribute(bmp, body));
+        assert_true(body.empty());
+
+        /* ~200-byte image: two-octet length form, low range (b0 == 192). */
+        std::vector<uint8_t> small(200, 0xAA);
+        small[0] = 0xFF;
+        small[1] = 0xD8;
+        small[2] = 0xFF;
+        assert_true(build_photo_attribute(small, body));
+        assert_int_equal(body[0], 192);
+        assert_int_equal(body[1], 25); /* sub_len = 217 */
+        assert_true(parse_photo_attribute(body, out, fmt));
+        assert_int_equal((int) fmt, (int) PhotoFormat::JPEG);
+        assert_int_equal(out.size(), small.size());
+        assert_true(memcmp(out.data(), small.data(), small.size()) == 0);
+
+        /* ~9000-byte image: two-octet length with b0 >= 224 (b0 == 226). */
+        std::vector<uint8_t> medium(9000, 0xAA);
+        medium[0] = 0xFF;
+        medium[1] = 0xD8;
+        medium[2] = 0xFF;
+        assert_true(build_photo_attribute(medium, body));
+        assert_int_equal(body[0], 226); /* sub_len = 9017 */
+        assert_true(parse_photo_attribute(body, out, fmt));
+        assert_int_equal((int) fmt, (int) PhotoFormat::JPEG);
+        assert_int_equal(out.size(), medium.size());
+        assert_true(memcmp(out.data(), medium.data(), medium.size()) == 0);
+
+        /* ~17000-byte image: five-octet length form (sub_len > 16319). */
+        std::vector<uint8_t> large(17000, 0xAA);
+        large[0] = 0xFF;
+        large[1] = 0xD8;
+        large[2] = 0xFF;
+        assert_true(build_photo_attribute(large, body));
+        assert_int_equal(body[0], 0xFF); /* five-octet length prefix */
+        assert_true(parse_photo_attribute(body, out, fmt));
+        assert_int_equal((int) fmt, (int) PhotoFormat::JPEG);
+        assert_int_equal(out.size(), large.size());
+        assert_true(memcmp(out.data(), large.data(), large.size()) == 0);
     }
 }
 

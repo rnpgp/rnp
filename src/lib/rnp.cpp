@@ -6281,9 +6281,7 @@ try {
         return RNP_ERROR_NO_SUITABLE_KEY;
     }
     auto *public_key = get_key_prefer_public(handle);
-    if (!public_key && secret_key->format == rnp::KeyFormat::G10) {
-        return RNP_ERROR_NO_SUITABLE_KEY;
-    }
+    /* Note: add_photo_cert() rejects G10 and non-primary keys. */
     rnp::KeyLocker seclock(*secret_key);
     if (secret_key->is_locked() &&
         !secret_key->unlock(handle->ffi->pass_provider, PGP_OP_ADD_USERID)) {

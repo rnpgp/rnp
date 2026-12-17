@@ -259,8 +259,9 @@ Generate and add a new subkey to the existing primary key. All additional option
 
 *--add-photo* _FILE_:::
 Add a photo ID (a JPEG or PNG image from _FILE_) to the existing primary key as a
-User Attribute packet, with the corresponding self-certification. Requires the
-secret key.
+User Attribute packet, with the corresponding self-certification. Other image formats
+are rejected. PNG images are stored with encoding 2 (a GnuPG extension).
+Requires the secret key.
 
 *--check-cv25519-bits*:::
 Check whether least significant/most significant bits of Curve25519 ECDH subkey are correctly set.

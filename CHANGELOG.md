@@ -39,6 +39,11 @@
   support is detected in the crypto backend at configure time and turned off
   automatically when it is not available; it can also be controlled explicitly
   with the `ENABLE_AEAD_GCM` CMake option.
+* Add `rnp_key_add_photo()` FFI function to add a photo ID (User Attribute packet
+  with an Image Attribute subpacket, JPEG or PNG) to a secret primary key, and
+  `rnp_uid_get_photo()` to extract the image and detected format from a photo
+  User Attribute. Add `rnpkeys --edit-key --add-photo FILE` to add a photo ID and
+  `rnpkeys --showphoto KEY` to extract the photo ID to stdout or `--output`.
 
 #### General
 

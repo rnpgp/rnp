@@ -75,7 +75,8 @@ enum class PhotoFormat : uint8_t { Unknown = 0, JPEG = 1, PNG = 2 };
  * attribute. The format is detected from the image bytes' magic header
  * (FF D8 FF for JPEG, 89 50 4E 47 for PNG) rather than the header's
  * format byte, since real-world keys frequently leave the format byte
- * at 0 even when the data is a valid JPEG. */
+ * at 0 even when the data is a valid JPEG. Existing keys with an unknown
+ * image format are still parsed and return PhotoFormat::Unknown. */
 bool parse_photo_attribute(const std::vector<uint8_t> &uid,
                            std::vector<uint8_t> &      image,
                            PhotoFormat &               format);
@@ -85,9 +86,10 @@ bool parse_photo_attribute(const std::vector<uint8_t> &uid,
  * GnuPG-compatible wire format: a 16-octet image header (2-octet
  * little-endian header length, version 1, encoding, 12 reserved zero
  * octets) followed by the image bytes. The encoding is detected from the
- * image bytes' magic header (JPEG or PNG; Unknown is stored as 0).
+ * image bytes' magic header (JPEG: 1, PNG: 2). PNG encoding 2 is a GnuPG
+ * extension; RFC 9580 Table 15 defines only 0 (Reserved) and 1 (JPEG).
  *
- * Returns false if the image is empty. */
+ * Returns false if the image is empty or its format is not JPEG or PNG. */
 bool build_photo_attribute(const std::vector<uint8_t> &image, std::vector<uint8_t> &uid);
 
 } // namespace rnp
