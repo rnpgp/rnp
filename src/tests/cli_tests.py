@@ -7392,6 +7392,8 @@ class RnpSopv(unittest.TestCase):
         self.assertEqual(ret, 19)
         ret, _, _ = self.sopv_run(['nosuchsubcommand'])
         self.assertEqual(ret, 69)
+        ret, _, _ = self.sopv_run(['extract-certificates'])
+        self.assertEqual(ret, 69)
 
     def test_list_profiles(self):
         ret, _, err = self.sopv_run(['list-profiles', 'verify'])
@@ -7555,7 +7557,7 @@ class RnpSopv(unittest.TestCase):
         self.assertEqual(ret, 0)
         self.assertEqual(len(self.sopv_verify_lines(out)), 2)
 
-    def test_extract_certificates(self):
+    def test_extract_cert(self):
         tsk1, tsk2, cert = reg_workfiles('extract', '.tsk1', '.tsk2', '.cert')
         with open(tsk1, 'w+') as f:
             f.write(self.export_cert(self.UID1, secret=True))
