@@ -260,8 +260,10 @@ rnpkeys_ask_generate_params(rnp_cfg &cfg, FILE *input_fp)
           "Please select what kind of key you want:\n"
           "\t(1)  RSA (Encrypt or Sign)\n"
           "\t(16) DSA + ElGamal\n"
-          "\t(17) DSA + RSA\n" // TODO: See #584
+          "\t(17) DSA + RSA\n"
+          "\t(18) ECDSA (sign only)\n"
           "\t(19) ECDSA + ECDH\n"
+          "\t(20) EDDSA (sign only)\n"
 #if defined(ENABLE_CRYPTO_REFRESH)
           "\t(21) EDDSA + ECDH (v6 key) \n"
           "\t(22) EDDSA + ECDH (v4 key) \n"
@@ -329,6 +331,15 @@ rnpkeys_ask_generate_params(rnp_cfg &cfg, FILE *input_fp)
             cfg.set_int(CFG_KG_SUBKEY_BITS, bits);
             break;
         }
+        case 18: {
+            const char *curve = ask_curve_name(input_fp);
+            if (!curve) {
+                return false;
+            }
+            cfg.set_str(CFG_KG_PRIMARY_ALG, RNP_ALGNAME_ECDSA);
+            cfg.set_str(CFG_KG_PRIMARY_CURVE, curve);
+            break;
+        }
         case 19: {
             const char *curve = ask_curve_name(input_fp);
             if (!curve) {
@@ -338,6 +349,10 @@ rnpkeys_ask_generate_params(rnp_cfg &cfg, FILE *input_fp)
             cfg.set_str(CFG_KG_SUBKEY_ALG, RNP_ALGNAME_ECDH);
             cfg.set_str(CFG_KG_PRIMARY_CURVE, curve);
             cfg.set_str(CFG_KG_SUBKEY_CURVE, curve);
+            break;
+        }
+        case 20: {
+            cfg.set_str(CFG_KG_PRIMARY_ALG, RNP_ALGNAME_EDDSA);
             break;
         }
 #if defined(ENABLE_CRYPTO_REFRESH)
