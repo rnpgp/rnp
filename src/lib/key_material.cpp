@@ -2623,9 +2623,10 @@ PersistentSymmetricKeyMaterial::encrypt(rnp::SecurityContext &   ctx,
     }
     /* The AEAD mode of the key-encryption key is independent of the message
      * cipher; the packet writer does not select one, so default to OCB (the
-     * mode of the draft's examples) unless the caller did. */
+     * mode of the draft's examples) when available, or the backend's
+     * available AEAD mode otherwise, unless the caller did. */
     if (enc->aead_alg == PGP_AEAD_NONE) {
-        enc->aead_alg = PGP_AEAD_OCB;
+        enc->aead_alg = pgp_cipher_aead_default();
     }
     /* a fresh salt binds this PKESK's key-encryption key */
     enc->salt.resize(SEED_LEN);
@@ -2713,9 +2714,9 @@ PersistentSymmetricKeyMaterial::sign(rnp::SecurityContext &   ctx,
     if (!sm || !secret_) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    /* the AEAD mode defaults to OCB unless the caller chose one */
+    /* the AEAD mode defaults to OCB when available, else the backend default */
     if (sm->aead_alg == PGP_AEAD_NONE) {
-        sm->aead_alg = PGP_AEAD_OCB;
+        sm->aead_alg = pgp_cipher_aead_default();
     }
     sm->salt.resize(SEED_LEN);
     ctx.rng.get(sm->salt.data(), sm->salt.size());

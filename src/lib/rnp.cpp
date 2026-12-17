@@ -5170,11 +5170,15 @@ parse_keygen_sub(rnp_ffi_t                    ffi,
 
 #if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
 static std::unique_ptr<rnp::KeygenParams>
-parse_keygen_psk(rnp_ffi_t ffi, nlohmann::ordered_json &jso, rnp_key_protection_params_t &prot)
+parse_keygen_psk(rnp_ffi_t                    ffi,
+                 nlohmann::ordered_json &     jso,
+                 rnp_key_protection_params_t &prot,
+                 bool &                       has_protection)
 {
     /* A persistent symmetric key is a standalone packet: only the key type,
      * its symmetric key size and optional protection apply; user IDs, usage
      * flags, expiration and preferences have no place in the draft. */
+    has_protection = false;
     if (jso.contains("hash")) {
         return nullptr;
     }
@@ -5188,6 +5192,7 @@ parse_keygen_psk(rnp_ffi_t ffi, nlohmann::ordered_json &jso, rnp_key_protection_
             return nullptr;
         }
         jso.erase("protection");
+        has_protection = true;
     }
     return jso.empty() ? std::move(params) : nullptr;
 }
@@ -5349,7 +5354,8 @@ try {
                 return RNP_ERROR_BAD_PARAMETERS;
             }
             rnp_key_protection_params_t psk_prot = {};
-            auto                        params = parse_keygen_psk(ffi, *jsoprimary, psk_prot);
+            bool                        has_protection = false;
+            auto params = parse_keygen_psk(ffi, *jsoprimary, psk_prot, has_protection);
             if (!params) {
                 return RNP_ERROR_BAD_PARAMETERS;
             }
@@ -5358,8 +5364,7 @@ try {
                 return RNP_ERROR_KEY_GENERATION;
             }
             rnp::Key sec(secpkt);
-            if (psk_prot.symm_alg &&
-                !sec.protect(psk_prot, ffi->pass_provider, ffi->context)) {
+            if (has_protection && !sec.protect(psk_prot, ffi->pass_provider, ffi->context)) {
                 return RNP_ERROR_BAD_PARAMETERS;
             }
             if (!ffi->secring->add_key(sec)) {
@@ -5505,6 +5510,11 @@ try {
     if ((ret = rnp_op_generate_create(&op, ffi, key_alg))) {
         return ret;
     }
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    const bool psk = (op->keygen.alg() == PGP_PKA_PERSISTENT_SYMMETRIC);
+#else
+    const bool psk = false;
+#endif
 #if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
     if (sub_alg) {
         pgp_pubkey_alg_t sub_key_alg = PGP_PKA_NOTHING;
@@ -5520,14 +5530,16 @@ try {
     if (key_curve && (ret = rnp_op_generate_set_curve(op, key_curve))) {
         goto done;
     }
-    if ((ret = rnp_op_generate_set_userid(op, userid))) {
-        goto done;
-    }
-    if ((ret = rnp_op_generate_add_usage(op, "sign"))) {
-        goto done;
-    }
-    if ((ret = rnp_op_generate_add_usage(op, "certify"))) {
-        goto done;
+    if (!psk) {
+        if ((ret = rnp_op_generate_set_userid(op, userid))) {
+            goto done;
+        }
+        if ((ret = rnp_op_generate_add_usage(op, "sign"))) {
+            goto done;
+        }
+        if ((ret = rnp_op_generate_add_usage(op, "certify"))) {
+            goto done;
+        }
     }
     if ((ret = rnp_op_generate_execute(op))) {
         goto done;
@@ -5808,6 +5820,24 @@ try {
 }
 FFI_GUARD
 
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+static bool
+generate_op_is_psk(rnp_op_generate_t op)
+{
+    return op->keygen.alg() == PGP_PKA_PERSISTENT_SYMMETRIC;
+}
+
+static rnp_result_t
+reject_psk_generate_parameter(rnp_op_generate_t op, const char *name)
+{
+    if (generate_op_is_psk(op)) {
+        FFI_LOG(op->ffi, "%s is not applicable to persistent symmetric keys", name);
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    return RNP_SUCCESS;
+}
+#endif
+
 rnp_result_t
 rnp_op_generate_set_bits(rnp_op_generate_t op, uint32_t bits)
 try {
@@ -5830,6 +5860,12 @@ try {
     if (!op || !hash) {
         return RNP_ERROR_NULL_POINTER;
     }
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    rnp_result_t psk_ret = reject_psk_generate_parameter(op, "hash");
+    if (psk_ret) {
+        return psk_ret;
+    }
+#endif
     pgp_hash_alg_t halg = PGP_HASH_UNKNOWN;
     if (!str_to_hash_alg(hash, &halg)) {
         FFI_LOG(op->ffi, "Invalid hash: %s", hash);
@@ -5952,6 +5988,12 @@ try {
     if (!op || !usage) {
         return RNP_ERROR_NULL_POINTER;
     }
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    rnp_result_t psk_ret = reject_psk_generate_parameter(op, "usage");
+    if (psk_ret) {
+        return psk_ret;
+    }
+#endif
     uint8_t flag = 0;
     if (!str_to_key_flag(usage, &flag)) {
         return RNP_ERROR_BAD_PARAMETERS;
@@ -5974,6 +6016,12 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    rnp_result_t psk_ret = reject_psk_generate_parameter(op, "usage");
+    if (psk_ret) {
+        return psk_ret;
+    }
+#endif
     if (op->primary) {
         op->cert.flags = 0;
     } else {
@@ -5989,6 +6037,12 @@ try {
     if (!op || !userid) {
         return RNP_ERROR_NULL_POINTER;
     }
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    rnp_result_t psk_ret = reject_psk_generate_parameter(op, "userid");
+    if (psk_ret) {
+        return psk_ret;
+    }
+#endif
     if (!op->primary) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
@@ -6006,6 +6060,12 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    rnp_result_t psk_ret = reject_psk_generate_parameter(op, "expiration");
+    if (psk_ret) {
+        return psk_ret;
+    }
+#endif
     if (op->primary) {
         op->cert.key_expiration = expiration;
     } else {
@@ -6021,6 +6081,12 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    rnp_result_t psk_ret = reject_psk_generate_parameter(op, "preferences");
+    if (psk_ret) {
+        return psk_ret;
+    }
+#endif
     if (!op->primary) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
@@ -6035,6 +6101,12 @@ try {
     if (!op || !hash) {
         return RNP_ERROR_NULL_POINTER;
     }
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    rnp_result_t psk_ret = reject_psk_generate_parameter(op, "preferences");
+    if (psk_ret) {
+        return psk_ret;
+    }
+#endif
     if (!op->primary) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
@@ -6053,6 +6125,12 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    rnp_result_t psk_ret = reject_psk_generate_parameter(op, "preferences");
+    if (psk_ret) {
+        return psk_ret;
+    }
+#endif
     if (!op->primary) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
@@ -6067,6 +6145,12 @@ try {
     if (!op || !compression) {
         return RNP_ERROR_NULL_POINTER;
     }
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    rnp_result_t psk_ret = reject_psk_generate_parameter(op, "preferences");
+    if (psk_ret) {
+        return psk_ret;
+    }
+#endif
     if (!op->primary) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
@@ -6085,6 +6169,12 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    rnp_result_t psk_ret = reject_psk_generate_parameter(op, "preferences");
+    if (psk_ret) {
+        return psk_ret;
+    }
+#endif
     if (!op->primary) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
@@ -6099,6 +6189,12 @@ try {
     if (!op || !cipher) {
         return RNP_ERROR_NULL_POINTER;
     }
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    rnp_result_t psk_ret = reject_psk_generate_parameter(op, "preferences");
+    if (psk_ret) {
+        return psk_ret;
+    }
+#endif
     if (!op->primary) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
@@ -6117,6 +6213,12 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    rnp_result_t psk_ret = reject_psk_generate_parameter(op, "preferences");
+    if (psk_ret) {
+        return psk_ret;
+    }
+#endif
     if (!op->primary) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
@@ -8815,7 +8917,8 @@ try {
             want_argon2 = true;
             s2k_specifier = PGP_S2KS_ARGON2;
             s2k_usage = PGP_S2KU_AEAD;
-            aead_alg = params->aead_alg ? PGP_AEAD_NONE /* set below */ : PGP_AEAD_OCB;
+            aead_alg =
+              params->aead_alg ? PGP_AEAD_NONE /* set below */ : pgp_cipher_aead_default();
             if (params->aead_alg) {
                 if (!str_to_aead_alg(params->aead_alg, &aead_alg) ||
                     aead_alg == PGP_AEAD_NONE) {

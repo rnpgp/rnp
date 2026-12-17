@@ -115,8 +115,11 @@ enum class Policy : uint8_t {
  *  (37-44, draft-ietf-openpgp-nist-bp-comp, unassigned by IANA) and the
  *  classical RFC 9580 code points are kept distinct here on purpose. */
 struct SpecCode {
-    uint8_t     code; /* OpenPGP algorithm identifier, 0 = end of list */
-    const char *spec; /* specification reference string */
+    /* OpenPGP algorithm identifier. Code point 0 is a valid wire identifier
+     * (used by persistent symmetric keys and the "None" AEAD row), so the
+     * end of a row's list is marked by spec == NULL, not by code == 0. */
+    uint8_t     code;
+    const char *spec; /* specification reference string, NULL = end of list */
 };
 
 /** Maximum number of distinct OpenPGP code points per row (RSA carries three). */

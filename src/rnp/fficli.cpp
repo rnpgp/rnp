@@ -1737,6 +1737,12 @@ cli_rnp_generate_key(cli_rnp_t *rnp, const char *username)
         ERR_MSG("Failed to initialize key generation.");
         return false;
     }
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    const bool psk =
+      !strcmp(cfg.get_cstr(CFG_KG_PRIMARY_ALG), RNP_ALGNAME_PERSISTENT_SYMMETRIC);
+#else
+    const bool psk = false;
+#endif
     if (username && rnp_op_generate_set_userid(genkey, username)) {
         ERR_MSG("Failed to set userid.");
         goto done;
@@ -1760,7 +1766,7 @@ cli_rnp_generate_key(cli_rnp_t *rnp, const char *username)
         }
     }
     // TODO : set DSA qbits
-    if (rnp_op_generate_set_hash(genkey, cfg.get_cstr(CFG_KG_HASH))) {
+    if (!psk && rnp_op_generate_set_hash(genkey, cfg.get_cstr(CFG_KG_HASH))) {
         ERR_MSG("Failed to set hash algorithm.");
         goto done;
     }

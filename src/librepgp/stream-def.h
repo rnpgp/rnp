@@ -73,6 +73,12 @@
  * Protects the message processing path from decompression bombs; 0 disables the limit. */
 #define MAXIMUM_DECOMPRESSED_SIZE (16ULL * 1024 * 1024 * 1024)
 
+/* Maximum cleartext message size buffered while verifying v6 cleartext
+ * signatures (their salt is carried in the signature packet following the
+ * text). Larger cleartext messages still verify v4 signatures streamingly,
+ * but v6 cleartext signature verification fails with a signature error. */
+#define MAXIMUM_CLEARTEXT_BUFFER_SIZE (64 * 1024 * 1024)
+
 /* Maximum text line length supported by GnuPG */
 #define MAXIMUM_GNUPG_LINELEN 19995
 

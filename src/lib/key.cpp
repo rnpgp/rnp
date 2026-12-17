@@ -1673,7 +1673,7 @@ Key::protect(pgp_key_pkt_t &                    decrypted,
         pkt_.sec_protection.s2k.specifier = PGP_S2KS_ARGON2;
         /* use default values where needed */
         pkt_.sec_protection.symm_alg = PGP_SA_AES_256;
-        pkt_.sec_protection.aead_alg = PGP_AEAD_OCB;
+        pkt_.sec_protection.aead_alg = pgp_cipher_aead_default();
         pkt_.sec_protection.cipher_mode = PGP_CIPHER_MODE_NONE;
         pkt_.sec_protection.s2k.hash_alg = PGP_HASH_UNKNOWN;
         /* respect the caller-supplied Argon2 parameters, defaulting to the
