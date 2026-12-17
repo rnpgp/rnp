@@ -630,6 +630,9 @@ bool pgp_subkey_set_expiration(Key *                          sub,
  *         subkey (the MUST signing algorithm of RFC 9980) is preferred, while
  *         other PQC signing subkeys are selected only when no classical
  *         signing-capable key is available.
+ *  @param allow_external set true to also consider public keys/subkeys marked
+ *         as external as signing keys when no secret key is available (used
+ *         for external signing through the FFI callback).
  *
  *  @returns key or last created subkey with desired usage flag
  *           set or NULL if not found
@@ -638,7 +641,8 @@ Key *find_suitable_key(pgp_op_t     op,
                        Key *        key,
                        KeyProvider *key_provider,
                        bool         no_primary = false,
-                       bool         pref_pqc_sub = false);
+                       bool         pref_pqc_sub = false,
+                       bool         allow_external = false);
 
 } // namespace rnp
 

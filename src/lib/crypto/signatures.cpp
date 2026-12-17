@@ -159,7 +159,13 @@ parse_external_material(pgp::KeyMaterial &pubkey,
     case PGP_PKA_RSA:
     case PGP_PKA_RSA_SIGN_ONLY: {
         auto rsa = dynamic_cast<pgp::RSASigMaterial *>(&material);
-        if (!rsa || !len) {
+        auto key = dynamic_cast<pgp::RSAKeyMaterial *>(&pubkey);
+        if (!rsa || !key || !key->n().size() || !len) {
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+        size_t modlen = key->n().size();
+        if (len > modlen) {
+            RNP_LOG("Invalid RSA signature size: %zu (modulus is %zu octets)", len, modlen);
             return RNP_ERROR_BAD_PARAMETERS;
         }
         rsa->sig.s.assign(data, len);

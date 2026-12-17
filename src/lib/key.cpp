@@ -355,9 +355,35 @@ pgp_subkey_set_expiration(Key *                          sub,
     }
 }
 
+/* Request a key to be used for signing. Secret keys are preferred. When
+ * external signing is allowed and no secret key is available, fall back to
+ * the public key if it is marked as external, so that external signing works
+ * with a public-only keyring (including external signing subkeys). */
+static Key *
+request_signing_key(KeyProvider *           key_provider,
+                    const pgp::Fingerprint &fp,
+                    pgp_op_t                op,
+                    bool                    secret,
+                    bool                    allow_external)
+{
+    KeyFingerprintSearch search(fp);
+    Key *                cur = key_provider->request_key(search, op, secret);
+    if (!cur && allow_external && secret && (op == PGP_OP_SIGN)) {
+        cur = key_provider->request_key(search, op, false);
+        if (cur && !cur->external()) {
+            return nullptr;
+        }
+    }
+    return cur;
+}
+
 Key *
-find_suitable_key(
-  pgp_op_t op, Key *key, KeyProvider *key_provider, bool no_primary, bool pref_pqc_sub)
+find_suitable_key(pgp_op_t     op,
+                  Key *        key,
+                  KeyProvider *key_provider,
+                  bool         no_primary,
+                  bool         pref_pqc_sub,
+                  bool         allow_external)
 {
     if (!key || !key_provider) {
         return NULL;
@@ -388,8 +414,7 @@ find_suitable_key(
              * only selected when they are the only signing-capable key. */
             Key *pqcsub = NULL;
             for (auto &fp : key->subkey_fps()) {
-                KeyFingerprintSearch search(fp);
-                Key *                cur = key_provider->request_key(search, op, secret);
+                Key *cur = request_signing_key(key_provider, fp, op, secret, allow_external);
                 if (!cur || !cur->usable_for(op) || !cur->is_pqc()) {
                     continue;
                 }
@@ -420,8 +445,7 @@ find_suitable_key(
     /* Now look up for subkeys */
     Key *subkey = NULL;
     for (auto &fp : key->subkey_fps()) {
-        KeyFingerprintSearch search(fp);
-        Key *                cur = key_provider->request_key(search, op, secret);
+        Key *cur = request_signing_key(key_provider, fp, op, secret, allow_external);
         if (!cur || !cur->usable_for(op)) {
             continue;
         }

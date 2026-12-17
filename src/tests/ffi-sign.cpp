@@ -27,6 +27,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 #include <rnp/rnp.h>
@@ -48,6 +49,7 @@ struct external_signer_env {
     size_t                            calls{};
     rnp_result_t                      override_result{};
     bool                              bad_len{};
+    bool                              oversized_sig{};
     bool                              empty_sig{};
 };
 
@@ -182,9 +184,15 @@ software_external_signer(void *         app_ctx,
     if (ret) {
         return ret;
     }
-    auto raw = env->bad_len ?
-                 std::vector<uint8_t>(1, 0x42) :
-                 encode_raw_signature((pgp_pubkey_alg_t) key_alg, *env->seckey, *material);
+    std::vector<uint8_t> raw;
+    if (env->oversized_sig) {
+        /* one octet more than the modulus, invalid for RSA */
+        raw.assign(env->seckey->bits() / 8 + 1, 0x42);
+    } else if (env->bad_len) {
+        raw.assign(1, 0x42);
+    } else {
+        raw = encode_raw_signature((pgp_pubkey_alg_t) key_alg, *env->seckey, *material);
+    }
     if (raw.empty()) {
         return RNP_ERROR_SIGNING_FAILED;
     }
@@ -241,6 +249,7 @@ setup_external_signer_key(rnp_ffi_t *           ffi,
     env.calls = 0;
     env.override_result = RNP_SUCCESS;
     env.bad_len = false;
+    env.oversized_sig = false;
     env.empty_sig = false;
 
     char *fph = NULL;
@@ -369,6 +378,37 @@ sign_and_verify(rnp_ffi_t            ffi,
     assert_rnp_success(rnp_output_destroy(voutput));
 }
 
+static rnp_result_t
+sign_detached_result(rnp_ffi_t             ffi,
+                     rnp_key_handle_t      key,
+                     const char *          hash_name,
+                     const std::string &   msg,
+                     std::vector<uint8_t> *sig_out = NULL)
+{
+    rnp_input_t   input = NULL;
+    rnp_output_t  output = NULL;
+    rnp_op_sign_t op = NULL;
+    EXPECT_EQ(rnp_input_from_memory(&input, (const uint8_t *) msg.data(), msg.size(), false),
+              RNP_SUCCESS);
+    EXPECT_EQ(rnp_output_to_memory(&output, 0), RNP_SUCCESS);
+    EXPECT_EQ(rnp_op_sign_detached_create(&op, ffi, input, output), RNP_SUCCESS);
+    EXPECT_EQ(rnp_op_sign_set_hash(op, hash_name), RNP_SUCCESS);
+    rnp_result_t ret = rnp_op_sign_add_signature(op, key, NULL);
+    if (ret == RNP_SUCCESS) {
+        ret = rnp_op_sign_execute(op);
+    }
+    EXPECT_EQ(rnp_op_sign_destroy(op), RNP_SUCCESS);
+    EXPECT_EQ(rnp_input_destroy(input), RNP_SUCCESS);
+    if ((ret == RNP_SUCCESS) && sig_out) {
+        uint8_t *buf = NULL;
+        size_t   len = 0;
+        EXPECT_EQ(rnp_output_memory_get_buf(output, &buf, &len, false), RNP_SUCCESS);
+        sig_out->assign(buf, buf + len);
+    }
+    EXPECT_EQ(rnp_output_destroy(output), RNP_SUCCESS);
+    return ret;
+}
+
 static void
 test_external_signer_alg(const char *          alg,
                          const char *          curve,
@@ -442,6 +482,45 @@ TEST_F(rnp_tests, test_ffi_external_signer_ecdsa_p384)
                              global_ctx);
 }
 
+TEST_F(rnp_tests, test_ffi_external_signer_ecdsa_p521)
+{
+    test_external_signer_alg("ECDSA",
+                             "NIST P-521",
+                             false,
+                             "external-p521 <p521@rnp>",
+                             PGP_HASH_SHA512,
+                             "SHA512",
+                             global_ctx);
+}
+
+TEST_F(rnp_tests, test_ffi_external_signer_ecdsa_brainpool)
+{
+    if (!brainpool_enabled()) {
+        return;
+    }
+    test_external_signer_alg("ECDSA",
+                             "brainpoolP256r1",
+                             false,
+                             "external-bp256 <bp256@rnp>",
+                             PGP_HASH_SHA256,
+                             "SHA256",
+                             global_ctx);
+    test_external_signer_alg("ECDSA",
+                             "brainpoolP384r1",
+                             false,
+                             "external-bp384 <bp384@rnp>",
+                             PGP_HASH_SHA384,
+                             "SHA384",
+                             global_ctx);
+    test_external_signer_alg("ECDSA",
+                             "brainpoolP512r1",
+                             false,
+                             "external-bp512 <bp512@rnp>",
+                             PGP_HASH_SHA512,
+                             "SHA512",
+                             global_ctx);
+}
+
 TEST_F(rnp_tests, test_ffi_external_signer_eddsa)
 {
     test_external_signer_alg("EDDSA",
@@ -475,21 +554,66 @@ TEST_F(rnp_tests, test_ffi_external_signer_ed448)
                              "SHA512",
                              global_ctx);
 }
+
+TEST_F(rnp_tests, test_ffi_external_signer_v6_ecdsa)
+{
+    /* Version 6 cleartext signature verification is implemented by PR #2729;
+     * on this branch the cleartext case only checks signing. */
+    test_external_signer_alg("ECDSA",
+                             "NIST P-256",
+                             true,
+                             "external-v6-ecdsa <v6ecdsa@rnp>",
+                             PGP_HASH_SHA256,
+                             "SHA256",
+                             global_ctx,
+                             false);
+}
 #endif
 
 #if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
 TEST_F(rnp_tests, test_ffi_external_signer_v6_composite)
 {
-    /* rnp can create v6 cleartext signatures, but its cleartext parser does not verify
-     * v6 signatures yet, so the cleartext case checks signing only. */
-    test_external_signer_alg("ML-DSA-65+ED25519",
-                             NULL,
-                             true,
-                             "external-v6-pqc <pqc@rnp>",
-                             PGP_HASH_SHA256,
-                             "SHA256",
-                             global_ctx,
-                             false);
+    /* Version 6 cleartext signature verification is implemented by PR #2729;
+     * on this branch the cleartext case only checks signing. */
+    struct {
+        const char *   alg;
+        pgp_hash_alg_t halg;
+        const char *   hash_name;
+    } algs[] = {
+      {"ML-DSA-65+ED25519", PGP_HASH_SHA256, "SHA256"},
+      {"ML-DSA-87+ED448", PGP_HASH_SHA512, "SHA512"},
+      {"ML-DSA-65+ECDSA-P384", PGP_HASH_SHA384, "SHA384"},
+      {"ML-DSA-87+ECDSA-P521", PGP_HASH_SHA512, "SHA512"},
+      {"SLH-DSA-SHAKE-128f", PGP_HASH_SHA256, "SHA256"},
+    };
+    for (const auto &a : algs) {
+        test_external_signer_alg(a.alg,
+                                 NULL,
+                                 true,
+                                 "external-v6-pqc <pqc@rnp>",
+                                 a.halg,
+                                 a.hash_name,
+                                 global_ctx,
+                                 false);
+    }
+    if (brainpool_enabled()) {
+        test_external_signer_alg("ML-DSA-65+ECDSA-BP384",
+                                 NULL,
+                                 true,
+                                 "external-v6-pqc-bp <pqcbp@rnp>",
+                                 PGP_HASH_SHA384,
+                                 "SHA384",
+                                 global_ctx,
+                                 false);
+        test_external_signer_alg("ML-DSA-87+ECDSA-BP512",
+                                 NULL,
+                                 true,
+                                 "external-v6-pqc-bp <pqcbp@rnp>",
+                                 PGP_HASH_SHA512,
+                                 "SHA512",
+                                 global_ctx,
+                                 false);
+    }
 }
 #endif
 
@@ -654,6 +778,255 @@ TEST_F(rnp_tests, test_ffi_external_signer_errors)
     assert_rnp_success(rnp_key_set_external(key, true));
     sign_detached(&result);
     assert_rnp_success(result);
+
+    assert_rnp_success(rnp_key_handle_destroy(key));
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}
+
+TEST_F(rnp_tests, test_ffi_external_signer_rsa_bad_length)
+{
+    rnp_ffi_t           ffi = NULL;
+    rnp_key_handle_t    key = NULL;
+    external_signer_env env;
+    setup_external_signer_key(&ffi,
+                              &key,
+                              env,
+                              "RSA",
+                              NULL,
+                              false,
+                              "external-rsa-len <rsalen@rnp>",
+                              PGP_HASH_SHA256,
+                              global_ctx);
+
+    const std::string msg = "external signer RSA bad length";
+    env.oversized_sig = true;
+    assert_int_equal(sign_detached_result(ffi, key, "SHA256", msg), RNP_ERROR_BAD_PARAMETERS);
+    env.oversized_sig = false;
+    std::vector<uint8_t> sig;
+    assert_rnp_success(sign_detached_result(ffi, key, "SHA256", msg, &sig));
+    assert_false(sig.empty());
+
+    assert_rnp_success(rnp_key_handle_destroy(key));
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}
+
+TEST_F(rnp_tests, test_ffi_external_signer_subkey)
+{
+    rnp_ffi_t           src = NULL;
+    rnp_key_handle_t    primary = NULL;
+    rnp_key_handle_t    subkey = NULL;
+    external_signer_env env;
+
+    assert_rnp_success(rnp_ffi_create(&src, "GPG", "GPG"));
+    rnp_op_generate_t op = NULL;
+    assert_rnp_success(rnp_op_generate_create(&op, src, "ECDSA"));
+    assert_rnp_success(rnp_op_generate_set_curve(op, "NIST P-256"));
+    assert_rnp_success(rnp_op_generate_set_userid(op, "external-subkey <subkey@rnp>"));
+    assert_rnp_success(rnp_op_generate_execute(op));
+    assert_rnp_success(rnp_op_generate_get_key(op, &primary));
+    rnp_op_generate_destroy(op);
+
+    rnp_op_generate_t subop = NULL;
+    assert_rnp_success(rnp_op_generate_subkey_create(&subop, src, primary, "ECDSA"));
+    assert_rnp_success(rnp_op_generate_set_curve(subop, "NIST P-256"));
+    assert_rnp_success(rnp_op_generate_execute(subop));
+    assert_rnp_success(rnp_op_generate_get_key(subop, &subkey));
+    rnp_op_generate_destroy(subop);
+
+    env.seckey = subkey->sec->material()->clone();
+    env.secctx = &global_ctx;
+    const auto &subfp = subkey->sec->fp();
+    env.expected_fp.assign(subfp.data(), subfp.data() + subfp.size());
+    env.expected_hash_alg = PGP_HASH_SHA256;
+    env.calls = 0;
+
+    char *prim_fp = NULL;
+    assert_rnp_success(rnp_key_get_fprint(primary, &prim_fp));
+    auto pubdata = export_key(primary, false, false);
+    assert_false(pubdata.empty());
+    assert_rnp_success(rnp_key_handle_destroy(subkey));
+    assert_rnp_success(rnp_key_handle_destroy(primary));
+    assert_rnp_success(rnp_ffi_destroy(src));
+    primary = NULL;
+    subkey = NULL;
+
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_true(import_pub_keys(ffi, pubdata.data(), pubdata.size()));
+    assert_rnp_success(rnp_locate_key(ffi, "fingerprint", prim_fp, &primary));
+    rnp_buffer_destroy(prim_fp);
+    assert_non_null(primary);
+    assert_rnp_success(rnp_key_get_subkey_at(primary, 0, &subkey));
+    assert_non_null(subkey);
+
+    /* only the subkey is marked external; the primary handle is passed to signing */
+    assert_rnp_success(rnp_key_set_external(subkey, true));
+    bool external = false;
+    assert_rnp_success(rnp_key_is_external(subkey, &external));
+    assert_true(external);
+    assert_rnp_success(rnp_key_is_external(primary, &external));
+    assert_false(external);
+    assert_rnp_success(rnp_ffi_set_external_signer(ffi, software_external_signer, &env));
+
+    const std::string msg = "external signer subkey message";
+    sign_and_verify(ffi, primary, "SHA256", sign_mode::detached, msg, env);
+    sign_and_verify(ffi, primary, "SHA256", sign_mode::embedded, msg, env);
+    sign_and_verify(ffi, primary, "SHA256", sign_mode::cleartext, msg, env);
+
+    assert_rnp_success(rnp_key_handle_destroy(subkey));
+    assert_rnp_success(rnp_key_handle_destroy(primary));
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}
+
+TEST_F(rnp_tests, test_ffi_external_signer_mixed_signers)
+{
+    rnp_ffi_t           ffi = NULL;
+    rnp_key_handle_t    extkey = NULL;
+    external_signer_env env;
+    setup_external_signer_key(&ffi,
+                              &extkey,
+                              env,
+                              "ECDSA",
+                              "NIST P-256",
+                              false,
+                              "external-mixed <ext@rnp>",
+                              PGP_HASH_SHA256,
+                              global_ctx);
+
+    rnp_op_generate_t gen = NULL;
+    assert_rnp_success(rnp_op_generate_create(&gen, ffi, "ECDSA"));
+    assert_rnp_success(rnp_op_generate_set_curve(gen, "NIST P-256"));
+    assert_rnp_success(rnp_op_generate_set_userid(gen, "local signer <local@rnp>"));
+    assert_rnp_success(rnp_op_generate_execute(gen));
+    rnp_key_handle_t localkey = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(gen, &localkey));
+    rnp_op_generate_destroy(gen);
+    assert_non_null(localkey);
+
+    char *local_fp = NULL;
+    char *ext_fp = NULL;
+    assert_rnp_success(rnp_key_get_fprint(localkey, &local_fp));
+    assert_rnp_success(rnp_key_get_fprint(extkey, &ext_fp));
+
+    const std::string msg = "mixed local and external signers";
+    rnp_input_t       input = NULL;
+    rnp_output_t      output = NULL;
+    rnp_op_sign_t     op = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) msg.data(), msg.size(), false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_op_sign_detached_create(&op, ffi, input, output));
+    assert_rnp_success(rnp_op_sign_set_hash(op, "SHA256"));
+    assert_rnp_success(rnp_op_sign_add_signature(op, extkey, NULL));
+    assert_rnp_success(rnp_op_sign_add_signature(op, localkey, NULL));
+    size_t calls = env.calls;
+    assert_rnp_success(rnp_op_sign_execute(op));
+    assert_int_equal(env.calls, calls + 1);
+    assert_rnp_success(rnp_op_sign_destroy(op));
+    assert_rnp_success(rnp_input_destroy(input));
+
+    uint8_t *buf = NULL;
+    size_t   len = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+    std::vector<uint8_t> signed_data(buf, buf + len);
+    assert_rnp_success(rnp_output_destroy(output));
+
+    rnp_input_t     data_input = NULL;
+    rnp_input_t     sig_input = NULL;
+    rnp_op_verify_t verify = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&data_input, (const uint8_t *) msg.data(), msg.size(), false));
+    assert_rnp_success(
+      rnp_input_from_memory(&sig_input, signed_data.data(), signed_data.size(), false));
+    assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, data_input, sig_input));
+    assert_rnp_success(rnp_op_verify_execute(verify));
+    size_t sigcount = 0;
+    assert_rnp_success(rnp_op_verify_get_signature_count(verify, &sigcount));
+    assert_int_equal(sigcount, 2);
+    std::set<std::string> signers;
+    for (size_t i = 0; i < sigcount; i++) {
+        rnp_op_verify_signature_t sig = NULL;
+        assert_rnp_success(rnp_op_verify_get_signature_at(verify, i, &sig));
+        assert_rnp_success(rnp_op_verify_signature_get_status(sig));
+        char *hname = NULL;
+        assert_rnp_success(rnp_op_verify_signature_get_hash(sig, &hname));
+        assert_string_equal(hname, "SHA256");
+        rnp_buffer_destroy(hname);
+        rnp_key_handle_t skey = NULL;
+        assert_rnp_success(rnp_op_verify_signature_get_key(sig, &skey));
+        char *fp = NULL;
+        assert_rnp_success(rnp_key_get_fprint(skey, &fp));
+        signers.insert(fp);
+        rnp_buffer_destroy(fp);
+        assert_rnp_success(rnp_key_handle_destroy(skey));
+    }
+    assert_int_equal(signers.size(), 2);
+    assert_int_equal(signers.count(local_fp), 1);
+    assert_int_equal(signers.count(ext_fp), 1);
+    rnp_buffer_destroy(local_fp);
+    rnp_buffer_destroy(ext_fp);
+    assert_rnp_success(rnp_op_verify_destroy(verify));
+    assert_rnp_success(rnp_input_destroy(data_input));
+    assert_rnp_success(rnp_input_destroy(sig_input));
+
+    assert_rnp_success(rnp_key_handle_destroy(localkey));
+    assert_rnp_success(rnp_key_handle_destroy(extkey));
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}
+
+TEST_F(rnp_tests, test_ffi_external_signer_secret_key_toggle)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    rnp_op_generate_t gen = NULL;
+    assert_rnp_success(rnp_op_generate_create(&gen, ffi, "ECDSA"));
+    assert_rnp_success(rnp_op_generate_set_curve(gen, "NIST P-256"));
+    assert_rnp_success(rnp_op_generate_set_userid(gen, "external-toggle <toggle@rnp>"));
+    assert_rnp_success(rnp_op_generate_execute(gen));
+    rnp_key_handle_t key = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(gen, &key));
+    rnp_op_generate_destroy(gen);
+    assert_non_null(key);
+
+    external_signer_env env;
+    env.seckey = key->sec->material()->clone();
+    env.secctx = &global_ctx;
+    const auto &fp = key->sec->fp();
+    env.expected_fp.assign(fp.data(), fp.data() + fp.size());
+    env.expected_hash_alg = PGP_HASH_SHA256;
+    env.calls = 0;
+    assert_rnp_success(rnp_ffi_set_external_signer(ffi, software_external_signer, &env));
+    assert_rnp_success(rnp_key_set_external(key, true));
+
+    const std::string msg = "external signer marker toggle";
+    sign_and_verify(ffi, key, "SHA256", sign_mode::detached, msg, env);
+    assert_int_equal(env.calls, 1);
+
+    /* clearing the marker restores local signing with the secret key material */
+    assert_rnp_success(rnp_key_set_external(key, false));
+    bool external = true;
+    assert_rnp_success(rnp_key_is_external(key, &external));
+    assert_false(external);
+    std::vector<uint8_t> sig;
+    assert_rnp_success(sign_detached_result(ffi, key, "SHA256", msg, &sig));
+    assert_int_equal(env.calls, 1);
+    assert_false(sig.empty());
+
+    rnp_input_t     data_input = NULL;
+    rnp_input_t     sig_input = NULL;
+    rnp_output_t    voutput = NULL;
+    rnp_op_verify_t verify = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&data_input, (const uint8_t *) msg.data(), msg.size(), false));
+    assert_rnp_success(rnp_input_from_memory(&sig_input, sig.data(), sig.size(), false));
+    assert_rnp_success(rnp_output_to_memory(&voutput, 0));
+    assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, data_input, sig_input));
+    assert_rnp_success(rnp_op_verify_execute(verify));
+    check_verified_signature(verify, sign_mode::detached, msg, "SHA256");
+    assert_rnp_success(rnp_op_verify_destroy(verify));
+    assert_rnp_success(rnp_input_destroy(data_input));
+    assert_rnp_success(rnp_input_destroy(sig_input));
+    assert_rnp_success(rnp_output_destroy(voutput));
 
     assert_rnp_success(rnp_key_handle_destroy(key));
     assert_rnp_success(rnp_ffi_destroy(ffi));
