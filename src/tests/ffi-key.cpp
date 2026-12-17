@@ -3278,6 +3278,38 @@ TEST_F(rnp_tests, test_ffi_malformed_keys_import)
     rnp_ffi_destroy(ffi);
 }
 
+TEST_F(rnp_tests, test_ffi_import_non_key_permissive)
+{
+    /* Regression test for #2736: RNP_LOAD_SAVE_PERMISSIVE must not loop forever on input
+     * which does not start with a key packet. */
+    rnp_ffi_t   ffi = NULL;
+    rnp_input_t input = NULL;
+    const char *data = "hello";
+
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) data, strlen(data), false));
+    assert_int_equal(rnp_import_keys(ffi, input, RNP_LOAD_SAVE_PUBLIC_KEYS, NULL),
+                     RNP_ERROR_BAD_STATE);
+    rnp_input_destroy(input);
+
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) data, strlen(data), false));
+    assert_int_equal(
+      rnp_import_keys(ffi, input, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_PERMISSIVE, NULL),
+      RNP_ERROR_BAD_STATE);
+    rnp_input_destroy(input);
+
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) data, strlen(data), false));
+    assert_int_equal(
+      rnp_load_keys(
+        ffi, RNP_KEYSTORE_GPG, input, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_PERMISSIVE),
+      RNP_ERROR_BAD_FORMAT);
+    rnp_input_destroy(input);
+    rnp_ffi_destroy(ffi);
+}
+
 TEST_F(rnp_tests, test_ffi_experimental_packet_import)
 {
     /* Regression test for https://github.com/rnpgp/rnp/issues/2379:

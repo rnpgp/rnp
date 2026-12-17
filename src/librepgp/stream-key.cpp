@@ -311,7 +311,9 @@ process_pgp_key_auto(pgp_source_t &          src,
     if (ptag <= 0) {
         /* eof or invalid header: only ignorable packets were skipped, if any */
         RNP_LOG("wrong key tag: %d at pos %" PRIu64, ptag, src.readb);
-        return (ptag == 0) ? RNP_ERROR_BAD_STATE : RNP_ERROR_BAD_FORMAT;
+        /* If nothing was read at all there is no progress a permissive caller could
+         * skip past, so report it as a bad state rather than a skippable format error. */
+        return (!ptag || (srcpos == src.readb)) ? RNP_ERROR_BAD_STATE : RNP_ERROR_BAD_FORMAT;
     }
     if (is_subkey_pkt(ptag) && allowsub) {
         pgp_transferable_subkey_t subkey;
