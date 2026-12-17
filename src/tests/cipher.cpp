@@ -2232,41 +2232,41 @@ TEST_F(rnp_tests, test_parse_photo_attribute)
         assert_true(body.empty());
 
         /* ~200-byte image: two-octet length form, low range (b0 == 192). */
-        std::vector<uint8_t> small(200, 0xAA);
-        small[0] = 0xFF;
-        small[1] = 0xD8;
-        small[2] = 0xFF;
-        assert_true(build_photo_attribute(small, body));
+        std::vector<uint8_t> img_200(200, 0xAA);
+        img_200[0] = 0xFF;
+        img_200[1] = 0xD8;
+        img_200[2] = 0xFF;
+        assert_true(build_photo_attribute(img_200, body));
         assert_int_equal(body[0], 192);
         assert_int_equal(body[1], 25); /* sub_len = 217 */
         assert_true(parse_photo_attribute(body, out, fmt));
         assert_int_equal((int) fmt, (int) PhotoFormat::JPEG);
-        assert_int_equal(out.size(), small.size());
-        assert_true(memcmp(out.data(), small.data(), small.size()) == 0);
+        assert_int_equal(out.size(), img_200.size());
+        assert_true(memcmp(out.data(), img_200.data(), img_200.size()) == 0);
 
         /* ~9000-byte image: two-octet length with b0 >= 224 (b0 == 226). */
-        std::vector<uint8_t> medium(9000, 0xAA);
-        medium[0] = 0xFF;
-        medium[1] = 0xD8;
-        medium[2] = 0xFF;
-        assert_true(build_photo_attribute(medium, body));
+        std::vector<uint8_t> img_9000(9000, 0xAA);
+        img_9000[0] = 0xFF;
+        img_9000[1] = 0xD8;
+        img_9000[2] = 0xFF;
+        assert_true(build_photo_attribute(img_9000, body));
         assert_int_equal(body[0], 226); /* sub_len = 9017 */
         assert_true(parse_photo_attribute(body, out, fmt));
         assert_int_equal((int) fmt, (int) PhotoFormat::JPEG);
-        assert_int_equal(out.size(), medium.size());
-        assert_true(memcmp(out.data(), medium.data(), medium.size()) == 0);
+        assert_int_equal(out.size(), img_9000.size());
+        assert_true(memcmp(out.data(), img_9000.data(), img_9000.size()) == 0);
 
         /* ~17000-byte image: five-octet length form (sub_len > 16319). */
-        std::vector<uint8_t> large(17000, 0xAA);
-        large[0] = 0xFF;
-        large[1] = 0xD8;
-        large[2] = 0xFF;
-        assert_true(build_photo_attribute(large, body));
+        std::vector<uint8_t> img_17000(17000, 0xAA);
+        img_17000[0] = 0xFF;
+        img_17000[1] = 0xD8;
+        img_17000[2] = 0xFF;
+        assert_true(build_photo_attribute(img_17000, body));
         assert_int_equal(body[0], 0xFF); /* five-octet length prefix */
         assert_true(parse_photo_attribute(body, out, fmt));
         assert_int_equal((int) fmt, (int) PhotoFormat::JPEG);
-        assert_int_equal(out.size(), large.size());
-        assert_true(memcmp(out.data(), large.data(), large.size()) == 0);
+        assert_int_equal(out.size(), img_17000.size());
+        assert_true(memcmp(out.data(), img_17000.data(), img_17000.size()) == 0);
     }
 }
 
