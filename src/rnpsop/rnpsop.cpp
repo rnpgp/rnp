@@ -47,6 +47,12 @@
  *               [--with-key-password=PASSWORD...] [--as={binary|text}] [--] KEYS [KEYS...]
  *   rnpsop inline-sign [--no-armor] [--with-key-password=PASSWORD...]
  *                      [--as={binary|text|clearsigned}] [--] KEYS [KEYS...]
+ *   rnpsop generate-key [--no-armor] [--with-key-password=PASSWORD]
+ *                       [--profile=PROFILE] [--signing-only] [--] [USERID...]
+ *   rnpsop revoke-key [--no-armor] [--with-key-password=PASSWORD...]
+ *   rnpsop certify-userid [--no-armor] --userid=USERID [--userid=USERID...]
+ *                         [--with-key-password=PASSWORD...] [--no-require-self-sig]
+ *                         [--] KEYS [KEYS...]
  *
  * The tool is fully stateless: it reads all OpenPGP material from the
  * files (or @ENV:/@FD: designators) named on the command line and never
@@ -89,6 +95,7 @@ enum sop_err : int {
     SOP_UNSPECIFIED_FAILURE = 1,
     SOP_NO_SIGNATURE = 3,
     SOP_MISSING_ARG = 19,
+    SOP_PASSWORD_NOT_HUMAN_READABLE = 31,
     SOP_UNSUPPORTED_OPTION = 37,
     SOP_BAD_DATA = 41,
     SOP_EXPECTED_TEXT = 53,
@@ -176,6 +183,15 @@ print_usage(FILE *fp)
       "  inline-sign [--no-armor] [--with-key-password=PASSWORD...]\n"
       "              [--as={binary|text|clearsigned}] [--] KEYS [KEYS...]\n"
       "      Create an inline-signed message from the DATA read from standard input.\n"
+      "  generate-key [--no-armor] [--with-key-password=PASSWORD]\n"
+      "               [--profile=PROFILE] [--signing-only] [--] [USERID...]\n"
+      "      Generate a new OpenPGP key.\n"
+      "  revoke-key [--no-armor] [--with-key-password=PASSWORD...]\n"
+      "      Create revocation certificates for the standard input secret keys.\n"
+      "  certify-userid [--no-armor] --userid=USERID [--userid=USERID...]\n"
+      "                 [--with-key-password=PASSWORD...] [--no-require-self-sig]\n"
+      "                 [--] KEYS [KEYS...]\n"
+      "      Certify the requested User IDs of the standard input certificates.\n"
       "\n"
       "DATE is an ISO-8601 timestamp, `now`, or `-` for no limit.\n"
       "Indirect inputs may use the @ENV:NAME and @FD:NUMBER designators.\n",
@@ -897,6 +913,16 @@ add_signatures_from_keys(rnp_op_sign_t                   op,
                 return SOP_BAD_DATA;
             }
             unlock_signing_keys(primary.key, passwords);
+            rnp_key_handle_t signkey = NULL;
+            if (!rnp_key_get_default_key(primary.key, "sign", 0, &signkey) && signkey) {
+                bool locked = false;
+                if (!rnp_key_is_locked(signkey, &locked) && locked) {
+                    rnp_key_handle_destroy(signkey);
+                    warn_msg("key %s is password-protected", fpr.c_str());
+                    return SOP_KEY_IS_PROTECTED;
+                }
+                rnp_key_handle_destroy(signkey);
+            }
             if (rnp_op_sign_add_signature(op, primary.key, NULL)) {
                 warn_msg("key %s cannot be used for signing", fpr.c_str());
                 return SOP_KEY_CANNOT_SIGN;
@@ -1408,7 +1434,8 @@ is_known_subcommand(const std::string &sub)
     return (sub == "version") || (sub == "list-profiles") || (sub == "verify") ||
            (sub == "inline-verify") || (sub == "validate-userid") || (sub == "extract-cert") ||
            (sub == "armor") || (sub == "dearmor") || (sub == "inline-detach") ||
-           (sub == "sign") || (sub == "inline-sign");
+           (sub == "sign") || (sub == "inline-sign") || (sub == "generate-key") ||
+           (sub == "revoke-key") || (sub == "certify-userid");
 }
 
 static int
@@ -1432,7 +1459,12 @@ cmd_list_profiles(int argc, char **argv)
         warn_msg("unsupported subcommand '%s'", argv[first]);
         return SOP_UNSUPPORTED_SUBCOMMAND;
     }
-    /* none of the rnpsop subcommands accepts a --profile option */
+    if (sub == "generate-key") {
+        printf("default: RSA 4096 primary (certify, sign) and RSA 4096 encryption subkey "
+               "(aliases: compatibility, performance, security)\n");
+        return SOP_OK;
+    }
+    /* the other rnpsop subcommands do not accept a --profile option */
     warn_msg("subcommand '%s' does not accept a --profile option", argv[first]);
     return SOP_UNSUPPORTED_PROFILE;
 }
@@ -2047,6 +2079,506 @@ cmd_inline_sign(int argc, char **argv)
 }
 
 static int
+cmd_generate_key(int argc, char **argv)
+{
+    bool                     armor = true;
+    bool                     signing_only = false;
+    bool                     dashdash = false;
+    bool                     has_password = false;
+    bool                     has_profile = false;
+    std::string              password;
+    std::string              profile;
+    std::vector<std::string> userids;
+    for (int i = 2; i < argc; i++) {
+        std::string arg = argv[i];
+        if (!dashdash) {
+            if (arg == "--") {
+                dashdash = true;
+                continue;
+            }
+            if (arg == "--debug") {
+                g_debug = true;
+                continue;
+            }
+            if (arg == "--no-armor") {
+                armor = false;
+                continue;
+            }
+            if (arg == "--signing-only") {
+                signing_only = true;
+                continue;
+            }
+            std::string value;
+            int         res = option_value(argc, argv, i, argv[i], "--profile", value);
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (res == 1) {
+                profile = value;
+                has_profile = true;
+                continue;
+            }
+            res = option_value(argc, argv, i, argv[i], "--with-key-password", value);
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (res == 1) {
+                std::vector<uint8_t> blob;
+                int                  err = read_input(value, blob);
+                if (err != SOP_OK) {
+                    return err;
+                }
+                if (!is_valid_utf8(blob)) {
+                    warn_msg("password is not valid UTF-8");
+                    return SOP_PASSWORD_NOT_HUMAN_READABLE;
+                }
+                while (!blob.empty() && ((blob.back() == ' ') || (blob.back() == '\t') ||
+                                         (blob.back() == '\r') || (blob.back() == '\n'))) {
+                    blob.pop_back();
+                }
+                try {
+                    password.assign((const char *) blob.data(), blob.size());
+                } catch (const std::exception &e) {
+                    warn_msg("failed to buffer password: %s", e.what());
+                    return SOP_UNSPECIFIED_FAILURE;
+                }
+                has_password = true;
+                continue;
+            }
+            if (arg.compare(0, 2, "--") == 0) {
+                warn_msg("unsupported option '%s'", argv[i]);
+                return SOP_UNSUPPORTED_OPTION;
+            }
+        }
+        userids.push_back(arg);
+    }
+    if (has_profile && (profile != "default") && (profile != "compatibility") &&
+        (profile != "performance") && (profile != "security")) {
+        warn_msg("unsupported profile '%s'", profile.c_str());
+        return SOP_UNSUPPORTED_PROFILE;
+    }
+    for (const auto &uid : userids) {
+        std::vector<uint8_t> udata(uid.begin(), uid.end());
+        if (!is_valid_utf8(udata)) {
+            warn_msg("userid is not valid UTF-8");
+            return SOP_EXPECTED_TEXT;
+        }
+    }
+    if (userids.empty()) {
+        warn_msg("generate-key requires at least one USERID");
+        return SOP_BAD_DATA;
+    }
+    RnpFfi ffi;
+    if (!ffi.ok()) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    RnpKey       primary;
+    rnp_result_t ret = rnp_generate_key_ex(ffi.get(),
+                                           "RSA",
+                                           signing_only ? NULL : "RSA",
+                                           4096,
+                                           4096,
+                                           NULL,
+                                           NULL,
+                                           userids[0].c_str(),
+                                           has_password ? password.c_str() : NULL,
+                                           &primary.key);
+    if (ret || !primary.key) {
+        warn_msg("key generation failed: %s", rnp_result_to_string(ret));
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    if (userids.size() > 1) {
+        if (has_password && rnp_key_unlock(primary.key, password.c_str())) {
+            warn_msg("failed to unlock the generated key");
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+        for (size_t i = 1; i < userids.size(); i++) {
+            if (rnp_key_add_uid(primary.key,
+                                userids[i].c_str(),
+                                NULL,
+                                0,
+                                RNP_KEY_USAGE_CERTIFY | RNP_KEY_USAGE_SIGN,
+                                false)) {
+                warn_msg("failed to add userid '%s'", userids[i].c_str());
+                return SOP_BAD_DATA;
+            }
+        }
+    }
+    RnpOutput out;
+    if (rnp_output_to_stdout(&out.out)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    uint32_t flags = RNP_KEY_EXPORT_SECRET;
+    if (armor) {
+        flags |= RNP_KEY_EXPORT_ARMORED;
+    }
+    if (!signing_only) {
+        flags |= RNP_KEY_EXPORT_SUBKEYS;
+    }
+    if (rnp_key_export(primary.key, out.out, flags)) {
+        warn_msg("failed to export the generated key");
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    if (rnp_output_finish(out.out)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    return SOP_OK;
+}
+
+static int
+cmd_revoke_key(int argc, char **argv)
+{
+    bool                     armor = true;
+    bool                     dashdash = false;
+    std::vector<std::string> passwords;
+    for (int i = 2; i < argc; i++) {
+        std::string arg = argv[i];
+        if (!dashdash) {
+            if (arg == "--") {
+                dashdash = true;
+                continue;
+            }
+            if (arg == "--debug") {
+                g_debug = true;
+                continue;
+            }
+            if (arg == "--no-armor") {
+                armor = false;
+                continue;
+            }
+            std::string value;
+            int res = option_value(argc, argv, i, argv[i], "--with-key-password", value);
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (res == 1) {
+                int err = read_password_option(value, passwords);
+                if (err != SOP_OK) {
+                    return err;
+                }
+                continue;
+            }
+            if (arg.compare(0, 2, "--") == 0) {
+                warn_msg("unsupported option '%s'", argv[i]);
+                return SOP_UNSUPPORTED_OPTION;
+            }
+        }
+        warn_msg("unexpected argument '%s'", argv[i]);
+        return SOP_UNSUPPORTED_OPTION;
+    }
+    std::vector<uint8_t> blob;
+    int                  err = read_stdin(blob);
+    if (err != SOP_OK) {
+        return err;
+    }
+    if (blob.empty()) {
+        warn_msg("invalid KEYS input");
+        return SOP_BAD_DATA;
+    }
+    RnpFfi ffi;
+    if (!ffi.ok()) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    std::vector<std::string> fprs;
+    err = import_keys(ffi.get(), blob, fprs);
+    if (err != SOP_OK) {
+        return err;
+    }
+    RnpOutput out;
+    if (rnp_output_to_stdout(&out.out)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    for (const auto &fpr : fprs) {
+        RnpKey primary;
+        if (rnp_locate_key(ffi.get(), "fingerprint", fpr.c_str(), &primary.key) ||
+            !primary.key) {
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+        unlock_signing_keys(primary.key, passwords);
+        bool locked = false;
+        if (!rnp_key_is_locked(primary.key, &locked) && locked) {
+            warn_msg("key %s is password-protected", fpr.c_str());
+            return SOP_KEY_IS_PROTECTED;
+        }
+        uint32_t     flags = armor ? RNP_KEY_EXPORT_ARMORED : 0;
+        rnp_result_t ret =
+          rnp_key_export_revocation(primary.key, out.out, flags, NULL, NULL, NULL);
+        if (ret) {
+            debug_msg("revocation export failed: %s", rnp_result_to_string(ret));
+            if (ret == RNP_ERROR_BAD_PASSWORD) {
+                return SOP_KEY_IS_PROTECTED;
+            }
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+    }
+    if (rnp_output_finish(out.out)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    return SOP_OK;
+}
+
+static bool
+uid_has_valid_selfsig(const std::string &target_fpr, rnp_uid_handle_t uid)
+{
+    bool revoked = false;
+    if (!rnp_uid_is_revoked(uid, &revoked) && revoked) {
+        return false;
+    }
+    size_t sigcount = 0;
+    if (rnp_uid_get_signature_count(uid, &sigcount)) {
+        return false;
+    }
+    for (size_t i = 0; i < sigcount; i++) {
+        RnpSigHandle sig;
+        if (rnp_uid_get_signature_at(uid, i, &sig.sig) || !sig.sig) {
+            continue;
+        }
+        char *type = NULL;
+        if (rnp_signature_get_type(sig.sig, &type)) {
+            continue;
+        }
+        bool is_cert = is_certification_type(type);
+        rnp_buffer_destroy(type);
+        if (!is_cert) {
+            continue;
+        }
+        RnpKey signer;
+        if (rnp_signature_get_signer(sig.sig, &signer.key) || !signer.key) {
+            continue;
+        }
+        char *fpr = NULL;
+        if (rnp_key_get_fprint(signer.key, &fpr) || !fpr) {
+            continue;
+        }
+        bool is_self = rnp::str_case_eq(fpr, target_fpr.c_str());
+        rnp_buffer_destroy(fpr);
+        if (!is_self) {
+            continue;
+        }
+        if (rnp_signature_is_valid(sig.sig, RNP_SIGNATURE_REVALIDATE) == RNP_SUCCESS) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static int
+certify_uid_for_target(rnp_key_handle_t   target,
+                       const std::string &target_fpr,
+                       rnp_key_handle_t   certkey,
+                       const std::string &userid,
+                       bool               require_self_sig)
+{
+    size_t count = 0;
+    if (rnp_key_get_uid_count(target, &count)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    for (size_t idx = 0; idx < count; idx++) {
+        rnp_uid_handle_t uid = NULL;
+        if (rnp_key_get_uid_handle_at(target, idx, &uid) || !uid) {
+            continue;
+        }
+        uint32_t type = 0;
+        if (rnp_uid_get_type(uid, &type) || (type != RNP_USER_ID)) {
+            rnp_uid_handle_destroy(uid);
+            continue;
+        }
+        void * data = NULL;
+        size_t size = 0;
+        if (rnp_uid_get_data(uid, &data, &size) || !data) {
+            rnp_uid_handle_destroy(uid);
+            continue;
+        }
+        bool match = (size == userid.size()) && !memcmp(data, userid.data(), size);
+        rnp_buffer_destroy(data);
+        if (!match) {
+            rnp_uid_handle_destroy(uid);
+            continue;
+        }
+        if (require_self_sig && !uid_has_valid_selfsig(target_fpr, uid)) {
+            rnp_uid_handle_destroy(uid);
+            return SOP_CERT_USERID_NO_MATCH;
+        }
+        RnpSigHandle sig;
+        if (rnp_key_certification_create(certkey, uid, NULL, &sig.sig) || !sig.sig) {
+            rnp_uid_handle_destroy(uid);
+            return SOP_KEY_CANNOT_CERTIFY;
+        }
+        rnp_result_t ret = rnp_key_signature_sign(sig.sig);
+        rnp_uid_handle_destroy(uid);
+        if (ret) {
+            debug_msg("failed to sign certification: %s", rnp_result_to_string(ret));
+            if (ret == RNP_ERROR_BAD_PASSWORD) {
+                return SOP_KEY_IS_PROTECTED;
+            }
+            return SOP_KEY_CANNOT_CERTIFY;
+        }
+        return SOP_OK;
+    }
+    warn_msg("certificate %s has no matching user id", target_fpr.c_str());
+    return SOP_CERT_USERID_NO_MATCH;
+}
+
+static int
+cmd_certify_userid(int argc, char **argv)
+{
+    bool                     armor = true;
+    bool                     dashdash = false;
+    bool                     require_self_sig = true;
+    std::vector<std::string> userids;
+    std::vector<std::string> key_args;
+    std::vector<std::string> passwords;
+    for (int i = 2; i < argc; i++) {
+        std::string arg = argv[i];
+        if (!dashdash) {
+            if (arg == "--") {
+                dashdash = true;
+                continue;
+            }
+            if (arg == "--debug") {
+                g_debug = true;
+                continue;
+            }
+            if (arg == "--no-armor") {
+                armor = false;
+                continue;
+            }
+            if (arg == "--no-require-self-sig") {
+                require_self_sig = false;
+                continue;
+            }
+            std::string value;
+            int         res = option_value(argc, argv, i, argv[i], "--userid", value);
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (res == 1) {
+                userids.push_back(value);
+                continue;
+            }
+            res = option_value(argc, argv, i, argv[i], "--with-key-password", value);
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (res == 1) {
+                int err = read_password_option(value, passwords);
+                if (err != SOP_OK) {
+                    return err;
+                }
+                continue;
+            }
+            if (arg.compare(0, 2, "--") == 0) {
+                warn_msg("unsupported option '%s'", argv[i]);
+                return SOP_UNSUPPORTED_OPTION;
+            }
+        }
+        key_args.push_back(arg);
+    }
+    if (userids.empty()) {
+        warn_msg("certify-userid requires at least one --userid option");
+        return SOP_MISSING_ARG;
+    }
+    if (key_args.empty()) {
+        warn_msg("certify-userid requires at least one KEYS argument");
+        return SOP_MISSING_ARG;
+    }
+    std::vector<uint8_t> cert_blob;
+    int                  err = read_stdin(cert_blob);
+    if (err != SOP_OK) {
+        return err;
+    }
+    if (cert_blob.empty()) {
+        warn_msg("invalid CERTS input");
+        return SOP_BAD_DATA;
+    }
+    RnpFfi ffi;
+    if (!ffi.ok()) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    std::vector<std::string> target_fprs;
+    err = import_certs_fprs(ffi.get(), cert_blob, target_fprs, false);
+    if (err != SOP_OK) {
+        return err;
+    }
+    std::vector<std::unique_ptr<RnpKey>> certkeys;
+    for (const auto &arg : key_args) {
+        std::vector<uint8_t> blob;
+        err = read_input(arg, blob);
+        if (err != SOP_OK) {
+            return err;
+        }
+        if (blob.empty()) {
+            warn_msg("invalid KEYS input");
+            return SOP_BAD_DATA;
+        }
+        std::vector<std::string> fprs;
+        err = import_keys(ffi.get(), blob, fprs);
+        if (err != SOP_OK) {
+            return err;
+        }
+        for (const auto &fpr : fprs) {
+            RnpKey primary;
+            if (rnp_locate_key(ffi.get(), "fingerprint", fpr.c_str(), &primary.key) ||
+                !primary.key) {
+                return SOP_UNSPECIFIED_FAILURE;
+            }
+            std::unique_ptr<RnpKey> certkey(new RnpKey());
+            if (rnp_key_get_default_key(primary.key, "certify", 0, &certkey->key) ||
+                !certkey->key) {
+                warn_msg("key %s cannot be used for certification", fpr.c_str());
+                return SOP_KEY_CANNOT_CERTIFY;
+            }
+            unlock_key_with_passwords(certkey->key, passwords);
+            bool locked = false;
+            if (!rnp_key_is_locked(certkey->key, &locked) && locked) {
+                warn_msg("certification key %s is password-protected", fpr.c_str());
+                return SOP_KEY_IS_PROTECTED;
+            }
+            certkeys.push_back(std::move(certkey));
+        }
+    }
+    for (const auto &target_fpr : target_fprs) {
+        RnpKey target;
+        if (rnp_locate_key(ffi.get(), "fingerprint", target_fpr.c_str(), &target.key) ||
+            !target.key) {
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+        for (const auto &certkey : certkeys) {
+            for (const auto &uid : userids) {
+                err = certify_uid_for_target(
+                  target.key, target_fpr, certkey->key, uid, require_self_sig);
+                if (err != SOP_OK) {
+                    return err;
+                }
+            }
+        }
+    }
+    RnpOutput out;
+    if (rnp_output_to_stdout(&out.out)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    for (const auto &target_fpr : target_fprs) {
+        RnpKey target;
+        if (rnp_locate_key(ffi.get(), "fingerprint", target_fpr.c_str(), &target.key) ||
+            !target.key) {
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+        uint32_t flags = RNP_KEY_EXPORT_PUBLIC | RNP_KEY_EXPORT_SUBKEYS;
+        if (armor) {
+            flags |= RNP_KEY_EXPORT_ARMORED;
+        }
+        if (rnp_key_export(target.key, out.out, flags)) {
+            warn_msg("failed to export certificate %s", target_fpr.c_str());
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+    }
+    if (rnp_output_finish(out.out)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    return SOP_OK;
+}
+
+static int
 cmd_verify(int argc, char **argv)
 {
     uint64_t                 not_before = 0, not_after = 0;
@@ -2602,6 +3134,12 @@ rnpsop_main(int argc, char **argv)
         res = cmd_sign(argc, argv);
     } else if (sub == "inline-sign") {
         res = cmd_inline_sign(argc, argv);
+    } else if (sub == "generate-key") {
+        res = cmd_generate_key(argc, argv);
+    } else if (sub == "revoke-key") {
+        res = cmd_revoke_key(argc, argv);
+    } else if (sub == "certify-userid") {
+        res = cmd_certify_userid(argc, argv);
     } else {
         warn_msg("unsupported subcommand '%s'", argv[1]);
         print_usage(stderr);
