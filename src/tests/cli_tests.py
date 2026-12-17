@@ -3711,7 +3711,7 @@ class Misc(unittest.TestCase):
         # Encrypt stdin and attempt to write to non-existing dir
         ret, _, err = run_proc(RNP, ['-c', '--armor', '--password', 'password', '--output', 'nonexisting/output.pgp'], srctxt)
         self.assertNotEqual(ret, 0)
-        self.assertRegex(err, r'(?s)^.*init_file_dest.*failed to create file.*output.pgp.*Error 2.*$')
+        self.assertRegex(err, r'(?s)^.*init_tmpfile_dest.*failed to create temporary file.*output\.pgp\.rnp-tmp\..*Error 2.*$')
         self.assertNotRegex(err, r'(?s)^.*failed to initialize encryption.*$')
         self.assertRegex(err, r'(?s)^.*failed to open source or create output.*$')
         # Sign stdin and then verify it using non-existing directory for output
@@ -3720,7 +3720,7 @@ class Misc(unittest.TestCase):
         self.assertRegex(out, r'(?s)^.*BEGIN PGP MESSAGE.*END PGP MESSAGE.*$')
         ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '-v', '--output', 'nonexisting/output.pgp'], out)
         self.assertEqual(ret, 1)
-        self.assertRegex(err, r'(?s)^.*init_file_dest.*failed to create file.*output.pgp.*Error 2.*$')
+        self.assertRegex(err, r'(?s)^.*init_tmpfile_dest.*failed to create temporary file.*output\.pgp\.rnp-tmp\..*Error 2.*$')
 
     def test_literal_filename(self):
         EMPTY_FNAME = r'(?s)^.*literal data packet.*mode b.*created 0, name="".*$'
