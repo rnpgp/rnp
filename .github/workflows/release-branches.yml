@@ -30,22 +30,27 @@ jobs:
       - id: list
         name: List release/* branches
         run: |
-          set -eu
+          set -euo pipefail
           branches=$(git ls-remote --heads "https://github.com/${GITHUB_REPOSITORY}.git" \
             'refs/heads/release/*' | sed -e 's#^.*refs/heads/##' | sort | \
             python3 -c 'import json, sys; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')
           echo "branches=${branches}" >> "$GITHUB_OUTPUT"
 
   tests:
-    name: ${{ matrix.branch }}
+    name: ${{ matrix.branch }} [${{ matrix.cc }} / ${{ matrix.backend }}]
     needs: discover
     if: needs.discover.outputs.branches != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      CC: ${{ matrix.cc == 'clang' && 'clang' || 'gcc' }}
+      CXX: ${{ matrix.cc == 'clang' && 'clang++' || 'g++' }}
     strategy:
       fail-fast: false
       matrix:
         branch: ${{ fromJSON(needs.discover.outputs.branches) }}
+        backend: [openssl, botan]
+        cc: [gcc, clang]
     steps:
       - name: Checkout ${{ matrix.branch }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -57,15 +62,21 @@ jobs:
 
       - name: Install dependencies
         run: |
+          if [ "${{ matrix.backend }}" = "botan" ]; then
+            backend_dev=libbotan-2-dev
+          else
+            backend_dev=libssl-dev
+          fi
           sudo apt-get -y update
-          sudo apt-get -y install cmake libbz2-dev libjson-c-dev libssl-dev asciidoctor
+          sudo apt-get -y install cmake libbz2-dev libjson-c-dev "$backend_dev" clang asciidoctor
 
       - name: Configure
         run: |
           echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
           cmake -B build \
             -DBUILD_SHARED_LIBS=ON \
-            -DCRYPTO_BACKEND=openssl \
+            -DCRYPTO_BACKEND=${{ matrix.backend }} \
+            -DENABLE_PERSISTENT_SYMMETRIC_KEYS=ON \
             -DDOWNLOAD_GTEST=ON \
             -DCMAKE_BUILD_TYPE=Release .
 
