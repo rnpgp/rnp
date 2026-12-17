@@ -1362,13 +1362,19 @@ class Keystore(unittest.TestCase):
         without an encryption subkey, option 20 is EdDSA without a subkey.
         '''
         clear_keyrings()
-        rnp_genkey_pqc('sign_only_ecdsa@rnp', 18, RNPDIR, '1')
+        ret, out, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--password=', '--notty',
+                                      '--userid', 'sign_only_ecdsa@rnp',
+                                      '--generate-key', '--expert'], '18\n1\n')
+        self.assertEqual(ret, 0, KEY_GEN_FAILED)
         ret, out, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--list-keys'])
         self.assertEqual(ret, 0, KEY_LIST_FAILED)
         self.assertRegex(out, r'(?s)^.*pub.*ECDSA.*sign_only_ecdsa@rnp.*')
         self.assertNotRegex(out, r'(?s)^.*ssb.*')
         clear_keyrings()
-        rnp_genkey_pqc('sign_only_eddsa@rnp', 20, RNPDIR)
+        ret, out, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--password=', '--notty',
+                                      '--userid', 'sign_only_eddsa@rnp',
+                                      '--generate-key', '--expert'], '20\n')
+        self.assertEqual(ret, 0, KEY_GEN_FAILED)
         ret, out, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--list-keys'])
         self.assertEqual(ret, 0, KEY_LIST_FAILED)
         self.assertRegex(out, r'(?s)^.*pub.*EdDSA.*sign_only_eddsa@rnp.*')
