@@ -2712,7 +2712,7 @@ class Misc(unittest.TestCase):
         ret, _, err = run_proc(RNP, params)
         self.assertNotEqual(ret, 0, 'unprotected data was decrypted')
         self.assertRegex(err, r'(?s)^.*Refusing to decrypt Symmetrically Encrypted Data packet.*')
-        self.assertFalse(os.path.isfile(dec) and os.path.getsize(dec) > 0, 'data was output')
+        self.assertFalse(os.path.exists(dec), 'output file was created for refused decryption')
         remove_files(dec)
         # Explicitly allowed: decrypted with warning
         ret, _, err = run_proc(RNP, params + ['--allow-unprotected'])
@@ -2720,6 +2720,27 @@ class Misc(unittest.TestCase):
         self.assertRegex(err, r'(?s)^.*Warning: message was not integrity protected.*')
         compare_files(data_path('test_messages/message.txt'), dec, RNP_DATA_DIFFERS)
         remove_files(dec)
+
+    def test_failed_output_removed(self):
+        # A failed operation must not leave its output file behind (issue #573)
+        src, enc, dec = reg_workfiles('cleartext', '.txt', EXT_PGP, '.dec')
+        random_text(src, 4096)
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '-c', src, '--password', PASSWORD,
+                                     '--output', enc])
+        self.assertEqual(ret, 0, 'symmetric encryption failed: ' + err)
+        with open(enc, 'r+b') as f:
+            f.seek(-1, os.SEEK_END)
+            b = f.read(1)
+            f.seek(-1, os.SEEK_END)
+            f.write(bytes(bytearray([ord(b) ^ 0xFF])))
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--password', PASSWORD, '--decrypt',
+                                     enc, '--output', dec])
+        self.assertNotEqual(ret, 0, 'decryption of tampered data must fail')
+        self.assertFalse(os.path.exists(dec), 'failed operation left output file behind')
+        leftovers = [name for name in os.listdir(WORKDIR)
+                     if name.startswith(os.path.basename(dec) + '.rnp-tmp.')]
+        self.assertFalse(leftovers, 'temporary output file left behind: ' + str(leftovers))
+        remove_files(src, enc, dec)
 
     def test_encryption_s2k(self):
         src, dst, dec = reg_workfiles('cleartext', '.txt', '.gpg', '.rnp')
@@ -3493,6 +3514,32 @@ class Misc(unittest.TestCase):
         self.assertEqual(ret, 0, 'failed to use writable and existing homedir')
         self.assertNotRegex(err, r'(?s)^.*Home directory .* does not exist or is not writable!')
         self.assertNotRegex(err, RE_KEYSTORE_INFO)
+
+    def test_homedir_tilde(self):
+        """--homedir expands ~, ~/, and ~user/ (issue #110)."""
+        from unittest.mock import patch
+        home = os.path.join(WORKDIR, 'tildehome')
+        sub = os.path.join(home, 'sub')
+        os.makedirs(sub, 0o700)
+        self.addCleanup(shutil.rmtree, home, True)
+        env = dict(os.environ, HOME=home)
+        with patch.dict(os.environ, env, clear=True):
+            ret, _, err = run_proc(RNPK, ['--homedir', sub, '--generate', '--password=none'])
+            self.assertEqual(ret, 0, 'key generation failed: ' + err)
+            ret, out, err = run_proc(RNPK, ['--homedir=~/sub', '--list-keys'])
+            self.assertEqual(ret, 0, '~ expansion failed: ' + err)
+            self.assertRegex(out, r'(?s)^.*key.*found.*')
+            ret, out, err = run_proc(RNPK, ['--homedir=~/sub/', '--list-keys'])
+            self.assertEqual(ret, 0, '~/ expansion with trailing slash failed: ' + err)
+            self.assertRegex(out, r'(?s)^.*key.*found.*')
+            ret, _, err = run_proc(RNPK, ['--homedir', home, '--generate', '--password=none'])
+            self.assertEqual(ret, 0, 'key generation failed: ' + err)
+            ret, out, err = run_proc(RNPK, ['--homedir=~', '--list-keys'])
+            self.assertEqual(ret, 0, '~ expansion to home failed: ' + err)
+            self.assertRegex(out, r'(?s)^.*key.*found.*')
+            ret, _, err = run_proc(RNPK, ['--homedir=~rnp-no-such-user/x', '--list-keys'])
+            self.assertNotEqual(ret, 0, 'unknown user in tilde path must not resolve')
+            self.assertIn("Home directory '~rnp-no-such-user/x' does not exist", err)
 
     def test_no_home_dir(self):
         del os.environ['HOME']

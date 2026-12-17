@@ -414,6 +414,39 @@ has_forward_slash(const std::string &path)
 }
 
 std::string
+expand_tilde(const std::string &path)
+{
+    if (path.empty() || (path[0] != '~')) {
+        return path;
+    }
+#ifdef _WIN32
+    size_t slash = path.find_first_of("/\\");
+#else
+    size_t slash = path.find('/');
+#endif
+    std::string user =
+      (slash == std::string::npos) ? path.substr(1) : path.substr(1, slash - 1);
+    std::string home;
+    if (user.empty()) {
+        home = HOME();
+    } else {
+#ifndef _WIN32
+        struct passwd *pwd = getpwnam(user.c_str());
+        if (!pwd || !pwd->pw_dir) {
+            return path;
+        }
+        home = pwd->pw_dir;
+#else
+        return path;
+#endif
+    }
+    if (home.empty()) {
+        return path;
+    }
+    return (slash == std::string::npos) ? home : home + path.substr(slash);
+}
+
+std::string
 append(const std::string &path, const std::string &name)
 {
     bool no_sep = path.empty() || name.empty() || (rnp::is_slash(path.back())) ||

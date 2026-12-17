@@ -2193,6 +2193,8 @@ rnp_cfg_set_ks_info(rnp_cfg &cfg)
     if (homedir.empty()) {
         homedir = rnp::path::HOME();
         defhomedir = true;
+    } else {
+        homedir = rnp::path::expand_tilde(homedir);
     }
 
     /* Check whether $HOME or homedir exists and is writable */
@@ -2391,7 +2393,8 @@ cli_rnp_output_to_specifier(cli_rnp_t &rnp, const std::string &spec, bool discar
         /* The path originates from the tool's own command line, so it is not
          * untrusted data; the warning is suppressed. */
         // codeql[cpp/path-injection]
-        res = rnp_output_to_file(&output, path.c_str(), RNP_OUTPUT_FILE_OVERWRITE);
+        res = rnp_output_to_file(
+          &output, path.c_str(), RNP_OUTPUT_FILE_OVERWRITE | RNP_OUTPUT_FILE_RANDOM);
     }
     return res ? NULL : output;
 }
