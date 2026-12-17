@@ -2449,6 +2449,19 @@ Key::validate_primary(KeyStore &keyring)
         if (!sig) {
             continue;
         }
+        /* A revoked subkey must not make the stripped primary valid. */
+        bool sub_revoked = false;
+        for (size_t j = 0; j < sub->sig_count(); j++) {
+            auto &ssig = sub->get_sig(j);
+            if (ssig.validity.valid() && sub->is_revocation(ssig) &&
+                sub->is_authorized(ssig)) {
+                sub_revoked = true;
+                break;
+            }
+        }
+        if (sub_revoked) {
+            continue;
+        }
         /* Subkey expiration affects only the subkey itself, not the primary key: a
          * stripped key (no userids/certifications) must not become invalid just because
          * its subkeys expired (issue #1829). */

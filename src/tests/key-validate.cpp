@@ -1330,5 +1330,68 @@ TEST_F(rnp_tests, test_stripped_key_expired_subkey_validity)
     test_stripped(true);
     /* stripped key with only subkey bindings (like the case8 fixture) */
     test_stripped(false);
+
+    /* Negative cases: a stripped key must stay invalid when there is no valid
+     * subkey binding or when its only subkey is revoked. */
+    auto test_negative = [&](int mode) {
+        rnp::KeygenParams keygen(PGP_PKA_RSA, global_ctx);
+        auto &            rsa = dynamic_cast<pgp::RSAKeyParams &>(keygen.key_params());
+        rsa.set_bits(1024);
+        rnp::CertParams cert;
+        cert.userid = "stripped-neg@rnp";
+        rnp::Key sec;
+        rnp::Key pub;
+        assert_true(keygen.generate(cert, sec, pub));
+
+        rnp::Key           subsec;
+        rnp::Key           subpub;
+        rnp::BindingParams binding;
+        binding.flags = PGP_KF_ENCRYPT;
+        pgp_password_provider_t prov = {};
+        assert_true(keygen.generate(binding, sec, pub, subsec, subpub, prov));
+
+        if (mode == 0) {
+            /* remove the subkey binding entirely */
+            clear_key_sigs(subpub);
+        } else if (mode == 1) {
+            /* replace the binding with one signed by an unrelated key */
+            rnp::KeygenParams otherkeygen(PGP_PKA_RSA, global_ctx);
+            auto &otherrsa = dynamic_cast<pgp::RSAKeyParams &>(otherkeygen.key_params());
+            otherrsa.set_bits(1024);
+            rnp::CertParams othercert;
+            othercert.userid = "other@rnp";
+            rnp::Key othersec;
+            rnp::Key otherpub;
+            assert_true(otherkeygen.generate(othercert, othersec, otherpub));
+            clear_key_sigs(subpub);
+            pgp::pkt::Signature bad;
+            othersec.sign_init(global_ctx.rng, bad, PGP_HASH_SHA256, now, othersec.version());
+            bad.set_type(PGP_SIG_SUBKEY);
+            othersec.sign_binding(subpub.pkt(), bad, global_ctx);
+            subpub.add_sig(bad);
+        } else {
+            /* revoke the only subkey */
+            add_key_revocation(sec, subpub, now, PGP_REVOCATION_SUPERSEDED, global_ctx);
+        }
+
+        sec.del_uid(0);
+        pub.del_uid(0);
+        rnp::KeyStore keyring(global_ctx);
+        auto *        stored = keyring.add_key(pub);
+        assert_non_null(stored);
+        assert_non_null(keyring.add_key(subpub));
+        stored->revalidate(keyring);
+        assert_false(stored->valid());
+        assert_false(stored->expired());
+        auto *stored_sub = keyring.get_subkey(*stored, 0);
+        assert_non_null(stored_sub);
+        assert_false(stored_sub->valid());
+        if (mode == 2) {
+            assert_true(stored_sub->revoked());
+        }
+    };
+    test_negative(0);
+    test_negative(1);
+    test_negative(2);
     global_ctx.set_time(0);
 }
