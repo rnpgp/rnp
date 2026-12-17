@@ -804,7 +804,7 @@ ReplacementKey::parse_data(const uint8_t *data, size_t size)
         const uint8_t reclen = data[off];
         if (static_cast<size_t>(reclen) > size - off - 1) {
             /* An overrunning record length leaves the remaining body
-             * unparseable. The record length is authoritative (draft section
+             * unparsable. The record length is authoritative (draft section
              * 4), so keep the remaining bytes verbatim and mark the subpacket
              * malformed rather than failing the signature. */
             RNP_LOG("malformed replacement-key target record (length %" PRIu8 ")", reclen);
