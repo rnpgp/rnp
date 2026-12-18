@@ -179,6 +179,13 @@ log_reentrant_cb(void *userdata, const char *message)
     }
 }
 
+static void
+log_reset_cb(void *userdata, const char *message)
+{
+    static_cast<std::string *>(userdata)->append(message);
+    rnp_log_set_callback(NULL, NULL);
+}
+
 TEST_F(rnp_tests, test_log_set_fd)
 {
     bool         saved_switch = rnp_log_switch();
@@ -207,6 +214,14 @@ TEST_F(rnp_tests, test_log_set_fd)
 
     /* A callback replaces the fd sink. */
     std::string captured;
+    /* replacing the callback from within a callback must not deadlock */
+    std::string reset_captured;
+    assert_rnp_success(rnp_log_set_callback(log_reset_cb, &reset_captured));
+    RNP_LOG("reset from callback");
+    assert_int_not_equal(reset_captured.find("] reset from callback\n"), std::string::npos);
+    size_t reset_size = reset_captured.size();
+    RNP_LOG("after reset callback");
+    assert_int_equal(reset_captured.size(), reset_size);
     assert_rnp_success(rnp_log_set_callback(log_capture_cb, &captured));
     RNP_LOG("to callback");
     assert_int_not_equal(captured.find("] to callback\n"), std::string::npos);
