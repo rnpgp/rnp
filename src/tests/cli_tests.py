@@ -7620,7 +7620,7 @@ class RnpSop(unittest.TestCase):
             self.assertEqual(ret, 89)
         ret, out, err = self.sop_run(['list-profiles', 'generate-key'])
         self.assertEqual(ret, 0, err)
-        self.assertTrue(out.startswith('default:'))
+        self.assertTrue(out.startswith('rfc4880:'))
         pk_algs = rnp_pk_alg_names()
         have9580 = (RNP_CRYPTO_REFRESH and ('ED448' in pk_algs) and ('X448' in pk_algs))
         have9980 = (have9580 and RNP_PQC and ('ML-DSA-65+ED25519' in pk_algs) and

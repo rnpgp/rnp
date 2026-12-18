@@ -2187,7 +2187,7 @@ alg_feature_supported(const char *alg)
 #endif
 
 enum generate_profile_t {
-    RNPSOP_PROFILE_DEFAULT,
+    RNPSOP_PROFILE_RFC4880,
     RNPSOP_PROFILE_RFC9580,
     RNPSOP_PROFILE_RFC9980,
 };
@@ -2195,7 +2195,7 @@ enum generate_profile_t {
 static bool
 generate_profile_supported(generate_profile_t profile)
 {
-    if (profile == RNPSOP_PROFILE_DEFAULT) {
+    if (profile == RNPSOP_PROFILE_RFC4880) {
         return true;
     }
 #if defined(RNPSOP_HAVE_CRYPTO_REFRESH)
@@ -2216,8 +2216,8 @@ generate_profile_supported(generate_profile_t profile)
 static bool
 parse_generate_profile(const std::string &name, generate_profile_t &profile)
 {
-    if ((name == "default") || (name == "compatibility")) {
-        profile = RNPSOP_PROFILE_DEFAULT;
+    if ((name == "rfc4880") || (name == "default") || (name == "compatibility")) {
+        profile = RNPSOP_PROFILE_RFC4880;
         return true;
     }
 #if defined(RNPSOP_HAVE_CRYPTO_REFRESH)
@@ -2257,8 +2257,8 @@ cmd_list_profiles(int argc, char **argv)
         return SOP_UNSUPPORTED_SUBCOMMAND;
     }
     if (sub == "generate-key") {
-        printf("default: RSA 4096 primary (certify, sign) and RSA 4096 encryption subkey "
-               "(alias: compatibility)\n");
+        printf("rfc4880: RSA 4096 primary (certify, sign) and RSA 4096 encryption subkey "
+               "(aliases: default, compatibility)\n");
         if (generate_profile_supported(RNPSOP_PROFILE_RFC9580)) {
             printf("rfc9580: v6 certificate with ED448 primary (certify, sign) and X448 "
                    "encryption subkey (alias: performance)\n");
@@ -3780,7 +3780,7 @@ cmd_generate_key(int argc, char **argv)
         }
         userids.push_back(arg);
     }
-    generate_profile_t gen_profile = RNPSOP_PROFILE_DEFAULT;
+    generate_profile_t gen_profile = RNPSOP_PROFILE_RFC4880;
     if (has_profile && !parse_generate_profile(profile, gen_profile)) {
         warn_msg("unsupported profile '%s'", profile.c_str());
         return SOP_UNSUPPORTED_PROFILE;
@@ -3792,7 +3792,7 @@ cmd_generate_key(int argc, char **argv)
             return SOP_EXPECTED_TEXT;
         }
     }
-    if (userids.empty() && (gen_profile == RNPSOP_PROFILE_DEFAULT)) {
+    if (userids.empty() && (gen_profile == RNPSOP_PROFILE_RFC4880)) {
         warn_msg("generate-key requires at least one USERID");
         return SOP_BAD_DATA;
     }
@@ -3801,7 +3801,7 @@ cmd_generate_key(int argc, char **argv)
         return SOP_UNSPECIFIED_FAILURE;
     }
     RnpKey primary;
-    if (gen_profile == RNPSOP_PROFILE_DEFAULT) {
+    if (gen_profile == RNPSOP_PROFILE_RFC4880) {
         rnp_result_t ret = rnp_generate_key_ex(ffi.get(),
                                                "RSA",
                                                signing_only ? NULL : "RSA",
