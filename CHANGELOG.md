@@ -128,7 +128,8 @@
 * Rename the feature-indicator macros defined in `<rnp/rnp_export.h>` from
   `RNP_EXPERIMENTAL_CRYPTO_REFRESH` and `RNP_EXPERIMENTAL_PQC` to
   `RNP_CRYPTO_REFRESH` and `RNP_PQC`, as crypto-refresh (RFC 9580) and
-  post-quantum support are no longer experimental.
+  post-quantum support are no longer experimental. Callers gating on the old
+  names must update their preprocessor checks.
 * The crypto-refresh (RFC 9580) support is now enabled by default, producing
   version 6 keys and signatures, AEAD-protected version 2 SEIPD messages and
   Argon2 key protection where the backend and the recipients allow it. Configure
