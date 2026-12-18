@@ -4517,6 +4517,33 @@ class Misc(unittest.TestCase):
         if GPG_BRAINPOOL:
             gpg_verify_cleartext(sig, KEY_ALICE)
 
+    def test_sign_text_mode(self):
+        src, sig, sigbin = reg_workfiles('textsig', '.txt', '.txt.sig', '.txt.sig.bin')
+        pubkey = data_path(KEY_ALICE_SUB_PUB)
+        seckey = data_path(KEY_ALICE_SUB_SEC)
+        with open(src, 'wb') as f:
+            f.write(b'Hello world\r\n')
+        ret, _, err = run_proc(
+            RNP, ['--homedir', RNPDIR, '--keyfile', seckey, '--password', PASSWORD,
+                  '--sign', '--detach', '--text', src, '--output', sig])
+        self.assertEqual(ret, 0, err)
+        ret, out, _ = run_proc(RNP, ['--list-packets', sig])
+        self.assertEqual(ret, 0)
+        self.assertRegex(out, r'(?s)^.*type: 1 \(Signature of a canonical text document\).*$')
+        ret, _, err = run_proc(
+            RNP, ['--homedir', RNPDIR, '--keyfile', pubkey, '--verify', sig,
+                  '--source', src])
+        self.assertEqual(ret, 0, err)
+        self.assertIn('Good signature made', err)
+        # without --text the detached signature remains binary (type 0)
+        ret, _, err = run_proc(
+            RNP, ['--homedir', RNPDIR, '--keyfile', seckey, '--password', PASSWORD,
+                  '--sign', '--detach', src, '--output', sigbin])
+        self.assertEqual(ret, 0, err)
+        ret, out, _ = run_proc(RNP, ['--list-packets', sigbin])
+        self.assertEqual(ret, 0)
+        self.assertRegex(out, r'(?s)^.*type: 0 \(Signature of a binary document\).*$')
+
     def test_clearsign_stray_cr(self):
         # Stray carriage returns in the line endings of the header region
         # (data round-tripped through windows text mode) must not break the

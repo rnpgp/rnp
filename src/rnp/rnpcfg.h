@@ -38,6 +38,7 @@
 #define CFG_ARMOR_DATA_TYPE "armor_type" /* armor data type, used with ``enarmor`` option */
 #define CFG_COMMAND "command"            /* command to execute over input data */
 #define CFG_DETACHED "detached"          /* produce the detached signature */
+#define CFG_TEXT "text"                  /* create canonical text signatures */
 #define CFG_CLEARTEXT "cleartext"        /* cleartext signing should be used */
 #define CFG_SIGN_NEEDED "sign_needed"    /* signing is needed during data protection */
 #define CFG_OUTFILE "outfile"            /* name/path of the output file */

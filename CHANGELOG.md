@@ -14,6 +14,8 @@
   `rnp_op_encrypt_set_text()`, `rnp_op_encrypt_get_session_key()`,
   `rnp_op_verify_add_session_key()`, `rnp_op_verify_get_session_key()` and
   `rnp_key_get_key_flags()`.
+* Add the `--text` option to `rnp --sign` to create canonical text document
+  signatures (OpenPGP signature type 0x01).
 * Add the `ENABLE_G10` CMake option (on by default). Building with `ENABLE_G10=Off`
   excludes the G10 key store (the GnuPG-style s-expression key format used for the
   `private-keys-v1.d` directory of a GnuPG home) together with its `sexpp` library
