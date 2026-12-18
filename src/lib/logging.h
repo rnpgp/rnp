@@ -74,12 +74,13 @@ class LogStop {
  * writes to an explicit stream, bypassing the sink. */
 bool log_set_fd(int fd);
 void log_set_callback(void (*cb)(void *, const char *), void *userdata);
-void log_write(const char *func, const char *file, int line, const char *fmt, ...)
+void log_write(const char *func, const char *file, int line, const char *fmt, ...) noexcept
   RNP_LOG_PRINTF_ATTR(4, 5);
-void log_write_fp(FILE *fp, const char *func, const char *file, int line, const char *fmt, ...)
+void log_write_fp(
+  FILE *fp, const char *func, const char *file, int line, const char *fmt, ...) noexcept
   RNP_LOG_PRINTF_ATTR(5, 6);
-void log_write_plain(const char *fmt, ...) RNP_LOG_PRINTF_ATTR(1, 2);
-void log_write_fp_plain(FILE *fp, const char *fmt, ...) RNP_LOG_PRINTF_ATTR(2, 3);
+void log_write_plain(const char *fmt, ...) noexcept RNP_LOG_PRINTF_ATTR(1, 2);
+void log_write_fp_plain(FILE *fp, const char *fmt, ...) noexcept RNP_LOG_PRINTF_ATTR(2, 3);
 } // namespace rnp
 
 /* MSVC builds crop the computed prefix (plus the leading "src") from __FILE__;

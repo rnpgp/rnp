@@ -542,9 +542,8 @@ typedef void (*rnp_log_cb)(void *userdata, const char *message);
  *
  * The descriptor is duplicated before being used, so the caller remains responsible for
  * closing fd. Installing a sink also enables logging; pass -1 to remove the sink and
- * restore the default (stderr, with the logging state taken from the RNP_LOG_CONSOLE
- * environment variable). Setting an fd replaces any callback installed by
- * rnp_log_set_callback().
+ * restore the default stderr sink and default logging state. Setting an fd replaces any
+ * callback installed by rnp_log_set_callback().
  *
  * @param fd the file descriptor to write log messages to, or -1 to restore the default
  * @return RNP_SUCCESS on success, or RNP_ERROR_ACCESS if fd cannot be duplicated or opened
@@ -556,9 +555,9 @@ RNP_API rnp_result_t rnp_log_set_fd(int fd);
  *
  * The callback receives every message routed to the process-wide log sink, including
  * messages from the low-level parsing, keyring and crypto code. Installing a callback
- * also enables logging; pass NULL to remove the callback and restore the default (stderr,
- * with the logging state taken from the RNP_LOG_CONSOLE environment variable). Setting a
- * callback replaces any sink installed by rnp_log_set_fd().
+ * also enables logging; pass NULL to remove the callback and restore the default stderr
+ * sink and default logging state. Setting a callback replaces any sink installed by
+ * rnp_log_set_fd().
  *
  * @param cb the callback to invoke, or NULL to restore the default
  * @param userdata implementation-specific context passed to cb

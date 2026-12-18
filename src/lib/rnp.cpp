@@ -613,9 +613,15 @@ ret_grip(const pgp::KeyGrip &grip, char **res)
 static uint32_t
 ffi_exception(FILE *fp, const char *func, const char *msg, uint32_t ret = RNP_ERROR_GENERIC)
 {
-    if (rnp_log_switch()) {
+    if (!rnp_log_switch()) {
+        return ret;
+    }
+    if (fp) {
         fprintf(
           fp, "[%s()] Error 0x%08X (%s): %s\n", func, ret, rnp_result_to_string(ret), msg);
+    } else {
+        rnp::log_write_plain(
+          "[%s()] Error 0x%08X (%s): %s", func, ret, rnp_result_to_string(ret), msg);
     }
     return ret;
 }
@@ -638,7 +644,7 @@ ffi_exception(FILE *fp, const char *func, const char *msg, uint32_t ret = RNP_ER
         return ffi_exception((fp), __func__, "unknown exception");                  \
     }
 
-#define FFI_GUARD FFI_GUARD_FP((stderr))
+#define FFI_GUARD FFI_GUARD_FP(nullptr)
 
 rnp_ffi_st::rnp_ffi_st(rnp::KeyFormat pub_fmt, rnp::KeyFormat sec_fmt)
 {
