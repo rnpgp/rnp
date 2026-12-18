@@ -594,7 +594,7 @@ list(APPEND CRYPTO_SOURCES crypto/backend_version.cpp)
 # Backend-independent: the single-source algorithm registry.
 list(APPEND CRYPTO_SOURCES crypto/alg_registry.cpp)
 
-# sha11collisiondetection sources
+# SHA-1 with collision detection
 list(APPEND CRYPTO_SOURCES crypto/hash_sha1cd.cpp crypto/sha1cd/sha1.c crypto/sha1cd/ubc_check.c)
 
 
@@ -656,16 +656,6 @@ add_library(librnp-obj OBJECT
   key.cpp
   rnp.cpp
 )
-
-get_target_property(_comp_options librnp-obj COMPILE_OPTIONS)
-string(REGEX MATCH "\\-fsanitize=[a-z,]*undefined" _comp_sanitizers "${_comp_options}" "${CMAKE_C_FLAGS}")
-if (ENABLE_SANITIZERS OR _comp_sanitizers)
-  # sha1cd attempts to use unaligned access for optimisations on intel CPUs
-  # CFLAGS is checked as sanitizers may be enabled without CMake var
-  set_source_files_properties(crypto/sha1cd/sha1.c
-    PROPERTIES COMPILE_DEFINITIONS "SHA1DC_FORCE_ALIGNED_ACCESS"
-  )
-endif()
 
 set_target_properties(librnp-obj PROPERTIES POSITION_INDEPENDENT_CODE ON)
 # Expose FIPS mode to the C++ sources as the RNP_FIPS_MODE preprocessor macro.

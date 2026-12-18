@@ -35,7 +35,7 @@ namespace rnp {
 Hash_SHA1CD::Hash_SHA1CD() : Hash(PGP_HASH_SHA1)
 {
     assert(size_ == 20);
-    SHA1DCInit(&ctx_);
+    sha1dc_init(&ctx_);
 }
 
 Hash_SHA1CD::Hash_SHA1CD(const Hash_SHA1CD &src) : Hash(PGP_HASH_SHA1)
@@ -59,25 +59,17 @@ Hash_SHA1CD::clone() const
     return std::unique_ptr<Hash>(new Hash_SHA1CD(*this));
 }
 
-/* This produces runtime error: load of misaligned address 0x60d0000030a9 for type 'const
- * uint32_t' (aka 'const unsigned int'), which requires 4 byte alignment */
-#if defined(__clang__)
-__attribute__((no_sanitize("undefined")))
-#endif
 void
 Hash_SHA1CD::add(const void *buf, size_t len)
 {
-    SHA1DCUpdate(&ctx_, (const char *) buf, len);
+    sha1dc_update(&ctx_, buf, len);
 }
 
-#if defined(__clang__)
-__attribute__((no_sanitize("undefined")))
-#endif
 void
 Hash_SHA1CD::finish(uint8_t *digest)
 {
     unsigned char fixed_digest[20];
-    int           res = SHA1DCFinal(fixed_digest, &ctx_);
+    int           res = sha1dc_finish(&ctx_, fixed_digest);
     if (res && digest) {
         /* Show warning only if digest is non-null */
         RNP_LOG("Warning! SHA1 collision detected and mitigated.");

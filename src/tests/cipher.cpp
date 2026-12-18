@@ -37,6 +37,7 @@
 #include "fingerprint.hpp"
 #include "keygen.hpp"
 #include "userid.hpp"
+#include "crypto/hash_sha1cd.hpp"
 
 namespace {
 
@@ -103,6 +104,57 @@ TEST_F(rnp_tests, hash_test_success)
 
         assert_true(bin_eq_hex(hash_output, hash_size, hash_alg_expected_outputs[i]));
     }
+}
+
+TEST_F(rnp_tests, sha1dc_collision_detection)
+{
+    auto s1 = file_to_vec("data/test_messages/shattered-1.pdf");
+    auto s2 = file_to_vec("data/test_messages/shattered-2.pdf");
+    assert_false(s1.empty());
+    assert_false(s2.empty());
+    assert_int_equal(s1.size(), s2.size());
+
+    auto h1 = rnp::Hash_SHA1CD::create();
+    h1->add(s1.data(), s1.size());
+    uint8_t d1[20] = {};
+    h1->finish(d1);
+    assert_true(h1->collision_detected());
+    assert_true(bin_eq_hex(d1, 20, "16e96b70000dd1e7c85b8368ee197754400e58ec"));
+
+    auto h2 = rnp::Hash_SHA1CD::create();
+    h2->add(s2.data(), s2.size());
+    uint8_t d2[20] = {};
+    h2->finish(d2);
+    assert_true(h2->collision_detected());
+    assert_true(bin_eq_hex(d2, 20, "e1761773e6a35916d99f891b77663e6405313587"));
+    assert_int_not_equal(memcmp(d1, d2, sizeof(d1)), 0);
+
+    /* both colliding PDFs share the standard SHA-1 digest, which the safe hash replaces */
+    assert_false(bin_eq_hex(d1, 20, "38762cf7f55934b34d179ae6a4c80cadccbb7f0a"));
+    assert_false(bin_eq_hex(d2, 20, "38762cf7f55934b34d179ae6a4c80cadccbb7f0a"));
+
+    /* streaming input must produce the same mitigated digest and flag */
+    auto    h3 = rnp::Hash_SHA1CD::create();
+    size_t  pos = 0;
+    size_t  step = 70;
+    uint8_t d3[20] = {};
+    while (pos < s1.size()) {
+        const size_t n = std::min(step, s1.size() - pos);
+        h3->add(s1.data() + pos, n);
+        pos += n;
+        step += 13;
+    }
+    h3->finish(d3);
+    assert_true(h3->collision_detected());
+    assert_int_equal(memcmp(d3, d1, sizeof(d3)), 0);
+
+    /* non-colliding input keeps the standard digest and no collision flag */
+    auto h4 = rnp::Hash_SHA1CD::create();
+    h4->add("abc", 3);
+    uint8_t d4[20] = {};
+    h4->finish(d4);
+    assert_false(h4->collision_detected());
+    assert_true(bin_eq_hex(d4, 20, "a9993e364706816aba3e25717850c26c9cd0d89d"));
 }
 
 TEST_F(rnp_tests, cipher_test_success)
