@@ -1091,6 +1091,10 @@ encrypted_start_aead(pgp_dest_encrypted_param_t *param, uint8_t *enckey)
     if (pgp_block_size(param->ctx.ealg) != 16) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
+    if ((param->ctx.abits < 0) || (param->ctx.abits > 16)) {
+        RNP_LOG("wrong AEAD chunk bits: %d", param->ctx.abits);
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
 
     /* fill header */
 #ifdef ENABLE_CRYPTO_REFRESH

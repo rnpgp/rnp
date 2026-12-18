@@ -48,7 +48,7 @@
 #### General
 
 * Compute the AEAD chunk size with an unsigned `size_t` shift in the writer, as the
-  reader already does, so 32-bit platforms cannot overflow on large chunk sizes (#1627).
+  reader already does, so the computation is well-defined on 32-bit platforms (#1627).
 * Do not print the notice about the empty keyring directory when `rnpkeys` runs
   the key generation command, since the keyrings are about to be filled by the
   generation itself. The notice is still displayed for the other commands. (#2214)
