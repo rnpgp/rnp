@@ -23,7 +23,8 @@
   `rnpsop generate-key`: v6 certificates with ED448/X448 and
   ML-DSA-65+Ed25519/ML-KEM-768+X25519 respectively, with the user ID optional as
   permitted for v6 certificates. The `default` profile keeps RSA 4096 (alias
-  `compatibility`).
+  `compatibility`); `performance` and `security` previously selected the default
+  profile and now select the new profiles.
 * Add the `ENABLE_G10` CMake option (on by default). Building with `ENABLE_G10=Off`
   excludes the G10 key store (the GnuPG-style s-expression key format used for the
   `private-keys-v1.d` directory of a GnuPG home) together with its `sexpp` library

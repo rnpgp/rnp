@@ -7472,6 +7472,16 @@ class PkeskV6(unittest.TestCase):
         remove_files(dec)
 
 
+def rnp_pk_alg_names():
+    ret, out, _ = run_proc(RNP, ['--version'])
+    if ret != 0:
+        return []
+    for line in out.splitlines():
+        if line.startswith('Public key:'):
+            return [alg.strip() for alg in line.split(':', 1)[1].split(',')]
+    return []
+
+
 class RnpSop(unittest.TestCase):
     '''Tests for the rnpsop tool, implementing the Stateless OpenPGP Command Line
     interface subset (draft-dkg-openpgp-stateless-cli).
@@ -7611,11 +7621,15 @@ class RnpSop(unittest.TestCase):
         ret, out, err = self.sop_run(['list-profiles', 'generate-key'])
         self.assertEqual(ret, 0, err)
         self.assertTrue(out.startswith('default:'))
-        if RNP_CRYPTO_REFRESH:
+        pk_algs = rnp_pk_alg_names()
+        have9580 = (RNP_CRYPTO_REFRESH and ('ED448' in pk_algs) and ('X448' in pk_algs))
+        have9980 = (have9580 and RNP_PQC and ('ML-DSA-65+ED25519' in pk_algs) and
+                    ('ML-KEM-768+X25519' in pk_algs))
+        if have9580:
             self.assertIn('rfc9580:', out)
         else:
             self.assertNotIn('rfc9580:', out)
-        if RNP_CRYPTO_REFRESH and RNP_PQC:
+        if have9980:
             self.assertIn('rfc9980:', out)
         else:
             self.assertNotIn('rfc9980:', out)
@@ -7904,8 +7918,12 @@ class RnpSop(unittest.TestCase):
         self.assertEqual(ret, 41)
 
     def test_generate_key_profiles(self):
+        pk_algs = rnp_pk_alg_names()
+        have9580 = (RNP_CRYPTO_REFRESH and ('ED448' in pk_algs) and ('X448' in pk_algs))
+        have9980 = (have9580 and RNP_PQC and ('ML-DSA-65+ED25519' in pk_algs) and
+                    ('ML-KEM-768+X25519' in pk_algs))
         # rfc9580 profile: v6 ED448 primary + X448 encryption subkey, UID optional
-        if RNP_CRYPTO_REFRESH:
+        if have9580:
             prof_tsk = os.path.join(WORKDIR, 'gprof9580.tsk')
             ret, out, err = self.sop_run_bytes(['generate-key', '--profile=rfc9580'])
             self.assertEqual(ret, 0, err)
@@ -7920,11 +7938,32 @@ class RnpSop(unittest.TestCase):
             self.assertIn('SEIPD v2', dump)
             self.assertNotIn('User ID', dump)
             # performance is an alias for rfc9580
+            alias_tsk = os.path.join(WORKDIR, 'gprof9580alias.tsk')
             ret, alias_out, err = self.sop_run_bytes(
                 ['generate-key', '--profile=performance'])
             self.assertEqual(ret, 0, err)
-            self.assertIn(b'-----BEGIN PGP PRIVATE KEY BLOCK-----', alias_out)
-            # sign/verify roundtrip using the generated key
+            with open(alias_tsk, 'wb') as f:
+                f.write(alias_out)
+            ret, alias_dump, _ = run_proc(
+                RNP, ['--homedir', RNPDIR, '--list-packets', alias_tsk])
+            self.assertEqual(ret, 0)
+            self.assertIn('version: 6', alias_dump)
+            self.assertIn('Ed448', alias_dump)
+            self.assertIn('X448', alias_dump)
+            # signing-only skips the encryption subkey
+            ret, sign_only, err = self.sop_run_bytes(
+                ['generate-key', '--profile=rfc9580', '--signing-only'])
+            self.assertEqual(ret, 0, err)
+            so_path = os.path.join(WORKDIR, 'gprof9580so.tsk')
+            with open(so_path, 'wb') as f:
+                f.write(sign_only)
+            ret, so_dump, _ = run_proc(
+                RNP, ['--homedir', RNPDIR, '--list-packets', so_path])
+            self.assertEqual(ret, 0)
+            self.assertIn('version: 6', so_dump)
+            self.assertIn('Ed448', so_dump)
+            self.assertNotIn('Secret subkey', so_dump)
+            # sign/verify and encrypt/decrypt roundtrips using the generated key
             payload = b'profile key test\n'
             ret, sig, err = self.sop_run_bytes(['sign', prof_tsk], payload)
             self.assertEqual(ret, 0, err)
@@ -7938,7 +7977,12 @@ class RnpSop(unittest.TestCase):
                 f.write(cert)
             ret, _, err = self.sop_run(['verify', sig_path, cert_path], payload)
             self.assertEqual(ret, 0, err)
-            # with a user ID
+            ret, enc, err = self.sop_run_bytes(['encrypt', '--', cert_path], payload)
+            self.assertEqual(ret, 0, err)
+            ret, dec, err = self.sop_run_bytes(['decrypt', prof_tsk], enc)
+            self.assertEqual(ret, 0, err)
+            self.assertEqual(dec, payload)
+            # with a user ID and with multiple user IDs
             ret, uid_out, err = self.sop_run_bytes(
                 ['generate-key', '--profile=rfc9580', 'RFC 9580 <rfc9580@rnp>'])
             self.assertEqual(ret, 0, err)
@@ -7953,6 +7997,22 @@ class RnpSop(unittest.TestCase):
             ret, _, err = self.sop_run(
                 ['validate-userid', '--', 'RFC 9580 <rfc9580@rnp>', cert_path], cert)
             self.assertEqual(ret, 0, err)
+            ret, multi_out, err = self.sop_run_bytes(
+                ['generate-key', '--profile=rfc9580',
+                 'Multi One <m1@rnp>', 'Multi Two <m2@rnp>'])
+            self.assertEqual(ret, 0, err)
+            multi_path = os.path.join(WORKDIR, 'gprof9580multi.tsk')
+            with open(multi_path, 'wb') as f:
+                f.write(multi_out)
+            ret, multi_cert, err = self.sop_run(['extract-cert', multi_path])
+            self.assertEqual(ret, 0, err)
+            multi_cert_path = os.path.join(WORKDIR, 'gprof9580multi.cert')
+            with open(multi_cert_path, 'w') as f:
+                f.write(multi_cert)
+            for uid in ['Multi One <m1@rnp>', 'Multi Two <m2@rnp>']:
+                ret, _, err = self.sop_run(
+                    ['validate-userid', '--', uid, multi_cert_path], multi_cert)
+                self.assertEqual(ret, 0, err)
             # password protection is applied to the generated key
             pw = reg_workfiles('gprof', '.pw')[0]
             write_fixture_file(pw)
@@ -7975,7 +8035,7 @@ class RnpSop(unittest.TestCase):
                 self.assertEqual(ret, 89)
                 self.assertEqual(out, b'')
         # rfc9980 profile: v6 PQC primary + PQC encryption subkey, UID optional
-        if RNP_CRYPTO_REFRESH and RNP_PQC:
+        if have9980:
             pqc_tsk = os.path.join(WORKDIR, 'gprof9980.tsk')
             ret, out, err = self.sop_run_bytes(['generate-key', '--profile=rfc9980'])
             self.assertEqual(ret, 0, err)
@@ -7989,10 +8049,18 @@ class RnpSop(unittest.TestCase):
             self.assertIn('SEIPD v2', dump)
             self.assertNotIn('User ID', dump)
             # security is an alias for rfc9980
+            alias_tsk = os.path.join(WORKDIR, 'gprof9980alias.tsk')
             ret, alias_out, err = self.sop_run_bytes(
                 ['generate-key', '--profile=security'])
             self.assertEqual(ret, 0, err)
-            self.assertIn(b'-----BEGIN PGP PRIVATE KEY BLOCK-----', alias_out)
+            with open(alias_tsk, 'wb') as f:
+                f.write(alias_out)
+            ret, alias_dump, _ = run_proc(
+                RNP, ['--homedir', RNPDIR, '--list-packets', alias_tsk])
+            self.assertEqual(ret, 0)
+            self.assertIn('version: 6', alias_dump)
+            self.assertIn('ML-DSA-65 + Ed25519', alias_dump)
+            self.assertIn('ML-KEM-768 + X25519', alias_dump)
             # signing-only skips the encryption subkey
             ret, sign_only, err = self.sop_run_bytes(
                 ['generate-key', '--profile=rfc9980', '--signing-only'])
@@ -8000,10 +8068,13 @@ class RnpSop(unittest.TestCase):
             so_path = os.path.join(WORKDIR, 'gprof9980so.tsk')
             with open(so_path, 'wb') as f:
                 f.write(sign_only)
-            ret, dump, _ = run_proc(RNP, ['--homedir', RNPDIR, '--list-packets', so_path])
+            ret, so_dump, _ = run_proc(
+                RNP, ['--homedir', RNPDIR, '--list-packets', so_path])
             self.assertEqual(ret, 0)
-            self.assertNotIn('Secret subkey', dump)
-            # sign/verify roundtrip
+            self.assertIn('version: 6', so_dump)
+            self.assertIn('ML-DSA-65 + Ed25519', so_dump)
+            self.assertNotIn('Secret subkey', so_dump)
+            # sign/verify and encrypt/decrypt roundtrips
             payload = b'pqc profile test\n'
             ret, sig, err = self.sop_run_bytes(['sign', pqc_tsk], payload)
             self.assertEqual(ret, 0, err)
@@ -8016,6 +8087,26 @@ class RnpSop(unittest.TestCase):
             with open(cert_path, 'w') as f:
                 f.write(cert)
             ret, _, err = self.sop_run(['verify', sig_path, cert_path], payload)
+            self.assertEqual(ret, 0, err)
+            ret, enc, err = self.sop_run_bytes(['encrypt', '--', cert_path], payload)
+            self.assertEqual(ret, 0, err)
+            ret, dec, err = self.sop_run_bytes(['decrypt', pqc_tsk], enc)
+            self.assertEqual(ret, 0, err)
+            self.assertEqual(dec, payload)
+            # password protection
+            pw = reg_workfiles('gprof', '.pw')[0]
+            write_fixture_file(pw)
+            ret, pw_out, err = self.sop_run_bytes(
+                ['generate-key', '--profile=rfc9980', '--with-key-password=' + pw,
+                 'Locked 9980 <lock9980@rnp>'])
+            self.assertEqual(ret, 0, err)
+            pw_path = os.path.join(WORKDIR, 'gprof9980pw.tsk')
+            with open(pw_path, 'wb') as f:
+                f.write(pw_out)
+            ret, _, _ = self.sop_run_bytes(['sign', pw_path], payload)
+            self.assertEqual(ret, 67)
+            ret, _, err = self.sop_run_bytes(
+                ['sign', '--with-key-password=' + pw, pw_path], payload)
             self.assertEqual(ret, 0, err)
         else:
             for prof in ['rfc9980', 'security']:
