@@ -953,12 +953,6 @@ encrypted_src_finish(pgp_source_t *src)
 {
     pgp_source_encrypted_param_t *param = (pgp_source_encrypted_param_t *) src->param;
 
-    /* report to the handler that decryption is finished */
-    if (param->handler->on_decryption_done) {
-        bool validated = (param->auth_type != rnp::AuthType::None) && param->auth_validated;
-        param->handler->on_decryption_done(validated, param->handler->param);
-    }
-
 #if defined(ENABLE_AEAD)
     if (!param->auth_validated && (param->auth_type == rnp::AuthType::AEADv1
 #if defined(ENABLE_CRYPTO_REFRESH)
@@ -976,6 +970,12 @@ encrypted_src_finish(pgp_source_t *src)
         }
     }
 #endif
+    /* report to the handler that decryption is finished, with the final
+     * authentication result including any drained padding */
+    if (param->handler->on_decryption_done) {
+        bool validated = (param->auth_type != rnp::AuthType::None) && param->auth_validated;
+        param->handler->on_decryption_done(validated, param->handler->param);
+    }
     if ((param->auth_type == rnp::AuthType::None) || param->auth_validated) {
         return RNP_SUCCESS;
     }
@@ -1869,8 +1869,7 @@ encrypted_try_session_key(pgp_source_encrypted_param_t *param,
         return false;
     }
     if (param->use_cfb()) {
-        if (!encrypted_decrypt_cfb_header(
-              param, alg, key.data(), param->auth_type != rnp::AuthType::MDC)) {
+        if (!encrypted_decrypt_cfb_header(param, alg, key.data(), true)) {
             return false;
         }
         param->salg = alg;

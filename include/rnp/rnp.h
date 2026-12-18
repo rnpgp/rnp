@@ -3911,9 +3911,12 @@ RNP_API rnp_result_t rnp_op_verify_set_output_limit(rnp_op_verify_t op, uint64_t
 /** @brief Add an explicit symmetric session key to try when decrypting the input.
  *
  *  The key is used directly against the encrypted data packet, without requiring a
- *  matching PKESK or SKESK packet. One or more session keys may be added; each is tried
- *  until decryption succeeds. The cipher must be a supported symmetric algorithm name
- *  and key_len must match the key size of that cipher.
+ *  matching PKESK or SKESK packet. One or more session keys may be added. For CFB
+ *  encrypted data each key is checked against the encrypted header, so a wrong key
+ *  allows the next one to be tried. For AEAD encrypted data a key is authenticated only
+ *  while the stream is read, so the first key with a matching cipher is used. The cipher
+ *  must be a supported symmetric algorithm name and key_len must match the key size of
+ *  that cipher.
  *
  *  @param op opaque verification context.
  *  @param cipher symmetric cipher name, e.g. "AES256".

@@ -7998,7 +7998,7 @@ class RnpSop(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assertRegex(lines[0], self.RE_VERIFICATIONS)
         self.assertIn('mode:binary', lines[0])
-        self.assertIn(cert, lines[0])
+        self.assertIn(json.dumps(cert), lines[0])
 
         # an unrelated verification certificate yields an empty result, still exit 0
         other = self.write_keyfile('enc.bob.cert', self.UID2)
@@ -8042,6 +8042,16 @@ class RnpSop(unittest.TestCase):
         self.assertIn('mode:text', read_file_bytes(vout4).decode(CONSOLE_ENCODING))
         ret, _, _ = self.sop_run_bytes(['encrypt', '--as=text', cert], b'\xff\xfe')
         self.assertEqual(ret, 53)
+
+        # v6 certificate: SEIPDv2 with padding is authenticated completely
+        v6cert = data_path('RFC9580/A.3.transferable-pubkey-v6.asc')
+        v6tsk = data_path('RFC9580/A.4.transferable-seckey-v6.asc')
+        v6data = b'v' * 65400
+        ret, v6enc, err = self.sop_run_bytes(['encrypt', v6cert], v6data)
+        self.assertEqual(ret, 0, err)
+        ret, v6dec, err = self.sop_run_bytes(['decrypt', v6tsk], v6enc)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(v6dec, v6data)
 
         # --for modes and profiles
         for mode in ['any', 'storage', 'communications']:
@@ -8134,6 +8144,36 @@ class RnpSop(unittest.TestCase):
             ['decrypt', '--with-session-key=@ENV:BADSK'], enc2,
             extra_env={'BADSK': '9:ABCD'})
         self.assertEqual(ret, 41)
+        # a wrong but well-formed session key is tried before the correct one,
+        # and falls back to passwords when no session key works
+        wrongsk = '9:' + '00' * 32
+        ret, _, _ = self.sop_run_bytes(
+            ['decrypt', '--with-session-key=@ENV:WRONGSK'], enc2,
+            extra_env={'WRONGSK': wrongsk})
+        self.assertEqual(ret, 29)
+        ret, dec, err = self.sop_run_bytes(
+            ['decrypt', '--with-session-key=@ENV:WRONGSK', '--with-session-key=@ENV:SK'],
+            enc2, extra_env={'WRONGSK': wrongsk, 'SK': sktext.strip()})
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(dec, payload)
+        ret, dec, err = self.sop_run_bytes(
+            ['decrypt', '--with-session-key=@ENV:WRONGSK', '--with-password=@ENV:PW'],
+            enc2, extra_env={'WRONGSK': wrongsk, 'PW': 'password'})
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(dec, payload)
+
+        # password plus certificate: the SKESK carries an encrypted session key,
+        # and wrong password candidates must not stop the retry loop
+        ret, enccertpw, err = self.sop_run_bytes(
+            ['encrypt', '--with-password=' + pw, cert], payload)
+        self.assertEqual(ret, 0, err)
+        ret, dec, err = self.sop_run_bytes(
+            ['decrypt', '--with-password=@ENV:W1', '--with-password=@ENV:W2',
+             '--with-password=@ENV:W3', '--with-password=@ENV:W4',
+             '--with-password=@ENV:GOOD'],
+            enccertpw, extra_env=env)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(dec, payload)
 
         # session key stashing for public-key encryption and decryption
         skout2 = reg_workfiles('encp', '.sk2')[0]
@@ -8154,6 +8194,12 @@ class RnpSop(unittest.TestCase):
         self.assertEqual(ret, 0, err)
         self.assertEqual(dec, payload)
         self.assertEqual(read_file_bytes(skout3).decode(CONSOLE_ENCODING), sktext2)
+
+        # a locked key in KEYS does not change the error for a SKESK-only message
+        ret, _, _ = self.sop_run_bytes(
+            ['decrypt', '--with-password=@ENV:BAD', tsk], enc,
+            extra_env={'BAD': 'wrong password'})
+        self.assertEqual(ret, 29)
 
         # missing decrypt inputs and plaintext input
         ret, _, _ = self.sop_run_bytes(['decrypt'], enc)
