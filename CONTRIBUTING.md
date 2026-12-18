@@ -120,8 +120,7 @@ Everyone participating in this project is expected to follow the
 ## Licensing
 
 By contributing, you agree that your changes are licensed under the
-project's license (the same BSD-2-Clause + LGPL-2.1 split that the rest
-of rnp uses; see `LICENSE` and `LICENSE.LESSER`).
+project's license (BSD-2-Clause; see `LICENSE`).
 
 ## Ribose Contributor License Agreement
 
