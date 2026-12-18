@@ -84,7 +84,7 @@ static const char *usage =
 #endif
   "  -s, --sign              Sign data. May be combined with encryption.\n"
   "    --detach              Produce detached signature.\n"
-  "    --text                Use canonical text signature format (signature type 0x01).\n"
+  "    --text                Use canonical text document signature (signature type 0x01).\n"
   "    -u, --userid          Specify signing key(s) via uid/keyid/fingerprint.\n"
   "    --hash                Specify hash algorithm, used during signing.\n"
   "    --allow-weak-hash     Allow usage of a weak hash algorithm.\n"
