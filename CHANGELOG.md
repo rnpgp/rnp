@@ -19,6 +19,11 @@
   `rnp_key_get_key_flags()`.
 * Add the `--text` option to `rnp --sign` to create canonical text document
   signatures (OpenPGP signature type 0x01).
+* Add the `rfc9580` (alias `performance`) and `rfc9980` (alias `security`) profiles to
+  `rnpsop generate-key`: v6 certificates with ED448/X448 and
+  ML-DSA-65+Ed25519/ML-KEM-768+X25519 respectively, with the user ID optional as
+  permitted for v6 certificates. The `default` profile keeps RSA 4096 (alias
+  `compatibility`).
 * Add the `ENABLE_G10` CMake option (on by default). Building with `ENABLE_G10=Off`
   excludes the G10 key store (the GnuPG-style s-expression key format used for the
   `private-keys-v1.d` directory of a GnuPG home) together with its `sexpp` library

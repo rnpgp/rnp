@@ -2168,6 +2168,62 @@ is_known_subcommand(const std::string &sub)
            (sub == "change-key-password") || (sub == "update-key");
 }
 
+static bool
+alg_feature_supported(const char *alg)
+{
+    bool supported = false;
+    return !rnp_supports_feature(RNP_FEATURE_PK_ALG, alg, &supported) && supported;
+}
+
+typedef enum {
+    RNPSOP_PROFILE_DEFAULT,
+    RNPSOP_PROFILE_RFC9580,
+    RNPSOP_PROFILE_RFC9980,
+} generate_profile_t;
+
+static bool
+generate_profile_supported(generate_profile_t profile)
+{
+    if (profile == RNPSOP_PROFILE_DEFAULT) {
+        return true;
+    }
+#if defined(RNP_CRYPTO_REFRESH) || defined(RNP_EXPERIMENTAL_CRYPTO_REFRESH)
+    if (profile == RNPSOP_PROFILE_RFC9580) {
+        return alg_feature_supported(RNP_ALGNAME_ED448) &&
+               alg_feature_supported(RNP_ALGNAME_X448);
+    }
+#if defined(RNP_PQC) || defined(RNP_EXPERIMENTAL_PQC)
+    if (profile == RNPSOP_PROFILE_RFC9980) {
+        return alg_feature_supported(RNP_ALGNAME_DILITHIUM3_ED25519) &&
+               alg_feature_supported(RNP_ALGNAME_KYBER768_X25519);
+    }
+#endif
+#endif
+    return false;
+}
+
+static bool
+parse_generate_profile(const std::string &name, generate_profile_t &profile)
+{
+    if ((name == "default") || (name == "compatibility")) {
+        profile = RNPSOP_PROFILE_DEFAULT;
+        return true;
+    }
+#if defined(RNP_CRYPTO_REFRESH) || defined(RNP_EXPERIMENTAL_CRYPTO_REFRESH)
+    if ((name == "rfc9580") || (name == "performance")) {
+        profile = RNPSOP_PROFILE_RFC9580;
+        return generate_profile_supported(profile);
+    }
+#if defined(RNP_PQC) || defined(RNP_EXPERIMENTAL_PQC)
+    if ((name == "rfc9980") || (name == "security")) {
+        profile = RNPSOP_PROFILE_RFC9980;
+        return generate_profile_supported(profile);
+    }
+#endif
+#endif
+    return false;
+}
+
 static int
 cmd_list_profiles(int argc, char **argv)
 {
@@ -2191,7 +2247,15 @@ cmd_list_profiles(int argc, char **argv)
     }
     if (sub == "generate-key") {
         printf("default: RSA 4096 primary (certify, sign) and RSA 4096 encryption subkey "
-               "(aliases: compatibility, performance, security)\n");
+               "(alias: compatibility)\n");
+        if (generate_profile_supported(RNPSOP_PROFILE_RFC9580)) {
+            printf("rfc9580: v6 certificate with ED448 primary (certify, sign) and X448 "
+                   "encryption subkey (alias: performance)\n");
+        }
+        if (generate_profile_supported(RNPSOP_PROFILE_RFC9980)) {
+            printf("rfc9980: v6 certificate with ML-DSA-65+Ed25519 primary (certify, sign) "
+                   "and ML-KEM-768+X25519 encryption subkey (alias: security)\n");
+        }
         return SOP_OK;
     }
     if (sub == "encrypt") {
@@ -3553,6 +3617,82 @@ cmd_decrypt(int argc, char **argv)
 }
 
 static int
+generate_profile_key(rnp_ffi_t                       ffi,
+                     generate_profile_t              profile,
+                     const std::vector<std::string> &userids,
+                     bool                            has_password,
+                     const std::string &             password,
+                     bool                            signing_only,
+                     RnpKey &                        primary)
+{
+#if defined(RNP_CRYPTO_REFRESH) || defined(RNP_EXPERIMENTAL_CRYPTO_REFRESH)
+    const bool        pqc = (profile == RNPSOP_PROFILE_RFC9980);
+    const char *      primary_alg = pqc ? RNP_ALGNAME_DILITHIUM3_ED25519 : RNP_ALGNAME_ED448;
+    const char *      subkey_alg = pqc ? RNP_ALGNAME_KYBER768_X25519 : RNP_ALGNAME_X448;
+    rnp_op_generate_t op = NULL;
+    rnp_op_generate_t subop = NULL;
+    int               err = SOP_UNSPECIFIED_FAILURE;
+
+    if (rnp_op_generate_create(&op, ffi, primary_alg) || rnp_op_generate_set_v6_key(op) ||
+        (!userids.empty() && rnp_op_generate_set_userid(op, userids[0].c_str())) ||
+        rnp_op_generate_add_usage(op, "certify") || rnp_op_generate_add_usage(op, "sign")) {
+        warn_msg("failed to initialize primary key generation");
+        goto done;
+    }
+    if (rnp_op_generate_execute(op) || rnp_op_generate_get_key(op, &primary.key) ||
+        !primary.key) {
+        warn_msg("primary key generation failed");
+        goto done;
+    }
+    if (!signing_only) {
+        if (rnp_op_generate_subkey_create(&subop, ffi, primary.key, subkey_alg) ||
+            rnp_op_generate_add_usage(subop, "encrypt")) {
+            warn_msg("failed to initialize subkey generation");
+            goto done;
+        }
+        if (has_password && rnp_op_generate_set_protection_password(subop, password.c_str())) {
+            warn_msg("failed to set subkey protection password");
+            goto done;
+        }
+        if (rnp_op_generate_execute(subop)) {
+            warn_msg("subkey generation failed");
+            goto done;
+        }
+    }
+    for (size_t i = 1; i < userids.size(); i++) {
+        if (rnp_key_add_uid(primary.key,
+                            userids[i].c_str(),
+                            NULL,
+                            0,
+                            RNP_KEY_USAGE_CERTIFY | RNP_KEY_USAGE_SIGN,
+                            false)) {
+            warn_msg("failed to add userid '%s'", userids[i].c_str());
+            err = SOP_BAD_DATA;
+            goto done;
+        }
+    }
+    if (has_password && rnp_key_protect(primary.key, password.c_str(), NULL, NULL, NULL, 0)) {
+        warn_msg("failed to protect the generated key");
+        goto done;
+    }
+    err = SOP_OK;
+done:
+    rnp_op_generate_destroy(op);
+    rnp_op_generate_destroy(subop);
+    return err;
+#else
+    (void) ffi;
+    (void) profile;
+    (void) userids;
+    (void) has_password;
+    (void) password;
+    (void) signing_only;
+    (void) primary;
+    return SOP_UNSUPPORTED_PROFILE;
+#endif
+}
+
+static int
 cmd_generate_key(int argc, char **argv)
 {
     bool                     armor = true;
@@ -3626,8 +3766,8 @@ cmd_generate_key(int argc, char **argv)
         }
         userids.push_back(arg);
     }
-    if (has_profile && (profile != "default") && (profile != "compatibility") &&
-        (profile != "performance") && (profile != "security")) {
+    generate_profile_t gen_profile = RNPSOP_PROFILE_DEFAULT;
+    if (has_profile && !parse_generate_profile(profile, gen_profile)) {
         warn_msg("unsupported profile '%s'", profile.c_str());
         return SOP_UNSUPPORTED_PROFILE;
     }
@@ -3638,7 +3778,7 @@ cmd_generate_key(int argc, char **argv)
             return SOP_EXPECTED_TEXT;
         }
     }
-    if (userids.empty()) {
+    if (userids.empty() && (gen_profile == RNPSOP_PROFILE_DEFAULT)) {
         warn_msg("generate-key requires at least one USERID");
         return SOP_BAD_DATA;
     }
@@ -3646,36 +3786,44 @@ cmd_generate_key(int argc, char **argv)
     if (!ffi.ok()) {
         return SOP_UNSPECIFIED_FAILURE;
     }
-    RnpKey       primary;
-    rnp_result_t ret = rnp_generate_key_ex(ffi.get(),
-                                           "RSA",
-                                           signing_only ? NULL : "RSA",
-                                           4096,
-                                           4096,
-                                           NULL,
-                                           NULL,
-                                           userids[0].c_str(),
-                                           has_password ? password.c_str() : NULL,
-                                           &primary.key);
-    if (ret || !primary.key) {
-        warn_msg("key generation failed: %s", rnp_result_to_string(ret));
-        return SOP_UNSPECIFIED_FAILURE;
-    }
-    if (userids.size() > 1) {
-        if (has_password && rnp_key_unlock(primary.key, password.c_str())) {
-            warn_msg("failed to unlock the generated key");
+    RnpKey primary;
+    if (gen_profile == RNPSOP_PROFILE_DEFAULT) {
+        rnp_result_t ret = rnp_generate_key_ex(ffi.get(),
+                                               "RSA",
+                                               signing_only ? NULL : "RSA",
+                                               4096,
+                                               4096,
+                                               NULL,
+                                               NULL,
+                                               userids[0].c_str(),
+                                               has_password ? password.c_str() : NULL,
+                                               &primary.key);
+        if (ret || !primary.key) {
+            warn_msg("key generation failed: %s", rnp_result_to_string(ret));
             return SOP_UNSPECIFIED_FAILURE;
         }
-        for (size_t i = 1; i < userids.size(); i++) {
-            if (rnp_key_add_uid(primary.key,
-                                userids[i].c_str(),
-                                NULL,
-                                0,
-                                RNP_KEY_USAGE_CERTIFY | RNP_KEY_USAGE_SIGN,
-                                false)) {
-                warn_msg("failed to add userid '%s'", userids[i].c_str());
-                return SOP_BAD_DATA;
+        if (userids.size() > 1) {
+            if (has_password && rnp_key_unlock(primary.key, password.c_str())) {
+                warn_msg("failed to unlock the generated key");
+                return SOP_UNSPECIFIED_FAILURE;
             }
+            for (size_t i = 1; i < userids.size(); i++) {
+                if (rnp_key_add_uid(primary.key,
+                                    userids[i].c_str(),
+                                    NULL,
+                                    0,
+                                    RNP_KEY_USAGE_CERTIFY | RNP_KEY_USAGE_SIGN,
+                                    false)) {
+                    warn_msg("failed to add userid '%s'", userids[i].c_str());
+                    return SOP_BAD_DATA;
+                }
+            }
+        }
+    } else {
+        int err = generate_profile_key(
+          ffi.get(), gen_profile, userids, has_password, password, signing_only, primary);
+        if (err != SOP_OK) {
+            return err;
         }
     }
     RnpOutput out;

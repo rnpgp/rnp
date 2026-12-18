@@ -103,8 +103,8 @@ KeygenParams::validate(const CertParams &cert) const noexcept
         RNP_LOG("usage not permitted for pk algorithm");
         return false;
     }
-    // require a userid
-    if (cert.userid.empty()) {
+    // require a userid for v4 keys (user IDs are optional for v6 certificates)
+    if (cert.userid.empty() && (version() < PGP_V6)) {
         RNP_LOG("userid is required for primary key");
         return false;
     }
@@ -285,7 +285,9 @@ KeygenParams::generate(CertParams &cert,
         sec.add_direct_sig(cert, hash(), ctx(), &pub);
     }
 #endif
-    sec.add_uid_cert(cert, hash(), ctx(), &pub);
+    if (!cert.userid.empty()) {
+        sec.add_uid_cert(cert, hash(), ctx(), &pub);
+    }
 
     switch (secformat) {
     case KeyFormat::GPG:
@@ -507,7 +509,7 @@ CertParams::check_defaults(const KeygenParams &params)
         // set some default key flags if none are provided
         flags = pgp_pk_alg_capabilities(params.alg());
     }
-    if (userid.empty()) {
+    if (userid.empty() && (params.version() < PGP_V6)) {
         std::string alg = id_str_pair::lookup(pubkey_alg_map, params.alg());
         std::string bits = std::to_string(params.key_params().bits());
         std::string name = getenv_logname();
