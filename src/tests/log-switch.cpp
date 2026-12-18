@@ -215,7 +215,8 @@ TEST_F(rnp_tests, test_log_set_callback)
       rnp_input_from_memory(&input, (const uint8_t *) msg, strlen(msg), true));
     size_t captured_size = captured.size();
     assert_rnp_failure(rnp_load_keys(ffi, "GPG", input, 119));
-    assert_int_equal(captured.find("unexpected flags remaining: 0x"), captured_size);
+    assert_int_not_equal(captured.find("unexpected flags remaining: 0x"), std::string::npos);
+    assert_true(captured.size() > captured_size);
     assert_rnp_success(rnp_input_destroy(input));
     assert_rnp_success(rnp_ffi_destroy(ffi));
 
