@@ -7493,7 +7493,8 @@ class RnpSop(unittest.TestCase):
 
     def test_list_profiles(self):
         for sub in ['verify', 'inline-verify', 'validate-userid', 'armor', 'dearmor',
-                    'inline-detach', 'sign', 'inline-sign', 'revoke-key', 'certify-userid']:
+                    'inline-detach', 'sign', 'inline-sign', 'revoke-key', 'certify-userid',
+                    'merge-certs', 'change-key-password']:
             ret, _, err = self.sop_run(['list-profiles', sub])
             self.assertEqual(ret, 89)
         ret, out, err = self.sop_run(['list-profiles', 'generate-key'])
@@ -7843,6 +7844,110 @@ class RnpSop(unittest.TestCase):
         # public certificate where a secret key is expected
         ret, _, _ = self.sop_run_bytes(
             ['certify-userid', '--userid=' + self.UID1, alice_cert], alice_data)
+        self.assertEqual(ret, 41)
+
+    def test_merge_certs(self):
+        alice_cert = self.write_keyfile('mrg.alice.cert', self.UID1)
+        bob_cert = self.write_keyfile('mrg.bob.cert', self.UID2)
+        bob_tsk = self.write_keyfile('mrg.bob.tsk', self.UID2, secret=True)
+        certified, merged = reg_workfiles('mrg', '.certified.cert', '.merged.cert')
+        pw = reg_workfiles('mrg', '.pw')[0]
+        write_fixture_file(pw)
+        alice_data = read_file_bytes(alice_cert)
+        # certify Alice's UID with Bob's key
+        ret, cert_out, err = self.sop_run_bytes(
+            ['certify-userid', '--userid=' + self.UID1, '--with-key-password=' + pw,
+             bob_tsk], alice_data)
+        self.assertEqual(ret, 0, err)
+        with open(certified, 'wb') as f:
+            f.write(cert_out)
+        # the original certificate has no certification from Bob
+        ret, _, _ = self.sop_run(['validate-userid', '--', self.UID1, bob_cert], alice_data)
+        self.assertEqual(ret, 107)
+        # merge the certified certificate into the original certificate
+        ret, out, err = self.sop_run_bytes(['merge-certs', certified], alice_data)
+        self.assertEqual(ret, 0, err)
+        self.assertIn(b'-----BEGIN PGP PUBLIC KEY BLOCK-----', out)
+        with open(merged, 'wb') as f:
+            f.write(out)
+        ret, _, err = self.sop_run(['validate-userid', '--', self.UID1, bob_cert], out)
+        self.assertEqual(ret, 0, err)
+        # unrelated command-line certificates are ignored; only stdin certs are emitted
+        ret, out_bin, err = self.sop_run_bytes(
+            ['merge-certs', '--no-armor', certified, bob_cert], alice_data)
+        self.assertEqual(ret, 0, err)
+        self.assertNotIn(b'-----BEGIN PGP', out_bin)
+        self.assertIn(b'sopv-alice@rnp', out_bin)
+        self.assertNotIn(b'sopv-bob@rnp', out_bin)
+        ret, _, err = self.sop_run(['validate-userid', '--', self.UID1, bob_cert], out_bin)
+        self.assertEqual(ret, 0, err)
+        # duplicate input certificates are merged into one certificate
+        ret, out2, err = self.sop_run_bytes(
+            ['merge-certs', certified], alice_data + cert_out)
+        self.assertEqual(ret, 0, err)
+        ret, _, err = self.sop_run(['validate-userid', '--', self.UID1, bob_cert], out2)
+        self.assertEqual(ret, 0, err)
+        # invalid input and secret keys where certificates are expected
+        ret, _, _ = self.sop_run_bytes(['merge-certs'], b'hello')
+        self.assertEqual(ret, 41)
+        ret, _, _ = self.sop_run_bytes(['merge-certs'], read_file_bytes(bob_tsk))
+        self.assertEqual(ret, 41)
+
+    def test_change_key_password(self):
+        tsk_clear, tsk_locked, tsk_changed = reg_workfiles(
+            'chpw', '.clear.tsk', '.locked.tsk', '.changed.tsk')
+        pw = reg_workfiles('chpw', '.pw')[0]
+        write_fixture_file(pw)
+        ret, tsk, err = self.sop_run_bytes(['generate-key', 'Change Pass <chpw@rnp>'])
+        self.assertEqual(ret, 0, err)
+        with open(tsk_clear, 'wb') as f:
+            f.write(tsk)
+        content = b'change password test\n'
+        # signing with an unprotected key needs no password
+        ret, _, err = self.sop_run_bytes(['sign', tsk_clear], content)
+        self.assertEqual(ret, 0, err)
+        # add a password
+        ret, out, err = self.sop_run_bytes(
+            ['change-key-password', '--new-key-password=' + pw], tsk)
+        self.assertEqual(ret, 0, err)
+        self.assertIn(b'-----BEGIN PGP PRIVATE KEY BLOCK-----', out)
+        with open(tsk_locked, 'wb') as f:
+            f.write(out)
+        ret, _, _ = self.sop_run_bytes(['sign', tsk_locked], content)
+        self.assertEqual(ret, 67)
+        ret, _, err = self.sop_run_bytes(
+            ['sign', '--with-key-password=' + pw, tsk_locked], content)
+        self.assertEqual(ret, 0, err)
+        # wrong old password
+        ret, _, _ = self.sop_run_bytes(
+            ['change-key-password', '--old-key-password=@ENV:BAD',
+             '--new-key-password=' + pw], out, extra_env={'BAD': 'wrong'})
+        self.assertEqual(ret, 67)
+        # change the password
+        ret, changed, err = self.sop_run_bytes(
+            ['change-key-password', '--old-key-password=' + pw,
+             '--new-key-password=@ENV:NEWPW'], out, extra_env={'NEWPW': 'newpass'})
+        self.assertEqual(ret, 0, err)
+        with open(tsk_changed, 'wb') as f:
+            f.write(changed)
+        ret, _, _ = self.sop_run_bytes(
+            ['sign', '--with-key-password=' + pw, tsk_changed], content)
+        self.assertEqual(ret, 67)
+        ret, _, err = self.sop_run_bytes(
+            ['sign', '--with-key-password=@ENV:NEWPW', tsk_changed], content,
+            extra_env={'NEWPW': 'newpass'})
+        self.assertEqual(ret, 0, err)
+        # remove the password
+        ret, cleared, err = self.sop_run_bytes(
+            ['change-key-password', '--old-key-password=@ENV:NEWPW'], changed,
+            extra_env={'NEWPW': 'newpass'})
+        self.assertEqual(ret, 0, err)
+        with open(tsk_clear, 'wb') as f:
+            f.write(cleared)
+        ret, _, err = self.sop_run_bytes(['sign', tsk_clear], content)
+        self.assertEqual(ret, 0, err)
+        # invalid input
+        ret, _, _ = self.sop_run_bytes(['change-key-password'], b'not a key')
         self.assertEqual(ret, 41)
 
     def test_verify_detached(self):
