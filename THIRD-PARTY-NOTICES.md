@@ -25,12 +25,15 @@ the License.
 nlohmann/json
 -------------
 
-`src/lib/nlohmann/nlohmann/json.hpp` is nlohmann/json 3.11.3
+`src/lib/nlohmann/nlohmann/json.hpp` and
+`src/lib/nlohmann/nlohmann/json_fwd.hpp` are nlohmann/json 3.11.3
 (https://github.com/nlohmann/json), distributed under the MIT License. The
 single header also embeds portions of Hedley (Copyright (c) 2016-2021 Evan
 Nemerson), the Grisu2 dtoa implementation (Copyright (c) 2009 Florian Loitsch),
-the UTF-8 decoder by Björn Hoehrmann (Copyright (c) 2008-2009), and code by
-The Abseil Authors (Copyright (c) 2018), all under the MIT License.
+and the UTF-8 decoder by Björn Hoehrmann (Copyright (c) 2008-2009), all under
+the MIT License, as well as integer_sequence code by The Abseil Authors
+(Copyright (c) 2018) licensed under the Apache License, Version 2.0
+(http://www.apache.org/licenses/LICENSE-2.0).
 
 Copyright (c) 2013-2023 Niels Lohmann <https://nlohmann.me>
 
