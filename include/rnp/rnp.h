@@ -528,9 +528,11 @@ RNP_API rnp_result_t rnp_ffi_destroy(rnp_ffi_t ffi);
 /**
  * Callback receiving the diagnostic messages emitted by the library.
  *
- * The callback is invoked with the complete formatted message, including the trailing
- * newline, and may be called concurrently from multiple threads; it must therefore be
- * thread-safe. The message string is only valid for the duration of the call.
+ * The callback is invoked with the formatted log line, including the trailing newline
+ * (lines longer than 2047 bytes are truncated), and may be called concurrently from
+ * multiple threads; it must therefore be thread-safe. Messages logged from within the
+ * callback itself are written to stderr. The message string is only valid for the
+ * duration of the call.
  *
  * @param userdata the context passed to rnp_log_set_callback()
  * @param message the formatted log message
@@ -543,7 +545,8 @@ typedef void (*rnp_log_cb)(void *userdata, const char *message);
  * The descriptor is duplicated before being used, so the caller remains responsible for
  * closing fd. Installing a sink also enables logging; pass -1 to remove the sink and
  * restore the default stderr sink and default logging state. Setting an fd replaces any
- * callback installed by rnp_log_set_callback().
+ * callback installed by rnp_log_set_callback(); on return no callback invocation uses the
+ * replaced userdata any more.
  *
  * @param fd the file descriptor to write log messages to, or -1 to restore the default
  * @return RNP_SUCCESS on success, or RNP_ERROR_ACCESS if fd cannot be duplicated or opened
@@ -557,7 +560,7 @@ RNP_API rnp_result_t rnp_log_set_fd(int fd);
  * messages from the low-level parsing, keyring and crypto code. Installing a callback
  * also enables logging; pass NULL to remove the callback and restore the default stderr
  * sink and default logging state. Setting a callback replaces any sink installed by
- * rnp_log_set_fd().
+ * rnp_log_set_fd(); on return no previous callback invocation is running any more.
  *
  * @param cb the callback to invoke, or NULL to restore the default
  * @param userdata implementation-specific context passed to cb

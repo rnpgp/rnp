@@ -31,12 +31,17 @@
 
 #include <atomic>
 #include <cerrno>
+#include <condition_variable>
 #include <cstdarg>
 #include <cstdio>
 #include <memory>
 #include <mutex>
 #ifdef _WIN32
 #include <io.h>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #else
 #include <fcntl.h>
 #include <unistd.h>
@@ -113,9 +118,13 @@ struct LogCallback {
 
 struct LogSink {
     std::mutex                   mtx;
+    std::condition_variable      cv;
+    size_t                       active_callbacks = 0;
     FILE *                       fp = nullptr;
     std::shared_ptr<LogCallback> cb;
 };
+
+thread_local bool log_in_callback = false;
 
 LogSink &
 log_sink()
@@ -123,6 +132,15 @@ log_sink()
     /* Intentionally leaked: logging may still be used from other static destructors. */
     static LogSink *sink = new LogSink();
     return *sink;
+}
+
+void
+wait_callbacks(LogSink &sink, std::unique_lock<std::mutex> &lock)
+{
+    if (log_in_callback) {
+        return;
+    }
+    sink.cv.wait(lock, [&sink] { return sink.active_callbacks == 0; });
 }
 
 void
@@ -200,6 +218,12 @@ log_emit(FILE *      explicit_fp,
         write_line(explicit_fp, buf, len);
         return;
     }
+    /* A message emitted from within the callback falls back to stderr to avoid
+     * recursion. */
+    if (log_in_callback) {
+        write_line(stderr, buf, len);
+        return;
+    }
 
     LogSink &                    sink = log_sink();
     std::shared_ptr<LogCallback> cb;
@@ -214,21 +238,22 @@ log_emit(FILE *      explicit_fp,
             write_line(stderr, buf, len);
             return;
         }
+        sink.active_callbacks++;
     }
 
-    /* Call the user callback without holding the sink lock. A message emitted from
-     * within the callback falls back to stderr to avoid recursion. */
-    static thread_local bool in_callback = false;
-    if (in_callback) {
-        write_line(stderr, buf, len);
-        return;
-    }
-    in_callback = true;
+    log_in_callback = true;
     try {
         cb->fn(cb->userdata, buf);
     } catch (...) {
     }
-    in_callback = false;
+    log_in_callback = false;
+    {
+        std::lock_guard<std::mutex> lock(sink.mtx);
+        if (sink.active_callbacks) {
+            sink.active_callbacks--;
+        }
+        sink.cv.notify_all();
+    }
 }
 
 } // namespace
@@ -238,7 +263,8 @@ log_set_fd(int fd)
 {
     LogSink &sink = log_sink();
     if (fd < 0) {
-        std::lock_guard<std::mutex> lock(sink.mtx);
+        std::unique_lock<std::mutex> lock(sink.mtx);
+        wait_callbacks(sink, lock);
         if (sink.fp) {
             fclose(sink.fp);
             sink.fp = nullptr;
@@ -250,6 +276,12 @@ log_set_fd(int fd)
 
 #ifdef _WIN32
     int dupfd = _dup(fd);
+    if (dupfd >= 0) {
+        HANDLE handle = reinterpret_cast<HANDLE>(_get_osfhandle(dupfd));
+        if (handle != INVALID_HANDLE_VALUE) {
+            (void) SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+        }
+    }
 #else
 #ifdef F_DUPFD_CLOEXEC
     int dupfd;
@@ -277,7 +309,8 @@ log_set_fd(int fd)
     }
 
     {
-        std::lock_guard<std::mutex> lock(sink.mtx);
+        std::unique_lock<std::mutex> lock(sink.mtx);
+        wait_callbacks(sink, lock);
         if (sink.fp) {
             fclose(sink.fp);
         }
@@ -298,8 +331,9 @@ log_set_callback(void (*cb)(void *, const char *), void *userdata)
         holder->userdata = userdata;
     }
 
-    LogSink &                   sink = log_sink();
-    std::lock_guard<std::mutex> lock(sink.mtx);
+    LogSink &                    sink = log_sink();
+    std::unique_lock<std::mutex> lock(sink.mtx);
+    wait_callbacks(sink, lock);
     if (sink.fp) {
         fclose(sink.fp);
         sink.fp = nullptr;
