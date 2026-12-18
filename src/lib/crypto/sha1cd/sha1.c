@@ -33,6 +33,20 @@
 #include "sha1.h"
 #include "ubc_check.h"
 
+#if defined(__aarch64__) && (defined(__ARM_FEATURE_SHA2) || defined(__ARM_FEATURE_CRYPTO))
+#include <arm_neon.h>
+#define SHA1DC_HAVE_ARM_SHA 1
+#else
+#define SHA1DC_HAVE_ARM_SHA 0
+#endif
+
+#if SHA1DC_HAVE_ARM_SHA && defined(__linux__)
+#include <sys/auxv.h>
+#ifndef HWCAP_SHA1
+#define HWCAP_SHA1 (1u << 5)
+#endif
+#endif
+
 #if defined(_MSC_VER)
 #define NOINLINE __declspec(noinline)
 #elif defined(__GNUC__) || defined(__clang__)
@@ -749,17 +763,212 @@ sha1_recompress(const uint32_t in_state[5],
 #undef F4
 }
 
+#if SHA1DC_HAVE_ARM_SHA
+static int
+sha1_hw_usable(void)
+{
+#if defined(__APPLE__)
+    return 1;
+#elif defined(__linux__)
+    static int cached = -1;
+    int        usable = __atomic_load_n(&cached, __ATOMIC_RELAXED);
+    if (usable < 0) {
+        usable = (getauxval(AT_HWCAP) & HWCAP_SHA1) != 0;
+        __atomic_store_n(&cached, usable, __ATOMIC_RELAXED);
+    }
+    return usable;
+#else
+    return 0;
+#endif
+}
+
+static NOINLINE void
+sha1_compress_armv8(uint32_t h[5], const uint8_t block[64], uint32_t W[80])
+{
+    const uint32x4_t k0 = vdupq_n_u32(0x5A827999u);
+    const uint32x4_t k1 = vdupq_n_u32(0x6ED9EBA1u);
+    const uint32x4_t k2 = vdupq_n_u32(0x8F1BBCDCu);
+    const uint32x4_t k3 = vdupq_n_u32(0xCA62C1D6u);
+    uint32x4_t       m0 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(block + 0)));
+    uint32x4_t       m1 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(block + 16)));
+    uint32x4_t       m2 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(block + 32)));
+    uint32x4_t       m3 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(block + 48)));
+    vst1q_u32(W + 0, m0);
+    vst1q_u32(W + 4, m1);
+    vst1q_u32(W + 8, m2);
+    vst1q_u32(W + 12, m3);
+    uint32x4_t abcd = vld1q_u32(h);
+    uint32_t   e = h[4];
+    uint32x4_t m4, m5, m6, m7, m8, m9, m10, m11;
+    uint32x4_t m12, m13, m14, m15, m16, m17, m18, m19;
+    m4 = vsha1su1q_u32(vsha1su0q_u32(m0, m1, m2), m3);
+    vst1q_u32(W + 16, m4);
+    {
+        uint32_t next_e = vsha1h_u32(vgetq_lane_u32(abcd, 0));
+        abcd = vsha1cq_u32(abcd, e, vaddq_u32(m0, k0));
+        e = next_e;
+    }
+    m5 = vsha1su1q_u32(vsha1su0q_u32(m1, m2, m3), m4);
+    vst1q_u32(W + 20, m5);
+    {
+        uint32_t next_e = vsha1h_u32(vgetq_lane_u32(abcd, 0));
+        abcd = vsha1cq_u32(abcd, e, vaddq_u32(m1, k0));
+        e = next_e;
+    }
+    m6 = vsha1su1q_u32(vsha1su0q_u32(m2, m3, m4), m5);
+    vst1q_u32(W + 24, m6);
+    {
+        uint32_t next_e = vsha1h_u32(vgetq_lane_u32(abcd, 0));
+        abcd = vsha1cq_u32(abcd, e, vaddq_u32(m2, k0));
+        e = next_e;
+    }
+    m7 = vsha1su1q_u32(vsha1su0q_u32(m3, m4, m5), m6);
+    vst1q_u32(W + 28, m7);
+    {
+        uint32_t next_e = vsha1h_u32(vgetq_lane_u32(abcd, 0));
+        abcd = vsha1cq_u32(abcd, e, vaddq_u32(m3, k0));
+        e = next_e;
+    }
+    m8 = vsha1su1q_u32(vsha1su0q_u32(m4, m5, m6), m7);
+    vst1q_u32(W + 32, m8);
+    {
+        uint32_t next_e = vsha1h_u32(vgetq_lane_u32(abcd, 0));
+        abcd = vsha1cq_u32(abcd, e, vaddq_u32(m4, k0));
+        e = next_e;
+    }
+    m9 = vsha1su1q_u32(vsha1su0q_u32(m5, m6, m7), m8);
+    vst1q_u32(W + 36, m9);
+    {
+        uint32_t next_e = vsha1h_u32(vgetq_lane_u32(abcd, 0));
+        abcd = vsha1pq_u32(abcd, e, vaddq_u32(m5, k1));
+        e = next_e;
+    }
+    m10 = vsha1su1q_u32(vsha1su0q_u32(m6, m7, m8), m9);
+    vst1q_u32(W + 40, m10);
+    {
+        uint32_t next_e = vsha1h_u32(vgetq_lane_u32(abcd, 0));
+        abcd = vsha1pq_u32(abcd, e, vaddq_u32(m6, k1));
+        e = next_e;
+    }
+    m11 = vsha1su1q_u32(vsha1su0q_u32(m7, m8, m9), m10);
+    vst1q_u32(W + 44, m11);
+    {
+        uint32_t next_e = vsha1h_u32(vgetq_lane_u32(abcd, 0));
+        abcd = vsha1pq_u32(abcd, e, vaddq_u32(m7, k1));
+        e = next_e;
+    }
+    m12 = vsha1su1q_u32(vsha1su0q_u32(m8, m9, m10), m11);
+    vst1q_u32(W + 48, m12);
+    {
+        uint32_t next_e = vsha1h_u32(vgetq_lane_u32(abcd, 0));
+        abcd = vsha1pq_u32(abcd, e, vaddq_u32(m8, k1));
+        e = next_e;
+    }
+    m13 = vsha1su1q_u32(vsha1su0q_u32(m9, m10, m11), m12);
+    vst1q_u32(W + 52, m13);
+    {
+        uint32_t next_e = vsha1h_u32(vgetq_lane_u32(abcd, 0));
+        abcd = vsha1pq_u32(abcd, e, vaddq_u32(m9, k1));
+        e = next_e;
+    }
+    m14 = vsha1su1q_u32(vsha1su0q_u32(m10, m11, m12), m13);
+    vst1q_u32(W + 56, m14);
+    {
+        uint32_t next_e = vsha1h_u32(vgetq_lane_u32(abcd, 0));
+        abcd = vsha1mq_u32(abcd, e, vaddq_u32(m10, k2));
+        e = next_e;
+    }
+    m15 = vsha1su1q_u32(vsha1su0q_u32(m11, m12, m13), m14);
+    vst1q_u32(W + 60, m15);
+    {
+        uint32_t next_e = vsha1h_u32(vgetq_lane_u32(abcd, 0));
+        abcd = vsha1mq_u32(abcd, e, vaddq_u32(m11, k2));
+        e = next_e;
+    }
+    m16 = vsha1su1q_u32(vsha1su0q_u32(m12, m13, m14), m15);
+    vst1q_u32(W + 64, m16);
+    {
+        uint32_t next_e = vsha1h_u32(vgetq_lane_u32(abcd, 0));
+        abcd = vsha1mq_u32(abcd, e, vaddq_u32(m12, k2));
+        e = next_e;
+    }
+    m17 = vsha1su1q_u32(vsha1su0q_u32(m13, m14, m15), m16);
+    vst1q_u32(W + 68, m17);
+    {
+        uint32_t next_e = vsha1h_u32(vgetq_lane_u32(abcd, 0));
+        abcd = vsha1mq_u32(abcd, e, vaddq_u32(m13, k2));
+        e = next_e;
+    }
+    m18 = vsha1su1q_u32(vsha1su0q_u32(m14, m15, m16), m17);
+    vst1q_u32(W + 72, m18);
+    {
+        uint32_t next_e = vsha1h_u32(vgetq_lane_u32(abcd, 0));
+        abcd = vsha1mq_u32(abcd, e, vaddq_u32(m14, k2));
+        e = next_e;
+    }
+    m19 = vsha1su1q_u32(vsha1su0q_u32(m15, m16, m17), m18);
+    vst1q_u32(W + 76, m19);
+    {
+        uint32_t next_e = vsha1h_u32(vgetq_lane_u32(abcd, 0));
+        abcd = vsha1pq_u32(abcd, e, vaddq_u32(m15, k3));
+        e = next_e;
+    }
+    {
+        uint32_t next_e = vsha1h_u32(vgetq_lane_u32(abcd, 0));
+        abcd = vsha1pq_u32(abcd, e, vaddq_u32(m16, k3));
+        e = next_e;
+    }
+    {
+        uint32_t next_e = vsha1h_u32(vgetq_lane_u32(abcd, 0));
+        abcd = vsha1pq_u32(abcd, e, vaddq_u32(m17, k3));
+        e = next_e;
+    }
+    {
+        uint32_t next_e = vsha1h_u32(vgetq_lane_u32(abcd, 0));
+        abcd = vsha1pq_u32(abcd, e, vaddq_u32(m18, k3));
+        e = next_e;
+    }
+    {
+        uint32_t next_e = vsha1h_u32(vgetq_lane_u32(abcd, 0));
+        abcd = vsha1pq_u32(abcd, e, vaddq_u32(m19, k3));
+        e = next_e;
+    }
+    uint32_t out[4];
+    vst1q_u32(out, abcd);
+    h[0] += out[0];
+    h[1] += out[1];
+    h[2] += out[2];
+    h[3] += out[3];
+    h[4] += e;
+}
+#endif
+
 static void
 sha1_process(sha1dc_ctx *ctx, const uint8_t block[64])
 {
     uint32_t W[80];
     uint32_t st58[5], st65[5];
+    uint32_t mask;
 
-    sha1_compress_block(ctx->h, block, W, st58, st65);
-
-    uint32_t mask = sha1dc_ubc_filter(W);
-    if (!mask) {
-        return;
+#if SHA1DC_HAVE_ARM_SHA
+    if (sha1_hw_usable()) {
+        uint32_t saved[5];
+        memcpy(saved, ctx->h, sizeof(saved));
+        sha1_compress_armv8(ctx->h, block, W);
+        mask = sha1dc_ubc_filter(W);
+        if (!mask) {
+            return;
+        }
+        memcpy(ctx->h, saved, sizeof(saved));
+        sha1_compress(ctx->h, W, st58, st65);
+    } else
+#endif
+    {
+        sha1_compress_block(ctx->h, block, W, st58, st65);
+        mask = sha1dc_ubc_filter(W);
+        if (!mask) {
+            return;
+        }
     }
     for (unsigned i = 0; i < DV_COUNT && mask; i++) {
         const dv_desc *dv = &DVS[i];
