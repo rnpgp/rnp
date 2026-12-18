@@ -1122,7 +1122,7 @@ encrypted_start_aead(pgp_dest_encrypted_param_t *param, uint8_t *enckey)
     dst_write(param->pkt.writedst, hdr, 4 + iv_or_salt_len);
 
     /* initialize encryption */
-    param->chunklen = 1L << (hdr[3] + 6);
+    param->chunklen = (size_t) 1 << (hdr[3] + 6);
     param->chunkout = 0;
 
     /* fill additional/authenticated data */
