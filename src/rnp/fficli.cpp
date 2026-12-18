@@ -2982,6 +2982,9 @@ cli_rnp_sign(const rnp_cfg &cfg, cli_rnp_t *rnp, rnp_input_t input, rnp_output_t
     if (!cleartext) {
         rnp_op_sign_set_armor(op, cfg.get_bool(CFG_ARMOR));
     }
+    if (cfg.get_bool(CFG_TEXT) && rnp_op_sign_set_text(op, true)) {
+        goto done;
+    }
 
     if (!cleartext && !detached) {
         if (cfg.has(CFG_SETFNAME)) {

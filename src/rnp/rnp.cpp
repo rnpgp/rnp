@@ -84,6 +84,7 @@ static const char *usage =
 #endif
   "  -s, --sign              Sign data. May be combined with encryption.\n"
   "    --detach              Produce detached signature.\n"
+  "    --text                Use canonical text signature format (signature type 0x01).\n"
   "    -u, --userid          Specify signing key(s) via uid/keyid/fingerprint.\n"
   "    --hash                Specify hash algorithm, used during signing.\n"
   "    --allow-weak-hash     Allow usage of a weak hash algorithm.\n"
@@ -162,6 +163,7 @@ enum optdefs {
     OPT_ARMOR,
     OPT_HOMEDIR,
     OPT_DETACHED,
+    OPT_TEXT,
     OPT_HASH_ALG,
     OPT_ALLOW_WEAK_HASH,
     OPT_ALLOW_SHA1,
@@ -244,6 +246,7 @@ static struct option options[] = {
   {"armour", no_argument, NULL, OPT_ARMOR},
   {"detach", no_argument, NULL, OPT_DETACHED},
   {"detached", no_argument, NULL, OPT_DETACHED},
+  {"text", no_argument, NULL, OPT_TEXT},
   {"hash", required_argument, NULL, OPT_HASH_ALG},
   {"pass-fd", required_argument, NULL, OPT_PASSWDFD},
   {"password", required_argument, NULL, OPT_PASSWD},
@@ -488,6 +491,9 @@ setoption(rnp_cfg &cfg, int val, const char *arg)
         return true;
     case OPT_DETACHED:
         cfg.set_bool(CFG_DETACHED, true);
+        return true;
+    case OPT_TEXT:
+        cfg.set_bool(CFG_TEXT, true);
         return true;
     case OPT_HOMEDIR:
         cfg.set_str(CFG_HOMEDIR, arg);

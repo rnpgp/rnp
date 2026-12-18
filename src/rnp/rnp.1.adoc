@@ -115,6 +115,9 @@ By default, the first secret key you own will be selected for signing. Apply thi
 *--detach*:::
 By default, the signature is stored together with signed data. This option detaches the data signature to a separate file (_file.ext.sig_).
 
+*--text*:::
+Create a canonical text document signature (OpenPGP signature type 0x01) instead of a binary document signature.
+
 *--hash*:::
 You may want to use *--hash* option to override default hash algorithm settings. As with encryption, output may be converted to ascii via the *--armor* option. +
 +

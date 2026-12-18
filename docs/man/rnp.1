@@ -2,12 +2,12 @@
 .\"     Title: rnp
 .\"    Author: RNP
 .\" Generator: Asciidoctor 2.0.26
-.\"      Date: 2026-12-09
+.\"      Date: 2026-12-18
 .\"    Manual: RNP Manual
 .\"    Source: RNP 0.18.1
 .\"  Language: English
 .\"
-.TH "RNP" "1" "2026-12-09" "RNP 0.18.1" "RNP Manual"
+.TH "RNP" "1" "2026-12-18" "RNP 0.18.1" "RNP Manual"
 .ie \n(.g .ds Aq \(aq
 .el       .ds Aq '
 .ss \n[.ss] 0
@@ -209,6 +209,11 @@ By default, the first secret key you own will be selected for signing. Apply thi
 By default, the signature is stored together with signed data. This option detaches the data signature to a separate file (\fIfile.ext.sig\fP).
 .RE
 .sp
+\fB\-\-text\fP
+.RS 4
+Create a canonical text document signature (OpenPGP signature type 0x01) instead of a binary document signature.
+.RE
+.sp
 \fB\-\-hash\fP
 .RS 4
 You may want to use \fB\-\-hash\fP option to override default hash algorithm settings. As with encryption, output may be converted to ascii via the \fB\-\-armor\fP option.
@@ -294,14 +299,20 @@ print out key fingerprints and grips
 .sp
 \fB\-\-mpi\fP
 .RS 4
-print out all MPI values (key material is not masked by
-\f(CR\-\-strip\-confidential\fP)
+print out all MPI values (key material is not masked by \f(CR\-\-strip\-confidential\fP)
 .RE
 .sp
 \fB\-\-raw\fP
 .RS 4
 print raw, hex\-encoded packets too. Cannot be combined with
-\f(CR\-\-strip\-confidential\fP).
+\f(CR\-\-strip\-confidential\fP.
+.RE
+.sp
+\fB\-\-decrypt\fP
+.RS 4
+decrypt the encrypted packets when the secret key or password is
+available, dumping the decrypted packet contents as well, including the nested
+encryption layers. Undecryptable packets are dumped as usual, without their contents.
 .RE
 .sp
 \fB\-\-strip\-confidential\fP
@@ -314,9 +325,10 @@ without revealing the original values. Unknown or unparsed signature subpackets
 are not emitted raw; their contents are masked as \f(CRhidden\fP (user attribute byte
 lengths are omitted as well). In JSON output, masked values are placeholder
 strings (\f(CRhidden\fP, \f(CRhidden\-keyid\-N\fP, \f(CRhidden\-fingerprint\-N\fP, \f(CRhidden\-grip\-N\fP,
-\f(CRhidden\-imprint\-N\fP)) rather than hexadecimal. \f(CR\-\-raw\fP cannot be combined with
-\f(CR\-\-strip\-confidential\fP). Note that \f(CR\-\-mpi\fP prints key material, which
-is not masked. The literal data filename is left unchanged.
+\f(CRhidden\-imprint\-N\fP) rather than hexadecimal. \f(CR\-\-raw\fP cannot be combined with
+\f(CR\-\-strip\-confidential\fP.
+Note that \f(CR\-\-mpi\fP prints key material, which is not masked. The literal data
+filename is left unchanged.
 .RE
 .RE
 .sp
@@ -645,6 +657,14 @@ Allow decryption of messages without integrity protection.
 .sp
 Obsolete Symmetrically Encrypted Data packets (tag 9) carry no integrity protection, so their contents may be modified by an attacker.
 By default \fBrnp\fP refuses to decrypt them. With this option such messages are decrypted, and a warning is printed.
+.RE
+.sp
+\fB\-\-permissive\fP
+.RS 4
+Skip keys and signatures which fail to parse while loading keyrings or the key file, instead of failing the whole operation.
+.br
+.sp
+By default \fBrnp\fP fails the operation when a keyring contains malformed material. Note that keys with an unknown or unsupported\-in\-this\-build public key algorithm are always skipped (primary keys with all of their user ids and subkeys, or the unsupported subkey alone), regardless of this option. See \fBrnpkeys(1)\fP for the equivalent option used during key import.
 .RE
 .SH "EXIT STATUS"
 .sp
