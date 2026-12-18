@@ -1922,12 +1922,14 @@ signature_hash_is_weak(rnp_signature_handle_t sig)
 }
 
 static bool
-key_sigs_have_weak_hash(rnp_key_handle_t key, bool subkey)
+key_sigs_have_weak_hash(rnp_key_handle_t key, bool subkey, const std::string &primary_fpr)
 {
     size_t count = 0;
     if (rnp_key_get_signature_count(key, &count)) {
         return false;
     }
+    uint32_t latest = 0;
+    bool     latest_weak = false;
     for (size_t i = 0; i < count; i++) {
         RnpSigHandle sig;
         if (rnp_key_get_signature_at(key, i, &sig.sig) || !sig.sig) {
@@ -1940,11 +1942,32 @@ key_sigs_have_weak_hash(rnp_key_handle_t key, bool subkey)
         bool wanted =
           subkey ? (strcmp(type, "subkey binding") == 0) : (strcmp(type, "direct") == 0);
         rnp_buffer_destroy(type);
-        if (wanted && signature_hash_is_weak(sig.sig)) {
-            return true;
+        if (!wanted) {
+            continue;
+        }
+        RnpKey signer;
+        if (rnp_signature_get_signer(sig.sig, &signer.key) || !signer.key) {
+            continue;
+        }
+        char *fpr = NULL;
+        if (rnp_key_get_fprint(signer.key, &fpr) || !fpr) {
+            continue;
+        }
+        bool is_self = rnp::str_case_eq(fpr, primary_fpr.c_str());
+        rnp_buffer_destroy(fpr);
+        if (!is_self) {
+            continue;
+        }
+        uint32_t creation = 0;
+        if (rnp_signature_get_creation(sig.sig, &creation)) {
+            continue;
+        }
+        if (creation >= latest) {
+            latest = creation;
+            latest_weak = signature_hash_is_weak(sig.sig);
         }
     }
-    return false;
+    return latest_weak;
 }
 
 static bool
@@ -1959,7 +1982,9 @@ uid_selfsigs_have_weak_hash(rnp_key_handle_t primary, const std::string &primary
         if (rnp_key_get_uid_handle_at(primary, i, &uid) || !uid) {
             continue;
         }
-        size_t sigcount = 0;
+        size_t   sigcount = 0;
+        uint32_t latest = 0;
+        bool     latest_weak = false;
         if (!rnp_uid_get_signature_count(uid, &sigcount)) {
             for (size_t j = 0; j < sigcount; j++) {
                 RnpSigHandle sig;
@@ -1985,13 +2010,23 @@ uid_selfsigs_have_weak_hash(rnp_key_handle_t primary, const std::string &primary
                 }
                 bool is_self = rnp::str_case_eq(fpr, primary_fpr.c_str());
                 rnp_buffer_destroy(fpr);
-                if (is_self && signature_hash_is_weak(sig.sig)) {
-                    rnp_uid_handle_destroy(uid);
-                    return true;
+                if (!is_self) {
+                    continue;
+                }
+                uint32_t creation = 0;
+                if (rnp_signature_get_creation(sig.sig, &creation)) {
+                    continue;
+                }
+                if (creation >= latest) {
+                    latest = creation;
+                    latest_weak = signature_hash_is_weak(sig.sig);
                 }
             }
         }
         rnp_uid_handle_destroy(uid);
+        if (latest_weak) {
+            return true;
+        }
     }
     return false;
 }
@@ -2049,7 +2084,7 @@ check_update_primary(rnp_key_handle_t primary)
         if (alg) {
             rnp_buffer_destroy(alg);
         }
-        return SOP_UNSPECIFIED_FAILURE;
+        return SOP_PRIMARY_KEY_BAD;
     }
     uint32_t bits = 0;
     if (!rnp_key_get_bits(primary, &bits) && bits &&
@@ -2068,94 +2103,6 @@ check_update_primary(rnp_key_handle_t primary)
     }
     rnp_buffer_destroy(alg);
     return SOP_OK;
-}
-
-static int
-binary_from_blob(const std::vector<uint8_t> &blob, std::vector<uint8_t> &bin)
-{
-    bin.clear();
-    if (!starts_with_armor_header(blob)) {
-        try {
-            bin = blob;
-        } catch (const std::exception &e) {
-            warn_msg("failed to buffer data: %s", e.what());
-            return SOP_UNSPECIFIED_FAILURE;
-        }
-        return SOP_OK;
-    }
-    RnpInput  in;
-    RnpOutput out;
-    if (rnp_input_from_memory(&in.in, blob.data(), blob.size(), true) ||
-        rnp_output_to_memory(&out.out, 0)) {
-        return SOP_UNSPECIFIED_FAILURE;
-    }
-    if (rnp_dearmor(in.in, out.out)) {
-        warn_msg("invalid ASCII armor");
-        return SOP_BAD_DATA;
-    }
-    if (!output_get_bytes(out.out, bin)) {
-        return SOP_UNSPECIFIED_FAILURE;
-    }
-    return SOP_OK;
-}
-
-static int
-import_update_keys(rnp_ffi_t                   ffi,
-                   const std::vector<uint8_t> &blob,
-                   std::vector<std::string> &  primary_fprs)
-{
-    primary_fprs.clear();
-    RnpInput in;
-    if (rnp_input_from_memory(&in.in, blob.data(), blob.size(), true)) {
-        return SOP_UNSPECIFIED_FAILURE;
-    }
-    char *results = NULL;
-    if (rnp_import_keys(
-          ffi, in.in, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SECRET_KEYS, &results)) {
-        rnp_buffer_destroy(results);
-        warn_msg("failed to parse OpenPGP key material");
-        return SOP_BAD_DATA;
-    }
-    if (!results) {
-        return SOP_BAD_DATA;
-    }
-    int err = SOP_OK;
-    try {
-        auto parsed = nlohmann::json::parse(results);
-        if (!parsed.is_object() || !parsed.contains("keys") || !parsed["keys"].is_array()) {
-            err = SOP_BAD_DATA;
-        } else {
-            for (const auto &item : parsed["keys"]) {
-                if (!item.is_object() || !item.contains("fingerprint") ||
-                    !item["fingerprint"].is_string()) {
-                    continue;
-                }
-                if (!item.contains("secret") || !item["secret"].is_string() ||
-                    (item["secret"].get<std::string>() == "none")) {
-                    continue;
-                }
-                std::string fpr = item["fingerprint"].get<std::string>();
-                RnpKey      key;
-                if (rnp_locate_key(ffi, "fingerprint", fpr.c_str(), &key.key) || !key.key) {
-                    continue;
-                }
-                bool is_sub = false;
-                if (!rnp_key_is_sub(key.key, &is_sub) && is_sub) {
-                    continue;
-                }
-                primary_fprs.push_back(fpr);
-            }
-            if (primary_fprs.empty()) {
-                warn_msg("no secret key material found in KEYS input");
-                err = SOP_BAD_DATA;
-            }
-        }
-    } catch (const std::exception &e) {
-        warn_msg("failed to parse import results: %s", e.what());
-        err = SOP_UNSPECIFIED_FAILURE;
-    }
-    rnp_buffer_destroy(results);
-    return err;
 }
 
 /* ---------- subcommands ---------- */
@@ -4320,33 +4267,19 @@ cmd_update_key(int argc, char **argv)
     }
 
     std::vector<std::string> primary_fprs;
-    if (merge_certs.empty()) {
-        err = import_keys(ffi.get(), blob, primary_fprs);
-    } else {
-        std::vector<uint8_t> combined;
-        err = binary_from_blob(blob, combined);
-        for (size_t i = 0; (i < merge_certs.size()) && (err == SOP_OK); i++) {
-            std::vector<uint8_t> certblob;
-            err = read_input(merge_certs[i], certblob);
-            if ((err == SOP_OK) && certblob.empty()) {
-                warn_msg("invalid CERTS input");
-                err = SOP_BAD_DATA;
-            }
-            if (err == SOP_OK) {
-                std::vector<uint8_t> certbin;
-                err = binary_from_blob(certblob, certbin);
-                if (err == SOP_OK) {
-                    try {
-                        combined.insert(combined.end(), certbin.begin(), certbin.end());
-                    } catch (const std::exception &e) {
-                        warn_msg("failed to buffer data: %s", e.what());
-                        err = SOP_UNSPECIFIED_FAILURE;
-                    }
-                }
-            }
+    err = import_keys(ffi.get(), blob, primary_fprs);
+    if (err != SOP_OK) {
+        return err;
+    }
+    for (size_t i = 0; (i < merge_certs.size()) && (err == SOP_OK); i++) {
+        std::vector<uint8_t> certblob;
+        err = read_input(merge_certs[i], certblob);
+        if ((err == SOP_OK) && certblob.empty()) {
+            warn_msg("invalid CERTS input");
+            err = SOP_BAD_DATA;
         }
         if (err == SOP_OK) {
-            err = import_update_keys(ffi.get(), combined, primary_fprs);
+            err = import_certs(ffi.get(), certblob);
         }
     }
     if (err != SOP_OK) {
@@ -4384,7 +4317,7 @@ cmd_update_key(int argc, char **argv)
             }
         }
 
-        bool primary_weak = key_sigs_have_weak_hash(primary.key, false) ||
+        bool primary_weak = key_sigs_have_weak_hash(primary.key, false, fpr) ||
                             uid_selfsigs_have_weak_hash(primary.key, fpr);
         uint32_t primary_new_exp = 0;
         bool     primary_exp = key_expiration_needs_renewal(primary.key, primary_new_exp);
@@ -4394,7 +4327,7 @@ cmd_update_key(int argc, char **argv)
         bool                  any = primary_weak || primary_exp;
         for (size_t i = 0; i < subkeys.size(); i++) {
             sub_exp[i] = key_expiration_needs_renewal(subkeys[i]->key, sub_new_exp[i]);
-            sub_weak[i] = key_sigs_have_weak_hash(subkeys[i]->key, true);
+            sub_weak[i] = key_sigs_have_weak_hash(subkeys[i]->key, true, fpr);
             any = any || sub_exp[i] || sub_weak[i];
         }
 

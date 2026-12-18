@@ -179,6 +179,9 @@ Key::write_sec_rawpkt(pgp_key_pkt_t &seckey, const std::string &password, Securi
 static bool
 hash_needs_upgrade(pgp_hash_alg_t halg, const SecurityContext &ctx)
 {
+    if (halg == PGP_HASH_RIPEMD) {
+        return true;
+    }
     SecurityRule rule(FeatureType::Hash, halg, ctx.profile.def_level());
     if (ctx.profile.has_rule(FeatureType::Hash, halg, ctx.time(), SecurityAction::Any)) {
         rule = ctx.profile.get_rule(FeatureType::Hash, halg, ctx.time(), SecurityAction::Any);
@@ -214,7 +217,7 @@ update_sig_expiration(pgp::pkt::Signature *      dst,
     }
 }
 
-bool
+rnp_result_t
 pgp_key_set_expiration(Key *                          key,
                        Key *                          seckey,
                        uint32_t                       expiry,
@@ -223,7 +226,7 @@ pgp_key_set_expiration(Key *                          key,
 {
     if (!key->is_primary()) {
         RNP_LOG("Not a primary key");
-        return false;
+        return RNP_ERROR_BAD_PARAMETERS;
     }
 
     pgp::SigIDs sigs;
@@ -241,7 +244,7 @@ pgp_key_set_expiration(Key *                          key,
     }
     if (sigs.empty()) {
         RNP_LOG("No valid self-signature(s)");
-        return false;
+        return RNP_ERROR_GENERIC;
     }
 
     KeyLocker seclock(*seckey);
@@ -256,19 +259,19 @@ pgp_key_set_expiration(Key *                          key,
         /* unlock secret key if needed */
         if (seckey->is_locked() && !seckey->unlock(prov)) {
             RNP_LOG("Failed to unlock secret key");
-            return false;
+            return RNP_ERROR_BAD_PASSWORD;
         }
 
         pgp::pkt::Signature newsig;
         auto                oldsigid = sigid;
         if (!update_sig_expiration(&newsig, &sig.sig, ctx.time(), expiry, ctx)) {
-            return false;
+            return RNP_ERROR_GENERIC;
         }
         try {
             if (sig.is_cert()) {
                 if (sig.uid >= key->uid_count()) {
                     RNP_LOG("uid not found");
-                    return false;
+                    return RNP_ERROR_BAD_STATE;
                 }
                 seckey->sign_cert(key->pkt(), key->get_uid(sig.uid).pkt, newsig, ctx);
             } else {
@@ -282,24 +285,27 @@ pgp_key_set_expiration(Key *                          key,
             if (key != seckey) {
                 key->replace_sig(oldsigid, newsig);
             }
+        } catch (const rnp::rnp_exception &e) {
+            RNP_LOG("failed to calculate or add signature: %s", e.what());
+            return e.code();
         } catch (const std::exception &e) {
             RNP_LOG("failed to calculate or add signature: %s", e.what());
-            return false;
+            return RNP_ERROR_GENERIC;
         }
     }
 
     if (!seckey->refresh_data(ctx)) {
         RNP_LOG("Failed to refresh seckey data.");
-        return false;
+        return RNP_ERROR_GENERIC;
     }
     if ((key != seckey) && !key->refresh_data(ctx)) {
         RNP_LOG("Failed to refresh key data.");
-        return false;
+        return RNP_ERROR_GENERIC;
     }
-    return true;
+    return RNP_SUCCESS;
 }
 
-bool
+rnp_result_t
 pgp_subkey_set_expiration(Key *                          sub,
                           Key *                          primsec,
                           Key *                          secsub,
@@ -309,30 +315,30 @@ pgp_subkey_set_expiration(Key *                          sub,
 {
     if (!sub->is_subkey()) {
         RNP_LOG("Not a subkey");
-        return false;
+        return RNP_ERROR_BAD_PARAMETERS;
     }
 
     /* find the latest valid subkey binding */
     auto subsig = sub->latest_binding(false);
     if (!subsig) {
         RNP_LOG("No valid subkey binding");
-        return false;
+        return RNP_ERROR_GENERIC;
     }
     if (!expiry && !subsig->sig.has_subpkt(PGP_SIG_SUBPKT_KEY_EXPIRY) &&
         !hash_needs_upgrade(subsig->sig.halg, ctx)) {
-        return true;
+        return RNP_SUCCESS;
     }
 
     KeyLocker primlock(*primsec);
     if (primsec->is_locked() && !primsec->unlock(prov)) {
         RNP_LOG("Failed to unlock primary key");
-        return false;
+        return RNP_ERROR_BAD_PASSWORD;
     }
     bool      subsign = secsub->can_sign();
     KeyLocker sublock(*secsub);
     if (subsign && secsub->is_locked() && !secsub->unlock(prov)) {
         RNP_LOG("Failed to unlock subkey");
-        return false;
+        return RNP_ERROR_BAD_PASSWORD;
     }
 
     try {
@@ -340,24 +346,27 @@ pgp_subkey_set_expiration(Key *                          sub,
         pgp::pkt::Signature newsig;
         auto                oldsigid = subsig->sigid;
         if (!update_sig_expiration(&newsig, &subsig->sig, ctx.time(), expiry, ctx)) {
-            return false;
+            return RNP_ERROR_GENERIC;
         }
         primsec->sign_subkey_binding(*secsub, newsig, ctx);
         /* replace signature, first for the secret key since it may be replaced in public */
         if (secsub->has_sig(oldsigid)) {
             secsub->replace_sig(oldsigid, newsig);
             if (!secsub->refresh_data(primsec, ctx)) {
-                return false;
+                return RNP_ERROR_GENERIC;
             }
         }
         if (sub == secsub) {
-            return true;
+            return RNP_SUCCESS;
         }
         sub->replace_sig(oldsigid, newsig);
-        return sub->refresh_data(primsec, ctx);
+        return sub->refresh_data(primsec, ctx) ? RNP_SUCCESS : RNP_ERROR_GENERIC;
+    } catch (const rnp::rnp_exception &e) {
+        RNP_LOG("%s", e.what());
+        return e.code();
     } catch (const std::exception &e) {
         RNP_LOG("%s", e.what());
-        return false;
+        return RNP_ERROR_GENERIC;
     }
 }
 

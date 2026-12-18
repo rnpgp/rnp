@@ -721,18 +721,18 @@ pgp_key_pkt_t *pgp_decrypt_seckey(const Key &,
                                   const pgp_password_provider_t &,
                                   const pgp_password_ctx_t &);
 
-bool pgp_key_set_expiration(Key *                          key,
-                            Key *                          signer,
-                            uint32_t                       expiry,
-                            const pgp_password_provider_t &prov,
-                            SecurityContext &              ctx);
+rnp_result_t pgp_key_set_expiration(Key *                          key,
+                                    Key *                          signer,
+                                    uint32_t                       expiry,
+                                    const pgp_password_provider_t &prov,
+                                    SecurityContext &              ctx);
 
-bool pgp_subkey_set_expiration(Key *                          sub,
-                               Key *                          primsec,
-                               Key *                          secsub,
-                               uint32_t                       expiry,
-                               const pgp_password_provider_t &prov,
-                               SecurityContext &              ctx);
+rnp_result_t pgp_subkey_set_expiration(Key *                          sub,
+                                       Key *                          primsec,
+                                       Key *                          secsub,
+                                       uint32_t                       expiry,
+                                       const pgp_password_provider_t &prov,
+                                       SecurityContext &              ctx);
 
 /** Find a key or it's subkey, suitable for a particular operation
  *

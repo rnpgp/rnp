@@ -8668,9 +8668,10 @@ try {
     }
 
     if (pkey->is_primary()) {
-        if (!pgp_key_set_expiration(
-              pkey, skey, expiry, key->ffi->pass_provider, key->ffi->context)) {
-            return RNP_ERROR_GENERIC;
+        rnp_result_t ret = pgp_key_set_expiration(
+          pkey, skey, expiry, key->ffi->pass_provider, key->ffi->context);
+        if (ret) {
+            return ret;
         }
         pkey->revalidate(*key->ffi->pubring);
         if (pkey != skey) {
@@ -8691,9 +8692,10 @@ try {
         FFI_LOG(key->ffi, "Primary secret key not found.");
         return RNP_ERROR_KEY_NOT_FOUND;
     }
-    if (!pgp_subkey_set_expiration(
-          pkey, prim_sec, skey, expiry, key->ffi->pass_provider, key->ffi->context)) {
-        return RNP_ERROR_GENERIC;
+    rnp_result_t ret = pgp_subkey_set_expiration(
+      pkey, prim_sec, skey, expiry, key->ffi->pass_provider, key->ffi->context);
+    if (ret) {
+        return ret;
     }
     prim_sec->revalidate(*key->ffi->secring);
     auto *prim_pub = find_key(key->ffi, search, false, true);
