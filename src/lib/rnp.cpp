@@ -66,13 +66,13 @@
 #include "ffi-priv-types.h"
 #include "file-utils.h"
 
-#define FFI_LOG(ffi, ...)            \
-    do {                             \
-        FILE *fp = stderr;           \
-        if (ffi && ffi->errs) {      \
-            fp = ffi->errs;          \
-        }                            \
-        RNP_LOG_FD(fp, __VA_ARGS__); \
+#define FFI_LOG(ffi, ...)                       \
+    do {                                        \
+        if (ffi && ffi->errs) {                 \
+            RNP_LOG_FD(ffi->errs, __VA_ARGS__); \
+        } else {                                \
+            RNP_LOG(__VA_ARGS__);               \
+        }                                       \
     } while (0)
 
 #if defined(RNP_EXPERIMENTAL_CRYPTO_REFRESH) != defined(ENABLE_CRYPTO_REFRESH)
@@ -642,7 +642,7 @@ ffi_exception(FILE *fp, const char *func, const char *msg, uint32_t ret = RNP_ER
 
 rnp_ffi_st::rnp_ffi_st(rnp::KeyFormat pub_fmt, rnp::KeyFormat sec_fmt)
 {
-    errs = stderr;
+    errs = NULL;
     pubring = new rnp::KeyStore("", context, pub_fmt);
     secring = new rnp::KeyStore("", context, sec_fmt);
     getkeycb = NULL;
@@ -738,6 +738,21 @@ try {
     // close previous streams and replace them
     close_io_file(&ffi->errs);
     ffi->errs = errs;
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_log_set_fd(int fd)
+try {
+    return rnp::log_set_fd(fd) ? RNP_SUCCESS : RNP_ERROR_ACCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_log_set_callback(rnp_log_cb cb, void *userdata)
+try {
+    rnp::log_set_callback(cb, userdata);
     return RNP_SUCCESS;
 }
 FFI_GUARD

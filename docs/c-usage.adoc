@@ -140,3 +140,12 @@ uid, signature, recipient, symenc, input and output handles, and the operation h
 created from a context, refer to objects owned by that context, so they must also be used
 from one thread at a time or protected by external synchronization. Applications that
 process data in parallel should create one `rnp_ffi_t` per worker thread.
+
+== Logging
+
+Library diagnostic messages go to `stderr` by default. An application can redirect them
+to a file descriptor with `rnp_log_set_fd()`, or receive them through a callback with
+`rnp_log_set_callback()`; installing either sink also enables logging in release builds.
+Passing `-1` or `NULL` restores the default. Both functions are process-wide and
+thread-safe; callback implementations must also be thread-safe. Call `rnp_ffi_set_log_fd()`
+to set a stream for the messages of a specific `rnp_ffi_t` context.
