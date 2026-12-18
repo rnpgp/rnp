@@ -278,8 +278,10 @@ log_set_fd(int fd)
     int dupfd = _dup(fd);
     if (dupfd >= 0) {
         HANDLE handle = reinterpret_cast<HANDLE>(_get_osfhandle(dupfd));
-        if (handle != INVALID_HANDLE_VALUE) {
-            (void) SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+        if ((handle == INVALID_HANDLE_VALUE) ||
+            !SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0)) {
+            _close(dupfd);
+            return false;
         }
     }
 #else
