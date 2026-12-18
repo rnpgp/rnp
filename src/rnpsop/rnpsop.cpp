@@ -53,6 +53,9 @@
  *   rnpsop certify-userid [--no-armor] --userid=USERID [--userid=USERID...]
  *                         [--with-key-password=PASSWORD...] [--no-require-self-sig]
  *                         [--] KEYS [KEYS...]
+ *   rnpsop merge-certs [--no-armor] [--] CERTS [CERTS...]
+ *   rnpsop change-key-password [--no-armor] [--new-key-password=PASSWORD]
+ *                              [--old-key-password=PASSWORD...]
  *
  * The tool is fully stateless: it reads all OpenPGP material from the
  * files (or @ENV:/@FD: designators) named on the command line and never
@@ -192,6 +195,11 @@ print_usage(FILE *fp)
       "                 [--with-key-password=PASSWORD...] [--no-require-self-sig]\n"
       "                 [--] KEYS [KEYS...]\n"
       "      Certify the requested User IDs of the standard input certificates.\n"
+      "  merge-certs [--no-armor] [--] CERTS [CERTS...]\n"
+      "      Merge certificates with the named certificates on standard input.\n"
+      "  change-key-password [--no-armor] [--new-key-password=PASSWORD]\n"
+      "                      [--old-key-password=PASSWORD...]\n"
+      "      Change or remove the password of standard input secret keys.\n"
       "\n"
       "DATE is an ISO-8601 timestamp, `now`, or `-` for no limit.\n"
       "Indirect inputs may use the @ENV:NAME and @FD:NUMBER designators.\n",
@@ -815,6 +823,23 @@ is_canonical_text(const std::vector<uint8_t> &data)
 }
 
 static int
+read_indirect_value(const std::string &arg, std::string &value)
+{
+    std::vector<uint8_t> blob;
+    int                  err = read_input(arg, blob);
+    if (err != SOP_OK) {
+        return err;
+    }
+    try {
+        value.assign((const char *) blob.data(), blob.size());
+    } catch (const std::exception &e) {
+        warn_msg("failed to buffer value: %s", e.what());
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    return SOP_OK;
+}
+
+static int
 read_password_option(const std::string &arg, std::vector<std::string> &passwords)
 {
     std::vector<uint8_t> blob;
@@ -851,6 +876,31 @@ unlock_key_with_passwords(rnp_key_handle_t key, const std::vector<std::string> &
             trimmed.pop_back();
         }
         if ((trimmed != pw) && !rnp_key_unlock(key, trimmed.c_str())) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool
+unprotect_key_with_passwords(rnp_key_handle_t key, const std::vector<std::string> &passwords)
+{
+    if (!key) {
+        return false;
+    }
+    if (!rnp_key_unprotect(key, NULL)) {
+        return true;
+    }
+    for (const auto &pw : passwords) {
+        if (!rnp_key_unprotect(key, pw.c_str())) {
+            return true;
+        }
+        std::string trimmed = pw;
+        while (!trimmed.empty() && ((trimmed.back() == ' ') || (trimmed.back() == '\t') ||
+                                    (trimmed.back() == '\r') || (trimmed.back() == '\n'))) {
+            trimmed.pop_back();
+        }
+        if ((trimmed != pw) && !rnp_key_unprotect(key, trimmed.c_str())) {
             return true;
         }
     }
@@ -1435,7 +1485,8 @@ is_known_subcommand(const std::string &sub)
            (sub == "inline-verify") || (sub == "validate-userid") || (sub == "extract-cert") ||
            (sub == "armor") || (sub == "dearmor") || (sub == "inline-detach") ||
            (sub == "sign") || (sub == "inline-sign") || (sub == "generate-key") ||
-           (sub == "revoke-key") || (sub == "certify-userid");
+           (sub == "revoke-key") || (sub == "certify-userid") || (sub == "merge-certs") ||
+           (sub == "change-key-password");
 }
 
 static int
@@ -2579,6 +2630,229 @@ cmd_certify_userid(int argc, char **argv)
 }
 
 static int
+change_key_password_component(rnp_key_handle_t                key,
+                              const std::vector<std::string> &old_passwords,
+                              bool                            has_new,
+                              const std::string &             new_password)
+{
+    bool have_secret = false;
+    if (rnp_key_have_secret(key, &have_secret) || !have_secret) {
+        return SOP_OK;
+    }
+    if (!unprotect_key_with_passwords(key, old_passwords)) {
+        return SOP_KEY_IS_PROTECTED;
+    }
+    if (has_new && rnp_key_protect(key, new_password.c_str(), NULL, NULL, NULL, 0)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    return SOP_OK;
+}
+
+static int
+cmd_change_key_password(int argc, char **argv)
+{
+    bool                     armor = true;
+    bool                     dashdash = false;
+    bool                     has_new = false;
+    std::string              new_password;
+    std::vector<std::string> old_passwords;
+    for (int i = 2; i < argc; i++) {
+        std::string arg = argv[i];
+        if (!dashdash) {
+            if (arg == "--") {
+                dashdash = true;
+                continue;
+            }
+            if (arg == "--debug") {
+                g_debug = true;
+                continue;
+            }
+            if (arg == "--no-armor") {
+                armor = false;
+                continue;
+            }
+            std::string value;
+            int res = option_value(argc, argv, i, argv[i], "--new-key-password", value);
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (res == 1) {
+                int err = read_indirect_value(value, new_password);
+                if (err != SOP_OK) {
+                    return err;
+                }
+                has_new = true;
+                continue;
+            }
+            res = option_value(argc, argv, i, argv[i], "--old-key-password", value);
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (res == 1) {
+                int err = read_password_option(value, old_passwords);
+                if (err != SOP_OK) {
+                    return err;
+                }
+                continue;
+            }
+            if (arg.compare(0, 2, "--") == 0) {
+                warn_msg("unsupported option '%s'", argv[i]);
+                return SOP_UNSUPPORTED_OPTION;
+            }
+        }
+        warn_msg("unexpected argument '%s'", argv[i]);
+        return SOP_UNSUPPORTED_OPTION;
+    }
+    std::vector<uint8_t> blob;
+    int                  err = read_stdin(blob);
+    if (err != SOP_OK) {
+        return err;
+    }
+    if (blob.empty()) {
+        warn_msg("invalid KEYS input");
+        return SOP_BAD_DATA;
+    }
+    RnpFfi ffi;
+    if (!ffi.ok()) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    std::vector<std::string> fprs;
+    err = import_keys(ffi.get(), blob, fprs);
+    if (err != SOP_OK) {
+        return err;
+    }
+    RnpOutput out;
+    if (rnp_output_to_stdout(&out.out)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    for (const auto &fpr : fprs) {
+        RnpKey primary;
+        if (rnp_locate_key(ffi.get(), "fingerprint", fpr.c_str(), &primary.key) ||
+            !primary.key) {
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+        err = change_key_password_component(primary.key, old_passwords, has_new, new_password);
+        if (err != SOP_OK) {
+            debug_msg("failed to change password for key %s", fpr.c_str());
+            return err;
+        }
+        size_t count = 0;
+        if (!rnp_key_get_subkey_count(primary.key, &count)) {
+            for (size_t i = 0; i < count; i++) {
+                RnpKey sub;
+                if (rnp_key_get_subkey_at(primary.key, i, &sub.key) || !sub.key) {
+                    continue;
+                }
+                err =
+                  change_key_password_component(sub.key, old_passwords, has_new, new_password);
+                if (err != SOP_OK) {
+                    debug_msg("failed to change password for subkey of %s", fpr.c_str());
+                    return err;
+                }
+            }
+        }
+        uint32_t flags = RNP_KEY_EXPORT_SECRET | RNP_KEY_EXPORT_SUBKEYS;
+        if (armor) {
+            flags |= RNP_KEY_EXPORT_ARMORED;
+        }
+        if (rnp_key_export(primary.key, out.out, flags)) {
+            warn_msg("failed to export key %s", fpr.c_str());
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+    }
+    if (rnp_output_finish(out.out)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    return SOP_OK;
+}
+
+static int
+cmd_merge_certs(int argc, char **argv)
+{
+    bool                     armor = true;
+    bool                     dashdash = false;
+    std::vector<std::string> cert_args;
+    for (int i = 2; i < argc; i++) {
+        std::string arg = argv[i];
+        if (!dashdash) {
+            if (arg == "--") {
+                dashdash = true;
+                continue;
+            }
+            if (arg == "--debug") {
+                g_debug = true;
+                continue;
+            }
+            if (arg == "--no-armor") {
+                armor = false;
+                continue;
+            }
+            if (arg.compare(0, 2, "--") == 0) {
+                warn_msg("unsupported option '%s'", argv[i]);
+                return SOP_UNSUPPORTED_OPTION;
+            }
+        }
+        cert_args.push_back(arg);
+    }
+    std::vector<uint8_t> stdin_blob;
+    int                  err = read_stdin(stdin_blob);
+    if (err != SOP_OK) {
+        return err;
+    }
+    if (stdin_blob.empty()) {
+        warn_msg("invalid CERTS input");
+        return SOP_BAD_DATA;
+    }
+    RnpFfi ffi;
+    if (!ffi.ok()) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    std::vector<std::string> input_fprs;
+    err = import_certs_fprs(ffi.get(), stdin_blob, input_fprs, false);
+    if (err != SOP_OK) {
+        return err;
+    }
+    for (const auto &arg : cert_args) {
+        std::vector<uint8_t> blob;
+        err = read_input(arg, blob);
+        if (err != SOP_OK) {
+            return err;
+        }
+        if (blob.empty()) {
+            warn_msg("invalid CERTS input");
+            return SOP_BAD_DATA;
+        }
+        std::vector<std::string> fprs;
+        err = import_certs_fprs(ffi.get(), blob, fprs, false);
+        if (err != SOP_OK) {
+            return err;
+        }
+    }
+    RnpOutput out;
+    if (rnp_output_to_stdout(&out.out)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    for (const auto &fpr : input_fprs) {
+        RnpKey key;
+        if (rnp_locate_key(ffi.get(), "fingerprint", fpr.c_str(), &key.key) || !key.key) {
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+        uint32_t flags = RNP_KEY_EXPORT_PUBLIC | RNP_KEY_EXPORT_SUBKEYS;
+        if (armor) {
+            flags |= RNP_KEY_EXPORT_ARMORED;
+        }
+        if (rnp_key_export(key.key, out.out, flags)) {
+            warn_msg("failed to export certificate %s", fpr.c_str());
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+    }
+    if (rnp_output_finish(out.out)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    return SOP_OK;
+}
+
+static int
 cmd_verify(int argc, char **argv)
 {
     uint64_t                 not_before = 0, not_after = 0;
@@ -3140,6 +3414,10 @@ rnpsop_main(int argc, char **argv)
         res = cmd_revoke_key(argc, argv);
     } else if (sub == "certify-userid") {
         res = cmd_certify_userid(argc, argv);
+    } else if (sub == "merge-certs") {
+        res = cmd_merge_certs(argc, argv);
+    } else if (sub == "change-key-password") {
+        res = cmd_change_key_password(argc, argv);
     } else {
         warn_msg("unsupported subcommand '%s'", argv[1]);
         print_usage(stderr);
