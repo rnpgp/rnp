@@ -2168,18 +2168,20 @@ is_known_subcommand(const std::string &sub)
            (sub == "change-key-password") || (sub == "update-key");
 }
 
+#if defined(RNP_EXPERIMENTAL_CRYPTO_REFRESH)
 static bool
 alg_feature_supported(const char *alg)
 {
     bool supported = false;
     return !rnp_supports_feature(RNP_FEATURE_PK_ALG, alg, &supported) && supported;
 }
+#endif
 
-typedef enum {
+enum generate_profile_t {
     RNPSOP_PROFILE_DEFAULT,
     RNPSOP_PROFILE_RFC9580,
     RNPSOP_PROFILE_RFC9980,
-} generate_profile_t;
+};
 
 static bool
 generate_profile_supported(generate_profile_t profile)
@@ -2187,12 +2189,12 @@ generate_profile_supported(generate_profile_t profile)
     if (profile == RNPSOP_PROFILE_DEFAULT) {
         return true;
     }
-#if defined(RNP_CRYPTO_REFRESH) || defined(RNP_EXPERIMENTAL_CRYPTO_REFRESH)
+#if defined(RNP_EXPERIMENTAL_CRYPTO_REFRESH)
     if (profile == RNPSOP_PROFILE_RFC9580) {
         return alg_feature_supported(RNP_ALGNAME_ED448) &&
                alg_feature_supported(RNP_ALGNAME_X448);
     }
-#if defined(RNP_PQC) || defined(RNP_EXPERIMENTAL_PQC)
+#if defined(RNP_EXPERIMENTAL_PQC)
     if (profile == RNPSOP_PROFILE_RFC9980) {
         return alg_feature_supported(RNP_ALGNAME_DILITHIUM3_ED25519) &&
                alg_feature_supported(RNP_ALGNAME_KYBER768_X25519);
@@ -2209,12 +2211,12 @@ parse_generate_profile(const std::string &name, generate_profile_t &profile)
         profile = RNPSOP_PROFILE_DEFAULT;
         return true;
     }
-#if defined(RNP_CRYPTO_REFRESH) || defined(RNP_EXPERIMENTAL_CRYPTO_REFRESH)
+#if defined(RNP_EXPERIMENTAL_CRYPTO_REFRESH)
     if ((name == "rfc9580") || (name == "performance")) {
         profile = RNPSOP_PROFILE_RFC9580;
         return generate_profile_supported(profile);
     }
-#if defined(RNP_PQC) || defined(RNP_EXPERIMENTAL_PQC)
+#if defined(RNP_EXPERIMENTAL_PQC)
     if ((name == "rfc9980") || (name == "security")) {
         profile = RNPSOP_PROFILE_RFC9980;
         return generate_profile_supported(profile);
@@ -3625,7 +3627,7 @@ generate_profile_key(rnp_ffi_t                       ffi,
                      bool                            signing_only,
                      RnpKey &                        primary)
 {
-#if defined(RNP_CRYPTO_REFRESH) || defined(RNP_EXPERIMENTAL_CRYPTO_REFRESH)
+#if defined(RNP_EXPERIMENTAL_CRYPTO_REFRESH)
     const bool        pqc = (profile == RNPSOP_PROFILE_RFC9980);
     const char *      primary_alg = pqc ? RNP_ALGNAME_DILITHIUM3_ED25519 : RNP_ALGNAME_ED448;
     const char *      subkey_alg = pqc ? RNP_ALGNAME_KYBER768_X25519 : RNP_ALGNAME_X448;
@@ -3677,6 +3679,9 @@ generate_profile_key(rnp_ffi_t                       ffi,
     }
     err = SOP_OK;
 done:
+    if ((err != SOP_OK) && primary.key) {
+        rnp_key_remove(primary.key, RNP_KEY_REMOVE_PUBLIC | RNP_KEY_REMOVE_SECRET);
+    }
     rnp_op_generate_destroy(op);
     rnp_op_generate_destroy(subop);
     return err;
