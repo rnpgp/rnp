@@ -104,7 +104,11 @@ KeygenParams::validate(const CertParams &cert) const noexcept
         return false;
     }
     // require a userid for v4 keys (user IDs are optional for v6 certificates)
+#if defined(ENABLE_CRYPTO_REFRESH)
     if (cert.userid.empty() && (version() < PGP_V6)) {
+#else
+    if (cert.userid.empty()) {
+#endif
         RNP_LOG("userid is required for primary key");
         return false;
     }
@@ -128,41 +132,42 @@ KeygenParams::validate(const BindingParams &binding) const noexcept
 
 static const id_str_pair pubkey_alg_map[] = {
 #if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
-  {PGP_PKA_SPHINCSPLUS_SHAKE_256s, RNP_ALGNAME_SPHINCSPLUS_SHAKE_256s},
-  {PGP_PKA_SPHINCSPLUS_SHAKE_128s, RNP_ALGNAME_SPHINCSPLUS_SHAKE_128s},
-  {PGP_PKA_SPHINCSPLUS_SHAKE_128f, RNP_ALGNAME_SPHINCSPLUS_SHAKE_128f},
-  {PGP_PKA_DILITHIUM5_BP512, RNP_ALGNAME_DILITHIUM5_BP512},
-  {PGP_PKA_DILITHIUM3_BP384, RNP_ALGNAME_DILITHIUM3_BP384},
-  {PGP_PKA_DILITHIUM5_P521, RNP_ALGNAME_DILITHIUM5_P521},
-  {PGP_PKA_DILITHIUM3_P384, RNP_ALGNAME_DILITHIUM3_P384},
-  {PGP_PKA_DILITHIUM5_ED448, RNP_ALGNAME_DILITHIUM5_ED448},
-  {PGP_PKA_DILITHIUM3_ED25519, RNP_ALGNAME_DILITHIUM3_ED25519},
-  {PGP_PKA_KYBER1024_BP512, RNP_ALGNAME_KYBER1024_BP512},
-  {PGP_PKA_KYBER768_BP384, RNP_ALGNAME_KYBER768_BP384},
-  {PGP_PKA_KYBER1024_P521, RNP_ALGNAME_KYBER1024_P521},
-  {PGP_PKA_KYBER768_P384, RNP_ALGNAME_KYBER768_P384},
-  {PGP_PKA_KYBER1024_X448, RNP_ALGNAME_KYBER1024_X448},
+    {PGP_PKA_SPHINCSPLUS_SHAKE_256s, RNP_ALGNAME_SPHINCSPLUS_SHAKE_256s},
+    {PGP_PKA_SPHINCSPLUS_SHAKE_128s, RNP_ALGNAME_SPHINCSPLUS_SHAKE_128s},
+    {PGP_PKA_SPHINCSPLUS_SHAKE_128f, RNP_ALGNAME_SPHINCSPLUS_SHAKE_128f},
+    {PGP_PKA_DILITHIUM5_BP512, RNP_ALGNAME_DILITHIUM5_BP512},
+    {PGP_PKA_DILITHIUM3_BP384, RNP_ALGNAME_DILITHIUM3_BP384},
+    {PGP_PKA_DILITHIUM5_P521, RNP_ALGNAME_DILITHIUM5_P521},
+    {PGP_PKA_DILITHIUM3_P384, RNP_ALGNAME_DILITHIUM3_P384},
+    {PGP_PKA_DILITHIUM5_ED448, RNP_ALGNAME_DILITHIUM5_ED448},
+    {PGP_PKA_DILITHIUM3_ED25519, RNP_ALGNAME_DILITHIUM3_ED25519},
+    {PGP_PKA_KYBER1024_BP512, RNP_ALGNAME_KYBER1024_BP512},
+    {PGP_PKA_KYBER768_BP384, RNP_ALGNAME_KYBER768_BP384},
+    {PGP_PKA_KYBER1024_P521, RNP_ALGNAME_KYBER1024_P521},
+    {PGP_PKA_KYBER768_P384, RNP_ALGNAME_KYBER768_P384},
+    {PGP_PKA_KYBER1024_X448, RNP_ALGNAME_KYBER1024_X448},
 #endif
 #if defined(ENABLE_PQC)
-  {PGP_PKA_KYBER768_X25519, RNP_ALGNAME_KYBER768_X25519},
+    {PGP_PKA_KYBER768_X25519, RNP_ALGNAME_KYBER768_X25519},
 #endif
 #if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
-  {PGP_PKA_PERSISTENT_SYMMETRIC, RNP_ALGNAME_PERSISTENT_SYMMETRIC},
+    {PGP_PKA_PERSISTENT_SYMMETRIC, RNP_ALGNAME_PERSISTENT_SYMMETRIC},
 #endif
 #if defined(ENABLE_CRYPTO_REFRESH)
-  {PGP_PKA_X25519, "X25519"},
-  {PGP_PKA_ED25519, "ED25519"},
+    {PGP_PKA_X25519, "X25519"},
+    {PGP_PKA_ED25519, "ED25519"},
 #endif
-  {PGP_PKA_SM2, "SM2"},
-  {PGP_PKA_EDDSA, "EdDSA"},
-  {PGP_PKA_ECDSA, "ECDSA"},
-  {PGP_PKA_ECDH, "ECDH"},
-  {PGP_PKA_DSA, "DSA"},
-  {PGP_PKA_ELGAMAL, "Elgamal (Encrypt-Only)"},
-  {PGP_PKA_RSA_SIGN_ONLY, "RSA Sign-Only"},
-  {PGP_PKA_RSA_ENCRYPT_ONLY, "RSA Encrypt-Only"},
-  {PGP_PKA_RSA, "RSA (Encrypt or Sign)"},
-  {0, NULL}};
+    {PGP_PKA_SM2, "SM2"},
+    {PGP_PKA_EDDSA, "EdDSA"},
+    {PGP_PKA_ECDSA, "ECDSA"},
+    {PGP_PKA_ECDH, "ECDH"},
+    {PGP_PKA_DSA, "DSA"},
+    {PGP_PKA_ELGAMAL, "Elgamal (Encrypt-Only)"},
+    {PGP_PKA_RSA_SIGN_ONLY, "RSA Sign-Only"},
+    {PGP_PKA_RSA_ENCRYPT_ONLY, "RSA Encrypt-Only"},
+    {PGP_PKA_RSA, "RSA (Encrypt or Sign)"},
+    {0, NULL}
+};
 
 bool
 KeygenParams::generate(pgp_key_pkt_t &seckey, bool primary)
@@ -509,7 +514,11 @@ CertParams::check_defaults(const KeygenParams &params)
         // set some default key flags if none are provided
         flags = pgp_pk_alg_capabilities(params.alg());
     }
+#if defined(ENABLE_CRYPTO_REFRESH)
     if (userid.empty() && (params.version() < PGP_V6)) {
+#else
+    if (userid.empty()) {
+#endif
         std::string alg = id_str_pair::lookup(pubkey_alg_map, params.alg());
         std::string bits = std::to_string(params.key_params().bits());
         std::string name = getenv_logname();
