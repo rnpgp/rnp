@@ -1670,7 +1670,7 @@ static const uint32_t KEY_FLAGS_STORAGE = 0x08U;
 static void
 unlock_decryption_key_component(rnp_key_handle_t                key,
                                 const std::vector<std::string> &passwords,
-                                bool &                          locked_decrypt_key)
+                                std::vector<std::string> &      locked_keyids)
 {
     if (!key) {
         return;
@@ -1684,7 +1684,16 @@ unlock_decryption_key_component(rnp_key_handle_t                key,
     if (!rnp_key_is_locked(key, &locked) && locked) {
         uint32_t flags = 0;
         if (!rnp_key_get_key_flags(key, &flags) && (flags & KEY_FLAGS_ENCRYPT)) {
-            locked_decrypt_key = true;
+            char *keyid = NULL;
+            if (!rnp_key_get_keyid(key, &keyid) && keyid) {
+                locked_keyids.emplace_back(keyid);
+                rnp_buffer_destroy(keyid);
+            } else {
+                if (keyid) {
+                    rnp_buffer_destroy(keyid);
+                }
+                locked_keyids.emplace_back();
+            }
         }
     }
 }
@@ -1692,12 +1701,12 @@ unlock_decryption_key_component(rnp_key_handle_t                key,
 static void
 unlock_decryption_keys(rnp_key_handle_t                primary,
                        const std::vector<std::string> &passwords,
-                       bool &                          locked_decrypt_key)
+                       std::vector<std::string> &      locked_keyids)
 {
     if (!primary) {
         return;
     }
-    unlock_decryption_key_component(primary, passwords, locked_decrypt_key);
+    unlock_decryption_key_component(primary, passwords, locked_keyids);
     size_t count = 0;
     if (rnp_key_get_subkey_count(primary, &count)) {
         return;
@@ -1705,7 +1714,7 @@ unlock_decryption_keys(rnp_key_handle_t                primary,
     for (size_t i = 0; i < count; i++) {
         RnpKey sub;
         if (!rnp_key_get_subkey_at(primary, i, &sub.key) && sub.key) {
-            unlock_decryption_key_component(sub.key, passwords, locked_decrypt_key);
+            unlock_decryption_key_component(sub.key, passwords, locked_keyids);
         }
     }
 }
@@ -3071,7 +3080,7 @@ cmd_decrypt(int argc, char **argv)
     if (!ffi.ok()) {
         return SOP_UNSPECIFIED_FAILURE;
     }
-    bool locked_decrypt_key = false;
+    std::vector<std::string> locked_keyids;
     for (const auto &arg : key_args) {
         std::vector<uint8_t> blob;
         err = read_input(arg, blob);
@@ -3098,7 +3107,7 @@ cmd_decrypt(int argc, char **argv)
                 warn_msg("no secret key material found in KEYS input");
                 return SOP_BAD_DATA;
             }
-            unlock_decryption_keys(primary.key, key_passwords, locked_decrypt_key);
+            unlock_decryption_keys(primary.key, key_passwords, locked_keyids);
         }
     }
 
@@ -3123,7 +3132,7 @@ cmd_decrypt(int argc, char **argv)
     rnp_result_t              last_res = RNP_SUCCESS;
     bool                      decrypted = false;
     size_t                    skey_index = 0;
-    size_t                    last_recipient_count = 0;
+    bool                      last_locked_recipient = false;
 
     while (true) {
         RnpInput in;
@@ -3224,11 +3233,33 @@ cmd_decrypt(int argc, char **argv)
             decrypted = true;
             break;
         }
+        bool   locked_recipient = false;
         size_t rcount = 0;
-        if (rnp_op_verify_get_recipient_count(op, &rcount)) {
-            rcount = 0;
+        if (!locked_keyids.empty() && !rnp_op_verify_get_recipient_count(op, &rcount)) {
+            for (size_t i = 0; (i < rcount) && !locked_recipient; i++) {
+                rnp_recipient_handle_t rec = NULL;
+                if (rnp_op_verify_get_recipient_at(op, i, &rec) || !rec) {
+                    continue;
+                }
+                char *keyid = NULL;
+                if (rnp_recipient_get_keyid(rec, &keyid) || !keyid) {
+                    if (keyid) {
+                        rnp_buffer_destroy(keyid);
+                    }
+                    continue;
+                }
+                std::string keyidstr(keyid);
+                rnp_buffer_destroy(keyid);
+                for (const auto &lk : locked_keyids) {
+                    if (lk.empty() || (keyidstr == "0000000000000000") ||
+                        rnp::str_case_eq(lk.c_str(), keyidstr.c_str())) {
+                        locked_recipient = true;
+                        break;
+                    }
+                }
+            }
         }
-        last_recipient_count = rcount;
+        last_locked_recipient = locked_recipient;
         rnp_op_verify_destroy(op);
         if (used_session_key) {
             skey_index++;
@@ -3246,7 +3277,7 @@ cmd_decrypt(int argc, char **argv)
             return SOP_BAD_DATA;
         }
         if (((last_res == RNP_ERROR_BAD_PASSWORD) || (last_res == RNP_ERROR_NOT_SUPPORTED)) &&
-            locked_decrypt_key && last_recipient_count) {
+            last_locked_recipient) {
             return SOP_KEY_IS_PROTECTED;
         }
         return SOP_CANNOT_DECRYPT;
