@@ -75,10 +75,10 @@
         }                                       \
     } while (0)
 
-#if defined(RNP_EXPERIMENTAL_CRYPTO_REFRESH) != defined(ENABLE_CRYPTO_REFRESH)
+#if defined(RNP_CRYPTO_REFRESH) != defined(ENABLE_CRYPTO_REFRESH)
 #error "Invalid defines combination."
 #endif
-#if defined(RNP_EXPERIMENTAL_PQC) != defined(ENABLE_PQC)
+#if defined(RNP_PQC) != defined(ENABLE_PQC)
 #error "Invalid defines combination."
 #endif
 
@@ -2956,7 +2956,7 @@ try {
 }
 FFI_GUARD
 
-#if defined(RNP_EXPERIMENTAL_CRYPTO_REFRESH)
+#if defined(RNP_CRYPTO_REFRESH)
 rnp_result_t
 rnp_op_encrypt_enable_pkesk_v6(rnp_op_encrypt_t op)
 try {
@@ -2982,7 +2982,7 @@ try {
 FFI_GUARD
 #endif
 
-#if defined(RNP_EXPERIMENTAL_PQC)
+#if defined(RNP_PQC)
 rnp_result_t
 rnp_op_encrypt_prefer_pqc_enc_subkey(rnp_op_encrypt_t op)
 try {
@@ -6367,7 +6367,7 @@ try {
 }
 FFI_GUARD
 
-#if defined(RNP_EXPERIMENTAL_CRYPTO_REFRESH)
+#if defined(RNP_CRYPTO_REFRESH)
 rnp_result_t
 rnp_op_generate_set_v6_key(rnp_op_generate_t op)
 try {

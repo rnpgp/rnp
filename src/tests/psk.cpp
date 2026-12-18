@@ -1231,7 +1231,7 @@ TEST_F(rnp_tests, psk_encrypt_v6_pkesk_and_wrong_key)
     rnp_op_encrypt_t op = NULL;
     assert_rnp_success(rnp_op_encrypt_create(&op, ffi, input, encrypted));
     assert_rnp_success(rnp_op_encrypt_add_recipient(op, key));
-#if defined(RNP_EXPERIMENTAL_CRYPTO_REFRESH)
+#if defined(RNP_CRYPTO_REFRESH)
     assert_rnp_success(rnp_op_encrypt_enable_pkesk_v6(op));
 #endif
     assert_rnp_success(rnp_op_encrypt_execute(op));

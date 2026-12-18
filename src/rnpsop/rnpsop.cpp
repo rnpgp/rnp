@@ -3034,7 +3034,7 @@ cmd_encrypt(int argc, char **argv)
         }
     }
 
-#if defined(RNP_EXPERIMENTAL_CRYPTO_REFRESH)
+#if defined(RNP_CRYPTO_REFRESH)
     /* The default profile selects SEIPDv2 when all recipient certificates support it.
      * With passwords present we keep SEIPDv1 / SKESKv4 for broadest SKESK compatibility. */
     if (!cert_args.empty() && skesk_passwords.empty()) {

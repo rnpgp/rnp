@@ -143,12 +143,12 @@ for h in rnp.h rnp_err.h rnp_export.h rnp_ver.h; do
 done
 echo "PASS include/rnp/{rnp.h,rnp_err.h,rnp_export.h,rnp_ver.h}"
 
-if ! grep -q '^#define RNP_EXPERIMENTAL_CRYPTO_REFRESH' "$STAGING/include/rnp/rnp_export.h"; then
-    echo "FAIL: prebuilt librnp was built without OpenPGP v6 (RNP_EXPERIMENTAL_CRYPTO_REFRESH missing)" >&2
+if ! grep -q '^#define RNP_CRYPTO_REFRESH' "$STAGING/include/rnp/rnp_export.h"; then
+    echo "FAIL: prebuilt librnp was built without OpenPGP v6 (RNP_CRYPTO_REFRESH missing)" >&2
     exit 1
 fi
-if ! grep -q '^#define RNP_EXPERIMENTAL_PQC' "$STAGING/include/rnp/rnp_export.h"; then
-    echo "FAIL: prebuilt librnp ($BACKEND) was built without PQC (RNP_EXPERIMENTAL_PQC missing)" >&2
+if ! grep -q '^#define RNP_PQC' "$STAGING/include/rnp/rnp_export.h"; then
+    echo "FAIL: prebuilt librnp ($BACKEND) was built without PQC (RNP_PQC missing)" >&2
     exit 1
 fi
 echo "PASS prebuilt headers confirm OpenPGP v6 + PQC enabled ($BACKEND)"
