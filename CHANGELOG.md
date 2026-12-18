@@ -4,6 +4,9 @@
 
 #### Added
 
+* Add the `update-key` subcommand to `rnpsop`, refreshing expiration dates on
+  keys nearing expiry and upgrading weak self-signature hashes, with support for
+  `--signing-only`, `--with-key-password` and `--merge-certs`.
 * Add `rnp_log_set_fd()` and `rnp_log_set_callback()` to direct the library's diagnostic
   log output to a file descriptor or a callback with user context instead of `stderr`.
   Installing a sink enables logging; passing `-1`/`NULL` restores the default.
