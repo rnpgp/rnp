@@ -8134,7 +8134,7 @@ class RnpSop(unittest.TestCase):
         self.assertRegex(sktext, r'^\d+:[0-9A-F]+\n$')
         ret, dec, err = self.sop_run_bytes(
             ['decrypt', '--with-session-key=@ENV:SK'], enc2,
-            extra_env={'SK': sktext.strip().lower() + ' \n'})
+            extra_env={'SK': sktext.strip().lower() + ' '})
         self.assertEqual(ret, 0, err)
         self.assertEqual(dec, payload)
         ret, _, _ = self.sop_run_bytes(
