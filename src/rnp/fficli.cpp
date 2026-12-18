@@ -3061,6 +3061,9 @@ cli_rnp_encrypt_and_sign(const rnp_cfg &cfg,
     rnp_result_t                  ret;
 
     rnp_op_encrypt_set_armor(op, cfg.get_bool(CFG_ARMOR));
+    if (cfg.get_bool(CFG_TEXT) && rnp_op_encrypt_set_text(op, true)) {
+        goto done;
+    }
 
     if (cfg.has(CFG_SETFNAME)) {
         if (rnp_op_encrypt_set_file_name(op, cfg.get_str(CFG_SETFNAME).c_str())) {

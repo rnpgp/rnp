@@ -3500,6 +3500,7 @@ try {
         return RNP_ERROR_NULL_POINTER;
     }
     op->rnpctx.sig_text = text;
+    op->rnpctx.literal_format = text ? 'u' : 'b';
     return RNP_SUCCESS;
 }
 FFI_GUARD

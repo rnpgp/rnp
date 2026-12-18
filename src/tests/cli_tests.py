@@ -4544,6 +4544,89 @@ class Misc(unittest.TestCase):
         self.assertEqual(ret, 0)
         self.assertRegex(out, r'(?s)^.*type: 0 \(Signature of a binary document\).*$')
 
+        # canonical text canonicalizes line endings: sign LF, verify CRLF/mixed
+        srclf, siglf, srccrlf, srcmixed, srcbad = reg_workfiles(
+            'textsig', '.lf', '.lf.sig', '.crlf', '.mixed', '.bad')
+        with open(srclf, 'wb') as f:
+            f.write(b'line one\nline two\n')
+        with open(srccrlf, 'wb') as f:
+            f.write(b'line one\r\nline two\r\n')
+        with open(srcmixed, 'wb') as f:
+            f.write(b'line one\r\nline two\n')
+        with open(srcbad, 'wb') as f:
+            f.write(b'line one\r\nline two changed\n')
+        ret, _, err = run_proc(
+            RNP, ['--homedir', RNPDIR, '--keyfile', seckey, '--password', PASSWORD,
+                  '--sign', '--detach', '--text', srclf, '--output', siglf])
+        self.assertEqual(ret, 0, err)
+        for path in (srclf, srccrlf, srcmixed):
+            ret, _, err = run_proc(
+                RNP, ['--homedir', RNPDIR, '--keyfile', pubkey, '--verify', siglf,
+                      '--source', path])
+            self.assertEqual(ret, 0, err)
+            self.assertIn('Good signature made', err)
+        ret, _, err = run_proc(
+            RNP, ['--homedir', RNPDIR, '--keyfile', pubkey, '--verify', siglf,
+                  '--source', srcbad])
+        self.assertNotEqual(ret, 0)
+        # input without a trailing newline is signed and verified as is
+        srclast, siglast = reg_workfiles('textsig', '.last', '.last.sig')
+        with open(srclast, 'wb') as f:
+            f.write(b'no trailing newline')
+        ret, _, err = run_proc(
+            RNP, ['--homedir', RNPDIR, '--keyfile', seckey, '--password', PASSWORD,
+                  '--sign', '--detach', '--text', srclast, '--output', siglast])
+        self.assertEqual(ret, 0, err)
+        ret, _, err = run_proc(
+            RNP, ['--homedir', RNPDIR, '--keyfile', pubkey, '--verify', siglast,
+                  '--source', srclast])
+        self.assertEqual(ret, 0, err)
+        self.assertIn('Good signature made', err)
+        # attached text signing emits a type 1 onepass/signature and a text literal
+        sigatt, outatt = reg_workfiles('textsig', '.att', '.att.out')
+        ret, _, err = run_proc(
+            RNP, ['--homedir', RNPDIR, '--keyfile', seckey, '--password', PASSWORD,
+                  '--sign', '--text', src, '--output', sigatt])
+        self.assertEqual(ret, 0, err)
+        ret, out, _ = run_proc(RNP, ['--list-packets', sigatt])
+        self.assertEqual(ret, 0)
+        self.assertRegex(
+            out,
+            r'(?s)^.*One-pass signature packet.*signature type: 1 '
+            r'\(Signature of a canonical text document\).*$')
+        self.assertIn("data format: 'u'", out)
+        ret, _, err = run_proc(
+            RNP, ['--homedir', RNPDIR, '--keyfile', pubkey, '--verify', sigatt,
+                  '--output', outatt])
+        self.assertEqual(ret, 0, err)
+        self.assertIn('Good signature made', err)
+        compare_files(src, outatt, 'attached text signature output mismatch')
+        # --text is applied when signing with encryption
+        sigenc, outenc = reg_workfiles('textsig', '.enc', '.enc.out')
+        recdir = os.path.join(WORKDIR, 'textsig-recdir')
+        os.mkdir(recdir, 0o700)
+        ret, _, err = run_proc(RNPK, ['--homedir', recdir, '--import', seckey])
+        self.assertEqual(ret, 0, err)
+        ret, _, err = run_proc(
+            RNP, ['--homedir', recdir, '--password', PASSWORD, '--sign', '--encrypt',
+                  '--text', '--userid', 'alice@rnp', '--recipient', 'alice@rnp',
+                  src, '--output', sigenc])
+        self.assertEqual(ret, 0, err)
+        ret, out, _ = run_proc(
+            RNP, ['--homedir', recdir, '--password', PASSWORD, '--list-packets',
+                  '--decrypt', sigenc])
+        self.assertEqual(ret, 0)
+        self.assertRegex(
+            out,
+            r'(?s)^.*signature type: 1 \(Signature of a canonical text document\).*$')
+        self.assertIn("data format: 'u'", out)
+        ret, _, err = run_proc(
+            RNP, ['--homedir', recdir, '--password', PASSWORD, '--decrypt', sigenc,
+                  '--output', outenc])
+        self.assertEqual(ret, 0, err)
+        self.assertIn('Good signature made', err)
+        compare_files(src, outenc, 'encrypted text signature output mismatch')
+
     def test_clearsign_stray_cr(self):
         # Stray carriage returns in the line endings of the header region
         # (data round-tripped through windows text mode) must not break the

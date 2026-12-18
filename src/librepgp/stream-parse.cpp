@@ -1237,7 +1237,7 @@ signed_src_update(pgp_source_t *src, const void *buf, size_t len)
     if (linebeg < end) {
         long stripped_len = stripped_line_len(linebeg, end - 1);
         if (stripped_len < end - linebeg) {
-            param->stripped_crs = end - linebeg - stripped_len;
+            param->stripped_crs += end - linebeg - stripped_len;
         }
         if (stripped_len > 0) {
             try {
