@@ -44,16 +44,16 @@ static const struct hash_alg_map_t {
     pgp_hash_alg_t type;
     const char *   name;
     size_t         len;
-} hash_alg_map[] = {{PGP_HASH_MD5, "MD5", 16},
-                    {PGP_HASH_SHA1, "SHA1", 20},
-                    {PGP_HASH_RIPEMD, "RIPEMD160", 20},
-                    {PGP_HASH_SHA256, "SHA256", 32},
-                    {PGP_HASH_SHA384, "SHA384", 48},
-                    {PGP_HASH_SHA512, "SHA512", 64},
-                    {PGP_HASH_SHA224, "SHA224", 28},
-                    {PGP_HASH_SM3, "SM3", 32},
+} hash_alg_map[] = {{PGP_HASH_SHA3_512, "SHA3-512", 64},
                     {PGP_HASH_SHA3_256, "SHA3-256", 32},
-                    {PGP_HASH_SHA3_512, "SHA3-512", 64}};
+                    {PGP_HASH_SM3, "SM3", 32},
+                    {PGP_HASH_SHA512, "SHA512", 64},
+                    {PGP_HASH_SHA384, "SHA384", 48},
+                    {PGP_HASH_SHA256, "SHA256", 32},
+                    {PGP_HASH_SHA224, "SHA224", 28},
+                    {PGP_HASH_RIPEMD, "RIPEMD160", 20},
+                    {PGP_HASH_SHA1, "SHA1", 20},
+                    {PGP_HASH_MD5, "MD5", 16}};
 
 namespace rnp {
 

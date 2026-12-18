@@ -86,21 +86,21 @@ static const id_str_pair packet_tag_map[] = {
 };
 
 static const id_str_pair sig_type_map[] = {
-  {PGP_SIG_BINARY, "Signature of a binary document"},
   {PGP_SIG_TEXT, "Signature of a canonical text document"},
-  {PGP_SIG_STANDALONE, "Standalone signature"},
+  {PGP_SIG_BINARY, "Signature of a binary document"},
+  {PGP_CERT_POSITIVE, "Positive User ID certification"},
   {PGP_CERT_GENERIC, "Generic User ID certification"},
   {PGP_CERT_PERSONA, "Personal User ID certification"},
   {PGP_CERT_CASUAL, "Casual User ID certification"},
-  {PGP_CERT_POSITIVE, "Positive User ID certification"},
-  {PGP_SIG_SUBKEY, "Subkey Binding Signature"},
+  {PGP_SIG_STANDALONE, "Standalone signature"},
   {PGP_SIG_PRIMARY, "Primary Key Binding Signature"},
+  {PGP_SIG_SUBKEY, "Subkey Binding Signature"},
   {PGP_SIG_DIRECT, "Direct-key signature"},
-  {PGP_SIG_REV_KEY, "Key revocation signature"},
-  {PGP_SIG_REV_SUBKEY, "Subkey revocation signature"},
   {PGP_SIG_REV_CERT, "Certification revocation signature"},
-  {PGP_SIG_TIMESTAMP, "Timestamp signature"},
+  {PGP_SIG_REV_SUBKEY, "Subkey revocation signature"},
+  {PGP_SIG_REV_KEY, "Key revocation signature"},
   {PGP_SIG_3RD_PARTY, "Third-Party Confirmation signature"},
+  {PGP_SIG_TIMESTAMP, "Timestamp signature"},
   {0x00, NULL},
 };
 
@@ -146,70 +146,70 @@ static const id_str_pair key_type_map[] = {
 };
 
 static const id_str_pair pubkey_alg_map[] = {
-  {PGP_PKA_RSA, "RSA (Encrypt or Sign)"},
-  {PGP_PKA_RSA_ENCRYPT_ONLY, "RSA (Encrypt-Only)"},
-  {PGP_PKA_RSA_SIGN_ONLY, "RSA (Sign-Only)"},
-  {PGP_PKA_ELGAMAL, "Elgamal (Encrypt-Only)"},
-  {PGP_PKA_DSA, "DSA"},
-  {PGP_PKA_ECDH, "ECDH"},
-  {PGP_PKA_ECDSA, "ECDSA"},
-  {PGP_PKA_ELGAMAL_ENCRYPT_OR_SIGN, "Elgamal"},
-  {PGP_PKA_RESERVED_DH, "Reserved for DH (X9.42)"},
-  {PGP_PKA_EDDSA, "EdDSA"},
-  {PGP_PKA_SM2, "SM2"},
-#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
-  {PGP_PKA_PERSISTENT_SYMMETRIC, "Persistent Symmetric (algorithm ID 0)"},
-#endif
-#if defined(ENABLE_CRYPTO_REFRESH)
-  {PGP_PKA_ED25519, "Ed25519"},
-  {PGP_PKA_X25519, "X25519"},
-  {PGP_PKA_ED448, "Ed448"},
-  {PGP_PKA_X448, "X448"},
+#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
+  {PGP_PKA_SPHINCSPLUS_SHAKE_256s, "SLH-DSA-SHAKE-256s"},
+  {PGP_PKA_SPHINCSPLUS_SHAKE_128s, "SLH-DSA-SHAKE-128s"},
+  {PGP_PKA_SPHINCSPLUS_SHAKE_128f, "SLH-DSA-SHAKE-128f"},
+  {PGP_PKA_DILITHIUM5_BP512, "ML-DSA-87 + brainpoolP512r1"},
+  {PGP_PKA_DILITHIUM3_BP384, "ML-DSA-65 + brainpoolP384r1"},
+  {PGP_PKA_DILITHIUM5_P521, "ML-DSA-87 + NIST P-521"},
+  {PGP_PKA_DILITHIUM3_P384, "ML-DSA-65 + NIST P-384"},
+  {PGP_PKA_DILITHIUM5_ED448, "ML-DSA-87 + Ed448"},
+  {PGP_PKA_DILITHIUM3_ED25519, "ML-DSA-65 + Ed25519"},
+  {PGP_PKA_KYBER1024_BP512, "ML-KEM-1024 + brainpoolP512r1"},
+  {PGP_PKA_KYBER768_BP384, "ML-KEM-768 + brainpoolP384r1"},
+  {PGP_PKA_KYBER1024_P521, "ML-KEM-1024 + NIST P-521"},
+  {PGP_PKA_KYBER768_P384, "ML-KEM-768 + NIST P-384"},
+  {PGP_PKA_KYBER1024_X448, "ML-KEM-1024 + X448"},
 #endif
 #if defined(ENABLE_PQC)
   {PGP_PKA_KYBER768_X25519, "ML-KEM-768 + X25519"},
 #endif
-#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
-  {PGP_PKA_KYBER1024_X448, "ML-KEM-1024 + X448"},
-  {PGP_PKA_KYBER768_P384, "ML-KEM-768 + NIST P-384"},
-  {PGP_PKA_KYBER1024_P521, "ML-KEM-1024 + NIST P-521"},
-  {PGP_PKA_KYBER768_BP384, "ML-KEM-768 + brainpoolP384r1"},
-  {PGP_PKA_KYBER1024_BP512, "ML-KEM-1024 + brainpoolP512r1"},
-  {PGP_PKA_DILITHIUM3_ED25519, "ML-DSA-65 + Ed25519"},
-  {PGP_PKA_DILITHIUM5_ED448, "ML-DSA-87 + Ed448"},
-  {PGP_PKA_DILITHIUM3_P384, "ML-DSA-65 + NIST P-384"},
-  {PGP_PKA_DILITHIUM5_P521, "ML-DSA-87 + NIST P-521"},
-  {PGP_PKA_DILITHIUM3_BP384, "ML-DSA-65 + brainpoolP384r1"},
-  {PGP_PKA_DILITHIUM5_BP512, "ML-DSA-87 + brainpoolP512r1"},
-  {PGP_PKA_SPHINCSPLUS_SHAKE_128f, "SLH-DSA-SHAKE-128f"},
-  {PGP_PKA_SPHINCSPLUS_SHAKE_128s, "SLH-DSA-SHAKE-128s"},
-  {PGP_PKA_SPHINCSPLUS_SHAKE_256s, "SLH-DSA-SHAKE-256s"},
+#if defined(ENABLE_CRYPTO_REFRESH)
+  {PGP_PKA_X448, "X448"},
+  {PGP_PKA_ED448, "Ed448"},
+  {PGP_PKA_X25519, "X25519"},
+  {PGP_PKA_ED25519, "Ed25519"},
 #endif
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+  {PGP_PKA_PERSISTENT_SYMMETRIC, "Persistent Symmetric (algorithm ID 0)"},
+#endif
+  {PGP_PKA_SM2, "SM2"},
+  {PGP_PKA_EDDSA, "EdDSA"},
+  {PGP_PKA_RESERVED_DH, "Reserved for DH (X9.42)"},
+  {PGP_PKA_ELGAMAL_ENCRYPT_OR_SIGN, "Elgamal"},
+  {PGP_PKA_ECDSA, "ECDSA"},
+  {PGP_PKA_ECDH, "ECDH"},
+  {PGP_PKA_DSA, "DSA"},
+  {PGP_PKA_ELGAMAL, "Elgamal (Encrypt-Only)"},
+  {PGP_PKA_RSA_SIGN_ONLY, "RSA (Sign-Only)"},
+  {PGP_PKA_RSA_ENCRYPT_ONLY, "RSA (Encrypt-Only)"},
+  {PGP_PKA_RSA, "RSA (Encrypt or Sign)"},
   {0x00, NULL},
 };
 
 static const id_str_pair symm_alg_map[] = {
-  {PGP_SA_PLAINTEXT, "Plaintext"},
-  {PGP_SA_IDEA, "IDEA"},
-  {PGP_SA_TRIPLEDES, "TripleDES"},
-  {PGP_SA_CAST5, "CAST5"},
-  {PGP_SA_BLOWFISH, "Blowfish"},
-  {PGP_SA_AES_128, "AES-128"},
-  {PGP_SA_AES_192, "AES-192"},
-  {PGP_SA_AES_256, "AES-256"},
-  {PGP_SA_TWOFISH, "Twofish"},
-  {PGP_SA_CAMELLIA_128, "Camellia-128"},
-  {PGP_SA_CAMELLIA_192, "Camellia-192"},
-  {PGP_SA_CAMELLIA_256, "Camellia-256"},
   {PGP_SA_SM4, "SM4"},
+  {PGP_SA_CAMELLIA_256, "Camellia-256"},
+  {PGP_SA_CAMELLIA_192, "Camellia-192"},
+  {PGP_SA_CAMELLIA_128, "Camellia-128"},
+  {PGP_SA_TWOFISH, "Twofish"},
+  {PGP_SA_AES_256, "AES-256"},
+  {PGP_SA_AES_192, "AES-192"},
+  {PGP_SA_AES_128, "AES-128"},
+  {PGP_SA_BLOWFISH, "Blowfish"},
+  {PGP_SA_CAST5, "CAST5"},
+  {PGP_SA_TRIPLEDES, "TripleDES"},
+  {PGP_SA_IDEA, "IDEA"},
+  {PGP_SA_PLAINTEXT, "Plaintext"},
   {0x00, NULL},
 };
 
 static const id_str_pair z_alg_map[] = {
-  {PGP_C_NONE, "Uncompressed"},
-  {PGP_C_ZIP, "ZIP"},
-  {PGP_C_ZLIB, "ZLib"},
   {PGP_C_BZIP2, "BZip2"},
+  {PGP_C_ZLIB, "ZLib"},
+  {PGP_C_ZIP, "ZIP"},
+  {PGP_C_NONE, "Uncompressed"},
   {0x00, NULL},
 };
 
@@ -247,12 +247,12 @@ indent_dst_write(pgp_dest_t *dst, const void *buf, size_t len)
             param->lstart = false;
         }
 
-        for (size_t i = 0; i < len; i++) {
-            if ((line[i] == '\n') || (i == len - 1)) {
-                dst_write(param->writedst, line, i + 1);
-                param->lstart = line[i] == '\n';
-                line += i + 1;
-                len -= i + 1;
+        for (size_t idx = 0; idx < len; idx++) {
+            if ((line[idx] == '\n') || (idx == len - 1)) {
+                dst_write(param->writedst, line, idx + 1);
+                param->lstart = line[idx] == '\n';
+                line += idx + 1;
+                len -= idx + 1;
                 break;
             }
         }
@@ -580,32 +580,34 @@ dst_print_expiration(pgp_dest_t &dst, const char *name, uint32_t seconds)
     }
 }
 
-#define LINELEN 16
+static constexpr size_t HEXDUMP_WIDTH = 16;
+
+static void
+dump_hex_row(pgp_dest_t &dst, const uint8_t *row, size_t count, size_t offset)
+{
+    char text[HEXDUMP_WIDTH + 1];
+
+    dst_printf(dst, "%.5zu | ", offset);
+    for (size_t col = 0; col < HEXDUMP_WIDTH; col++) {
+        if (col < count) {
+            const uint8_t byte = row[col];
+            dst_printf(dst, "%.02x ", byte);
+            text[col] = isprint(byte) ? static_cast<char>(byte) : '.';
+        } else {
+            dst_printf(dst, "   ");
+            text[col] = ' ';
+        }
+    }
+    text[HEXDUMP_WIDTH] = '\0';
+    dst_printf(dst, " | %s\n", text);
+}
 
 static void
 dst_hexdump(pgp_dest_t &dst, const uint8_t *src, size_t length)
 {
-    size_t i;
-    char   line[LINELEN + 1];
-
-    for (i = 0; i < length; i++) {
-        if (i % LINELEN == 0) {
-            dst_printf(dst, "%.5zu | ", i);
-        }
-        dst_printf(dst, "%.02x ", (uint8_t) src[i]);
-        line[i % LINELEN] = (isprint(src[i])) ? src[i] : '.';
-        if (i % LINELEN == LINELEN - 1) {
-            line[LINELEN] = 0x0;
-            dst_printf(dst, " | %s\n", line);
-        }
-    }
-    if (i % LINELEN != 0) {
-        for (; i % LINELEN != 0; i++) {
-            dst_printf(dst, "   ");
-            line[i % LINELEN] = ' ';
-        }
-        line[LINELEN] = 0x0;
-        dst_printf(dst, " | %s\n", line);
+    for (size_t offset = 0; offset < length; offset += HEXDUMP_WIDTH) {
+        const size_t row_size = std::min(length - offset, HEXDUMP_WIDTH);
+        dump_hex_row(dst, src + offset, row_size, offset);
     }
 }
 
@@ -1227,9 +1229,9 @@ DumpContextDst::dump_signature_pkt(const pkt::Signature &sig)
     }
     /* LCOV_EXCL_END */
     switch (sig.palg) {
-    case PGP_PKA_RSA:
+    case PGP_PKA_RSA_SIGN_ONLY:
     case PGP_PKA_RSA_ENCRYPT_ONLY:
-    case PGP_PKA_RSA_SIGN_ONLY: {
+    case PGP_PKA_RSA: {
         auto &rsa = dynamic_cast<const RSASigMaterial &>(*material);
         dst_print_mpi(dst, "rsa s", rsa.sig.s, dump_mpi);
         break;
@@ -1327,9 +1329,9 @@ DumpContextDst::dump_key_material(const KeyMaterial *material)
         return;
     }
     switch (material->alg()) {
-    case PGP_PKA_RSA:
+    case PGP_PKA_RSA_SIGN_ONLY:
     case PGP_PKA_RSA_ENCRYPT_ONLY:
-    case PGP_PKA_RSA_SIGN_ONLY: {
+    case PGP_PKA_RSA: {
         auto &rsa = dynamic_cast<const RSAKeyMaterial &>(*material);
         dst_print_mpi(dst, "rsa n", rsa.n(), dump_mpi);
         dst_print_mpi(dst, "rsa e", rsa.e(), dump_mpi);
@@ -1611,9 +1613,9 @@ DumpContextDst::dump_pk_session_key()
     indent_dest_increase(dst);
 
     switch (pkey.alg) {
-    case PGP_PKA_RSA:
+    case PGP_PKA_RSA_SIGN_ONLY:
     case PGP_PKA_RSA_ENCRYPT_ONLY:
-    case PGP_PKA_RSA_SIGN_ONLY: {
+    case PGP_PKA_RSA: {
         auto &rsa = dynamic_cast<const RSAEncMaterial &>(*material).enc;
         dst_print_mpi(dst, "rsa m", rsa.m, dump_mpi);
         break;
@@ -2614,9 +2616,9 @@ DumpContextJson::dump_signature_pkt(const pkt::Signature &sig, nlohmann::ordered
         return RNP_ERROR_BAD_PARAMETERS;
     }
     switch (sig.palg) {
-    case PGP_PKA_RSA:
+    case PGP_PKA_RSA_SIGN_ONLY:
     case PGP_PKA_RSA_ENCRYPT_ONLY:
-    case PGP_PKA_RSA_SIGN_ONLY: {
+    case PGP_PKA_RSA: {
         auto &rsa = dynamic_cast<const RSASigMaterial &>(*sigmaterial);
         if (!obj_add_mpi_json(material, "s", rsa.sig.s, dump_mpi)) {
             return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
@@ -2724,9 +2726,9 @@ DumpContextJson::dump_key_material(const KeyMaterial *material, nlohmann::ordere
         return false; // LCOV_EXCL_LINE
     }
     switch (material->alg()) {
-    case PGP_PKA_RSA:
+    case PGP_PKA_RSA_SIGN_ONLY:
     case PGP_PKA_RSA_ENCRYPT_ONLY:
-    case PGP_PKA_RSA_SIGN_ONLY: {
+    case PGP_PKA_RSA: {
         auto &rsa = dynamic_cast<const RSAKeyMaterial &>(*material);
         if (!obj_add_mpi_json(jso, "n", rsa.n(), dump_mpi) ||
             !obj_add_mpi_json(jso, "e", rsa.e(), dump_mpi)) {
@@ -2973,9 +2975,9 @@ DumpContextJson::dump_pk_session_key(nlohmann::ordered_json &pkt)
     auto &material = pkt["material"] = nlohmann::ordered_json::object();
 
     switch (pkey.alg) {
-    case PGP_PKA_RSA:
+    case PGP_PKA_RSA_SIGN_ONLY:
     case PGP_PKA_RSA_ENCRYPT_ONLY:
-    case PGP_PKA_RSA_SIGN_ONLY: {
+    case PGP_PKA_RSA: {
         auto &rsa = dynamic_cast<const RSAEncMaterial &>(*pkmaterial).enc;
         if (!obj_add_mpi_json(material, "m", rsa.m, dump_mpi)) {
             return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE

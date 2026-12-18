@@ -49,17 +49,18 @@ size_t
 write_packet_len(uint8_t *buf, size_t len)
 {
     if (len < 192) {
-        buf[0] = len;
+        buf[0] = static_cast<uint8_t>(len);
         return 1;
-    } else if (len < 8192 + 192) {
-        buf[0] = ((len - 192) >> 8) + 192;
-        buf[1] = (len - 192) & 0xff;
-        return 2;
-    } else {
-        buf[0] = 0xff;
-        write_uint32(&buf[1], len);
-        return 5;
     }
+    const size_t encoded = len - 192;
+    if (encoded < 8192) {
+        buf[0] = static_cast<uint8_t>(192 + (encoded >> 8));
+        buf[1] = static_cast<uint8_t>(encoded & 0xff);
+        return 2;
+    }
+    buf[0] = 0xff;
+    write_uint32(&buf[1], len);
+    return 5;
 }
 
 int
@@ -465,9 +466,9 @@ bool
 is_rsa_key_alg(pgp_pubkey_alg_t alg)
 {
     switch (alg) {
-    case PGP_PKA_RSA:
-    case PGP_PKA_RSA_ENCRYPT_ONLY:
     case PGP_PKA_RSA_SIGN_ONLY:
+    case PGP_PKA_RSA_ENCRYPT_ONLY:
+    case PGP_PKA_RSA:
         return true;
     default:
         return false;

@@ -421,10 +421,12 @@ armor_read_crc(pgp_source_armored_param_t *param)
         return false;
     }
 
-    for (int i = 0; i < 4; i++) {
-        if ((dec[i] = B64DEC[(uint8_t) crc[i + 1]]) >= 64) {
+    for (size_t i = 0; i < sizeof(dec); i++) {
+        const uint8_t value = B64DEC[(uint8_t) crc[i + 1]];
+        if (value >= 64) {
             return false;
         }
+        dec[i] = value;
     }
 
     param->readcrc[0] = (dec[0] << 2) | ((dec[1] >> 4) & 0x0F);

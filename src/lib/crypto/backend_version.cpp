@@ -106,7 +106,9 @@ backend_version()
                 RNP_LOG("regexec() failed on %s: %d", ver, res);
                 return "unknown";
             }
-            return std::string(ver + matches[2].rm_so, matches[2].rm_eo - matches[2].rm_so);
+            const size_t start = matches[2].rm_so;
+            const size_t length = matches[2].rm_eo - start;
+            return std::string(ver + start, length);
 #else
             std::regex  re(reg, std::regex_constants::extended);
             std::smatch result;

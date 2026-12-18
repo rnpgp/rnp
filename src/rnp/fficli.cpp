@@ -210,18 +210,16 @@ set_pass_fd(FILE **file, int passfd)
 }
 
 static char *
-ptimestr(char *dest, size_t size, time_t t)
+ptimestr(char *out, size_t out_size, time_t when)
 {
     struct tm tm = {};
-    rnp_gmtime(t, tm);
-    (void) snprintf(dest,
-                    size,
-                    "%s%04d-%02d-%02d",
-                    rnp_y2k38_warning(t) ? ">=" : "",
-                    tm.tm_year + 1900,
-                    tm.tm_mon + 1,
-                    tm.tm_mday);
-    return dest;
+    rnp_gmtime(when, tm);
+    const int   year = tm.tm_year + 1900;
+    const int   month = tm.tm_mon + 1;
+    const int   mday = tm.tm_mday;
+    const char *prefix = rnp_y2k38_warning(when) ? ">=" : "";
+    snprintf(out, out_size, "%s%04d-%02d-%02d", prefix, year, month, mday);
+    return out;
 }
 
 static bool

@@ -159,9 +159,9 @@ size_t
 format_line(char *      buf,
             size_t      size,
             const char *func,
-            const char *file,
-            int         line,
-            const char *fmt,
+            const char *filename,
+            int         line_num,
+            const char *format,
             va_list     ap) noexcept
 {
     if (size < 2) {
@@ -174,7 +174,7 @@ format_line(char *      buf,
     size_t pos = 0;
     int    n;
     if (func) {
-        n = snprintf(buf, size, "[%s() %s:%d] ", func, file ? file : "", line);
+        n = snprintf(buf, size, "[%s() %s:%d] ", func, filename ? filename : "", line_num);
     } else {
         n = snprintf(buf, size, "[LOG] ");
     }
@@ -186,7 +186,7 @@ format_line(char *      buf,
 
     if (pos + 1 < size) {
         /* Reserve one byte for the newline and one for the terminating NUL. */
-        n = vsnprintf(buf + pos, size - pos - 1, fmt, ap);
+        n = vsnprintf(buf + pos, size - pos - 1, format, ap);
         if (n >= 0) {
             if ((size_t) n < size - pos - 1) {
                 pos += (size_t) n;
@@ -206,13 +206,13 @@ format_line(char *      buf,
 void
 log_emit(FILE *      explicit_fp,
          const char *func,
-         const char *file,
-         int         line,
-         const char *fmt,
+         const char *filename,
+         int         line_num,
+         const char *format,
          va_list     ap) noexcept
 {
     char   buf[2048];
-    size_t len = format_line(buf, sizeof(buf), func, file, line, fmt, ap);
+    size_t len = format_line(buf, sizeof(buf), func, filename, line_num, format, ap);
 
     if (explicit_fp) {
         write_line(explicit_fp, buf, len);
@@ -349,40 +349,45 @@ log_set_callback(void (*cb)(void *, const char *), void *userdata)
 }
 
 void
-log_write(const char *func, const char *file, int line, const char *fmt, ...) noexcept
+log_write(
+  const char *func, const char *filename, int line_num, const char *format, ...) noexcept
 {
-    va_list ap;
-    va_start(ap, fmt);
-    log_emit(nullptr, func, file, line, fmt, ap);
-    va_end(ap);
+    va_list args;
+    va_start(args, format);
+    log_emit(nullptr, func, filename, line_num, format, args);
+    va_end(args);
 }
 
 void
-log_write_fp(
-  FILE *fp, const char *func, const char *file, int line, const char *fmt, ...) noexcept
+log_write_fp(FILE *      fp,
+             const char *func,
+             const char *filename,
+             int         line_num,
+             const char *format,
+             ...) noexcept
 {
-    va_list ap;
-    va_start(ap, fmt);
-    log_emit(fp, func, file, line, fmt, ap);
-    va_end(ap);
+    va_list args;
+    va_start(args, format);
+    log_emit(fp, func, filename, line_num, format, args);
+    va_end(args);
 }
 
 void
-log_write_plain(const char *fmt, ...) noexcept
+log_write_plain(const char *format, ...) noexcept
 {
-    va_list ap;
-    va_start(ap, fmt);
-    log_emit(nullptr, nullptr, nullptr, 0, fmt, ap);
-    va_end(ap);
+    va_list args;
+    va_start(args, format);
+    log_emit(nullptr, nullptr, nullptr, 0, format, args);
+    va_end(args);
 }
 
 void
-log_write_fp_plain(FILE *fp, const char *fmt, ...) noexcept
+log_write_fp_plain(FILE *fp, const char *format, ...) noexcept
 {
-    va_list ap;
-    va_start(ap, fmt);
-    log_emit(fp, nullptr, nullptr, 0, fmt, ap);
-    va_end(ap);
+    va_list args;
+    va_start(args, format);
+    log_emit(fp, nullptr, nullptr, 0, format, args);
+    va_end(args);
 }
 
 } // namespace rnp

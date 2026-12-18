@@ -210,9 +210,9 @@ static uint32_t
 get_numbits(const rnp_keygen_crypto_params_t *crypto)
 {
     switch (crypto->key_alg) {
-    case PGP_PKA_RSA:
-    case PGP_PKA_RSA_ENCRYPT_ONLY:
     case PGP_PKA_RSA_SIGN_ONLY:
+    case PGP_PKA_RSA_ENCRYPT_ONLY:
+    case PGP_PKA_RSA:
         return crypto->rsa.modulus_bit_len;
     case PGP_PKA_ECDSA:
     case PGP_PKA_ECDH:

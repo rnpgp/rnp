@@ -2084,11 +2084,11 @@ Key::validate_sig(const Key &key, Signature &sig, const SecurityContext &ctx) co
             RNP_LOG("Invalid key signature type: %d", (int) stype);
             sinfo.validity.add_error(RNP_ERROR_SIG_WRONG_KEY_SIG);
             break;
-        case PGP_CERT_GENERIC:
-        case PGP_CERT_PERSONA:
-        case PGP_CERT_CASUAL:
+        case PGP_SIG_REV_CERT:
         case PGP_CERT_POSITIVE:
-        case PGP_SIG_REV_CERT: {
+        case PGP_CERT_CASUAL:
+        case PGP_CERT_PERSONA:
+        case PGP_CERT_GENERIC: {
             /* A certification is only to be validated against its issuer's key: check
              * that the invoking key is the signer via the issuer id/fingerprint. */
             if (!is_signer(sig)) {

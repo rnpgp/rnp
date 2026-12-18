@@ -207,11 +207,11 @@ typedef struct pgp_seipdv2_hdr_t {
 
 /** litdata_type_t */
 typedef enum {
-    PGP_LDT_BINARY = 'b',
-    PGP_LDT_TEXT = 't',
-    PGP_LDT_UTF8 = 'u',
+    PGP_LDT_LOCAL2 = '1',
     PGP_LDT_LOCAL = 'l',
-    PGP_LDT_LOCAL2 = '1'
+    PGP_LDT_UTF8 = 'u',
+    PGP_LDT_TEXT = 't',
+    PGP_LDT_BINARY = 'b'
 } pgp_litdata_enum;
 
 typedef struct rnp_key_protection_params_t {

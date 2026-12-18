@@ -133,9 +133,9 @@ std::unique_ptr<KeyParams>
 KeyParams::create(pgp_pubkey_alg_t alg)
 {
     switch (alg) {
-    case PGP_PKA_RSA:
-    case PGP_PKA_RSA_ENCRYPT_ONLY:
     case PGP_PKA_RSA_SIGN_ONLY:
+    case PGP_PKA_RSA_ENCRYPT_ONLY:
+    case PGP_PKA_RSA:
         return std::unique_ptr<KeyParams>(new RSAKeyParams());
     case PGP_PKA_ECDSA:
         return std::unique_ptr<KeyParams>(new ECDSAKeyParams());
@@ -397,9 +397,9 @@ std::unique_ptr<KeyMaterial>
 KeyMaterial::create(pgp_pubkey_alg_t alg)
 {
     switch (alg) {
-    case PGP_PKA_RSA:
-    case PGP_PKA_RSA_ENCRYPT_ONLY:
     case PGP_PKA_RSA_SIGN_ONLY:
+    case PGP_PKA_RSA_ENCRYPT_ONLY:
+    case PGP_PKA_RSA:
         return std::unique_ptr<KeyMaterial>(new RSAKeyMaterial(alg));
     case PGP_PKA_ELGAMAL:
     case PGP_PKA_ELGAMAL_ENCRYPT_OR_SIGN:
@@ -2393,17 +2393,9 @@ SlhdsaKeyMaterial::priv() const noexcept
 static bool
 is_psk_symm_alg(pgp_symm_alg_t alg)
 {
-    switch (alg) {
-    case PGP_SA_AES_128:
-    case PGP_SA_AES_192:
-    case PGP_SA_AES_256:
-    case PGP_SA_CAMELLIA_128:
-    case PGP_SA_CAMELLIA_192:
-    case PGP_SA_CAMELLIA_256:
-        return true;
-    default:
-        return false;
-    }
+    return alg == PGP_SA_AES_128 || alg == PGP_SA_AES_192 || alg == PGP_SA_AES_256 ||
+           alg == PGP_SA_CAMELLIA_128 || alg == PGP_SA_CAMELLIA_192 ||
+           alg == PGP_SA_CAMELLIA_256;
 }
 
 bool
