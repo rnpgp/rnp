@@ -1,26 +1,23 @@
 /*
- * Copyright (c) 2017-2023 [Ribose Inc](https://www.ribose.com).
- * Copyright (c) 2009 The NetBSD Foundation, Inc.
+ * Copyright (c) 2017-2026, Ribose Inc.
  * All rights reserved.
- *
- * This code is originally derived from software contributed to
- * The NetBSD Foundation by Alistair Crooks (agc@netbsd.org), and
- * carried further by Ribose Inc (https://www.ribose.com).
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
  * are met:
+ *
  * 1. Redistributions of source code must retain the above copyright
  *    notice, this list of conditions and the following disclaimer.
+ *
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
  *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
- * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
- * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS
- * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+ * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
  * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
  * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
  * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
@@ -28,6 +25,7 @@
  * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
  * POSSIBILITY OF SUCH DAMAGE.
  */
+
 /* Command line program to perform rnp operations */
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -208,83 +206,83 @@ enum optdefs {
 
 #define EXIT_ERROR 2
 
-static struct option options[] = {
+static const struct option long_options[] = {
   /* file manipulation commands */
-  {"encrypt", no_argument, NULL, CMD_ENCRYPT},
-  {"decrypt", no_argument, NULL, CMD_DECRYPT},
-  {"sign", no_argument, NULL, CMD_SIGN},
-  {"clearsign", no_argument, NULL, CMD_CLEARSIGN},
-  {"verify", no_argument, NULL, CMD_VERIFY},
-  {"verify-cat", no_argument, NULL, CMD_VERIFY_CAT},
-  {"symmetric", no_argument, NULL, CMD_SYM_ENCRYPT},
-  {"dearmor", no_argument, NULL, CMD_DEARMOR},
-  {"enarmor", optional_argument, NULL, CMD_ENARMOR},
+  {"encrypt", no_argument, nullptr, CMD_ENCRYPT},
+  {"decrypt", no_argument, nullptr, CMD_DECRYPT},
+  {"sign", no_argument, nullptr, CMD_SIGN},
+  {"clearsign", no_argument, nullptr, CMD_CLEARSIGN},
+  {"verify", no_argument, nullptr, CMD_VERIFY},
+  {"verify-cat", no_argument, nullptr, CMD_VERIFY_CAT},
+  {"symmetric", no_argument, nullptr, CMD_SYM_ENCRYPT},
+  {"dearmor", no_argument, nullptr, CMD_DEARMOR},
+  {"enarmor", optional_argument, nullptr, CMD_ENARMOR},
   /* file listing commands */
-  {"list-packets", no_argument, NULL, CMD_LIST_PACKETS},
+  {"list-packets", no_argument, nullptr, CMD_LIST_PACKETS},
   /* debugging commands */
-  {"help", no_argument, NULL, CMD_HELP},
-  {"version", no_argument, NULL, CMD_VERSION},
-  {"capabilities", no_argument, NULL, CMD_CAPABILITIES},
-  {"debug", required_argument, NULL, OPT_DEBUG},
+  {"help", no_argument, nullptr, CMD_HELP},
+  {"version", no_argument, nullptr, CMD_VERSION},
+  {"capabilities", no_argument, nullptr, CMD_CAPABILITIES},
+  {"debug", required_argument, nullptr, OPT_DEBUG},
   /* options */
-  {"coredumps", no_argument, NULL, OPT_COREDUMPS},
-  {"keystore-format", required_argument, NULL, OPT_KEY_STORE_FORMAT},
-  {"userid", required_argument, NULL, OPT_USERID},
-  {"recipient", required_argument, NULL, OPT_RECIPIENT},
+  {"coredumps", no_argument, nullptr, OPT_COREDUMPS},
+  {"keystore-format", required_argument, nullptr, OPT_KEY_STORE_FORMAT},
+  {"userid", required_argument, nullptr, OPT_USERID},
+  {"recipient", required_argument, nullptr, OPT_RECIPIENT},
 #if defined(ENABLE_CRYPTO_REFRESH)
-  {"v3-pkesk-only", optional_argument, NULL, OPT_V3_PKESK_ONLY},
-  {"enable-v6-skesk", optional_argument, NULL, OPT_ENABLE_V6_SKESK},
+  {"v3-pkesk-only", optional_argument, nullptr, OPT_V3_PKESK_ONLY},
+  {"enable-v6-skesk", optional_argument, nullptr, OPT_ENABLE_V6_SKESK},
 #endif
 #if defined(ENABLE_PQC)
-  {"no-pqc-sign-subkey", no_argument, NULL, OPT_NO_PQC_SIGN_SUBKEY},
+  {"no-pqc-sign-subkey", no_argument, nullptr, OPT_NO_PQC_SIGN_SUBKEY},
 #endif
-  {"home", required_argument, NULL, OPT_HOMEDIR},
-  {"homedir", required_argument, NULL, OPT_HOMEDIR},
-  {"keyfile", required_argument, NULL, OPT_KEYFILE},
-  {"ascii", no_argument, NULL, OPT_ARMOR},
-  {"armor", no_argument, NULL, OPT_ARMOR},
-  {"armour", no_argument, NULL, OPT_ARMOR},
-  {"detach", no_argument, NULL, OPT_DETACHED},
-  {"detached", no_argument, NULL, OPT_DETACHED},
-  {"text", no_argument, NULL, OPT_TEXT},
-  {"hash", required_argument, NULL, OPT_HASH_ALG},
-  {"pass-fd", required_argument, NULL, OPT_PASSWDFD},
-  {"password", required_argument, NULL, OPT_PASSWD},
-  {"passwords", required_argument, NULL, OPT_PASSWORDS},
-  {"output", required_argument, NULL, OPT_OUTPUT},
-  {"results", required_argument, NULL, OPT_RESULTS},
-  {"creation", required_argument, NULL, OPT_CREATION},
-  {"expiration", required_argument, NULL, OPT_EXPIRATION},
-  {"expiry", required_argument, NULL, OPT_EXPIRATION},
-  {"cipher", required_argument, NULL, OPT_CIPHER},
-  {"numtries", required_argument, NULL, OPT_NUMTRIES},
-  {"zip", no_argument, NULL, OPT_ZALG_ZIP},
-  {"zlib", no_argument, NULL, OPT_ZALG_ZLIB},
-  {"bzip", no_argument, NULL, OPT_ZALG_BZIP},
-  {"bzip2", no_argument, NULL, OPT_ZALG_BZIP},
-  {"overwrite", no_argument, NULL, OPT_OVERWRITE},
-  {"aead", optional_argument, NULL, OPT_AEAD},
-  {"aead-chunk-bits", required_argument, NULL, OPT_AEAD_CHUNK},
-  {"json", no_argument, NULL, OPT_JSON},
-  {"grips", no_argument, NULL, OPT_GRIPS},
-  {"mpi", no_argument, NULL, OPT_MPIS},
-  {"raw", no_argument, NULL, OPT_RAW},
-  {"strip-confidential", no_argument, NULL, OPT_STRIP_CONFIDENTIAL},
-  {"notty", no_argument, NULL, OPT_NOTTY},
-  {"source", required_argument, NULL, OPT_SOURCE},
-  {"no-wrap", no_argument, NULL, OPT_NOWRAP},
-  {"current-time", required_argument, NULL, OPT_CURTIME},
-  {"allow-old-ciphers", no_argument, NULL, OPT_ALLOW_OLD_CIPHERS},
-  {"set-filename", required_argument, NULL, OPT_SETFNAME},
-  {"allow-hidden", no_argument, NULL, OPT_ALLOW_HIDDEN},
-  {"allow-unprotected", no_argument, NULL, OPT_ALLOW_UNPROTECTED},
-  {"s2k-iterations", required_argument, NULL, OPT_S2K_ITER},
-  {"s2k-msec", required_argument, NULL, OPT_S2K_MSEC},
-  {"allow-weak-hash", no_argument, NULL, OPT_ALLOW_WEAK_HASH},
-  {"allow-sha1-key-sigs", no_argument, NULL, OPT_ALLOW_SHA1},
-  {"permissive", no_argument, NULL, OPT_PERMISSIVE},
+  {"home", required_argument, nullptr, OPT_HOMEDIR},
+  {"homedir", required_argument, nullptr, OPT_HOMEDIR},
+  {"keyfile", required_argument, nullptr, OPT_KEYFILE},
+  {"ascii", no_argument, nullptr, OPT_ARMOR},
+  {"armor", no_argument, nullptr, OPT_ARMOR},
+  {"armour", no_argument, nullptr, OPT_ARMOR},
+  {"detach", no_argument, nullptr, OPT_DETACHED},
+  {"detached", no_argument, nullptr, OPT_DETACHED},
+  {"text", no_argument, nullptr, OPT_TEXT},
+  {"hash", required_argument, nullptr, OPT_HASH_ALG},
+  {"pass-fd", required_argument, nullptr, OPT_PASSWDFD},
+  {"password", required_argument, nullptr, OPT_PASSWD},
+  {"passwords", required_argument, nullptr, OPT_PASSWORDS},
+  {"output", required_argument, nullptr, OPT_OUTPUT},
+  {"results", required_argument, nullptr, OPT_RESULTS},
+  {"creation", required_argument, nullptr, OPT_CREATION},
+  {"expiration", required_argument, nullptr, OPT_EXPIRATION},
+  {"expiry", required_argument, nullptr, OPT_EXPIRATION},
+  {"cipher", required_argument, nullptr, OPT_CIPHER},
+  {"numtries", required_argument, nullptr, OPT_NUMTRIES},
+  {"zip", no_argument, nullptr, OPT_ZALG_ZIP},
+  {"zlib", no_argument, nullptr, OPT_ZALG_ZLIB},
+  {"bzip", no_argument, nullptr, OPT_ZALG_BZIP},
+  {"bzip2", no_argument, nullptr, OPT_ZALG_BZIP},
+  {"overwrite", no_argument, nullptr, OPT_OVERWRITE},
+  {"aead", optional_argument, nullptr, OPT_AEAD},
+  {"aead-chunk-bits", required_argument, nullptr, OPT_AEAD_CHUNK},
+  {"json", no_argument, nullptr, OPT_JSON},
+  {"grips", no_argument, nullptr, OPT_GRIPS},
+  {"mpi", no_argument, nullptr, OPT_MPIS},
+  {"raw", no_argument, nullptr, OPT_RAW},
+  {"strip-confidential", no_argument, nullptr, OPT_STRIP_CONFIDENTIAL},
+  {"notty", no_argument, nullptr, OPT_NOTTY},
+  {"source", required_argument, nullptr, OPT_SOURCE},
+  {"no-wrap", no_argument, nullptr, OPT_NOWRAP},
+  {"current-time", required_argument, nullptr, OPT_CURTIME},
+  {"allow-old-ciphers", no_argument, nullptr, OPT_ALLOW_OLD_CIPHERS},
+  {"set-filename", required_argument, nullptr, OPT_SETFNAME},
+  {"allow-hidden", no_argument, nullptr, OPT_ALLOW_HIDDEN},
+  {"allow-unprotected", no_argument, nullptr, OPT_ALLOW_UNPROTECTED},
+  {"s2k-iterations", required_argument, nullptr, OPT_S2K_ITER},
+  {"s2k-msec", required_argument, nullptr, OPT_S2K_MSEC},
+  {"allow-weak-hash", no_argument, nullptr, OPT_ALLOW_WEAK_HASH},
+  {"allow-sha1-key-sigs", no_argument, nullptr, OPT_ALLOW_SHA1},
+  {"permissive", no_argument, nullptr, OPT_PERMISSIVE},
 
-  {NULL, 0, NULL, 0},
+  {NULL, 0, nullptr, 0},
 };
 
 /* print a usage message */
@@ -705,7 +703,7 @@ set_short_option(rnp_cfg &cfg, int ch, const char *arg)
     return true;
 }
 
-int rnp_main(int argc, char **argv);
+int rnp_main(int argc, char *argv[]);
 
 #ifndef RNP_RUN_TESTS
 #ifdef _WIN32
@@ -721,8 +719,8 @@ wmain(int argc, wchar_t *wargv[])
     try {
         std::vector<std::string> storage;
         storage.reserve(static_cast<size_t>(argc));
-        for (int i = 0; i < argc; i++) {
-            storage.push_back(wstr_to_utf8(wargv[i]));
+        for (int idx = 0; idx < argc; idx++) {
+            storage.push_back(wstr_to_utf8(wargv[idx]));
         }
         std::vector<char *> argv_vec;
         argv_vec.reserve(static_cast<size_t>(argc) + 1);
@@ -740,7 +738,7 @@ wmain(int argc, wchar_t *wargv[])
 }
 #else
 int
-main(int argc, char **argv)
+main(int argc, char *argv[])
 {
     return rnp_main(argc, argv);
 }
@@ -748,7 +746,7 @@ main(int argc, char **argv)
 #endif
 
 int
-rnp_main(int argc, char **argv)
+rnp_main(int argc, char *argv[])
 {
 #if !defined(RNP_RUN_TESTS) && defined(_WIN32)
     if (!cli_rnp_verify_module_signatures()) {
@@ -756,7 +754,7 @@ rnp_main(int argc, char **argv)
     }
 #endif
 
-    if (argc < 2) {
+    if (argc <= 1) {
         print_usage(usage);
         return EXIT_ERROR;
     }
@@ -769,14 +767,18 @@ rnp_main(int argc, char **argv)
     /* TODO: These options should be set after initialising the context. */
     int optindex = 0;
     int ch;
-    while ((ch = getopt_long(argc, argv, "S:Vdecr:su:vz:f:h", options, &optindex)) != -1) {
+    for (;;) {
+        ch = getopt_long(argc, argv, "S:Vdecr:su:vz:f:h", long_options, &optindex);
+        if (ch == -1) {
+            break;
+        }
         /* Check for unsupported command/option */
         if (ch == '?') {
             print_usage(usage);
             return EXIT_FAILURE;
         }
 
-        bool res = ch >= CMD_ENCRYPT ? setoption(cfg, options[optindex].val, optarg) :
+        bool res = ch >= CMD_ENCRYPT ? setoption(cfg, long_options[optindex].val, optarg) :
                                        set_short_option(cfg, ch, optarg);
         if (!res) {
             return EXIT_ERROR;
@@ -839,8 +841,8 @@ rnp_main(int argc, char **argv)
         return cli_rnp_t::ret_code(rnp_cmd(&rnp));
     }
     bool success = true;
-    for (int i = optind; i < argc; i++) {
-        rnp.cfg().set_str(CFG_INFILE, argv[i]);
+    for (int pos = optind; pos < argc; pos++) {
+        rnp.cfg().set_str(CFG_INFILE, argv[pos]);
         success = success && rnp_cmd(&rnp);
     }
     return cli_rnp_t::ret_code(success);

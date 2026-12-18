@@ -1263,8 +1263,8 @@ pgp_key_pkt_t::make_s2k_params(pgp_packet_body_t &hbody)
     switch (sec_protection.s2k.usage) {
     case PGP_S2KU_NONE:
         break;
-    case PGP_S2KU_ENCRYPTED_AND_HASHED:
-    case PGP_S2KU_ENCRYPTED: {
+    case PGP_S2KU_ENCRYPTED:
+    case PGP_S2KU_ENCRYPTED_AND_HASHED: {
         hbody.add_byte(sec_protection.symm_alg);
         hbody.add(sec_protection.s2k, version);
         if (sec_protection.s2k.specifier != PGP_S2KS_EXPERIMENTAL) {

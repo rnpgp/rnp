@@ -319,7 +319,7 @@ finish:
 }
 
 int
-main(int argc, char **argv)
+main(int argc, char *argv[])
 {
     int res = ffi_generate_keys();
     if (res) {

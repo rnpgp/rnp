@@ -57,18 +57,18 @@ call_rnp(const char *cmd, ...)
     int     argc = 0;
     int     res;
     char ** argv = (char **) calloc(32, sizeof(char *));
-    va_list args;
+    va_list ap;
 
     if (!argv) {
         return -1;
     }
 
-    va_start(args, cmd);
+    va_start(ap, cmd);
     while (cmd) {
         argv[argc++] = (char *) cmd;
-        cmd = va_arg(args, char *);
+        cmd = va_arg(ap, char *);
     }
-    va_end(args);
+    va_end(ap);
     /* reset state of getopt_long used in rnp */
     optind = 1;
 

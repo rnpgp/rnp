@@ -1,26 +1,23 @@
 /*
- * Copyright (c) 2017-2023, [Ribose Inc](https://www.ribose.com).
- * Copyright (c) 2009 The NetBSD Foundation, Inc.
+ * Copyright (c) 2017-2026, Ribose Inc.
  * All rights reserved.
- *
- * This code is originally derived from software contributed to
- * The NetBSD Foundation by Alistair Crooks (agc@netbsd.org), and
- * carried further by Ribose Inc (https://www.ribose.com).
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
  * are met:
+ *
  * 1. Redistributions of source code must retain the above copyright
  *    notice, this list of conditions and the following disclaimer.
+ *
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
  *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
- * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
- * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS
- * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+ * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
  * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
  * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
  * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
@@ -28,6 +25,7 @@
  * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
  * POSSIBILITY OF SUCH DAMAGE.
  */
+
 /* Command line program to perform rnp operations */
 #ifdef _MSC_VER
 #include "uniwin.h"
@@ -40,8 +38,8 @@
 #include "rnpkeys.h"
 #include "str-utils.h"
 
-extern struct option options[];
-extern const char *  usage;
+extern const struct option long_options[];
+extern const char *        usage;
 
 static optdefs_t
 get_short_cmd(int ch)
@@ -60,7 +58,7 @@ get_short_cmd(int ch)
     }
 }
 
-int rnpkeys_main(int argc, char **argv);
+int rnpkeys_main(int argc, char *argv[]);
 
 #ifndef RNP_RUN_TESTS
 #ifdef _WIN32
@@ -76,8 +74,8 @@ wmain(int argc, wchar_t *wargv[])
     try {
         std::vector<std::string> storage;
         storage.reserve(static_cast<size_t>(argc));
-        for (int i = 0; i < argc; i++) {
-            storage.push_back(wstr_to_utf8(wargv[i]));
+        for (int idx = 0; idx < argc; idx++) {
+            storage.push_back(wstr_to_utf8(wargv[idx]));
         }
         std::vector<char *> argv_vec;
         argv_vec.reserve(static_cast<size_t>(argc) + 1);
@@ -95,7 +93,7 @@ wmain(int argc, wchar_t *wargv[])
 }
 #else
 int
-main(int argc, char **argv)
+main(int argc, char *argv[])
 {
     return rnpkeys_main(argc, argv);
 }
@@ -103,7 +101,7 @@ main(int argc, char **argv)
 #endif
 
 int
-rnpkeys_main(int argc, char **argv)
+rnpkeys_main(int argc, char *argv[])
 {
 #if !defined(RNP_RUN_TESTS) && defined(_WIN32)
     if (!cli_rnp_verify_module_signatures()) {
@@ -111,7 +109,7 @@ rnpkeys_main(int argc, char **argv)
     }
 #endif
 
-    if (argc < 2) {
+    if (argc <= 1) {
         print_usage(usage);
         return EXIT_FAILURE;
     }
@@ -123,7 +121,11 @@ rnpkeys_main(int argc, char **argv)
     int       optindex = 0;
     int       ch;
 
-    while ((ch = getopt_long(argc, argv, "Vglh", options, &optindex)) != -1) {
+    for (;;) {
+        ch = getopt_long(argc, argv, "Vglh", long_options, &optindex);
+        if (ch == -1) {
+            break;
+        }
         /* Check for unsupported command/option */
         if (ch == '?') {
             print_usage(usage);
@@ -132,8 +134,8 @@ rnpkeys_main(int argc, char **argv)
 
         optdefs_t newcmd = cmd;
         if (ch >= CMD_LIST_KEYS) {
-            if (!setoption(cfg, &newcmd, options[optindex].val, optarg)) {
-                ERR_MSG("Failed to process argument --%s", options[optindex].name);
+            if (!setoption(cfg, &newcmd, long_options[optindex].val, optarg)) {
+                ERR_MSG("Failed to process argument --%s", long_options[optindex].name);
                 return EXIT_FAILURE;
             }
         } else {
@@ -171,8 +173,8 @@ rnpkeys_main(int argc, char **argv)
         return cli_rnp_t::ret_code(rnp_cmd(&rnp, cmd, NULL));
     }
     bool success = true;
-    for (int i = optind; i < argc; i++) {
-        success = success && rnp_cmd(&rnp, cmd, argv[i]);
+    for (int pos = optind; pos < argc; pos++) {
+        success = success && rnp_cmd(&rnp, cmd, argv[pos]);
     }
     return cli_rnp_t::ret_code(success);
 }

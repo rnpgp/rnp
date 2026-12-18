@@ -38,6 +38,20 @@
 #include "keygen.hpp"
 #include "userid.hpp"
 
+namespace {
+
+rnp::secure_bytes
+sequential_test_bytes()
+{
+    rnp::secure_bytes bytes(16);
+    for (size_t i = 0; i < bytes.size(); i++) {
+        bytes[i] = static_cast<uint8_t>(i + 1);
+    }
+    return bytes;
+}
+
+} // namespace
+
 TEST_F(rnp_tests, hash_test_success)
 {
     uint8_t hash_output[PGP_MAX_HASH_SIZE];
@@ -633,7 +647,7 @@ TEST_F(rnp_tests, rnp_test_x25519)
     assert_int_equal(ec.x()[0] & 64, 64);
     /* encrypt */
     pgp::Fingerprint     fp(seckey);
-    rnp::secure_bytes    in({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16});
+    rnp::secure_bytes    in = sequential_test_bytes();
     pgp::ECDHEncMaterial enc;
     pgp::SM2EncMaterial  enc2;
     enc.enc.fp = fp.vec();
@@ -756,7 +770,7 @@ TEST_F(rnp_tests, ecdsa_signverify_success)
         assert_true(keygen.generate(seckey1, true));
         assert_true(keygen.generate(seckey2, true));
 
-        rnp::secure_bytes    in({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16});
+        rnp::secure_bytes    in = sequential_test_bytes();
         rnp::secure_bytes    out;
         pgp::ECDHEncMaterial enc;
         assert_rnp_failure(seckey1.material->encrypt(global_ctx, enc, in));
@@ -1304,7 +1318,7 @@ TEST_F(rnp_tests, test_dsa_roundtrip)
           "p: %zu q: %zu h: %s\n", dsa.bits(), dsa.qbits(), rnp::Hash::name(keygen.hash()));
         fflush(stdout);
 
-        rnp::secure_bytes  in({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16});
+        rnp::secure_bytes  in = sequential_test_bytes();
         rnp::secure_bytes  out;
         pgp::EGEncMaterial enc;
         assert_rnp_failure(seckey.material->encrypt(global_ctx, enc, in));

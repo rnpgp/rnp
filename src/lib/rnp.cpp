@@ -215,10 +215,10 @@ static const id_str_pair cipher_mode_map[] = {{PGP_CIPHER_MODE_CFB, "CFB"},
                                               {PGP_CIPHER_MODE_OCB, "OCB"},
                                               {0, NULL}};
 
-static const id_str_pair compress_alg_map[] = {{PGP_C_NONE, "Uncompressed"},
-                                               {PGP_C_ZIP, "ZIP"},
+static const id_str_pair compress_alg_map[] = {{PGP_C_BZIP2, "BZip2"},
                                                {PGP_C_ZLIB, "ZLIB"},
-                                               {PGP_C_BZIP2, "BZip2"},
+                                               {PGP_C_ZIP, "ZIP"},
+                                               {PGP_C_NONE, "Uncompressed"},
                                                {0, NULL}};
 
 static const id_str_pair s2k_type_map[] = {
@@ -6911,10 +6911,10 @@ create_key_signature(rnp_ffi_t               ffi,
                      pgp_sig_type_t          type)
 {
     switch (type) {
-    case PGP_CERT_GENERIC:
-    case PGP_CERT_PERSONA:
-    case PGP_CERT_CASUAL:
     case PGP_CERT_POSITIVE:
+    case PGP_CERT_CASUAL:
+    case PGP_CERT_PERSONA:
+    case PGP_CERT_GENERIC:
         assert(uid != rnp::UserID::None);
         if (!sigkey.is_primary() || !tgkey.is_primary()) {
             return RNP_ERROR_BAD_PARAMETERS;
@@ -7293,10 +7293,10 @@ try {
     const pgp_userid_pkt_t *uidptr = nullptr;
     bool                    front = false;
     switch (sigpkt.type()) {
-    case PGP_CERT_GENERIC:
-    case PGP_CERT_PERSONA:
+    case PGP_CERT_POSITIVE:
     case PGP_CERT_CASUAL:
-    case PGP_CERT_POSITIVE: {
+    case PGP_CERT_PERSONA:
+    case PGP_CERT_GENERIC: {
         assert(sig->sig->uid != rnp::UserID::None);
         assert(sig->sig->uid < sig->key->uid_count());
         if (sig->sig->uid >= sig->key->uid_count()) {
@@ -9454,9 +9454,9 @@ add_json_mpis(nlohmann::ordered_json &jso, rnp::Key *key, bool secret = false)
     }
     auto &km = *key->material();
     switch (km.alg()) {
-    case PGP_PKA_RSA:
+    case PGP_PKA_RSA_SIGN_ONLY:
     case PGP_PKA_RSA_ENCRYPT_ONLY:
-    case PGP_PKA_RSA_SIGN_ONLY: {
+    case PGP_PKA_RSA: {
         auto &rsa = dynamic_cast<pgp::RSAKeyMaterial &>(km);
         if (!secret) {
             return add_json_mpis(&jso, {{"n", &rsa.n()}, {"e", &rsa.e()}});
@@ -9552,9 +9552,9 @@ add_json_sig_mpis(nlohmann::ordered_json &jso, const pgp::pkt::Signature *sig)
         return RNP_ERROR_NOT_SUPPORTED;
     }
     switch (sig->palg) {
-    case PGP_PKA_RSA:
+    case PGP_PKA_RSA_SIGN_ONLY:
     case PGP_PKA_RSA_ENCRYPT_ONLY:
-    case PGP_PKA_RSA_SIGN_ONLY: {
+    case PGP_PKA_RSA: {
         auto &rsa = dynamic_cast<const pgp::RSASigMaterial &>(*material);
         return add_json_mpis(&jso, {{"sig", &rsa.sig.s}});
     }

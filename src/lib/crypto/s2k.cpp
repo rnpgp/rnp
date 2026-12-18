@@ -1,25 +1,23 @@
 /*
- * Copyright (c) 2017-2022 [Ribose Inc](https://www.ribose.com).
+ * Copyright (c) 2017-2026, Ribose Inc.
  * All rights reserved.
- *
- * This code is originally derived from software contributed to
- * The NetBSD Foundation by Alistair Crooks (agc@netbsd.org), and
- * carried further by Ribose Inc (https://www.ribose.com).
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
  * are met:
+ *
  * 1. Redistributions of source code must retain the above copyright
  *    notice, this list of conditions and the following disclaimer.
+ *
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
  *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
- * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
- * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS
- * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+ * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
  * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
  * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
  * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
@@ -57,24 +55,21 @@ pgp_s2k_derive_key(pgp_s2k_t *s2k, const char *password, uint8_t *key, int keysi
     unsigned iterations = 1;
 
     switch (s2k->specifier) {
-    case PGP_S2KS_SIMPLE:
+    case PGP_S2KS_ITERATED_AND_SALTED:
+        saltptr = s2k->salt;
+        iterations =
+          s2k->iterations < 256 ? pgp_s2k_decode_iterations(s2k->iterations) : s2k->iterations;
         break;
     case PGP_S2KS_SALTED:
         saltptr = s2k->salt;
-        break;
-    case PGP_S2KS_ITERATED_AND_SALTED:
-        saltptr = s2k->salt;
-        if (s2k->iterations < 256) {
-            iterations = pgp_s2k_decode_iterations(s2k->iterations);
-        } else {
-            iterations = s2k->iterations;
-        }
         break;
 #if defined(ENABLE_CRYPTO_REFRESH)
     case PGP_S2KS_ARGON2:
         saltptr = s2k->salt;
         break;
 #endif
+    case PGP_S2KS_SIMPLE:
+        break;
     default:
         return false;
     }
@@ -114,7 +109,9 @@ pgp_s2k_argon2(uint8_t *      out,
 {
     const size_t argon2_salt_size = 16;
 
-    if (!pgp_s2k_argon2_params_valid(t, p, encoded_m)) {
+    const bool params_ok = pgp_s2k_argon2_params_valid(t, p, encoded_m);
+    if (!params_ok) {
+        RNP_LOG("invalid Argon2 parameters");
         return -1;
     }
 

@@ -4639,7 +4639,7 @@ rnpsop_main(int argc, char **argv)
 
 #ifndef _WIN32
 int
-main(int argc, char **argv)
+main(int argc, char *argv[])
 {
     return rnpsop_main(argc, argv);
 }

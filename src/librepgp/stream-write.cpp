@@ -2119,9 +2119,9 @@ init_compressed_dst(rnp_ctx_t &ctx, pgp_dest_t &dst, pgp_dest_t &writedst)
 
     /* initializing compression */
     switch (param->alg) {
-    case PGP_C_ZIP:
     case PGP_C_ZLIB:
-        (void) memset(&param->z, 0x0, sizeof(param->z));
+    case PGP_C_ZIP:
+        memset(&param->z, 0, sizeof(param->z));
         if (param->alg == PGP_C_ZIP) {
             zret = deflateInit2(&param->z, ctx.zlevel, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY);
         } else {

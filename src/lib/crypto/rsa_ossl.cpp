@@ -491,8 +491,8 @@ setup_context(rnp::ossl::evp::PKeyCtx &ctx)
     return true;
 }
 
-static const uint8_t PKCS1_SHA1_ENCODING[15] = {
-  0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a, 0x05, 0x00, 0x04, 0x14};
+static const char PKCS1_SHA1_ENCODING[] =
+  "\x30\x21\x30\x09\x06\x05\x2b\x0e\x03\x02\x1a\x05\x00\x04\x14";
 
 static bool
 setup_signature_hash(rnp::ossl::evp::PKeyCtx &ctx,
@@ -516,7 +516,8 @@ setup_signature_hash(rnp::ossl::evp::PKeyCtx &ctx,
             RNP_LOG("Failed to set digest %s: %s", hash_name, rnp::ossl::latest_err());
             return false;
         }
-        enc.assign(PKCS1_SHA1_ENCODING, PKCS1_SHA1_ENCODING + sizeof(PKCS1_SHA1_ENCODING));
+        const auto der_begin = reinterpret_cast<const uint8_t *>(PKCS1_SHA1_ENCODING);
+        enc.assign(der_begin, der_begin + sizeof(PKCS1_SHA1_ENCODING) - 1);
     } else {
         enc.resize(0);
     }

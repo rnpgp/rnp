@@ -1,26 +1,23 @@
 /*
- * Copyright (c) 2017-2023, [Ribose Inc](https://www.ribose.com).
- * Copyright (c) 2009 The NetBSD Foundation, Inc.
+ * Copyright (c) 2017-2026, Ribose Inc.
  * All rights reserved.
- *
- * This code is originally derived from software contributed to
- * The NetBSD Foundation by Alistair Crooks (agc@netbsd.org), and
- * carried further by Ribose Inc (https://www.ribose.com).
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
  * are met:
+ *
  * 1. Redistributions of source code must retain the above copyright
  *    notice, this list of conditions and the following disclaimer.
+ *
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
  *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
- * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
- * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS
- * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+ * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
  * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
  * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
  * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
@@ -28,6 +25,7 @@
  * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
  * POSSIBILITY OF SUCH DAMAGE.
  */
+
 /* Command line program to perform rnp operations */
 
 #ifdef _MSC_VER
@@ -98,69 +96,69 @@ const char *usage =
   "See man page for a detailed listing and explanation.\n"
   "\n";
 
-struct option options[] = {
+extern const struct option long_options[] = {
   /* key-management commands */
-  {"list-keys", no_argument, NULL, CMD_LIST_KEYS},
-  {"export", no_argument, NULL, CMD_EXPORT_KEY},
-  {"export-key", optional_argument, NULL, CMD_EXPORT_KEY},
-  {"export-autocrypt-key", optional_argument, NULL, CMD_EXPORT_AUTOCRYPT_KEY},
-  {"import", no_argument, NULL, CMD_IMPORT},
-  {"import-key", no_argument, NULL, CMD_IMPORT_KEYS},
-  {"import-keys", no_argument, NULL, CMD_IMPORT_KEYS},
-  {"import-sigs", no_argument, NULL, CMD_IMPORT_SIGS},
-  {"gen", optional_argument, NULL, CMD_GENERATE_KEY},
-  {"gen-key", optional_argument, NULL, CMD_GENERATE_KEY},
-  {"generate", optional_argument, NULL, CMD_GENERATE_KEY},
-  {"generate-key", optional_argument, NULL, CMD_GENERATE_KEY},
-  {"export-rev", no_argument, NULL, CMD_EXPORT_REV},
-  {"export-revocation", no_argument, NULL, CMD_EXPORT_REV},
-  {"revoke-key", no_argument, NULL, CMD_REVOKE_KEY},
-  {"remove-key", no_argument, NULL, CMD_REMOVE_KEY},
-  {"edit-key", no_argument, NULL, CMD_EDIT_KEY},
-  {"showphoto", no_argument, NULL, CMD_SHOW_PHOTO},
+  {"list-keys", 0, nullptr, CMD_LIST_KEYS},
+  {"export", no_argument, nullptr, CMD_EXPORT_KEY},
+  {"export-key", optional_argument, nullptr, CMD_EXPORT_KEY},
+  {"export-autocrypt-key", optional_argument, nullptr, CMD_EXPORT_AUTOCRYPT_KEY},
+  {"import", no_argument, nullptr, CMD_IMPORT},
+  {"import-key", no_argument, nullptr, CMD_IMPORT_KEYS},
+  {"import-keys", no_argument, nullptr, CMD_IMPORT_KEYS},
+  {"import-sigs", no_argument, nullptr, CMD_IMPORT_SIGS},
+  {"gen", optional_argument, nullptr, CMD_GENERATE_KEY},
+  {"gen-key", optional_argument, nullptr, CMD_GENERATE_KEY},
+  {"generate", optional_argument, nullptr, CMD_GENERATE_KEY},
+  {"generate-key", optional_argument, nullptr, CMD_GENERATE_KEY},
+  {"export-rev", no_argument, nullptr, CMD_EXPORT_REV},
+  {"export-revocation", no_argument, nullptr, CMD_EXPORT_REV},
+  {"revoke-key", no_argument, nullptr, CMD_REVOKE_KEY},
+  {"remove-key", no_argument, nullptr, CMD_REMOVE_KEY},
+  {"edit-key", no_argument, nullptr, CMD_EDIT_KEY},
+  {"showphoto", no_argument, nullptr, CMD_SHOW_PHOTO},
   /* debugging commands */
-  {"help", no_argument, NULL, CMD_HELP},
-  {"version", no_argument, NULL, CMD_VERSION},
-  {"debug", required_argument, NULL, OPT_DEBUG},
+  {"help", no_argument, nullptr, CMD_HELP},
+  {"version", no_argument, nullptr, CMD_VERSION},
+  {"debug", required_argument, nullptr, OPT_DEBUG},
   /* options */
-  {"coredumps", no_argument, NULL, OPT_COREDUMPS},
-  {"keystore-format", required_argument, NULL, OPT_KEY_STORE_FORMAT},
-  {"userid", required_argument, NULL, OPT_USERID},
-  {"with-sigs", no_argument, NULL, OPT_WITH_SIGS},
-  {"hash", required_argument, NULL, OPT_HASH_ALG},
-  {"home", required_argument, NULL, OPT_HOMEDIR},
-  {"homedir", required_argument, NULL, OPT_HOMEDIR},
-  {"numbits", required_argument, NULL, OPT_NUMBITS},
-  {"alg", required_argument, NULL, OPT_ALG},
-  {"sub-alg", required_argument, NULL, OPT_SUB_ALG},
-  {"s2k-iterations", required_argument, NULL, OPT_S2K_ITER},
-  {"s2k-msec", required_argument, NULL, OPT_S2K_MSEC},
-  {"expiration", required_argument, NULL, OPT_EXPIRATION},
-  {"pass-fd", required_argument, NULL, OPT_PASSWDFD},
-  {"password", required_argument, NULL, OPT_PASSWD},
-  {"results", required_argument, NULL, OPT_RESULTS},
-  {"cipher", required_argument, NULL, OPT_CIPHER},
-  {"expert", no_argument, NULL, OPT_EXPERT},
-  {"output", required_argument, NULL, OPT_OUTPUT},
-  {"overwrite", no_argument, NULL, OPT_OVERWRITE},
-  {"force", no_argument, NULL, OPT_FORCE},
-  {"secret", no_argument, NULL, OPT_SECRET},
-  {"rev-type", required_argument, NULL, OPT_REV_TYPE},
-  {"rev-reason", required_argument, NULL, OPT_REV_REASON},
-  {"permissive", no_argument, NULL, OPT_PERMISSIVE},
-  {"notty", no_argument, NULL, OPT_NOTTY},
-  {"fix-cv25519-bits", no_argument, NULL, OPT_FIX_25519_BITS},
-  {"check-cv25519-bits", no_argument, NULL, OPT_CHK_25519_BITS},
-  {"add-subkey", no_argument, NULL, OPT_ADD_SUBKEY},
-  {"add-photo", required_argument, NULL, OPT_ADD_PHOTO},
-  {"set-expire", required_argument, NULL, OPT_SET_EXPIRE},
-  {"current-time", required_argument, NULL, OPT_CURTIME},
-  {"allow-old-ciphers", no_argument, NULL, OPT_ALLOW_OLD_CIPHERS},
-  {"allow-weak-hash", no_argument, NULL, OPT_ALLOW_WEAK_HASH},
-  {"allow-sha1-key-sigs", no_argument, NULL, OPT_ALLOW_SHA1},
-  {"keyfile", required_argument, NULL, OPT_KEYFILE},
-  {"verbose", no_argument, NULL, OPT_VERBOSE},
-  {NULL, 0, NULL, 0},
+  {"coredumps", no_argument, nullptr, OPT_COREDUMPS},
+  {"keystore-format", required_argument, nullptr, OPT_KEY_STORE_FORMAT},
+  {"userid", required_argument, nullptr, OPT_USERID},
+  {"with-sigs", no_argument, nullptr, OPT_WITH_SIGS},
+  {"hash", required_argument, nullptr, OPT_HASH_ALG},
+  {"home", required_argument, nullptr, OPT_HOMEDIR},
+  {"homedir", required_argument, nullptr, OPT_HOMEDIR},
+  {"numbits", required_argument, nullptr, OPT_NUMBITS},
+  {"alg", required_argument, nullptr, OPT_ALG},
+  {"sub-alg", required_argument, nullptr, OPT_SUB_ALG},
+  {"s2k-iterations", required_argument, nullptr, OPT_S2K_ITER},
+  {"s2k-msec", required_argument, nullptr, OPT_S2K_MSEC},
+  {"expiration", required_argument, nullptr, OPT_EXPIRATION},
+  {"pass-fd", required_argument, nullptr, OPT_PASSWDFD},
+  {"password", required_argument, nullptr, OPT_PASSWD},
+  {"results", required_argument, nullptr, OPT_RESULTS},
+  {"cipher", required_argument, nullptr, OPT_CIPHER},
+  {"expert", no_argument, nullptr, OPT_EXPERT},
+  {"output", required_argument, nullptr, OPT_OUTPUT},
+  {"overwrite", no_argument, nullptr, OPT_OVERWRITE},
+  {"force", no_argument, nullptr, OPT_FORCE},
+  {"secret", no_argument, nullptr, OPT_SECRET},
+  {"rev-type", required_argument, nullptr, OPT_REV_TYPE},
+  {"rev-reason", required_argument, nullptr, OPT_REV_REASON},
+  {"permissive", no_argument, nullptr, OPT_PERMISSIVE},
+  {"notty", no_argument, nullptr, OPT_NOTTY},
+  {"fix-cv25519-bits", no_argument, nullptr, OPT_FIX_25519_BITS},
+  {"check-cv25519-bits", no_argument, nullptr, OPT_CHK_25519_BITS},
+  {"add-subkey", no_argument, nullptr, OPT_ADD_SUBKEY},
+  {"add-photo", required_argument, nullptr, OPT_ADD_PHOTO},
+  {"set-expire", required_argument, nullptr, OPT_SET_EXPIRE},
+  {"current-time", required_argument, nullptr, OPT_CURTIME},
+  {"allow-old-ciphers", no_argument, nullptr, OPT_ALLOW_OLD_CIPHERS},
+  {"allow-weak-hash", no_argument, nullptr, OPT_ALLOW_WEAK_HASH},
+  {"allow-sha1-key-sigs", no_argument, nullptr, OPT_ALLOW_SHA1},
+  {"keyfile", required_argument, nullptr, OPT_KEYFILE},
+  {"verbose", no_argument, nullptr, OPT_VERBOSE},
+  {NULL, 0, nullptr, 0},
 };
 
 /* list keys */
@@ -176,7 +174,8 @@ print_keys_info(cli_rnp_t *rnp, FILE *fp, const char *filter)
         fprintf(fp, "Key(s) not found.\n");
         return false;
     }
-    fprintf(fp, "%d key%s found\n", (int) keys.size(), (keys.size() == 1) ? "" : "s");
+    const char *plural = keys.size() == 1 ? "" : "s";
+    fprintf(fp, "%d key%s found\n", (int) keys.size(), plural);
     for (auto key : keys) {
         cli_rnp_print_key_info(fp, rnp->ffi, key, psecret, psigs);
     }

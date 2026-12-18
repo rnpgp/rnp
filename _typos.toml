@@ -13,8 +13,6 @@ extend-ignore-re = [
 [default.extend-identifiers]
 validate_desig_revokes = "validate_desig_revokes"
 desig_rev = "desig_rev"
-Nominet = "Nominet"
-NOMINET = "NOMINET"
 PNGs = "PNGs"
 FOF = "FOF"
 EDE3 = "EDE3"

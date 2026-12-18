@@ -349,15 +349,11 @@ rnp_cfg::get_expiration(const std::string &key, uint32_t &seconds) const
     const char *reg = "^([0-9]+)([hdwmy]?)$";
 #ifndef RNP_USE_STD_REGEX
     static regex_t r;
-    static int     compiled;
+    static bool    compile_ok = (regcomp(&r, reg, REG_EXTENDED | REG_ICASE) == 0);
     regmatch_t     matches[3];
-
-    if (!compiled) {
-        compiled = 1;
-        if (regcomp(&r, reg, REG_EXTENDED | REG_ICASE)) {
-            RNP_LOG("failed to compile regexp");
-            return false;
-        }
+    if (!compile_ok) {
+        RNP_LOG("failed to compile regexp");
+        return false;
     }
     if (regexec(&r, val.c_str(), ARRAY_SIZE(matches), matches, 0)) {
         return false;
@@ -533,24 +529,20 @@ rnp_cfg::parse_date(const std::string &s, uint64_t &t) const
     int         year = 0, mon = 0, mday = 0;
 #ifndef RNP_USE_STD_REGEX
     static regex_t r;
-    static int     compiled;
-
-    if (!compiled) {
-        compiled = 1;
-        if (regcomp(&r, reg, REG_EXTENDED)) {
-            /* LCOV_EXCL_START */
-            RNP_LOG("failed to compile regexp");
-            return false;
-            /* LCOV_EXCL_END */
-        }
+    static bool    compile_ok = (regcomp(&r, reg, REG_EXTENDED) == 0);
+    if (!compile_ok) {
+        /* LCOV_EXCL_START */
+        RNP_LOG("failed to compile regexp");
+        return false;
+        /* LCOV_EXCL_END */
     }
     regmatch_t matches[4];
     if (regexec(&r, s.c_str(), ARRAY_SIZE(matches), matches, 0)) {
         return false;
     }
-    year = strtol(&s[matches[1].rm_so], NULL, 10);
-    mon = strtol(&s[matches[2].rm_so], NULL, 10);
-    mday = strtol(&s[matches[3].rm_so], NULL, 10);
+    year = strtol(&s[matches[1].rm_so], nullptr, 10);
+    mon = strtol(&s[matches[2].rm_so], nullptr, 10);
+    mday = strtol(&s[matches[3].rm_so], nullptr, 10);
 #else
     try {
         static std::regex re(reg, std::regex_constants::extended);

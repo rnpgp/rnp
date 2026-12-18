@@ -471,9 +471,9 @@ parse_pubkey(pgp_key_pkt_t &pubkey, const sexp_list_t *s_exp, pgp_pubkey_alg_t a
         pubkey.material = pgp::KeyMaterial::create(dsa);
         break;
     }
-    case PGP_PKA_RSA:
+    case PGP_PKA_RSA_SIGN_ONLY:
     case PGP_PKA_RSA_ENCRYPT_ONLY:
-    case PGP_PKA_RSA_SIGN_ONLY: {
+    case PGP_PKA_RSA: {
         pgp::rsa::Key rsa;
         if (!read_mpi(s_exp, "n", rsa.n) || !read_mpi(s_exp, "e", rsa.e)) {
             return false;
@@ -527,9 +527,9 @@ parse_seckey(pgp_key_pkt_t &seckey, const sexp_list_t *s_exp)
         x.forget();
         return true;
     }
-    case PGP_PKA_RSA:
+    case PGP_PKA_RSA_SIGN_ONLY:
     case PGP_PKA_RSA_ENCRYPT_ONLY:
-    case PGP_PKA_RSA_SIGN_ONLY: {
+    case PGP_PKA_RSA: {
         pgp::mpi d, p, q, u;
         auto     key = dynamic_cast<pgp::RSAKeyMaterial *>(seckey.material.get());
         if (!key || !read_mpi(s_exp, "d", d) || !read_mpi(s_exp, "p", p) ||
@@ -982,9 +982,9 @@ copy_secret_fields(pgp_key_pkt_t &dst, const pgp_key_pkt_t &src)
             dsadst.set_secret(dsasrc.x());
         }
         break;
-    case PGP_PKA_RSA:
-    case PGP_PKA_RSA_ENCRYPT_ONLY:
     case PGP_PKA_RSA_SIGN_ONLY:
+    case PGP_PKA_RSA_ENCRYPT_ONLY:
+    case PGP_PKA_RSA:
         if (src.material->secret()) {
             auto &rsasrc = dynamic_cast<pgp::RSAKeyMaterial &>(*src.material);
             auto &rsadst = dynamic_cast<pgp::RSAKeyMaterial &>(*dst.material);
