@@ -30,14 +30,15 @@
 #include "file-utils.h"
 
 #include <atomic>
+#include <cerrno>
 #include <cstdarg>
 #include <cstdio>
+#include <memory>
 #include <mutex>
-#include <string>
-#include <vector>
 #ifdef _WIN32
 #include <io.h>
 #else
+#include <fcntl.h>
 #include <unistd.h>
 #endif
 
@@ -105,11 +106,15 @@ namespace rnp {
 
 namespace {
 
+struct LogCallback {
+    void (*fn)(void *, const char *) = nullptr;
+    void *userdata = nullptr;
+};
+
 struct LogSink {
-    std::recursive_mutex mtx;
-    FILE *               fp = nullptr;
-    void (*cb)(void *, const char *) = nullptr;
-    void *cb_userdata = nullptr;
+    std::mutex                   mtx;
+    FILE *                       fp = nullptr;
+    std::shared_ptr<LogCallback> cb;
 };
 
 LogSink &
@@ -121,81 +126,109 @@ log_sink()
 }
 
 void
-write_line(FILE *fp, const std::string &line)
+write_line(FILE *fp, const char *line, size_t len) noexcept
 {
-    if (!line.empty()) {
-        (void) fwrite(line.data(), 1, line.size(), fp);
+    if (!fp || !len) {
+        return;
     }
+    (void) fwrite(line, 1, len, fp);
     (void) fflush(fp);
 }
 
-std::string
-format_message(const char *func, const char *file, int line, const char *fmt, va_list ap)
+/* Format one complete, newline-terminated line into buf without allocating.
+ * Returns the number of bytes written (excluding the terminating NUL). */
+size_t
+format_line(char *      buf,
+            size_t      size,
+            const char *func,
+            const char *file,
+            int         line,
+            const char *fmt,
+            va_list     ap) noexcept
 {
-    char    stackbuf[512];
-    va_list ap_copy;
-    va_copy(ap_copy, ap);
-    int len = vsnprintf(stackbuf, sizeof(stackbuf), fmt, ap);
-    if (len < 0) {
-        va_end(ap_copy);
-        return std::string();
+    if (size < 2) {
+        if (size) {
+            buf[0] = '\0';
+        }
+        return 0;
     }
 
-    std::string body;
-    if ((size_t) len < sizeof(stackbuf)) {
-        body.assign(stackbuf, (size_t) len);
-        va_end(ap_copy);
-    } else {
-        std::vector<char> buf((size_t) len + 1);
-        (void) vsnprintf(buf.data(), buf.size(), fmt, ap_copy);
-        va_end(ap_copy);
-        body.assign(buf.data(), (size_t) len);
-    }
-
-    std::string out;
+    size_t pos = 0;
+    int    n;
     if (func) {
-        out.append("[");
-        out.append(func);
-        out.append("() ");
-        out.append(file ? file : "");
-        out.append(":");
-        out.append(std::to_string(line));
-        out.append("] ");
+        n = snprintf(buf, size, "[%s() %s:%d] ", func, file ? file : "", line);
     } else {
-        out.append("[LOG] ");
+        n = snprintf(buf, size, "[LOG] ");
     }
-    out.append(body);
-    out.push_back('\n');
-    return out;
+    if (n < 0) {
+        buf[0] = '\0';
+        return 0;
+    }
+    pos = ((size_t) n < size) ? (size_t) n : size - 1;
+
+    if (pos + 1 < size) {
+        /* Reserve one byte for the newline and one for the terminating NUL. */
+        n = vsnprintf(buf + pos, size - pos - 1, fmt, ap);
+        if (n >= 0) {
+            if ((size_t) n < size - pos - 1) {
+                pos += (size_t) n;
+            } else {
+                pos = size - 2;
+            }
+        }
+    } else {
+        pos = size - 2;
+    }
+
+    buf[pos++] = '\n';
+    buf[pos] = '\0';
+    return pos;
 }
 
 void
-log_emit(
-  FILE *explicit_fp, const char *func, const char *file, int line, const char *fmt, va_list ap)
+log_emit(FILE *      explicit_fp,
+         const char *func,
+         const char *file,
+         int         line,
+         const char *fmt,
+         va_list     ap) noexcept
 {
-    std::string                           msg = format_message(func, file, line, fmt, ap);
-    LogSink &                             sink = log_sink();
-    std::lock_guard<std::recursive_mutex> lock(sink.mtx);
+    char   buf[2048];
+    size_t len = format_line(buf, sizeof(buf), func, file, line, fmt, ap);
+
     if (explicit_fp) {
-        write_line(explicit_fp, msg);
+        write_line(explicit_fp, buf, len);
         return;
     }
-    if (sink.cb) {
-        sink.cb(sink.cb_userdata, msg.c_str());
-        return;
-    }
-    write_line(sink.fp ? sink.fp : stderr, msg);
-}
 
-void
-clear_sink(LogSink &sink)
-{
-    if (sink.fp) {
-        fclose(sink.fp);
-        sink.fp = nullptr;
+    LogSink &                    sink = log_sink();
+    std::shared_ptr<LogCallback> cb;
+    {
+        std::lock_guard<std::mutex> lock(sink.mtx);
+        if (sink.fp) {
+            write_line(sink.fp, buf, len);
+            return;
+        }
+        cb = sink.cb;
+        if (!cb) {
+            write_line(stderr, buf, len);
+            return;
+        }
     }
-    sink.cb = nullptr;
-    sink.cb_userdata = nullptr;
+
+    /* Call the user callback without holding the sink lock. A message emitted from
+     * within the callback falls back to stderr to avoid recursion. */
+    static thread_local bool in_callback = false;
+    if (in_callback) {
+        write_line(stderr, buf, len);
+        return;
+    }
+    in_callback = true;
+    try {
+        cb->fn(cb->userdata, buf);
+    } catch (...) {
+    }
+    in_callback = false;
 }
 
 } // namespace
@@ -203,12 +236,14 @@ clear_sink(LogSink &sink)
 bool
 log_set_fd(int fd)
 {
+    LogSink &sink = log_sink();
     if (fd < 0) {
-        LogSink &sink = log_sink();
-        {
-            std::lock_guard<std::recursive_mutex> lock(sink.mtx);
-            clear_sink(sink);
+        std::lock_guard<std::mutex> lock(sink.mtx);
+        if (sink.fp) {
+            fclose(sink.fp);
+            sink.fp = nullptr;
         }
+        sink.cb.reset();
         reset_rnp_log_switch();
         return true;
     }
@@ -216,7 +251,17 @@ log_set_fd(int fd)
 #ifdef _WIN32
     int dupfd = _dup(fd);
 #else
+#ifdef F_DUPFD_CLOEXEC
+    int dupfd;
+    do {
+        dupfd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+    } while ((dupfd < 0) && (errno == EINTR));
+#else
     int dupfd = dup(fd);
+    if (dupfd >= 0) {
+        (void) fcntl(dupfd, F_SETFD, FD_CLOEXEC);
+    }
+#endif
 #endif
     if (dupfd < 0) {
         return false;
@@ -231,33 +276,35 @@ log_set_fd(int fd)
         return false;
     }
 
-    LogSink &sink = log_sink();
     {
-        std::lock_guard<std::recursive_mutex> lock(sink.mtx);
+        std::lock_guard<std::mutex> lock(sink.mtx);
         if (sink.fp) {
             fclose(sink.fp);
         }
         sink.fp = fp;
-        sink.cb = nullptr;
-        sink.cb_userdata = nullptr;
+        sink.cb.reset();
+        set_rnp_log_switch(1);
     }
-    set_rnp_log_switch(1);
     return true;
 }
 
 void
 log_set_callback(void (*cb)(void *, const char *), void *userdata)
 {
-    LogSink &sink = log_sink();
-    {
-        std::lock_guard<std::recursive_mutex> lock(sink.mtx);
-        if (sink.fp) {
-            fclose(sink.fp);
-            sink.fp = nullptr;
-        }
-        sink.cb = cb;
-        sink.cb_userdata = userdata;
+    std::shared_ptr<LogCallback> holder;
+    if (cb) {
+        holder = std::make_shared<LogCallback>();
+        holder->fn = cb;
+        holder->userdata = userdata;
     }
+
+    LogSink &                   sink = log_sink();
+    std::lock_guard<std::mutex> lock(sink.mtx);
+    if (sink.fp) {
+        fclose(sink.fp);
+        sink.fp = nullptr;
+    }
+    sink.cb = std::move(holder);
     if (cb) {
         set_rnp_log_switch(1);
     } else {
@@ -266,7 +313,7 @@ log_set_callback(void (*cb)(void *, const char *), void *userdata)
 }
 
 void
-log_write(const char *func, const char *file, int line, const char *fmt, ...)
+log_write(const char *func, const char *file, int line, const char *fmt, ...) noexcept
 {
     va_list ap;
     va_start(ap, fmt);
@@ -275,7 +322,8 @@ log_write(const char *func, const char *file, int line, const char *fmt, ...)
 }
 
 void
-log_write_fp(FILE *fp, const char *func, const char *file, int line, const char *fmt, ...)
+log_write_fp(
+  FILE *fp, const char *func, const char *file, int line, const char *fmt, ...) noexcept
 {
     va_list ap;
     va_start(ap, fmt);
@@ -284,7 +332,7 @@ log_write_fp(FILE *fp, const char *func, const char *file, int line, const char 
 }
 
 void
-log_write_plain(const char *fmt, ...)
+log_write_plain(const char *fmt, ...) noexcept
 {
     va_list ap;
     va_start(ap, fmt);
@@ -293,7 +341,7 @@ log_write_plain(const char *fmt, ...)
 }
 
 void
-log_write_fp_plain(FILE *fp, const char *fmt, ...)
+log_write_fp_plain(FILE *fp, const char *fmt, ...) noexcept
 {
     va_list ap;
     va_start(ap, fmt);
