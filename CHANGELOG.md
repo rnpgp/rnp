@@ -7,6 +7,13 @@
 * Add `rnp_log_set_fd()` and `rnp_log_set_callback()` to direct the library's diagnostic
   log output to a file descriptor or a callback with user context instead of `stderr`.
   Installing a sink enables logging; passing `-1`/`NULL` restores the default.
+* Add `encrypt` and `decrypt` subcommands to `rnpsop`, with certificate and password
+  recipients, encrypt-and-sign, `--session-key-out` and `--with-session-key` session key
+  stashing, `--profile` and `--for` selection, and decryption-time signature verification
+  via `--verifications-out` and `--verify-with`. Add the supporting FFI calls
+  `rnp_op_encrypt_set_text()`, `rnp_op_encrypt_get_session_key()`,
+  `rnp_op_verify_add_session_key()`, `rnp_op_verify_get_session_key()` and
+  `rnp_key_get_key_flags()`.
 * Add the `ENABLE_G10` CMake option (on by default). Building with `ENABLE_G10=Off`
   excludes the G10 key store (the GnuPG-style s-expression key format used for the
   `private-keys-v1.d` directory of a GnuPG home) together with its `sexpp` library

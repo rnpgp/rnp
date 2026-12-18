@@ -7950,6 +7950,281 @@ class RnpSop(unittest.TestCase):
         ret, _, _ = self.sop_run_bytes(['change-key-password'], b'not a key')
         self.assertEqual(ret, 41)
 
+    def test_encrypt_decrypt_key(self):
+        cert = self.write_keyfile('enc.alice.cert', self.UID1)
+        tsk = self.write_keyfile('enc.alice.tsk', self.UID1, secret=True)
+        pw = reg_workfiles('enc', '.pw')[0]
+        write_fixture_file(pw)
+        src = reg_workfiles('enc', '.txt')[0]
+        random_text(src, 1000)
+        data = read_file_bytes(src)
+
+        # encrypt to a certificate and decrypt with its secret key
+        ret, enc, err = self.sop_run_bytes(['encrypt', cert], data)
+        self.assertEqual(ret, 0, err)
+        self.assertIn(b'-----BEGIN PGP MESSAGE-----', enc)
+        ret, dec, err = self.sop_run_bytes(
+            ['decrypt', '--with-key-password=' + pw, tsk], enc)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(dec, data)
+
+        # binary output without armor
+        ret, encbin, err = self.sop_run_bytes(['encrypt', '--no-armor', cert], data)
+        self.assertEqual(ret, 0, err)
+        self.assertNotIn(b'-----BEGIN PGP MESSAGE-----', encbin)
+        ret, dec, err = self.sop_run_bytes(
+            ['decrypt', '--with-key-password=' + pw, tsk], encbin)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(dec, data)
+
+        # signed and encrypted, then decrypted with signature verification
+        payload = b'encrypt and sign test\n'
+        ret, senc, err = self.sop_run_bytes(
+            ['encrypt', '--sign-with=' + tsk, '--with-key-password=' + pw, cert],
+            payload)
+        self.assertEqual(ret, 0, err)
+        ret, dec, err = self.sop_run_bytes(
+            ['decrypt', '--with-key-password=' + pw, tsk], senc)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(dec, payload)
+
+        vout = reg_workfiles('enc', '.ver')[0]
+        ret, dec, err = self.sop_run_bytes(
+            ['decrypt', '--with-key-password=' + pw, '--verifications-out=' + vout,
+             '--verify-with=' + cert, tsk], senc)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(dec, payload)
+        lines = read_file_bytes(vout).decode(CONSOLE_ENCODING).splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertRegex(lines[0], self.RE_VERIFICATIONS)
+        self.assertIn('mode:binary', lines[0])
+        self.assertIn(cert, lines[0])
+
+        # an unrelated verification certificate yields an empty result, still exit 0
+        other = self.write_keyfile('enc.bob.cert', self.UID2)
+        vout2 = reg_workfiles('enc', '.ver2')[0]
+        ret, dec, err = self.sop_run_bytes(
+            ['decrypt', '--with-key-password=' + pw, '--verifications-out=' + vout2,
+             '--verify-with=' + other, tsk], senc)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(dec, payload)
+        self.assertEqual(read_file_bytes(vout2), b'')
+
+        # time window filtering
+        vout3 = reg_workfiles('enc', '.ver3')[0]
+        ret, dec, err = self.sop_run_bytes(
+            ['decrypt', '--with-key-password=' + pw, '--verifications-out=' + vout3,
+             '--verify-with=' + cert, '--verify-not-after=2000-01-01T00:00:00Z', tsk],
+            senc)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(dec, payload)
+        self.assertEqual(read_file_bytes(vout3), b'')
+        vout3b = reg_workfiles('enc', '.ver3b')[0]
+        ret, dec, err = self.sop_run_bytes(
+            ['decrypt', '--with-key-password=' + pw, '--verifications-out=' + vout3b,
+             '--verify-with=' + cert, '--verify-not-before=2000-01-01T00:00:00Z', tsk],
+            senc)
+        self.assertEqual(ret, 0, err)
+        self.assertNotEqual(len(read_file_bytes(vout3b)), 0)
+
+        # text mode creates a text literal and text signatures
+        tpayload = b'line one\r\nline two\r\n'
+        ret, tenc, err = self.sop_run_bytes(
+            ['encrypt', '--as=text', '--sign-with=' + tsk, '--with-key-password=' + pw,
+             cert], tpayload)
+        self.assertEqual(ret, 0, err)
+        vout4 = reg_workfiles('enc', '.ver4')[0]
+        ret, dec, err = self.sop_run_bytes(
+            ['decrypt', '--with-key-password=' + pw, '--verifications-out=' + vout4,
+             '--verify-with=' + cert, tsk], tenc)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(dec, tpayload)
+        self.assertIn('mode:text', read_file_bytes(vout4).decode(CONSOLE_ENCODING))
+        ret, _, _ = self.sop_run_bytes(['encrypt', '--as=text', cert], b'\xff\xfe')
+        self.assertEqual(ret, 53)
+
+        # --for modes and profiles
+        for mode in ['any', 'storage', 'communications']:
+            ret, out, err = self.sop_run_bytes(['encrypt', '--for=' + mode, cert], payload)
+            self.assertEqual(ret, 0, err)
+            ret, dec, err = self.sop_run_bytes(
+                ['decrypt', '--with-key-password=' + pw, tsk], out)
+            self.assertEqual(ret, 0, err)
+            self.assertEqual(dec, payload)
+        ret, _, _ = self.sop_run_bytes(['encrypt', '--for=bogus', cert], payload)
+        self.assertEqual(ret, 41)
+        for profile in ['default', 'compatibility', 'performance', 'security']:
+            ret, _, err = self.sop_run_bytes(['encrypt', '--profile=' + profile, cert],
+                                             payload)
+            self.assertEqual(ret, 0, err)
+        ret, _, _ = self.sop_run_bytes(['encrypt', '--profile=bogus', cert], payload)
+        self.assertEqual(ret, 89)
+        ret, out, err = self.sop_run(['list-profiles', 'encrypt'])
+        self.assertEqual(ret, 0, err)
+        self.assertIn('default:', out)
+        for alias in ['compatibility', 'performance', 'security']:
+            self.assertIn(alias, out)
+
+        # argument errors
+        ret, _, _ = self.sop_run_bytes(['encrypt'], payload)
+        self.assertEqual(ret, 19)
+        ret, _, _ = self.sop_run_bytes(['encrypt', tsk], payload)
+        self.assertEqual(ret, 41)
+        ret, _, _ = self.sop_run_bytes(
+            ['encrypt', os.path.join(WORKDIR, 'no-such-cert.asc')], payload)
+        self.assertEqual(ret, 61)
+        ret, _, _ = self.sop_run_bytes(['encrypt', '--sign-with=' + tsk, cert], payload)
+        self.assertEqual(ret, 67)
+
+    def test_encrypt_decrypt_password(self):
+        pw = reg_workfiles('encp', '.pw')[0]
+        write_fixture_file(pw)
+        cert = self.write_keyfile('encp.alice.cert', self.UID1)
+        tsk = self.write_keyfile('encp.alice.tsk', self.UID1, secret=True)
+        payload = b'password protected data\n'
+
+        ret, enc, err = self.sop_run_bytes(['encrypt', '--with-password=' + pw], payload)
+        self.assertEqual(ret, 0, err)
+        self.assertIn(b'-----BEGIN PGP MESSAGE-----', enc)
+        # trailing newline in the password file is trimmed on encryption
+        ret, dec, err = self.sop_run_bytes(
+            ['decrypt', '--with-password=@ENV:PW'], enc, extra_env={'PW': 'password'})
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(dec, payload)
+        # and the decrypt side retries with trailing whitespace removed
+        ret, dec, err = self.sop_run_bytes(['decrypt', '--with-password=' + pw], enc)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(dec, payload)
+        ret, _, _ = self.sop_run_bytes(
+            ['decrypt', '--with-password=@ENV:BAD'], enc, extra_env={'BAD': 'wrong'})
+        self.assertEqual(ret, 29)
+        ret, _, _ = self.sop_run_bytes(
+            ['encrypt', '--with-password=@ENV:EMPTY'], payload, extra_env={'EMPTY': ''})
+        self.assertEqual(ret, 31)
+
+        # more than three password candidates: the retry loop continues past
+        # the per-execute attempt limit
+        env = {'W1': 'w1', 'W2': 'w2', 'W3': 'w3', 'W4': 'w4', 'GOOD': 'password'}
+        ret, dec, err = self.sop_run_bytes(
+            ['decrypt', '--with-password=@ENV:W1', '--with-password=@ENV:W2',
+             '--with-password=@ENV:W3', '--with-password=@ENV:W4',
+             '--with-password=@ENV:GOOD'],
+            enc, extra_env=env)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(dec, payload)
+
+        # session key stashing and reuse
+        skout = reg_workfiles('encp', '.sk')[0]
+        ret, enc2, err = self.sop_run_bytes(
+            ['encrypt', '--with-password=' + pw, '--session-key-out=' + skout],
+            payload)
+        self.assertEqual(ret, 0, err)
+        sktext = read_file_bytes(skout).decode(CONSOLE_ENCODING)
+        self.assertRegex(sktext, r'^\d+:[0-9A-F]+\n$')
+        ret, dec, err = self.sop_run_bytes(
+            ['decrypt', '--with-session-key=@ENV:SK'], enc2,
+            extra_env={'SK': sktext.strip().lower() + ' \n'})
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(dec, payload)
+        ret, _, _ = self.sop_run_bytes(
+            ['encrypt', '--with-password=' + pw, '--session-key-out=' + skout],
+            payload)
+        self.assertEqual(ret, 59)
+        ret, _, _ = self.sop_run_bytes(
+            ['decrypt', '--with-session-key=@ENV:BADSK'], enc2,
+            extra_env={'BADSK': '9:ABCD'})
+        self.assertEqual(ret, 41)
+
+        # session key stashing for public-key encryption and decryption
+        skout2 = reg_workfiles('encp', '.sk2')[0]
+        ret, enc3, err = self.sop_run_bytes(
+            ['encrypt', '--session-key-out=' + skout2, cert], payload)
+        self.assertEqual(ret, 0, err)
+        sktext2 = read_file_bytes(skout2).decode(CONSOLE_ENCODING)
+        self.assertRegex(sktext2, r'^\d+:[0-9A-F]+\n$')
+        ret, dec, err = self.sop_run_bytes(
+            ['decrypt', '--with-session-key=@ENV:SK2'], enc3,
+            extra_env={'SK2': sktext2.strip()})
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(dec, payload)
+        skout3 = reg_workfiles('encp', '.sk3')[0]
+        ret, dec, err = self.sop_run_bytes(
+            ['decrypt', '--session-key-out=' + skout3, '--with-key-password=' + pw,
+             tsk], enc3)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(dec, payload)
+        self.assertEqual(read_file_bytes(skout3).decode(CONSOLE_ENCODING), sktext2)
+
+        # missing decrypt inputs and plaintext input
+        ret, _, _ = self.sop_run_bytes(['decrypt'], enc)
+        self.assertEqual(ret, 19)
+        ret, _, _ = self.sop_run_bytes(
+            ['decrypt', '--with-password=' + pw], b'not encrypted')
+        self.assertEqual(ret, 41)
+
+    def test_decrypt_verification_errors(self):
+        cert = self.write_keyfile('encv.alice.cert', self.UID1)
+        pw = reg_workfiles('encv', '.pw')[0]
+        write_fixture_file(pw)
+        tsk = self.write_keyfile('encv.alice.tsk', self.UID1, secret=True)
+        payload = b'decrypt error handling\n'
+        ret, enc, err = self.sop_run_bytes(
+            ['encrypt', '--sign-with=' + tsk, '--with-key-password=' + pw, cert],
+            payload)
+        self.assertEqual(ret, 0, err)
+
+        # incomplete verification instructions
+        vout = reg_workfiles('encv', '.ver')[0]
+        ret, _, _ = self.sop_run_bytes(
+            ['decrypt', '--with-key-password=' + pw, '--verifications-out=' + vout, tsk],
+            enc)
+        self.assertEqual(ret, 23)
+        ret, _, _ = self.sop_run_bytes(
+            ['decrypt', '--with-key-password=' + pw, '--verify-with=' + cert, tsk], enc)
+        self.assertEqual(ret, 23)
+        ret, _, _ = self.sop_run_bytes(
+            ['decrypt', '--with-key-password=' + pw, '--verify-not-before=2000-01-01Z',
+             tsk], enc)
+        self.assertEqual(ret, 23)
+        # historic option name still works and warns
+        vout_old = reg_workfiles('encv', '.verold')[0]
+        ret, dec, err = self.sop_run_bytes(
+            ['decrypt', '--with-key-password=' + pw, '--verify-out=' + vout_old,
+             '--verify-with=' + cert, tsk], enc)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(dec, payload)
+        self.assertIn('deprecated', err)
+        self.assertNotEqual(len(read_file_bytes(vout_old)), 0)
+
+        # locked decryption key errors
+        ret, enc_locked, err = self.sop_run_bytes(['encrypt', cert], payload)
+        self.assertEqual(ret, 0, err)
+        ret, _, _ = self.sop_run_bytes(
+            ['decrypt', '--with-key-password=@ENV:WRONG', tsk], enc_locked,
+            extra_env={'WRONG': 'not-the-password'})
+        self.assertEqual(ret, 67)
+        # --with-password must not unlock a KEYS secret key
+        ret, _, _ = self.sop_run_bytes(
+            ['decrypt', '--with-password=@ENV:GOOD', tsk], enc_locked,
+            extra_env={'GOOD': 'password'})
+        self.assertEqual(ret, 67)
+        ret, dec, err = self.sop_run_bytes(
+            ['decrypt', '--with-key-password=@ENV:GOOD', tsk], enc_locked,
+            extra_env={'GOOD': 'password'})
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(dec, payload)
+
+        # tampered binary ciphertext cannot be decrypted
+        ret, encbin, err = self.sop_run_bytes(
+            ['encrypt', '--no-armor', cert], payload)
+        self.assertEqual(ret, 0, err)
+        tampered = bytearray(encbin)
+        tampered[len(tampered) // 2] ^= 0x01
+        ret, _, _ = self.sop_run_bytes(
+            ['decrypt', '--with-key-password=@ENV:GOOD', tsk], bytes(tampered),
+            extra_env={'GOOD': 'password'})
+        self.assertEqual(ret, 29)
+
     def test_verify_detached(self):
         src, sig, cert = reg_workfiles('msg', '.txt', '.txt.sig', '.cert')
         random_text(src, 1000)

@@ -47,6 +47,15 @@
  *               [--with-key-password=PASSWORD...] [--as={binary|text}] [--] KEYS [KEYS...]
  *   rnpsop inline-sign [--no-armor] [--with-key-password=PASSWORD...]
  *                      [--as={binary|text|clearsigned}] [--] KEYS [KEYS...]
+ *   rnpsop encrypt [--as={binary|text}] [--no-armor] [--with-password=PASSWORD...]
+ *                  [--sign-with=KEYS...] [--with-key-password=PASSWORD...]
+ *                  [--profile=PROFILE] [--session-key-out=SESSIONKEY]
+ *                  [--for={storage|communications|any}] [--] [CERTS...]
+ *   rnpsop decrypt [--session-key-out=SESSIONKEY] [--with-session-key=SESSIONKEY...]
+ *                  [--with-password=PASSWORD...] [--with-key-password=PASSWORD...]
+ *                  [--verifications-out=VERIFICATIONS [--verify-with=CERTS...]
+ *                   [--verify-not-before=DATE] [--verify-not-after=DATE]]
+ *                  [--] [KEYS...]
  *   rnpsop generate-key [--no-armor] [--with-key-password=PASSWORD]
  *                       [--profile=PROFILE] [--signing-only] [--] [USERID...]
  *   rnpsop revoke-key [--no-armor] [--with-key-password=PASSWORD...]
@@ -97,7 +106,11 @@ enum sop_err : int {
     SOP_OK = 0,
     SOP_UNSPECIFIED_FAILURE = 1,
     SOP_NO_SIGNATURE = 3,
+    SOP_UNSUPPORTED_ASYMMETRIC_ALGO = 13,
+    SOP_CERT_CANNOT_ENCRYPT = 17,
     SOP_MISSING_ARG = 19,
+    SOP_INCOMPLETE_VERIFICATION = 23,
+    SOP_CANNOT_DECRYPT = 29,
     SOP_PASSWORD_NOT_HUMAN_READABLE = 31,
     SOP_UNSUPPORTED_OPTION = 37,
     SOP_BAD_DATA = 41,
@@ -186,6 +199,16 @@ print_usage(FILE *fp)
       "  inline-sign [--no-armor] [--with-key-password=PASSWORD...]\n"
       "              [--as={binary|text|clearsigned}] [--] KEYS [KEYS...]\n"
       "      Create an inline-signed message from the DATA read from standard input.\n"
+      "  encrypt [--as={binary|text}] [--no-armor] [--with-password=PASSWORD...]\n"
+      "          [--sign-with=KEYS...] [--with-key-password=PASSWORD...]\n"
+      "          [--profile=PROFILE] [--session-key-out=SESSIONKEY]\n"
+      "          [--for={storage|communications|any}] [--] [CERTS...]\n"
+      "      Encrypt DATA read from standard input to certificates and/or passwords.\n"
+      "  decrypt [--session-key-out=SESSIONKEY] [--with-session-key=SESSIONKEY...]\n"
+      "          [--with-password=PASSWORD...] [--with-key-password=PASSWORD...]\n"
+      "          [--verifications-out=VERIFICATIONS [--verify-with=CERTS...]\n"
+      "           [--verify-not-before=DATE] [--verify-not-after=DATE]] [--] [KEYS...]\n"
+      "      Decrypt CIPHERTEXT read from standard input.\n"
       "  generate-key [--no-armor] [--with-key-password=PASSWORD]\n"
       "               [--profile=PROFILE] [--signing-only] [--] [USERID...]\n"
       "      Generate a new OpenPGP key.\n"
@@ -848,7 +871,11 @@ read_password_option(const std::string &arg, std::vector<std::string> &passwords
         return err;
     }
     try {
-        passwords.emplace_back((const char *) blob.data(), blob.size());
+        if (blob.empty()) {
+            passwords.emplace_back();
+        } else {
+            passwords.emplace_back((const char *) blob.data(), blob.size());
+        }
     } catch (const std::exception &e) {
         warn_msg("failed to buffer password: %s", e.what());
         return SOP_UNSPECIFIED_FAILURE;
@@ -1427,6 +1454,432 @@ check_output_target(const std::string &arg)
     return SOP_OK;
 }
 
+/* ---------- encryption and decryption helpers ---------- */
+
+/* OpenPGP symmetric algorithm identifiers (RFC 9580, section 9.3). */
+struct SymmAlgName {
+    unsigned    id;
+    const char *name;
+    size_t      keylen;
+};
+
+static const SymmAlgName SYMM_ALGS[] = {
+  {1, "IDEA", 16},
+  {2, "TRIPLEDES", 24},
+  {3, "CAST5", 16},
+  {4, "BLOWFISH", 16},
+  {7, "AES128", 16},
+  {8, "AES192", 24},
+  {9, "AES256", 32},
+  {10, "TWOFISH", 32},
+  {11, "CAMELLIA128", 16},
+  {12, "CAMELLIA192", 24},
+  {13, "CAMELLIA256", 32},
+  {105, "SM4", 16},
+};
+
+static const SymmAlgName *
+symm_alg_by_id(unsigned id)
+{
+    for (const auto &alg : SYMM_ALGS) {
+        if (alg.id == id) {
+            return &alg;
+        }
+    }
+    return NULL;
+}
+
+static const SymmAlgName *
+symm_alg_by_name(const std::string &name)
+{
+    for (const auto &alg : SYMM_ALGS) {
+        if (rnp::str_case_eq(alg.name, name.c_str())) {
+            return &alg;
+        }
+    }
+    return NULL;
+}
+
+static int
+hex_digit_value(char c)
+{
+    if ((c >= '0') && (c <= '9')) {
+        return c - '0';
+    }
+    if ((c >= 'a') && (c <= 'f')) {
+        return c - 'a' + 10;
+    }
+    if ((c >= 'A') && (c <= 'F')) {
+        return c - 'A' + 10;
+    }
+    return -1;
+}
+
+/* Parse an ALGONUM:HEXKEY SESSIONKEY (draft-dkg-openpgp-stateless-cli, 7.7). */
+static int
+parse_session_key(const std::string &text, std::string &cipher, std::vector<uint8_t> &key)
+{
+    size_t end = text.size();
+    while (end && isspace((unsigned char) text[end - 1])) {
+        end--;
+    }
+    std::string value = text.substr(0, end);
+    size_t      colon = value.find(':');
+    if ((colon == std::string::npos) || !colon) {
+        return SOP_BAD_DATA;
+    }
+    unsigned id = 0;
+    for (size_t i = 0; i < colon; i++) {
+        if (!isdigit((unsigned char) value[i])) {
+            return SOP_BAD_DATA;
+        }
+        id = id * 10 + (unsigned) (value[i] - '0');
+        if (id > 255) {
+            return SOP_BAD_DATA;
+        }
+    }
+    const SymmAlgName *alg = symm_alg_by_id(id);
+    if (!alg) {
+        return SOP_BAD_DATA;
+    }
+    std::string hex = value.substr(colon + 1);
+    if (hex.empty() || (hex.size() % 2) || ((hex.size() / 2) != alg->keylen)) {
+        return SOP_BAD_DATA;
+    }
+    key.clear();
+    for (size_t i = 0; i < hex.size(); i += 2) {
+        int hi = hex_digit_value(hex[i]);
+        int lo = hex_digit_value(hex[i + 1]);
+        if ((hi < 0) || (lo < 0)) {
+            return SOP_BAD_DATA;
+        }
+        key.push_back((uint8_t)((hi << 4) | lo));
+    }
+    cipher = alg->name;
+    return SOP_OK;
+}
+
+static int
+format_session_key(const std::string &cipher,
+                   const uint8_t *    key,
+                   size_t             key_len,
+                   std::string &      out)
+{
+    const SymmAlgName *alg = symm_alg_by_name(cipher);
+    if (!alg || (alg->keylen != key_len) || (!key && key_len)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    char idbuf[16];
+    snprintf(idbuf, sizeof(idbuf), "%u:", alg->id);
+    out = idbuf;
+    static const char hexdigits[] = "0123456789ABCDEF";
+    for (size_t i = 0; i < key_len; i++) {
+        out.push_back(hexdigits[key[i] >> 4]);
+        out.push_back(hexdigits[key[i] & 0x0F]);
+    }
+    out.push_back('\n');
+    return SOP_OK;
+}
+
+static bool
+trim_trailing_whitespace(std::string &s)
+{
+    size_t old = s.size();
+    while (!s.empty() && isspace((unsigned char) s.back())) {
+        s.pop_back();
+    }
+    return s.size() != old;
+}
+
+/* Read and validate an indirect PASSWORD for sop encrypt (section 11.8.1). */
+static int
+read_encrypt_password_option(const std::string &arg, std::string &password)
+{
+    std::vector<uint8_t> blob;
+    int                  err = read_input(arg, blob);
+    if (err != SOP_OK) {
+        return err;
+    }
+    if (!is_valid_utf8(blob)) {
+        warn_msg("password is not valid UTF-8");
+        return SOP_PASSWORD_NOT_HUMAN_READABLE;
+    }
+    std::string pw;
+    if (!blob.empty()) {
+        pw.assign((const char *) blob.data(), blob.size());
+    }
+    trim_trailing_whitespace(pw);
+    if (pw.empty() || (pw.find('\0') != std::string::npos)) {
+        warn_msg("password is not human-readable");
+        return SOP_PASSWORD_NOT_HUMAN_READABLE;
+    }
+    password = pw;
+    return SOP_OK;
+}
+
+/* Password candidates for SKESK decryption; each supplied password is tried as-is
+ * and then with trailing whitespace removed (section 11.8.2). */
+struct SeskPasswordProvider {
+    std::vector<std::string> candidates;
+    size_t                   index;
+    explicit SeskPasswordProvider(const std::vector<std::string> &passwords) : index(0)
+    {
+        for (const auto &pw : passwords) {
+            candidates.push_back(pw);
+            std::string trimmed = pw;
+            if (trim_trailing_whitespace(trimmed) && (trimmed != pw)) {
+                candidates.push_back(trimmed);
+            }
+        }
+    }
+    bool
+    has_remaining() const
+    {
+        return index < candidates.size();
+    }
+};
+
+static bool
+sop_password_cb(rnp_ffi_t        ffi,
+                void *           app_ctx,
+                rnp_key_handle_t key,
+                const char *     pgp_context,
+                char             buf[],
+                size_t           buf_len)
+{
+    (void) ffi;
+    (void) key;
+    if (!app_ctx || !pgp_context || !buf || !buf_len ||
+        strcmp(pgp_context, "decrypt (symmetric)") != 0) {
+        return false;
+    }
+    auto *provider = static_cast<SeskPasswordProvider *>(app_ctx);
+    while (provider->has_remaining()) {
+        const std::string &pw = provider->candidates[provider->index++];
+        if (pw.size() < buf_len) {
+            memcpy(buf, pw.data(), pw.size());
+            buf[pw.size()] = '\0';
+            return true;
+        }
+    }
+    return false;
+}
+
+static const uint32_t KEY_FLAGS_ENCRYPT = 0x0CU;
+static const uint32_t KEY_FLAGS_COMMS = 0x04U;
+static const uint32_t KEY_FLAGS_STORAGE = 0x08U;
+
+static void
+unlock_decryption_key_component(rnp_key_handle_t                key,
+                                const std::vector<std::string> &passwords,
+                                bool &                          locked_decrypt_key)
+{
+    if (!key) {
+        return;
+    }
+    bool have_secret = false;
+    if (rnp_key_have_secret(key, &have_secret) || !have_secret) {
+        return;
+    }
+    unlock_key_with_passwords(key, passwords);
+    bool locked = false;
+    if (!rnp_key_is_locked(key, &locked) && locked) {
+        uint32_t flags = 0;
+        if (!rnp_key_get_key_flags(key, &flags) && (flags & KEY_FLAGS_ENCRYPT)) {
+            locked_decrypt_key = true;
+        }
+    }
+}
+
+static void
+unlock_decryption_keys(rnp_key_handle_t                primary,
+                       const std::vector<std::string> &passwords,
+                       bool &                          locked_decrypt_key)
+{
+    if (!primary) {
+        return;
+    }
+    unlock_decryption_key_component(primary, passwords, locked_decrypt_key);
+    size_t count = 0;
+    if (rnp_key_get_subkey_count(primary, &count)) {
+        return;
+    }
+    for (size_t i = 0; i < count; i++) {
+        RnpKey sub;
+        if (!rnp_key_get_subkey_at(primary, i, &sub.key) && sub.key) {
+            unlock_decryption_key_component(sub.key, passwords, locked_decrypt_key);
+        }
+    }
+}
+
+/* Check whether key matches the requested --for mode, is valid, and whether its
+ * algorithm is supported by the crypto backend. */
+static bool
+key_encryption_capable(rnp_key_handle_t key, uint32_t want, bool &alg_supported)
+{
+    alg_supported = false;
+    if (!key) {
+        return false;
+    }
+    uint32_t flags = 0;
+    if (rnp_key_get_key_flags(key, &flags) || !(flags & want)) {
+        return false;
+    }
+    bool valid = false;
+    if (rnp_key_is_valid(key, &valid) || !valid) {
+        return false;
+    }
+    char *alg = NULL;
+    if (rnp_key_get_alg(key, &alg) || !alg) {
+        if (alg) {
+            rnp_buffer_destroy(alg);
+        }
+        return false;
+    }
+    bool supported = false;
+    if (rnp_supports_feature(RNP_FEATURE_PK_ALG, alg, &supported)) {
+        supported = false;
+    }
+    rnp_buffer_destroy(alg);
+    alg_supported = supported;
+    return true;
+}
+
+static int
+add_recipient_from_cert(rnp_op_encrypt_t   op,
+                        rnp_key_handle_t   primary,
+                        const std::string &for_mode,
+                        const std::string &cert_fpr)
+{
+    uint32_t want = KEY_FLAGS_ENCRYPT;
+    if (for_mode == "communications") {
+        want = KEY_FLAGS_COMMS;
+    } else if (for_mode == "storage") {
+        want = KEY_FLAGS_STORAGE;
+    }
+
+    bool saw_unsupported = false;
+    bool supported = false;
+    if (key_encryption_capable(primary, want, supported)) {
+        if (supported) {
+            rnp_result_t ret = rnp_op_encrypt_add_recipient(op, primary);
+            if (!ret) {
+                return SOP_OK;
+            }
+            if (ret == RNP_ERROR_NO_SUITABLE_KEY) {
+                return SOP_CERT_CANNOT_ENCRYPT;
+            }
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+        saw_unsupported = true;
+    }
+
+    size_t   count = 0;
+    bool     have_best = false;
+    size_t   best_idx = 0;
+    uint32_t best_creation = 0;
+    if (!rnp_key_get_subkey_count(primary, &count)) {
+        for (size_t i = 0; i < count; i++) {
+            RnpKey sub;
+            if (rnp_key_get_subkey_at(primary, i, &sub.key) || !sub.key) {
+                continue;
+            }
+            bool sub_supported = false;
+            if (!key_encryption_capable(sub.key, want, sub_supported)) {
+                continue;
+            }
+            if (!sub_supported) {
+                saw_unsupported = true;
+                continue;
+            }
+            uint32_t creation = 0;
+            if (rnp_key_get_creation(sub.key, &creation)) {
+                creation = 0;
+            }
+            if (!have_best || (creation > best_creation)) {
+                best_idx = i;
+                best_creation = creation;
+                have_best = true;
+            }
+        }
+    }
+    if (have_best) {
+        RnpKey sub;
+        if (rnp_key_get_subkey_at(primary, best_idx, &sub.key) || !sub.key) {
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+        rnp_result_t ret = rnp_op_encrypt_add_recipient(op, sub.key);
+        if (!ret) {
+            return SOP_OK;
+        }
+        if (ret == RNP_ERROR_NO_SUITABLE_KEY) {
+            return SOP_CERT_CANNOT_ENCRYPT;
+        }
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    if (saw_unsupported) {
+        warn_msg("certificate %s requires an unsupported encryption algorithm",
+                 cert_fpr.c_str());
+        return SOP_UNSUPPORTED_ASYMMETRIC_ALGO;
+    }
+    warn_msg("certificate %s is not encryption-capable for --for=%s",
+             cert_fpr.c_str(),
+             for_mode.c_str());
+    return SOP_CERT_CANNOT_ENCRYPT;
+}
+
+static int
+add_encrypt_signatures_from_keys(rnp_op_encrypt_t                op,
+                                 rnp_ffi_t                       ffi,
+                                 const std::vector<std::string> &key_args,
+                                 const std::vector<std::string> &passwords)
+{
+    for (const auto &arg : key_args) {
+        std::vector<uint8_t> blob;
+        int                  err = read_input(arg, blob);
+        if (err != SOP_OK) {
+            return err;
+        }
+        if (blob.empty()) {
+            warn_msg("invalid KEYS input");
+            return SOP_BAD_DATA;
+        }
+        std::vector<std::string> fprs;
+        err = import_keys(ffi, blob, fprs);
+        if (err != SOP_OK) {
+            return err;
+        }
+        for (const auto &fpr : fprs) {
+            RnpKey primary;
+            if (rnp_locate_key(ffi, "fingerprint", fpr.c_str(), &primary.key) ||
+                !primary.key) {
+                return SOP_UNSPECIFIED_FAILURE;
+            }
+            bool have_secret = false;
+            if (rnp_key_have_secret(primary.key, &have_secret) || !have_secret) {
+                warn_msg("no secret key material found in KEYS input");
+                return SOP_BAD_DATA;
+            }
+            unlock_signing_keys(primary.key, passwords);
+            rnp_key_handle_t signkey = NULL;
+            if (!rnp_key_get_default_key(primary.key, "sign", 0, &signkey) && signkey) {
+                bool locked = false;
+                if (!rnp_key_is_locked(signkey, &locked) && locked) {
+                    rnp_key_handle_destroy(signkey);
+                    warn_msg("key %s is password-protected", fpr.c_str());
+                    return SOP_KEY_IS_PROTECTED;
+                }
+                rnp_key_handle_destroy(signkey);
+            }
+            if (rnp_op_encrypt_add_signature(op, primary.key, NULL)) {
+                warn_msg("key %s cannot be used for signing", fpr.c_str());
+                return SOP_KEY_CANNOT_SIGN;
+            }
+        }
+    }
+    return SOP_OK;
+}
+
 /* ---------- subcommands ---------- */
 
 static int
@@ -1484,8 +1937,9 @@ is_known_subcommand(const std::string &sub)
     return (sub == "version") || (sub == "list-profiles") || (sub == "verify") ||
            (sub == "inline-verify") || (sub == "validate-userid") || (sub == "extract-cert") ||
            (sub == "armor") || (sub == "dearmor") || (sub == "inline-detach") ||
-           (sub == "sign") || (sub == "inline-sign") || (sub == "generate-key") ||
-           (sub == "revoke-key") || (sub == "certify-userid") || (sub == "merge-certs") ||
+           (sub == "sign") || (sub == "inline-sign") || (sub == "encrypt") ||
+           (sub == "decrypt") || (sub == "generate-key") || (sub == "revoke-key") ||
+           (sub == "certify-userid") || (sub == "merge-certs") ||
            (sub == "change-key-password");
 }
 
@@ -1512,6 +1966,12 @@ cmd_list_profiles(int argc, char **argv)
     }
     if (sub == "generate-key") {
         printf("default: RSA 4096 primary (certify, sign) and RSA 4096 encryption subkey "
+               "(aliases: compatibility, performance, security)\n");
+        return SOP_OK;
+    }
+    if (sub == "encrypt") {
+        printf("default: SEIPDv2 when all recipient certificates support it, otherwise "
+               "SEIPDv1; passwords use iterated-and-salted S2K with maximum iterations "
                "(aliases: compatibility, performance, security)\n");
         return SOP_OK;
     }
@@ -2127,6 +2587,712 @@ cmd_inline_sign(int argc, char **argv)
         return SOP_UNSPECIFIED_FAILURE;
     }
     return SOP_OK;
+}
+
+static int
+cmd_encrypt(int argc, char **argv)
+{
+    bool                     armor = true;
+    bool                     dashdash = false;
+    bool                     has_password = false;
+    bool                     has_profile = false;
+    bool                     has_session_key_out = false;
+    bool                     has_for = false;
+    std::string              as = "binary";
+    std::string              profile;
+    std::string              for_mode = "any";
+    std::string              session_key_out;
+    std::vector<std::string> skesk_passwords;
+    std::vector<std::string> key_passwords;
+    std::vector<std::string> sign_args;
+    std::vector<std::string> cert_args;
+
+    for (int i = 2; i < argc; i++) {
+        std::string arg = argv[i];
+        if (!dashdash) {
+            if (arg == "--") {
+                dashdash = true;
+                continue;
+            }
+            if (arg == "--debug") {
+                g_debug = true;
+                continue;
+            }
+            if (arg == "--no-armor") {
+                armor = false;
+                continue;
+            }
+            std::string value;
+            int         res = option_value(argc, argv, i, argv[i], "--as", value);
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (res == 1) {
+                if ((value != "binary") && (value != "text")) {
+                    warn_msg("invalid --as value '%s'", value.c_str());
+                    return SOP_BAD_DATA;
+                }
+                as = value;
+                continue;
+            }
+            res = option_value(argc, argv, i, argv[i], "--with-password", value);
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (res == 1) {
+                std::string pw;
+                int         err = read_encrypt_password_option(value, pw);
+                if (err != SOP_OK) {
+                    return err;
+                }
+                skesk_passwords.push_back(pw);
+                has_password = true;
+                continue;
+            }
+            res = option_value(argc, argv, i, argv[i], "--with-key-password", value);
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (res == 1) {
+                std::string pw;
+                int         err = read_encrypt_password_option(value, pw);
+                if (err != SOP_OK) {
+                    return err;
+                }
+                key_passwords.push_back(pw);
+                continue;
+            }
+            res = option_value(argc, argv, i, argv[i], "--sign-with", value);
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (res == 1) {
+                sign_args.push_back(value);
+                continue;
+            }
+            res = option_value(argc, argv, i, argv[i], "--profile", value);
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (res == 1) {
+                profile = value;
+                has_profile = true;
+                continue;
+            }
+            res = option_value(argc, argv, i, argv[i], "--session-key-out", value);
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (res == 1) {
+                session_key_out = value;
+                has_session_key_out = true;
+                continue;
+            }
+            res = option_value(argc, argv, i, argv[i], "--for", value);
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (res == 1) {
+                if ((value != "storage") && (value != "communications") && (value != "any")) {
+                    warn_msg("invalid --for value '%s'", value.c_str());
+                    return SOP_BAD_DATA;
+                }
+                for_mode = value;
+                has_for = true;
+                continue;
+            }
+            if (arg.compare(0, 2, "--") == 0) {
+                warn_msg("unsupported option '%s'", argv[i]);
+                return SOP_UNSUPPORTED_OPTION;
+            }
+        }
+        cert_args.push_back(arg);
+    }
+    if (has_profile && (profile != "default") && (profile != "compatibility") &&
+        (profile != "performance") && (profile != "security")) {
+        warn_msg("unsupported profile '%s'", profile.c_str());
+        return SOP_UNSUPPORTED_PROFILE;
+    }
+    if (!has_for) {
+        for_mode = "any";
+    }
+    if (has_session_key_out) {
+        int err = check_output_target(session_key_out);
+        if (err != SOP_OK) {
+            return err;
+        }
+    }
+    if (cert_args.empty() && !has_password) {
+        warn_msg("encrypt requires CERTS or --with-password");
+        return SOP_MISSING_ARG;
+    }
+
+    std::vector<uint8_t> data;
+    int                  err = read_stdin(data);
+    if (err != SOP_OK) {
+        return err;
+    }
+    if ((as == "text") && !is_valid_utf8(data)) {
+        warn_msg("input data is not valid UTF-8");
+        return SOP_EXPECTED_TEXT;
+    }
+
+    RnpFfi ffi;
+    if (!ffi.ok()) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    RnpInput in;
+    err = input_from_bytes(in, data);
+    if (err != SOP_OK) {
+        return err;
+    }
+    RnpOutput out;
+    if (rnp_output_to_memory(&out.out, 0)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    rnp_op_encrypt_t op = NULL;
+    if (rnp_op_encrypt_create(&op, ffi.get(), in.in, out.out)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    if (rnp_op_encrypt_set_armor(op, armor) || rnp_op_encrypt_set_hash(op, "SHA256") ||
+        ((as == "text") && rnp_op_encrypt_set_text(op, true))) {
+        rnp_op_encrypt_destroy(op);
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+
+    for (const auto &cert_arg : cert_args) {
+        std::vector<uint8_t> blob;
+        err = read_input(cert_arg, blob);
+        if (err != SOP_OK) {
+            rnp_op_encrypt_destroy(op);
+            return err;
+        }
+        if (blob.empty()) {
+            warn_msg("invalid CERTS input");
+            rnp_op_encrypt_destroy(op);
+            return SOP_BAD_DATA;
+        }
+        std::vector<std::string> fprs;
+        err = import_certs_fprs(ffi.get(), blob, fprs, false);
+        if (err != SOP_OK) {
+            rnp_op_encrypt_destroy(op);
+            return err;
+        }
+        for (const auto &fpr : fprs) {
+            RnpKey primary;
+            if (rnp_locate_key(ffi.get(), "fingerprint", fpr.c_str(), &primary.key) ||
+                !primary.key) {
+                rnp_op_encrypt_destroy(op);
+                return SOP_UNSPECIFIED_FAILURE;
+            }
+            err = add_recipient_from_cert(op, primary.key, for_mode, fpr);
+            if (err != SOP_OK) {
+                rnp_op_encrypt_destroy(op);
+                return err;
+            }
+        }
+    }
+
+    if (!sign_args.empty()) {
+        err = add_encrypt_signatures_from_keys(op, ffi.get(), sign_args, key_passwords);
+        if (err != SOP_OK) {
+            rnp_op_encrypt_destroy(op);
+            return err;
+        }
+    }
+
+    for (const auto &pw : skesk_passwords) {
+        if (rnp_op_encrypt_add_password(op, pw.c_str(), NULL, 0x3e00000, NULL)) {
+            warn_msg("failed to add encryption password");
+            rnp_op_encrypt_destroy(op);
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+    }
+
+#if defined(RNP_EXPERIMENTAL_CRYPTO_REFRESH)
+    /* The default profile selects SEIPDv2 when all recipient certificates support it.
+     * With passwords present we keep SEIPDv1 / SKESKv4 for broadest SKESK compatibility. */
+    if (!cert_args.empty() && skesk_passwords.empty()) {
+        if (rnp_op_encrypt_enable_pkesk_v6(op)) {
+            rnp_op_encrypt_destroy(op);
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+    }
+#endif
+
+    rnp_result_t ret = rnp_op_encrypt_execute(op);
+    if (ret) {
+        debug_msg("encryption failed: %s", rnp_result_to_string(ret));
+        rnp_op_encrypt_destroy(op);
+        if (ret == RNP_ERROR_BAD_PASSWORD) {
+            return SOP_KEY_IS_PROTECTED;
+        }
+        if (ret == RNP_ERROR_NO_SUITABLE_KEY) {
+            return SOP_KEY_CANNOT_SIGN;
+        }
+        if ((ret == RNP_ERROR_NOT_SUPPORTED) || (ret == RNP_ERROR_NOT_IMPLEMENTED)) {
+            return SOP_UNSUPPORTED_ASYMMETRIC_ALGO;
+        }
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+
+    std::vector<uint8_t> ciphertext;
+    if (!output_get_bytes(out.out, ciphertext)) {
+        rnp_op_encrypt_destroy(op);
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+
+    std::string session_key_text;
+    if (has_session_key_out) {
+        char *       cipher = NULL;
+        uint8_t *    skey = NULL;
+        size_t       skeylen = 0;
+        rnp_result_t sret = rnp_op_encrypt_get_session_key(op, &cipher, &skey, &skeylen);
+        if (sret) {
+            rnp_op_encrypt_destroy(op);
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+        int ferr = format_session_key(cipher ? cipher : "", skey, skeylen, session_key_text);
+        if (skey) {
+            rnp_buffer_clear(skey, skeylen);
+        }
+        rnp_buffer_destroy(skey);
+        rnp_buffer_destroy(cipher);
+        if (ferr != SOP_OK) {
+            rnp_op_encrypt_destroy(op);
+            return ferr;
+        }
+    }
+    rnp_op_encrypt_destroy(op);
+
+    if (has_session_key_out) {
+        err = write_output(session_key_out, session_key_text);
+        if (err != SOP_OK) {
+            return err;
+        }
+    }
+    return write_stdout(ciphertext);
+}
+
+static int
+cmd_decrypt(int argc, char **argv)
+{
+    bool                     dashdash = false;
+    bool                     has_session_key_out = false;
+    bool                     has_verifications_out = false;
+    bool                     has_verify_not_before = false;
+    bool                     has_verify_not_after = false;
+    bool                     given_verify_not_before = false;
+    bool                     given_verify_not_after = false;
+    std::string              session_key_out;
+    std::string              verifications_out;
+    uint64_t                 verify_not_before = 0;
+    uint64_t                 verify_not_after = 0;
+    std::vector<std::string> session_key_args;
+    std::vector<std::string> skesk_passwords;
+    std::vector<std::string> key_passwords;
+    std::vector<std::string> verify_args;
+    std::vector<std::string> key_args;
+
+    for (int i = 2; i < argc; i++) {
+        std::string arg = argv[i];
+        if (!dashdash) {
+            if (arg == "--") {
+                dashdash = true;
+                continue;
+            }
+            if (arg == "--debug") {
+                g_debug = true;
+                continue;
+            }
+            std::string value;
+            int         res = option_value(argc, argv, i, argv[i], "--session-key-out", value);
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (res == 1) {
+                session_key_out = value;
+                has_session_key_out = true;
+                continue;
+            }
+            res = option_value(argc, argv, i, argv[i], "--with-session-key", value);
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (res == 1) {
+                session_key_args.push_back(value);
+                continue;
+            }
+            res = option_value(argc, argv, i, argv[i], "--with-password", value);
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (res == 1) {
+                int err = read_password_option(value, skesk_passwords);
+                if (err != SOP_OK) {
+                    return err;
+                }
+                continue;
+            }
+            res = option_value(argc, argv, i, argv[i], "--with-key-password", value);
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (res == 1) {
+                int err = read_password_option(value, key_passwords);
+                if (err != SOP_OK) {
+                    return err;
+                }
+                continue;
+            }
+            res = option_value(argc, argv, i, argv[i], "--verifications-out", value);
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (res == 1) {
+                verifications_out = value;
+                has_verifications_out = true;
+                continue;
+            }
+            res = option_value(argc, argv, i, argv[i], "--verify-out", value);
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (res == 1) {
+                warn_msg("--verify-out is deprecated, use --verifications-out");
+                verifications_out = value;
+                has_verifications_out = true;
+                continue;
+            }
+            res = option_value(argc, argv, i, argv[i], "--verify-with", value);
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (res == 1) {
+                verify_args.push_back(value);
+                continue;
+            }
+            res = option_value(argc, argv, i, argv[i], "--verify-not-before", value);
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (res == 1) {
+                bool is_none = false;
+                if (!parse_sop_date(value, is_none, verify_not_before)) {
+                    warn_msg("invalid --verify-not-before value '%s'", value.c_str());
+                    return SOP_BAD_DATA;
+                }
+                given_verify_not_before = true;
+                has_verify_not_before = !is_none;
+                continue;
+            }
+            res = option_value(argc, argv, i, argv[i], "--verify-not-after", value);
+            if (res == -1) {
+                return SOP_MISSING_ARG;
+            }
+            if (res == 1) {
+                bool is_none = false;
+                if (!parse_sop_date(value, is_none, verify_not_after)) {
+                    warn_msg("invalid --verify-not-after value '%s'", value.c_str());
+                    return SOP_BAD_DATA;
+                }
+                given_verify_not_after = true;
+                has_verify_not_after = !is_none;
+                continue;
+            }
+            if (arg.compare(0, 2, "--") == 0) {
+                warn_msg("unsupported option '%s'", argv[i]);
+                return SOP_UNSUPPORTED_OPTION;
+            }
+        }
+        key_args.push_back(arg);
+    }
+
+    bool want_verify = has_verifications_out || !verify_args.empty() ||
+                       given_verify_not_before || given_verify_not_after;
+    if (want_verify && (!has_verifications_out || verify_args.empty())) {
+        warn_msg("signature verification requires both --verifications-out and "
+                 "--verify-with");
+        return SOP_INCOMPLETE_VERIFICATION;
+    }
+    if (has_verifications_out) {
+        int err = check_output_target(verifications_out);
+        if (err != SOP_OK) {
+            return err;
+        }
+    }
+    if (has_session_key_out) {
+        int err = check_output_target(session_key_out);
+        if (err != SOP_OK) {
+            return err;
+        }
+    }
+    if (key_args.empty() && skesk_passwords.empty() && session_key_args.empty()) {
+        warn_msg("decrypt requires KEYS, --with-password or --with-session-key");
+        return SOP_MISSING_ARG;
+    }
+
+    std::vector<uint8_t> ciphertext;
+    int                  err = read_stdin(ciphertext);
+    if (err != SOP_OK) {
+        return err;
+    }
+    if (ciphertext.empty()) {
+        warn_msg("invalid CIPHERTEXT input");
+        return SOP_BAD_DATA;
+    }
+
+    struct SessionKey {
+        std::string          cipher;
+        std::vector<uint8_t> key;
+    };
+    std::vector<SessionKey> session_keys;
+    for (const auto &arg : session_key_args) {
+        std::string value;
+        err = read_indirect_value(arg, value);
+        if (err != SOP_OK) {
+            return err;
+        }
+        SessionKey sk;
+        if (parse_session_key(value, sk.cipher, sk.key) != SOP_OK) {
+            warn_msg("invalid SESSIONKEY input");
+            return SOP_BAD_DATA;
+        }
+        session_keys.push_back(std::move(sk));
+    }
+
+    if (want_verify && !given_verify_not_after) {
+        bool is_none = false;
+        if (!parse_sop_date("now", is_none, verify_not_after)) {
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+        has_verify_not_after = true;
+    }
+
+    RnpFfi ffi;
+    if (!ffi.ok()) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    bool locked_decrypt_key = false;
+    for (const auto &arg : key_args) {
+        std::vector<uint8_t> blob;
+        err = read_input(arg, blob);
+        if (err != SOP_OK) {
+            return err;
+        }
+        if (blob.empty()) {
+            warn_msg("invalid KEYS input");
+            return SOP_BAD_DATA;
+        }
+        std::vector<std::string> fprs;
+        err = import_keys(ffi.get(), blob, fprs);
+        if (err != SOP_OK) {
+            return err;
+        }
+        for (const auto &fpr : fprs) {
+            RnpKey primary;
+            if (rnp_locate_key(ffi.get(), "fingerprint", fpr.c_str(), &primary.key) ||
+                !primary.key) {
+                return SOP_UNSPECIFIED_FAILURE;
+            }
+            bool have_secret = false;
+            if (rnp_key_have_secret(primary.key, &have_secret) || !have_secret) {
+                warn_msg("no secret key material found in KEYS input");
+                return SOP_BAD_DATA;
+            }
+            unlock_decryption_keys(primary.key, key_passwords, locked_decrypt_key);
+        }
+    }
+
+    std::vector<std::vector<uint8_t>>    verify_blobs;
+    std::vector<std::unique_ptr<RnpFfi>> verify_ffis;
+    if (want_verify) {
+        verify_ffis.resize(verify_args.size());
+        err = setup_cert_ffi(verify_args, ffi, verify_blobs, verify_ffis);
+        if (err != SOP_OK) {
+            return err;
+        }
+    }
+
+    SeskPasswordProvider pwdprov(skesk_passwords);
+    if (rnp_ffi_set_pass_provider(ffi.get(), sop_password_cb, &pwdprov)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+
+    std::vector<uint8_t>      plaintext;
+    std::vector<Verification> verifications;
+    std::string               session_key_text;
+    rnp_result_t              last_res = RNP_SUCCESS;
+    bool                      decrypted = false;
+
+    while (true) {
+        RnpInput in;
+        err = input_from_bytes(in, ciphertext);
+        if (err != SOP_OK) {
+            return err;
+        }
+        RnpOutput out;
+        if (rnp_output_to_memory(&out.out, 0)) {
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+        rnp_op_verify_t op = NULL;
+        if (rnp_op_verify_create(&op, ffi.get(), in.in, out.out)) {
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+        if (rnp_op_verify_set_flags(op, RNP_VERIFY_IGNORE_SIGS_ON_DECRYPT)) {
+            rnp_op_verify_destroy(op);
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+        bool add_err = false;
+        for (const auto &sk : session_keys) {
+            if (rnp_op_verify_add_session_key(
+                  op, sk.cipher.c_str(), sk.key.data(), sk.key.size())) {
+                add_err = true;
+                break;
+            }
+        }
+        if (add_err) {
+            rnp_op_verify_destroy(op);
+            warn_msg("failed to add session key");
+            return SOP_BAD_DATA;
+        }
+
+        size_t before_index = pwdprov.index;
+        last_res = rnp_op_verify_execute(op);
+        if (last_res == RNP_SUCCESS) {
+            char *mode = NULL;
+            char *cipher = NULL;
+            bool  valid = false;
+            if (rnp_op_verify_get_protection_info(op, &mode, &cipher, &valid)) {
+                rnp_op_verify_destroy(op);
+                return SOP_UNSPECIFIED_FAILURE;
+            }
+            bool is_encrypted = mode && (strcmp(mode, "none") != 0);
+            rnp_buffer_destroy(mode);
+            rnp_buffer_destroy(cipher);
+            if (!is_encrypted || !valid) {
+                rnp_op_verify_destroy(op);
+                warn_msg("input is not a valid encrypted OpenPGP message");
+                return SOP_BAD_DATA;
+            }
+            if (want_verify) {
+                collect_verifications(op,
+                                      verify_not_before,
+                                      has_verify_not_before,
+                                      verify_not_after,
+                                      has_verify_not_after,
+                                      verifications);
+            }
+            if (has_session_key_out) {
+                char *       scipher = NULL;
+                uint8_t *    skey = NULL;
+                size_t       skeylen = 0;
+                rnp_result_t sret =
+                  rnp_op_verify_get_session_key(op, &scipher, &skey, &skeylen);
+                if (sret) {
+                    rnp_op_verify_destroy(op);
+                    return SOP_UNSPECIFIED_FAILURE;
+                }
+                int ferr =
+                  format_session_key(scipher ? scipher : "", skey, skeylen, session_key_text);
+                if (skey) {
+                    rnp_buffer_clear(skey, skeylen);
+                }
+                rnp_buffer_destroy(skey);
+                rnp_buffer_destroy(scipher);
+                if (ferr != SOP_OK) {
+                    rnp_op_verify_destroy(op);
+                    return ferr;
+                }
+            }
+            uint8_t *buf = NULL;
+            size_t   len = 0;
+            if (rnp_output_memory_get_buf(out.out, &buf, &len, false)) {
+                rnp_op_verify_destroy(op);
+                return SOP_UNSPECIFIED_FAILURE;
+            }
+            try {
+                if (len) {
+                    plaintext.assign(buf, buf + len);
+                } else {
+                    plaintext.clear();
+                }
+            } catch (const std::exception &e) {
+                warn_msg("failed to buffer output: %s", e.what());
+                rnp_op_verify_destroy(op);
+                return SOP_UNSPECIFIED_FAILURE;
+            }
+            rnp_op_verify_destroy(op);
+            decrypted = true;
+            break;
+        }
+        rnp_op_verify_destroy(op);
+        if ((pwdprov.index == before_index) || !pwdprov.has_remaining() ||
+            (last_res != RNP_ERROR_BAD_PASSWORD)) {
+            break;
+        }
+    }
+
+    if (!decrypted) {
+        debug_msg("decryption failed: %s", rnp_result_to_string(last_res));
+        if ((last_res == RNP_ERROR_BAD_FORMAT) || (last_res == RNP_ERROR_READ)) {
+            return SOP_BAD_DATA;
+        }
+        if ((last_res == RNP_ERROR_BAD_PASSWORD) && locked_decrypt_key) {
+            return SOP_KEY_IS_PROTECTED;
+        }
+        return SOP_CANNOT_DECRYPT;
+    }
+
+    if (want_verify) {
+        std::vector<Verification> accepted;
+        for (const auto &ver : verifications) {
+            bool ok = false;
+            for (size_t i = 0; i < verify_ffis.size(); i++) {
+                if (!verify_ffis[i] || !verify_ffis[i]->ok()) {
+                    continue;
+                }
+                RnpKey key;
+                if (!rnp_locate_key(verify_ffis[i]->get(),
+                                    "fingerprint",
+                                    ver.primary_fpr.c_str(),
+                                    &key.key) &&
+                    key.key) {
+                    ok = true;
+                    break;
+                }
+                RnpKey ckey;
+                if (!rnp_locate_key(
+                      verify_ffis[i]->get(), "fingerprint", ver.key_fpr.c_str(), &ckey.key) &&
+                    ckey.key) {
+                    ok = true;
+                    break;
+                }
+            }
+            if (ok) {
+                accepted.push_back(ver);
+            }
+        }
+        std::string text;
+        for (const auto &ver : accepted) {
+            text += verification_line(ver, verify_args, verify_ffis);
+            text += "\n";
+        }
+        err = write_output(verifications_out, text);
+        if (err != SOP_OK) {
+            return err;
+        }
+        if (accepted.empty()) {
+            report_no_signature();
+        }
+    }
+    if (has_session_key_out) {
+        err = write_output(session_key_out, session_key_text);
+        if (err != SOP_OK) {
+            return err;
+        }
+    }
+    return write_stdout(plaintext);
 }
 
 static int
@@ -3408,6 +4574,10 @@ rnpsop_main(int argc, char **argv)
         res = cmd_sign(argc, argv);
     } else if (sub == "inline-sign") {
         res = cmd_inline_sign(argc, argv);
+    } else if (sub == "encrypt") {
+        res = cmd_encrypt(argc, argv);
+    } else if (sub == "decrypt") {
+        res = cmd_decrypt(argc, argv);
     } else if (sub == "generate-key") {
         res = cmd_generate_key(argc, argv);
     } else if (sub == "revoke-key") {

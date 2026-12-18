@@ -3240,6 +3240,18 @@ try {
 }
 FFI_GUARD
 
+rnp_result_t
+rnp_op_encrypt_set_text(rnp_op_encrypt_t op, bool text)
+try {
+    if (!op) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    op->rnpctx.sig_text = text;
+    op->rnpctx.literal_format = text ? 'u' : 'b';
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
 static void
 rnp_op_set_external_signer(rnp_ctx_t &ctx, rnp_ffi_t ffi)
 {
@@ -3326,6 +3338,53 @@ rnp_op_encrypt_destroy(rnp_op_encrypt_t op)
 try {
     delete op;
     return RNP_SUCCESS;
+}
+FFI_GUARD
+
+static rnp_result_t
+get_session_key(pgp_symm_alg_t           alg,
+                const rnp::secure_bytes &key,
+                char **                  cipher,
+                uint8_t **               key_out,
+                size_t *                 key_len)
+{
+    if (!cipher || !key_out || !key_len) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    *cipher = NULL;
+    *key_out = NULL;
+    *key_len = 0;
+    if (key.empty() || (alg == PGP_SA_UNKNOWN)) {
+        return RNP_ERROR_NOT_FOUND;
+    }
+    rnp_result_t ret = get_map_value(symm_alg_map, alg, cipher);
+    if (ret) {
+        return ret;
+    }
+    if (key.size()) {
+        *key_out = static_cast<uint8_t *>(malloc(key.size()));
+        if (!*key_out) {
+            rnp_buffer_destroy(*cipher);
+            *cipher = NULL;
+            return RNP_ERROR_OUT_OF_MEMORY;
+        }
+        memcpy(*key_out, key.data(), key.size());
+    }
+    *key_len = key.size();
+    return RNP_SUCCESS;
+}
+
+rnp_result_t
+rnp_op_encrypt_get_session_key(rnp_op_encrypt_t op,
+                               char **          cipher,
+                               uint8_t **       key,
+                               size_t *         key_len)
+try {
+    if (!op) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    return get_session_key(
+      op->rnpctx.used_session_key_alg, op->rnpctx.used_session_key, cipher, key, key_len);
 }
 FFI_GUARD
 
@@ -3832,6 +3891,44 @@ try {
     }
     op->rnpctx.max_decompressed = limit;
     return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_op_verify_add_session_key(rnp_op_verify_t op,
+                              const char *    cipher,
+                              const uint8_t * key,
+                              size_t          key_len)
+try {
+    if (!op || !cipher || !key) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    pgp_symm_alg_t alg = PGP_SA_UNKNOWN;
+    if (!str_to_cipher(cipher, &alg)) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    if (!key_len || (key_len != pgp_key_size(alg))) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    rnp_session_key_t sk;
+    sk.alg = alg;
+    sk.key.assign(key, key + key_len);
+    op->rnpctx.decrypt_session_keys.push_back(std::move(sk));
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_op_verify_get_session_key(rnp_op_verify_t op,
+                              char **         cipher,
+                              uint8_t **      key,
+                              size_t *        key_len)
+try {
+    if (!op) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    return get_session_key(
+      op->rnpctx.used_session_key_alg, op->rnpctx.used_session_key, cipher, key, key_len);
 }
 FFI_GUARD
 
@@ -8139,6 +8236,21 @@ try {
     }
 
     *version = get_key_prefer_public(handle)->version();
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_key_get_key_flags(rnp_key_handle_t handle, uint32_t *flags)
+try {
+    if (!handle || !flags) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    auto *key = get_key_prefer_public(handle);
+    if (!key) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    *flags = key->flags();
     return RNP_SUCCESS;
 }
 FFI_GUARD
