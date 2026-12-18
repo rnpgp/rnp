@@ -8003,6 +8003,100 @@ class RnpSop(unittest.TestCase):
         ret, _, _ = self.sop_run_bytes(['merge-certs'], read_file_bytes(bob_tsk))
         self.assertEqual(ret, 41)
 
+    def test_update_key(self):
+        # weak self-signatures (SHA1) are upgraded to SHA256
+        tsk_data = read_file_bytes(data_path('keyrings/7/secring.gpg'))
+        ret, updated, err = self.sop_run_bytes(['update-key'], tsk_data)
+        self.assertEqual(ret, 0, err)
+        self.assertIn(b'-----BEGIN PGP PRIVATE KEY BLOCK-----', updated)
+        updpath = os.path.join(WORKDIR, 'upd7.tsk')
+        with open(updpath, 'wb') as f:
+            f.write(updated)
+        ret, out, err = run_proc(RNP, ['--homedir', RNPDIR, '--list-packets', updpath])
+        self.assertEqual(ret, 0, err)
+        self.assertNotIn('hash algorithm: 2 (SHA1)', out)
+        self.assertIn('hash algorithm: 8 (SHA256)', out)
+        # no-armor output has no armor headers
+        ret, raw, err = self.sop_run_bytes(['update-key', '--no-armor'], tsk_data)
+        self.assertEqual(ret, 0, err)
+        self.assertNotIn(b'-----BEGIN PGP', raw)
+        # running again is idempotent
+        ret, updated2, err = self.sop_run_bytes(['update-key'], updated)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(updated, updated2)
+        # merge option accepts additional certificates and ignores unrelated keys
+        alice = data_path('rnpsop/alice_certified.asc')
+        ret, merged, err = self.sop_run_bytes(['update-key', '--merge-certs', alice],
+                                              tsk_data)
+        self.assertEqual(ret, 0, err)
+        self.assertIn(b'-----BEGIN PGP PRIVATE KEY BLOCK-----', merged)
+
+        # expiration renewal on a freshly generated expiring key
+        home = os.path.join(WORKDIR, 'updhome')
+        os.mkdir(home, 0o700)
+        uid = 'update-key@rnp'
+        ret, _, err = run_proc(RNPK, ['--homedir', home, '--password=',
+                                      '--userid', uid, '--generate-key'])
+        self.assertEqual(ret, 0, err)
+        ret, _, err = run_proc(RNPK, ['--homedir', home, '--notty', '--edit-key',
+                                      '--set-expire', '10m', uid])
+        self.assertEqual(ret, 0, err)
+        ret, tsk, err = run_proc(RNPK, ['--homedir', home, '--secret',
+                                        '--export-key', uid])
+        self.assertEqual(ret, 0, err)
+        before = os.path.join(WORKDIR, 'upd.before.tsk')
+        with open(before, 'w') as f:
+            f.write(tsk)
+        ret, out, err = run_proc(RNP, ['--homedir', RNPDIR, '--list-packets', before])
+        self.assertEqual(ret, 0, err)
+        self.assertRegex(out, r'key expiration time: 26784000 seconds')
+        ret, renewed, err = self.sop_run_bytes(['update-key'], tsk)
+        self.assertEqual(ret, 0, err)
+        after = os.path.join(WORKDIR, 'upd.after.tsk')
+        with open(after, 'wb') as f:
+            f.write(renewed)
+        ret, out, err = run_proc(RNP, ['--homedir', RNPDIR, '--list-packets', after])
+        self.assertEqual(ret, 0, err)
+        self.assertRegex(out, r'key expiration time: 630720\d\d seconds')
+        # renewed key is stable on the next run
+        ret, renewed2, err = self.sop_run_bytes(['update-key'], renewed)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(renewed, renewed2)
+
+        # locked expiring key needs the matching password
+        ret, locked, err = self.sop_run_bytes(
+            ['change-key-password', '--new-key-password=@ENV:UPD_PW'], tsk,
+            extra_env={'UPD_PW': 'updatepass'})
+        self.assertEqual(ret, 0, err)
+        ret, _, _ = self.sop_run_bytes(['update-key'], locked)
+        self.assertEqual(ret, 67)
+        ret, _, _ = self.sop_run_bytes(
+            ['update-key', '--with-key-password=@ENV:BAD'], locked,
+            extra_env={'BAD': 'wrong'})
+        self.assertEqual(ret, 67)
+        ret, unlocked_upd, err = self.sop_run_bytes(
+            ['update-key', '--with-key-password=@ENV:UPD_PW'], locked,
+            extra_env={'UPD_PW': 'updatepass'})
+        self.assertEqual(ret, 0, err)
+        self.assertIn(b'-----BEGIN PGP PRIVATE KEY BLOCK-----', unlocked_upd)
+
+        # invalid input and option errors
+        ret, _, _ = self.sop_run_bytes(['update-key'], b'not a key')
+        self.assertEqual(ret, 41)
+        ret, _, _ = self.sop_run_bytes(['update-key'],
+                                       read_file_bytes(data_path('rnpsop/alice_certified.asc')))
+        self.assertEqual(ret, 41)
+        ret, _, _ = self.sop_run_bytes(['update-key'], b'')
+        self.assertEqual(ret, 41)
+        ret, _, _ = self.sop_run_bytes(['update-key', '--bogus'], tsk_data)
+        self.assertEqual(ret, 37)
+        ret, _, _ = self.sop_run_bytes(['update-key', '--merge-certs'], tsk_data)
+        self.assertEqual(ret, 19)
+        ret, _, _ = self.sop_run_bytes(
+            ['update-key', '--merge-certs', os.path.join(WORKDIR, 'missing.asc')],
+            tsk_data)
+        self.assertEqual(ret, 61)
+
     def test_change_key_password(self):
         tsk_clear, tsk_locked, tsk_changed = reg_workfiles(
             'chpw', '.clear.tsk', '.locked.tsk', '.changed.tsk')

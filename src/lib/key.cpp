@@ -177,6 +177,16 @@ Key::write_sec_rawpkt(pgp_key_pkt_t &seckey, const std::string &password, Securi
 }
 
 static bool
+hash_needs_upgrade(pgp_hash_alg_t halg, const SecurityContext &ctx)
+{
+    SecurityRule rule(FeatureType::Hash, halg, ctx.profile.def_level());
+    if (ctx.profile.has_rule(FeatureType::Hash, halg, ctx.time(), SecurityAction::Any)) {
+        rule = ctx.profile.get_rule(FeatureType::Hash, halg, ctx.time(), SecurityAction::Any);
+    }
+    return rule.level != SecurityLevel::Default;
+}
+
+static bool
 update_sig_expiration(pgp::pkt::Signature *      dst,
                       const pgp::pkt::Signature *src,
                       uint64_t                   create,
@@ -186,14 +196,7 @@ update_sig_expiration(pgp::pkt::Signature *      dst,
     try {
         *dst = *src;
         // Upgrade old hashes to the more secure one
-        SecurityRule rule(FeatureType::Hash, dst->halg, ctx.profile.def_level());
-        if (ctx.profile.has_rule(
-              FeatureType::Hash, dst->halg, ctx.time(), SecurityAction::Any)) {
-            rule = ctx.profile.get_rule(
-              FeatureType::Hash, dst->halg, ctx.time(), SecurityAction::Any);
-        }
-
-        if (rule.level != SecurityLevel::Default) {
+        if (hash_needs_upgrade(dst->halg, ctx)) {
             RNP_LOG("Warning: Weak hash algorithm, authomatically upgrading to SHA256");
             dst->halg = PGP_HASH_SHA256;
         }
@@ -244,8 +247,9 @@ pgp_key_set_expiration(Key *                          key,
     KeyLocker seclock(*seckey);
     for (const auto &sigid : sigs) {
         auto &sig = key->get_sig(sigid);
-        /* update signature and re-sign it */
-        if (!expiry && !sig.sig.has_subpkt(PGP_SIG_SUBPKT_KEY_EXPIRY)) {
+        /* update signature and re-sign it, including upgrading weak digests */
+        if (!expiry && !sig.sig.has_subpkt(PGP_SIG_SUBPKT_KEY_EXPIRY) &&
+            !hash_needs_upgrade(sig.sig.halg, ctx)) {
             continue;
         }
 
@@ -314,7 +318,8 @@ pgp_subkey_set_expiration(Key *                          sub,
         RNP_LOG("No valid subkey binding");
         return false;
     }
-    if (!expiry && !subsig->sig.has_subpkt(PGP_SIG_SUBPKT_KEY_EXPIRY)) {
+    if (!expiry && !subsig->sig.has_subpkt(PGP_SIG_SUBPKT_KEY_EXPIRY) &&
+        !hash_needs_upgrade(subsig->sig.halg, ctx)) {
         return true;
     }
 
