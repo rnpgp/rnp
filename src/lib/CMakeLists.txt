@@ -777,9 +777,6 @@ endif()
 if(ENABLE_PQC)
   set(EXPERIMENTAL_FEATURES "${EXPERIMENTAL_FEATURES}\n#define RNP_EXPERIMENTAL_PQC\n")
 endif()
-if(NOT EXPERIMENTAL_FEATURES STREQUAL "")
-  message(WARNING "One or more experimental features are enabled. Use it on your own risk.")
-endif()
 
 generate_export_header(librnp
   BASE_NAME rnp
