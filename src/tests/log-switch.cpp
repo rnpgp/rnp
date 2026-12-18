@@ -148,3 +148,105 @@ TEST_F(rnp_tests, test_log_switch)
     fclose(stream);
     assert_int_equal(0, rnp_unlink(LOGTEST_FILENAME));
 }
+
+static void
+log_capture_cb(void *userdata, const char *message)
+{
+    static_cast<std::string *>(userdata)->append(message);
+}
+
+TEST_F(rnp_tests, test_log_set_fd)
+{
+    bool saved_switch = rnp_log_switch();
+    int  fd = rnp_open("logtest_fd.log", O_RDWR | O_CREAT | O_TRUNC, 0666);
+    assert_true(fd >= 0);
+
+    /* Installing a sink enables logging and duplicates the descriptor. */
+    assert_rnp_success(rnp_log_set_fd(fd));
+    close(fd);
+    RNP_LOG("fd sink %d", 42);
+
+    std::string text = file_to_str("logtest_fd.log");
+    assert_int_equal(text.find("] fd sink 42\n"), text.size() - strlen("] fd sink 42\n"));
+    assert_int_equal(text.find("["), 0);
+    assert_int_not_equal(text.find("log-switch.cpp:"), std::string::npos);
+
+    /* An invalid descriptor fails without replacing the current sink. */
+    assert_rnp_failure(rnp_log_set_fd(100));
+    RNP_LOG("still fd sink");
+    text = file_to_str("logtest_fd.log");
+    assert_int_not_equal(text.find("] still fd sink\n"), std::string::npos);
+
+    /* A callback replaces the fd sink. */
+    std::string captured;
+    assert_rnp_success(rnp_log_set_callback(log_capture_cb, &captured));
+    RNP_LOG("to callback");
+    assert_int_not_equal(captured.find("] to callback\n"), std::string::npos);
+    text = file_to_str("logtest_fd.log");
+    assert_int_equal(text.find("to callback"), std::string::npos);
+
+    /* Removing the sink restores the default state and enables no logger. */
+    assert_rnp_success(rnp_log_set_callback(NULL, NULL));
+    size_t captured_size = captured.size();
+    RNP_LOG("not captured");
+    assert_int_equal(captured.size(), captured_size);
+
+    set_rnp_log_switch(saved_switch ? 1 : 0);
+    assert_int_equal(0, rnp_unlink("logtest_fd.log"));
+}
+
+TEST_F(rnp_tests, test_log_set_callback)
+{
+    bool        saved_switch = rnp_log_switch();
+    std::string captured;
+    assert_rnp_success(rnp_log_set_callback(log_capture_cb, &captured));
+
+    RNP_LOG("callback message %s", "ok");
+    assert_int_equal(captured.find("["), 0);
+    assert_int_not_equal(captured.find("log-switch.cpp:"), std::string::npos);
+    assert_int_not_equal(captured.find("] callback message ok\n"), std::string::npos);
+
+    /* FFI-level messages follow the global sink when the ffi has no log fd. */
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    rnp_input_t input = NULL;
+    const char *msg = "hello";
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) msg, strlen(msg), true));
+    size_t captured_size = captured.size();
+    assert_rnp_failure(rnp_load_keys(ffi, "GPG", input, 119));
+    assert_int_equal(captured.find("unexpected flags remaining: 0x"), captured_size);
+    assert_rnp_success(rnp_input_destroy(input));
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+
+    /* An explicit ffi log fd takes precedence over the global sink. */
+    int fd = rnp_open("logtest_cb_ffi.log", O_RDWR | O_CREAT | O_TRUNC, 0666);
+    assert_true(fd >= 0);
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(rnp_ffi_set_log_fd(ffi, fd));
+    captured_size = captured.size();
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) msg, strlen(msg), true));
+    assert_rnp_failure(rnp_load_keys(ffi, "GPG", input, 119));
+    assert_int_equal(captured.size(), captured_size);
+    assert_rnp_success(rnp_input_destroy(input));
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+    std::string text = file_to_str("logtest_cb_ffi.log");
+    assert_int_not_equal(text.find("unexpected flags remaining: 0x"), std::string::npos);
+
+    /* Installing an fd sink replaces the callback. */
+    fd = rnp_open("logtest_cb_fd.log", O_RDWR | O_CREAT | O_TRUNC, 0666);
+    assert_true(fd >= 0);
+    assert_rnp_success(rnp_log_set_fd(fd));
+    close(fd);
+    captured_size = captured.size();
+    RNP_LOG("to fd sink");
+    assert_int_equal(captured.size(), captured_size);
+    text = file_to_str("logtest_cb_fd.log");
+    assert_int_not_equal(text.find("] to fd sink\n"), std::string::npos);
+
+    assert_rnp_success(rnp_log_set_fd(-1));
+    set_rnp_log_switch(saved_switch ? 1 : 0);
+    assert_int_equal(0, rnp_unlink("logtest_cb_ffi.log"));
+    assert_int_equal(0, rnp_unlink("logtest_cb_fd.log"));
+}

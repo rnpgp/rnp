@@ -4,6 +4,9 @@
 
 #### Added
 
+* Add `rnp_log_set_fd()` and `rnp_log_set_callback()` to direct the library's diagnostic
+  log output to a file descriptor or a callback with user context instead of `stderr`.
+  Installing a sink enables logging; passing `-1`/`NULL` restores the default.
 * Add the `ENABLE_G10` CMake option (on by default). Building with `ENABLE_G10=Off`
   excludes the G10 key store (the GnuPG-style s-expression key format used for the
   `private-keys-v1.d` directory of a GnuPG home) together with its `sexpp` library
