@@ -4063,7 +4063,7 @@ class Misc(unittest.TestCase):
         self.assertTrue(match)
         # check there is no unexpected output
         self.assertNotRegex(err, r'(?is)^.*Unsupported.*$')
-        self.assertNotRegex(err, r'(?is)^.*pgp_sa_to_openssl_string.*$')
+        self.assertNotRegex(err, r'(?is)^.*ossl_cipher_name.*$')
         self.assertNotRegex(err, r'(?is)^.*unknown.*$')
 
         # In case when there are several openssl or botan installations

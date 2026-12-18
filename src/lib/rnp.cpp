@@ -215,10 +215,10 @@ static const id_str_pair cipher_mode_map[] = {{PGP_CIPHER_MODE_CFB, "CFB"},
                                               {PGP_CIPHER_MODE_OCB, "OCB"},
                                               {0, NULL}};
 
-static const id_str_pair compress_alg_map[] = {{PGP_C_BZIP2, "BZip2"},
-                                               {PGP_C_ZLIB, "ZLIB"},
+static const id_str_pair compress_alg_map[] = {{PGP_C_NONE, "Uncompressed"},
                                                {PGP_C_ZIP, "ZIP"},
-                                               {PGP_C_NONE, "Uncompressed"},
+                                               {PGP_C_ZLIB, "ZLIB"},
+                                               {PGP_C_BZIP2, "BZip2"},
                                                {0, NULL}};
 
 static const id_str_pair s2k_type_map[] = {

@@ -164,6 +164,7 @@ pgp_cipher_aead_granularity(pgp_crypt_t *crypt)
 }
 #endif
 
+#if defined(ENABLE_AEAD)
 namespace {
 
 /* XOR the chunk index, as a big-endian number, into the last `width` bytes of
@@ -178,6 +179,7 @@ xor_chunk_index(uint8_t *nonce, size_t offset, size_t width, size_t index)
 }
 
 } // namespace
+#endif
 
 size_t
 pgp_cipher_aead_nonce_len(pgp_aead_alg_t aalg)
