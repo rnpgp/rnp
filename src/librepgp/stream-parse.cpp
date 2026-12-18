@@ -1841,6 +1841,51 @@ encrypted_start_aead(pgp_source_encrypted_param_t *param, pgp_symm_alg_t alg, ui
 #endif
 }
 
+static void
+record_session_key(pgp_source_encrypted_param_t *param,
+                   pgp_symm_alg_t                alg,
+                   const uint8_t *               key,
+                   size_t                        keylen)
+{
+    if (!param->handler || !param->handler->ctx ||
+        param->handler->ctx->used_session_key.size() || !keylen) {
+        return;
+    }
+    try {
+        param->handler->ctx->used_session_key.assign(key, key + keylen);
+        param->handler->ctx->used_session_key_alg = alg;
+    } catch (const std::exception &e) {
+        RNP_LOG("%s", e.what());
+    }
+}
+
+static bool
+encrypted_try_session_key(pgp_source_encrypted_param_t *param,
+                          pgp_symm_alg_t                alg,
+                          rnp::secure_bytes &           key)
+{
+    size_t keylen = pgp_key_size(alg);
+    if (!keylen || (key.size() != keylen)) {
+        return false;
+    }
+    if (param->use_cfb()) {
+        if (!encrypted_decrypt_cfb_header(
+              param, alg, key.data(), param->auth_type != rnp::AuthType::MDC)) {
+            return false;
+        }
+        param->salg = alg;
+        return true;
+    }
+    if (alg != param->aead_hdr.ealg) {
+        return false;
+    }
+    if (!encrypted_start_aead(param, alg, key.data())) {
+        return false;
+    }
+    param->salg = alg;
+    return true;
+}
+
 static bool
 check_decrypted_symkey(pgp_pubkey_alg_t alg, size_t keylen, rnp::secure_bytes &decbuf)
 {
@@ -1960,6 +2005,7 @@ encrypted_try_key(pgp_source_encrypted_param_t *param,
             return false;
         }
         param->salg = param->aead_hdr.ealg;
+        record_session_key(param, param->aead_hdr.ealg, decbuf.data(), keylen);
         return true;
     }
 #endif
@@ -1975,6 +2021,7 @@ encrypted_try_key(pgp_source_encrypted_param_t *param,
     }
     if (res) {
         param->salg = sesskey.salg;
+        record_session_key(param, sesskey.salg, decbuf.data(), keylen);
     }
     return res;
 }
@@ -2116,6 +2163,7 @@ encrypted_try_password(pgp_source_encrypted_param_t *param, const char *password
         }
 
         param->salg = param->use_cfb() ? alg : param->aead_hdr.ealg;
+        record_session_key(param, param->salg, keybuf.data(), pgp_key_size(param->salg));
         /* inform handler that we used this symenc */
         if (param->handler->on_decryption_start) {
             param->handler->on_decryption_start(NULL, &skey, param->handler->param);
@@ -2678,8 +2726,18 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
 
     bool have_key;
     have_key = false;
+    /* Trying explicitly supplied session keys first */
+    if (handler->ctx && !handler->ctx->decrypt_session_keys.empty()) {
+        for (auto &sk : handler->ctx->decrypt_session_keys) {
+            if (encrypted_try_session_key(param, sk.alg, sk.key)) {
+                have_key = true;
+                record_session_key(param, sk.alg, sk.key.data(), sk.key.size());
+                break;
+            }
+        }
+    }
     /* Trying public-key decryption */
-    if (!param->pubencs.empty()) {
+    if (!have_key && !param->pubencs.empty()) {
         if (!handler->key_provider) {
             /* LCOV_EXCL_START */
             RNP_LOG("no key provider");

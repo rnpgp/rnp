@@ -103,22 +103,17 @@ rnp_ctx_t::pkeskv6_capable(rnp::KeyProvider *key_provider)
 
         /* get latest self sig */
         /* if we have direct-key signature, then it has higher priority */
-        rnp::Signature *dirsig = primary->latest_selfsig(rnp::UserID::None);
-        if (dirsig) {
-            return dirsig->sig.key_has_features(PGP_KEY_FEATURE_SEIPDV2);
+        rnp::Signature *sig = primary->latest_selfsig(rnp::UserID::None);
+        /* if not, primary uid has higher priority than latest self-cert */
+        if (!sig) {
+            sig = primary->latest_selfsig(PGP_UID_PRIMARY);
         }
-        /* if we have primary uid and it is more restrictive, then use it as well */
-        rnp::Signature *prisig = primary->latest_selfsig(PGP_UID_PRIMARY);
-        if (prisig) {
-            return prisig->sig.key_has_features(PGP_KEY_FEATURE_SEIPDV2);
+        if (!sig) {
+            sig = primary->latest_selfsig(PGP_UID_ANY);
         }
-        /* if we don't have direct-key sig and primary uid, use the latest self-cert */
-        rnp::Signature *latest = primary->latest_selfsig(PGP_UID_ANY);
-        if (latest) {
-            return latest->sig.key_has_features(PGP_KEY_FEATURE_SEIPDV2);
+        if (!sig || !sig->sig.key_has_features(PGP_KEY_FEATURE_SEIPDV2)) {
+            return false;
         }
-        /* no applicable sig found */
-        return false;
     }
     return true;
 }

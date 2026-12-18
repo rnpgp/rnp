@@ -1264,6 +1264,14 @@ init_encrypted_dst(rnp_ctx_t &ctx, pgp_dest_t &dst, pgp_dest_t &writedst)
     if (!encrypted_build_cek(*param, enckey, keylen)) {
         goto finish;
     }
+    if (ctx.used_session_key.empty()) {
+        try {
+            ctx.used_session_key.assign(enckey.begin(), enckey.end());
+            ctx.used_session_key_alg = ctx.ealg;
+        } catch (const std::exception &e) {
+            RNP_LOG("%s", e.what());
+        }
+    }
 
     /* Configuring and writing pk-encrypted session keys */
     for (auto recipient : ctx.recipients) {
@@ -2208,8 +2216,7 @@ signing_v6_output(const rnp_ctx_t &ctx)
 static void
 build_literal_hdr(const rnp_ctx_t &ctx, pgp_literal_hdr_t &hdr, bool v6_output)
 {
-    /* content type - forcing binary now */
-    hdr.format = 'b';
+    hdr.format = ctx.literal_format;
     /* RFC 9580: filename and timestamp SHOULD NOT be written for v6 messages;
      * v4/v5 output keeps them so legacy consumers still see the name. */
     if (v6_output) {
