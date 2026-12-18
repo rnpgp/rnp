@@ -102,6 +102,15 @@
 
 #include "str-utils.h"
 
+/* The feature-indicator macros are emitted into rnp_export.h; accept both the
+ * original and the renamed spelling. */
+#if defined(RNP_CRYPTO_REFRESH) || defined(RNP_EXPERIMENTAL_CRYPTO_REFRESH)
+#define RNPSOP_HAVE_CRYPTO_REFRESH 1
+#endif
+#if defined(RNP_PQC) || defined(RNP_EXPERIMENTAL_PQC)
+#define RNPSOP_HAVE_PQC 1
+#endif
+
 namespace rnpsop {
 
 /* SOP failure modes, see section 8 of the Stateless OpenPGP CLI draft. */
@@ -2168,7 +2177,7 @@ is_known_subcommand(const std::string &sub)
            (sub == "change-key-password") || (sub == "update-key");
 }
 
-#if defined(RNP_EXPERIMENTAL_CRYPTO_REFRESH)
+#if defined(RNPSOP_HAVE_CRYPTO_REFRESH)
 static bool
 alg_feature_supported(const char *alg)
 {
@@ -2189,12 +2198,12 @@ generate_profile_supported(generate_profile_t profile)
     if (profile == RNPSOP_PROFILE_DEFAULT) {
         return true;
     }
-#if defined(RNP_EXPERIMENTAL_CRYPTO_REFRESH)
+#if defined(RNPSOP_HAVE_CRYPTO_REFRESH)
     if (profile == RNPSOP_PROFILE_RFC9580) {
         return alg_feature_supported(RNP_ALGNAME_ED448) &&
                alg_feature_supported(RNP_ALGNAME_X448);
     }
-#if defined(RNP_EXPERIMENTAL_PQC)
+#if defined(RNPSOP_HAVE_PQC)
     if (profile == RNPSOP_PROFILE_RFC9980) {
         return alg_feature_supported(RNP_ALGNAME_DILITHIUM3_ED25519) &&
                alg_feature_supported(RNP_ALGNAME_KYBER768_X25519);
@@ -2211,12 +2220,12 @@ parse_generate_profile(const std::string &name, generate_profile_t &profile)
         profile = RNPSOP_PROFILE_DEFAULT;
         return true;
     }
-#if defined(RNP_EXPERIMENTAL_CRYPTO_REFRESH)
+#if defined(RNPSOP_HAVE_CRYPTO_REFRESH)
     if ((name == "rfc9580") || (name == "performance")) {
         profile = RNPSOP_PROFILE_RFC9580;
         return generate_profile_supported(profile);
     }
-#if defined(RNP_EXPERIMENTAL_PQC)
+#if defined(RNPSOP_HAVE_PQC)
     if ((name == "rfc9980") || (name == "security")) {
         profile = RNPSOP_PROFILE_RFC9980;
         return generate_profile_supported(profile);
@@ -3627,7 +3636,7 @@ generate_profile_key(rnp_ffi_t                       ffi,
                      bool                            signing_only,
                      RnpKey &                        primary)
 {
-#if defined(RNP_EXPERIMENTAL_CRYPTO_REFRESH)
+#if defined(RNPSOP_HAVE_CRYPTO_REFRESH)
     const bool        pqc = (profile == RNPSOP_PROFILE_RFC9980);
     const char *      primary_alg = pqc ? RNP_ALGNAME_DILITHIUM3_ED25519 : RNP_ALGNAME_ED448;
     const char *      subkey_alg = pqc ? RNP_ALGNAME_KYBER768_X25519 : RNP_ALGNAME_X448;
