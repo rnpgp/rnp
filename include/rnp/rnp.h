@@ -122,7 +122,7 @@ typedef uint32_t rnp_result_t;
  * Flags for default key selection.
  */
 #define RNP_KEY_SUBKEYS_ONLY (1U << 0)
-#if defined(RNP_EXPERIMENTAL_PQC)
+#if defined(RNP_PQC)
 #define RNP_KEY_PREFER_PQC_ENC_SUBKEY (1U << 1)
 #endif
 
@@ -1505,10 +1505,8 @@ RNP_API rnp_result_t rnp_op_generate_clear_pref_ciphers(rnp_op_generate_t op);
 RNP_API rnp_result_t rnp_op_generate_set_pref_keyserver(rnp_op_generate_t op,
                                                         const char *      keyserver);
 
-#if defined(RNP_EXPERIMENTAL_CRYPTO_REFRESH)
+#if defined(RNP_CRYPTO_REFRESH)
 /** Set the generated key version to v6.
- *  NOTE: This is an experimental feature and this function can be replaced (or removed) at any
- *        time.
  *
  * @param op pointer to opaque key generation context.
  * @return RNP_SUCCESS or error code if failed.
@@ -2887,7 +2885,7 @@ RNP_API rnp_result_t rnp_key_get_subkey_at(rnp_key_handle_t  key,
  *  @param flags possible values:  RNP_KEY_SUBKEYS_ONLY - select only subkeys,
  *               otherwise if flags is 0, primary key can be returned if
  *               it is suitable for specified usage.
- *               Note: If RNP_EXPERIMENTAL_PQC is set, then the flag
+ *               Note: If RNP_PQC is set, then the flag
  *               RNP_KEY_PREFER_PQC_ENC_SUBKEY can be used to prefer PQC-encryption subkeys
  *               over non-PQC-encryption subkeys
  *  @param default_key on success resulting key handle will be stored here, otherwise it
@@ -3210,8 +3208,8 @@ RNP_API rnp_result_t rnp_key_is_locked(rnp_key_handle_t key, bool *result);
  *             - "Encrypted-Hashed" : secret key data is encrypted, using the SHA1 hash as
  *                 an integrity protection.
  *             - "AEAD-encrypted" : secret key data is encrypted using an AEAD algorithm
- *                 with built-in integrity protection. (only available in experimental build
- *                 that enables ENABLE_CRYPTO_REFRESH)
+ *                 with built-in integrity protection. (only available in a build that
+ *                 enables ENABLE_CRYPTO_REFRESH)
  *             - "GPG-None" : secret key data is not available at all (this would happen if
  *                 secret key is exported from GnuPG via --export-secret-subkeys)
  *             - "GPG-Smartcard" : secret key data is stored on smartcard by GnuPG, so is not
@@ -4446,12 +4444,10 @@ RNP_API rnp_result_t rnp_op_encrypt_create(rnp_op_encrypt_t *op,
  */
 RNP_API rnp_result_t rnp_op_encrypt_add_recipient(rnp_op_encrypt_t op, rnp_key_handle_t key);
 
-#if defined(RNP_EXPERIMENTAL_CRYPTO_REFRESH)
+#if defined(RNP_CRYPTO_REFRESH)
 /**
  * @brief Enables the creation of PKESK v6 (instead of v3) which results in the use of SEIPDv2.
  *        The actually created version depends on the capabilities of the list of recipients.
- *        NOTE: This is an experimental feature and this function can be replaced (or removed)
- *        at any time.
  *
  * @param op opaque encrypting context. Must be allocated and initialized.
  * @return RNP_SUCCESS or errorcode if failed.
@@ -4461,8 +4457,6 @@ RNP_API rnp_result_t rnp_op_encrypt_enable_pkesk_v6(rnp_op_encrypt_t op);
 /**
  * @brief Enables the creation of SKESK v6 (instead of v4) which results in the use of SEIPDv2.
  *        The actually created version depends on whether an AEAD algorithm has been chosen.
- *        NOTE: This is an experimental feature and this function can be replaced (or removed)
- *        at any time.
  *
  * @param op opaque encrypting context. Must be allocated and initialized.
  * @return RNP_SUCCESS or errorcode if failed.
@@ -4470,11 +4464,9 @@ RNP_API rnp_result_t rnp_op_encrypt_enable_pkesk_v6(rnp_op_encrypt_t op);
 RNP_API rnp_result_t rnp_op_encrypt_enable_skesk_v6(rnp_op_encrypt_t op);
 #endif
 
-#if defined(RNP_EXPERIMENTAL_PQC)
+#if defined(RNP_PQC)
 /**
  * @brief Prefer using PQC subkeys over non-PQC subkeys when encrypting.
- *        NOTE: This is an experimental feature and this function can be replaced (or removed)
- *        at any time.
  *
  * @param op opaque encrypting context. Must be allocated and initialized.
  * @return RNP_SUCCESS or errorcode if failed.
@@ -4487,8 +4479,6 @@ RNP_API rnp_result_t rnp_op_encrypt_prefer_pqc_enc_subkey(rnp_op_encrypt_t op);
  *        message signals support of post-quantum algorithms (PQC encryption subkey or a
  *        version 6 key as per RFC 9580), the signer's PQC signing subkey is preferred
  *        over the classical one, if available.
- *        NOTE: This is an experimental feature and this function can be replaced (or removed)
- *        at any time.
  *
  * @param op opaque encrypting context. Must be allocated and initialized.
  * @return RNP_SUCCESS or errorcode if failed.
@@ -4980,7 +4970,7 @@ RNP_API const char *rnp_backend_version();
  * the build; whether the algorithm is actually available is reported by
  * rnp_supports_feature(). */
 #define RNP_ALGNAME_PERSISTENT_SYMMETRIC "Persistent Symmetric"
-#if defined(RNP_EXPERIMENTAL_CRYPTO_REFRESH)
+#if defined(RNP_CRYPTO_REFRESH)
 #define RNP_ALGNAME_ED25519 "ED25519"
 #define RNP_ALGNAME_X25519 "X25519"
 #define RNP_ALGNAME_ED448 "ED448"

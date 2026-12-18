@@ -125,6 +125,10 @@
 
 #### Changed
 
+* Rename the feature-indicator macros defined in `<rnp/rnp_export.h>` from
+  `RNP_EXPERIMENTAL_CRYPTO_REFRESH` and `RNP_EXPERIMENTAL_PQC` to
+  `RNP_CRYPTO_REFRESH` and `RNP_PQC`, as crypto-refresh (RFC 9580) and
+  post-quantum support are no longer experimental.
 * The crypto-refresh (RFC 9580) support is now enabled by default, producing
   version 6 keys and signatures, AEAD-protected version 2 SEIPD messages and
   Argon2 key protection where the backend and the recipients allow it. Configure
@@ -174,7 +178,7 @@
 
 #### FFI
 
-* Define the RFC 9980 `RNP_ALGNAME_*` post-quantum algorithm name macros unconditionally in `<rnp/rnp.h>` so callers do not need `RNP_EXPERIMENTAL_PQC` defined just to reference algorithm names; use `rnp_supports_feature()` to query runtime availability.
+* Define the RFC 9980 `RNP_ALGNAME_*` post-quantum algorithm name macros unconditionally in `<rnp/rnp.h>` so callers do not need `RNP_PQC` defined just to reference algorithm names; use `rnp_supports_feature()` to query runtime availability.
 * When a Symmetrically Encrypted Data packet is refused, `rnp_op_verify_get_protection_info()`
   reports mode `cfb`, cipher `unknown`, and valid false. Decryption still fails with
   `RNP_ERROR_DECRYPT_FAILED` and no payload is written. `rnp_decrypt()` success does not
