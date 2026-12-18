@@ -168,6 +168,17 @@ log_capture_cb(void *userdata, const char *message)
     static_cast<std::string *>(userdata)->append(message);
 }
 
+static int log_reentry_count = 0;
+
+static void
+log_reentrant_cb(void *userdata, const char *message)
+{
+    static_cast<std::string *>(userdata)->append(message);
+    if (log_reentry_count++ == 0) {
+        RNP_LOG("message from callback");
+    }
+}
+
 TEST_F(rnp_tests, test_log_set_fd)
 {
     bool         saved_switch = rnp_log_switch();
@@ -223,13 +234,29 @@ TEST_F(rnp_tests, test_log_set_callback)
     assert_int_equal(captured.find("["), 0);
     assert_int_not_equal(captured.find("log-switch.cpp:"), std::string::npos);
     assert_int_not_equal(captured.find("] callback message ok\n"), std::string::npos);
-    assert_int_equal(captured.back(), '\n');
+    assert_false(captured.empty());
+    if (!captured.empty()) {
+        assert_int_equal(captured.back(), '\n');
+    }
 
     /* A longer message still arrives complete and newline-terminated. */
     std::string longarg(700, 'x');
     RNP_LOG("long message %s", longarg.c_str());
     assert_int_not_equal(captured.find("] long message "), std::string::npos);
-    assert_int_equal(captured.back(), '\n');
+    assert_false(captured.empty());
+    if (!captured.empty()) {
+        assert_int_equal(captured.back(), '\n');
+    }
+
+    /* logging from inside the callback must not recurse into the callback */
+    log_reentry_count = 0;
+    assert_rnp_success(rnp_log_set_callback(log_reentrant_cb, &captured));
+    size_t outer_size = captured.size();
+    RNP_LOG("outer message");
+    assert_int_equal(log_reentry_count, 1);
+    assert_int_not_equal(captured.find("outer message", outer_size), std::string::npos);
+    assert_int_equal(captured.find("message from callback", outer_size), std::string::npos);
+    assert_rnp_success(rnp_log_set_callback(log_capture_cb, &captured));
 
     /* FFI-level messages follow the global sink when the ffi has no log fd. */
     rnp_ffi_t ffi = NULL;
