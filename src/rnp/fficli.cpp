@@ -214,6 +214,8 @@ ptimestr(char *out, size_t out_size, time_t when)
 {
     struct tm tm = {};
     rnp_gmtime(when, tm);
+    /* Format the UTC date in the historical "%Y-%m-%d" form used by the CLI
+     * output and tests; the prefix marks timestamps beyond the 32-bit range. */
     const int   year = tm.tm_year + 1900;
     const int   month = tm.tm_mon + 1;
     const int   mday = tm.tm_mday;

@@ -58,7 +58,7 @@ get_short_cmd(int ch)
     }
 }
 
-int rnpkeys_main(int argc, char *argv[]);
+int rnpkeys_main(int argc, char **argv);
 
 #ifndef RNP_RUN_TESTS
 #ifdef _WIN32
@@ -93,7 +93,7 @@ wmain(int argc, wchar_t *wargv[])
 }
 #else
 int
-main(int argc, char *argv[])
+main(int argc, char **argv)
 {
     return rnpkeys_main(argc, argv);
 }
@@ -101,7 +101,7 @@ main(int argc, char *argv[])
 #endif
 
 int
-rnpkeys_main(int argc, char *argv[])
+rnpkeys_main(int argc, char **argv)
 {
 #if !defined(RNP_RUN_TESTS) && defined(_WIN32)
     if (!cli_rnp_verify_module_signatures()) {

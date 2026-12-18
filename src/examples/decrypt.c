@@ -126,7 +126,7 @@ finish:
 }
 
 int
-main(int argc, char *argv[])
+main(int argc, char **argv)
 {
     int res;
     res = ffi_decrypt(true);
