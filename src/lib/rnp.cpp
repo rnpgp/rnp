@@ -3324,6 +3324,11 @@ try {
         return ret;
     }
     ret = rnp_encrypt_sign_src(op->rnpctx, op->input->src, op->output->dst);
+    if (ret) {
+        rnp::secure_bytes empty;
+        op->rnpctx.used_session_key.swap(empty);
+        op->rnpctx.used_session_key_alg = PGP_SA_UNKNOWN;
+    }
 
     dst_flush(&op->output->dst);
     op->output->keep = ret == RNP_SUCCESS;
@@ -3979,6 +3984,11 @@ try {
                 break;
             }
         }
+    }
+    if (ret) {
+        rnp::secure_bytes empty;
+        op->rnpctx.used_session_key.swap(empty);
+        op->rnpctx.used_session_key_alg = PGP_SA_UNKNOWN;
     }
     if (op->output) {
         dst_flush(&op->output->dst);

@@ -854,12 +854,26 @@ read_indirect_value(const std::string &arg, std::string &value)
         return err;
     }
     try {
-        value.assign((const char *) blob.data(), blob.size());
+        if (blob.empty()) {
+            value.clear();
+        } else {
+            value.assign((const char *) blob.data(), blob.size());
+        }
     } catch (const std::exception &e) {
         warn_msg("failed to buffer value: %s", e.what());
         return SOP_UNSPECIFIED_FAILURE;
     }
     return SOP_OK;
+}
+
+static bool
+trim_trailing_whitespace(std::string &s)
+{
+    size_t old = s.size();
+    while (!s.empty() && isspace((unsigned char) s.back())) {
+        s.pop_back();
+    }
+    return s.size() != old;
 }
 
 static int
@@ -898,10 +912,7 @@ unlock_key_with_passwords(rnp_key_handle_t key, const std::vector<std::string> &
             return true;
         }
         std::string trimmed = pw;
-        while (!trimmed.empty() && ((trimmed.back() == ' ') || (trimmed.back() == '\t') ||
-                                    (trimmed.back() == '\r') || (trimmed.back() == '\n'))) {
-            trimmed.pop_back();
-        }
+        trim_trailing_whitespace(trimmed);
         if ((trimmed != pw) && !rnp_key_unlock(key, trimmed.c_str())) {
             return true;
         }
@@ -923,10 +934,7 @@ unprotect_key_with_passwords(rnp_key_handle_t key, const std::vector<std::string
             return true;
         }
         std::string trimmed = pw;
-        while (!trimmed.empty() && ((trimmed.back() == ' ') || (trimmed.back() == '\t') ||
-                                    (trimmed.back() == '\r') || (trimmed.back() == '\n'))) {
-            trimmed.pop_back();
-        }
+        trim_trailing_whitespace(trimmed);
         if ((trimmed != pw) && !rnp_key_unprotect(key, trimmed.c_str())) {
             return true;
         }
@@ -1579,16 +1587,6 @@ format_session_key(const std::string &cipher,
     }
     out.push_back('\n');
     return SOP_OK;
-}
-
-static bool
-trim_trailing_whitespace(std::string &s)
-{
-    size_t old = s.size();
-    while (!s.empty() && isspace((unsigned char) s.back())) {
-        s.pop_back();
-    }
-    return s.size() != old;
 }
 
 /* Read and validate an indirect PASSWORD for sop encrypt (section 11.8.1). */
@@ -3124,6 +3122,8 @@ cmd_decrypt(int argc, char **argv)
     std::string               session_key_text;
     rnp_result_t              last_res = RNP_SUCCESS;
     bool                      decrypted = false;
+    size_t                    skey_index = 0;
+    size_t                    last_recipient_count = 0;
 
     while (true) {
         RnpInput in;
@@ -3143,18 +3143,16 @@ cmd_decrypt(int argc, char **argv)
             rnp_op_verify_destroy(op);
             return SOP_UNSPECIFIED_FAILURE;
         }
-        bool add_err = false;
-        for (const auto &sk : session_keys) {
+        bool used_session_key = false;
+        if (skey_index < session_keys.size()) {
+            const auto &sk = session_keys[skey_index];
             if (rnp_op_verify_add_session_key(
                   op, sk.cipher.c_str(), sk.key.data(), sk.key.size())) {
-                add_err = true;
-                break;
+                rnp_op_verify_destroy(op);
+                warn_msg("failed to add session key");
+                return SOP_BAD_DATA;
             }
-        }
-        if (add_err) {
-            rnp_op_verify_destroy(op);
-            warn_msg("failed to add session key");
-            return SOP_BAD_DATA;
+            used_session_key = true;
         }
 
         size_t before_index = pwdprov.index;
@@ -3226,11 +3224,20 @@ cmd_decrypt(int argc, char **argv)
             decrypted = true;
             break;
         }
-        rnp_op_verify_destroy(op);
-        if ((pwdprov.index == before_index) || !pwdprov.has_remaining() ||
-            (last_res != RNP_ERROR_BAD_PASSWORD)) {
-            break;
+        size_t rcount = 0;
+        if (rnp_op_verify_get_recipient_count(op, &rcount)) {
+            rcount = 0;
         }
+        last_recipient_count = rcount;
+        rnp_op_verify_destroy(op);
+        if (used_session_key) {
+            skey_index++;
+            continue;
+        }
+        if ((pwdprov.index != before_index) && pwdprov.has_remaining()) {
+            continue;
+        }
+        break;
     }
 
     if (!decrypted) {
@@ -3238,7 +3245,8 @@ cmd_decrypt(int argc, char **argv)
         if ((last_res == RNP_ERROR_BAD_FORMAT) || (last_res == RNP_ERROR_READ)) {
             return SOP_BAD_DATA;
         }
-        if ((last_res == RNP_ERROR_BAD_PASSWORD) && locked_decrypt_key) {
+        if (((last_res == RNP_ERROR_BAD_PASSWORD) || (last_res == RNP_ERROR_NOT_SUPPORTED)) &&
+            locked_decrypt_key && last_recipient_count) {
             return SOP_KEY_IS_PROTECTED;
         }
         return SOP_CANNOT_DECRYPT;
