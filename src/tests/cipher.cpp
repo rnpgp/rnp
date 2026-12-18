@@ -155,6 +155,44 @@ TEST_F(rnp_tests, sha1dc_collision_detection)
     h4->finish(d4);
     assert_false(h4->collision_detected());
     assert_true(bin_eq_hex(d4, 20, "a9993e364706816aba3e25717850c26c9cd0d89d"));
+
+    /* padding boundary lengths cover both final-block splits, and multi-block
+     * messages exercise the accelerated compression path on supported hosts */
+    static const struct {
+        size_t      len;
+        const char *digest;
+    } pad_cases[] = {
+      {55, "c1c8bbdc22796e28c0e15163d20899b65621d65a"},
+      {56, "c2db330f6083854c99d4b5bfb6e8f29f201be699"},
+      {63, "03f09f5b158a7a8cdad920bddc29b81c18a551f5"},
+      {64, "0098ba824b5c16427bd7a1122a5a442a25ec644d"},
+      {65, "11655326c708d70319be2610e8a57d9a5b959d3b"},
+      {119, "ee971065aaa017e0632a8ca6c77bb3bf8b1dfc56"},
+      {120, "f34c1488385346a55709ba056ddd08280dd4c6d6"},
+    };
+    for (const auto &tc : pad_cases) {
+        std::vector<uint8_t> msg(tc.len, 'a');
+        auto                 h = rnp::Hash_SHA1CD::create();
+        h->add(msg.data(), msg.size());
+        uint8_t d[20] = {};
+        h->finish(d);
+        assert_false(h->collision_detected());
+        assert_true(bin_eq_hex(d, 20, tc.digest));
+    }
+
+    /* a cloned context continues independently */
+    auto h5 = rnp::Hash_SHA1CD::create();
+    h5->add("abcde", 5);
+    auto h6 = h5->clone();
+    h5->add("f", 1);
+    h6->add("g", 1);
+    uint8_t d5[20] = {}, d6[20] = {};
+    h5->finish(d5);
+    h6->finish(d6);
+    assert_false(h5->collision_detected());
+    assert_false(static_cast<rnp::Hash_SHA1CD *>(h6.get())->collision_detected());
+    assert_true(bin_eq_hex(d5, 20, "1f8ac10f23c5b5bc1167bda84b833e5c057a77d2"));
+    assert_true(bin_eq_hex(d6, 20, "d8c771ae55b9a436034c64e1c0e0ff8b876a5faf"));
 }
 
 TEST_F(rnp_tests, cipher_test_success)

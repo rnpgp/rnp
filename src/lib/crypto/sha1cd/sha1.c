@@ -33,7 +33,9 @@
 #include "sha1.h"
 #include "ubc_check.h"
 
-#if defined(__aarch64__) && (defined(__ARM_FEATURE_SHA2) || defined(__ARM_FEATURE_CRYPTO))
+#if defined(__aarch64__) && defined(__BYTE_ORDER__) && \
+  (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) &&       \
+  (defined(__ARM_FEATURE_SHA2) || defined(__ARM_FEATURE_CRYPTO))
 #include <arm_neon.h>
 #define SHA1DC_HAVE_ARM_SHA 1
 #else
@@ -768,6 +770,7 @@ static int
 sha1_hw_usable(void)
 {
 #if defined(__APPLE__)
+    /* All Apple silicon cores implement the ARMv8 SHA-1 extension. */
     return 1;
 #elif defined(__linux__)
     static int cached = -1;
