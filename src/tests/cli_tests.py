@@ -8044,14 +8044,15 @@ class RnpSop(unittest.TestCase):
         self.assertEqual(ret, 53)
 
         # v6 certificate: SEIPDv2 with padding is authenticated completely
-        v6cert = data_path('RFC9580/A.3.transferable-pubkey-v6.asc')
-        v6tsk = data_path('RFC9580/A.4.transferable-seckey-v6.asc')
-        v6data = b'v' * 65400
-        ret, v6enc, err = self.sop_run_bytes(['encrypt', v6cert], v6data)
-        self.assertEqual(ret, 0, err)
-        ret, v6dec, err = self.sop_run_bytes(['decrypt', v6tsk], v6enc)
-        self.assertEqual(ret, 0, err)
-        self.assertEqual(v6dec, v6data)
+        if RNP_CRYPTO_REFRESH:
+            v6cert = data_path('RFC9580/A.3.transferable-pubkey-v6.asc')
+            v6tsk = data_path('RFC9580/A.4.transferable-seckey-v6.asc')
+            v6data = b'v' * 65400
+            ret, v6enc, err = self.sop_run_bytes(['encrypt', v6cert], v6data)
+            self.assertEqual(ret, 0, err)
+            ret, v6dec, err = self.sop_run_bytes(['decrypt', v6tsk], v6enc)
+            self.assertEqual(ret, 0, err)
+            self.assertEqual(v6dec, v6data)
 
         # --for modes and profiles
         for mode in ['any', 'storage', 'communications']:
@@ -8259,6 +8260,17 @@ class RnpSop(unittest.TestCase):
             extra_env={'GOOD': 'password'})
         self.assertEqual(ret, 0, err)
         self.assertEqual(dec, payload)
+
+        # a locked key that does not match the message recipient does not turn
+        # a wrong password into KEY_IS_PROTECTED
+        bob_tsk = self.write_keyfile('encv.bob.tsk', self.UID2, secret=True)
+        ret, enc_pw, err = self.sop_run_bytes(
+            ['encrypt', '--with-password=' + pw, cert], payload)
+        self.assertEqual(ret, 0, err)
+        ret, _, _ = self.sop_run_bytes(
+            ['decrypt', '--with-password=@ENV:BAD', bob_tsk], enc_pw,
+            extra_env={'BAD': 'wrong password'})
+        self.assertEqual(ret, 29)
 
         # tampered binary ciphertext cannot be decrypted
         ret, encbin, err = self.sop_run_bytes(
