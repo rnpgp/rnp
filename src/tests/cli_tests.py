@@ -7594,8 +7594,9 @@ class RnpSop(unittest.TestCase):
         ret, _, _ = self.sop_run(['version', '--bogus'])
         self.assertEqual(ret, 37)
         # no subcommand / unknown subcommand
-        ret, _, _ = self.sop_run([])
+        ret, _, err = self.sop_run([])
         self.assertEqual(ret, 19)
+        self.assertIn('indirect outputs may use the @FD:NUMBER designator', err)
         ret, _, _ = self.sop_run(['nosuchsubcommand'])
         self.assertEqual(ret, 69)
         ret, _, _ = self.sop_run(['extract-certificates'])

@@ -230,11 +230,12 @@ print_usage(FILE *fp)
       "  update-key [--no-armor] [--signing-only] [--revoke-deprecated-keys]\n"
       "             [--no-added-capabilities] [--with-key-password=PASSWORD...]\n"
       "             [--merge-certs=CERTS...]\n"
-      "      Refresh expiration dates and weak self-signatures of standard input\n"
-      "      secret keys.\n"
+      "      Refresh expiration dates and upgrade weak self-signature hashes of\n"
+      "      standard input secret keys.\n"
       "\n"
       "DATE is an ISO-8601 timestamp, `now`, or `-` for no limit.\n"
-      "Indirect inputs may use the @ENV:NAME and @FD:NUMBER designators.\n",
+      "Indirect inputs may use the @ENV:NAME and @FD:NUMBER designators, and\n"
+      "indirect outputs may use the @FD:NUMBER designator.\n",
       PROGRAM_NAME);
 }
 
