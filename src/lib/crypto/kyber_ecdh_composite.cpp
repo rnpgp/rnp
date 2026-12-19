@@ -41,7 +41,7 @@
 
 /* Buffer for the AES key wrap algorithm name, like "AES-256", including the
  * terminating zero */
-static constexpr size_t AESKW_ALG_NAME_LEN = 16;
+static constexpr size_t AESKW_ALG_NAME_LEN = 32;
 
 pgp_kyber_ecdh_composite_key_t::~pgp_kyber_ecdh_composite_key_t()
 {
