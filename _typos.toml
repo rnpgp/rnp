@@ -39,5 +39,7 @@ extend-exclude = [
     "src/libsexpp/**",
     # Generated roff (ci/regen-man-pages.sh); lint the .adoc sources instead
     "docs/man/**",
-    "src/lib/nlohmann/**"
+    "src/lib/nlohmann/**",
+    # Vendored CC0 header from the SOP specification repository
+    "include/sopv.h"
 ]

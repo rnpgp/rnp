@@ -151,6 +151,16 @@ struct RnpOutput {
     }
 };
 
+struct RnpOpVerify {
+    rnp_op_verify_t op = NULL;
+    ~RnpOpVerify()
+    {
+        if (op) {
+            rnp_op_verify_destroy(op);
+        }
+    }
+};
+
 struct RnpKey {
     rnp_key_handle_t key = NULL;
     ~RnpKey()
@@ -469,7 +479,7 @@ sop_ctx_new()
         ctx->version = std::string("RNP ") + rnp_version_string();
         ctx->version_backend = std::string(rnp_backend_string()) + " " + rnp_backend_version();
         ctx->version_extended =
-          std::string("librnp ") + rnp_version_string_full() + "\nsopv interface version: 1.2";
+          std::string("librnp ") + rnp_version_string_full() + "\nsopv interface version: 1.1";
         return ctx.release();
     } catch (...) {
         return NULL;
@@ -856,7 +866,6 @@ sop_op_verify_detached_execute(sop_op_verify *     verify,
         if (verify->executed) {
             return SOP_OPERATION_ALREADY_EXECUTED;
         }
-        verify->executed = true;
         if (!verify->ctx || !sigs->ctx || (verify->ctx != sigs->ctx)) {
             return SOP_INVALID_ARG;
         }
@@ -867,6 +876,7 @@ sop_op_verify_detached_execute(sop_op_verify *     verify,
             log_msg(verify->ctx, SOP_LOG_WARNING, "No signers supplied for verification");
             return SOP_NO_SIGNATURE;
         }
+        verify->executed = true;
         RnpFfi ffi;
         if (!ffi.ok()) {
             return SOP_INTERNAL_ERROR;
@@ -883,14 +893,13 @@ sop_op_verify_detached_execute(sop_op_verify *     verify,
             rnp_input_from_memory(&sig_in.in, sigs->bytes.data(), sigs->bytes.size(), true)) {
             return SOP_INTERNAL_ERROR;
         }
-        rnp_op_verify_t op = NULL;
-        if (rnp_op_verify_detached_create(&op, ffi.get(), data_in.in, sig_in.in)) {
+        RnpOpVerify op;
+        if (rnp_op_verify_detached_create(&op.op, ffi.get(), data_in.in, sig_in.in)) {
             log_msg(verify->ctx, SOP_LOG_ERROR, "failed to initialize verification");
             return SOP_BAD_DATA;
         }
-        rnp_result_t ret = rnp_op_verify_execute(op);
-        err = make_verifications(verify, op, ret, out);
-        rnp_op_verify_destroy(op);
+        rnp_result_t ret = rnp_op_verify_execute(op.op);
+        err = make_verifications(verify, op.op, ret, out);
         return err;
     } catch (...) {
         return SOP_INTERNAL_ERROR;
@@ -948,7 +957,6 @@ sop_op_verify_inline_execute(sop_op_verify *         verify,
         if (verify->executed) {
             return SOP_OPERATION_ALREADY_EXECUTED;
         }
-        verify->executed = true;
         if (!verify->ctx || !msg->ctx || (verify->ctx != msg->ctx)) {
             return SOP_INVALID_ARG;
         }
@@ -959,6 +967,7 @@ sop_op_verify_inline_execute(sop_op_verify *         verify,
             log_msg(verify->ctx, SOP_LOG_WARNING, "No signers supplied for verification");
             return SOP_NO_SIGNATURE;
         }
+        verify->executed = true;
         RnpFfi ffi;
         if (!ffi.ok()) {
             return SOP_INTERNAL_ERROR;
@@ -975,15 +984,14 @@ sop_op_verify_inline_execute(sop_op_verify *         verify,
         if (rnp_output_to_memory(&out.out, 0)) {
             return SOP_INTERNAL_ERROR;
         }
-        rnp_op_verify_t op = NULL;
-        if (rnp_op_verify_create(&op, ffi.get(), in.in, out.out)) {
+        RnpOpVerify op;
+        if (rnp_op_verify_create(&op.op, ffi.get(), in.in, out.out)) {
             log_msg(verify->ctx, SOP_LOG_ERROR, "failed to initialize verification");
             return SOP_BAD_DATA;
         }
-        rnp_result_t       ret = rnp_op_verify_execute(op);
+        rnp_result_t       ret = rnp_op_verify_execute(op.op);
         sop_verifications *verifs = NULL;
-        err = make_verifications(verify, op, ret, &verifs);
-        rnp_op_verify_destroy(op);
+        err = make_verifications(verify, op.op, ret, &verifs);
         if (err != SOP_OK) {
             return err;
         }
