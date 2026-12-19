@@ -314,7 +314,7 @@ Key::decrypt_pkcs1(rnp::RNG &rng, rnp::secure_bytes &out, const Encrypted &in) c
     }
     /* unpad, handling skipped leftmost 0 case */
     if (!pkcs1v15_unpad(mm, out, mm.size() == p.size() - 1)) {
-        RNP_LOG("Unpad failed.");
+        RNP_LOG("Decryption failed");
         return RNP_ERROR_GENERIC;
     }
     mm.forget();
