@@ -64,6 +64,8 @@ add_library(sopv SHARED
 
 if(WIN32)
   target_sources(sopv PRIVATE "${PROJECT_SOURCE_DIR}/src/sopv/sopv.def")
+  # sopv.def declares LIBRARY sopv; keep the DLL name matching it on MinGW.
+  set_target_properties(sopv PROPERTIES PREFIX "")
 endif()
 
 set_target_properties(sopv PROPERTIES
