@@ -7587,7 +7587,7 @@ TEST_F(rnp_tests, test_ffi_security_profile)
     assert_rnp_failure(rnp_add_security_rule(ffi,
                                              RNP_FEATURE_HASH_ALG,
                                              "MD5",
-                                             RNP_SECURITY_OVERRIDE | 0x17,
+                                             RNP_SECURITY_OVERRIDE | 0x100,
                                              0,
                                              RNP_SECURITY_DEFAULT));
     assert_rnp_failure(
@@ -7725,13 +7725,15 @@ TEST_F(rnp_tests, test_ffi_security_profile)
     assert_int_equal(removed, 1);
     /* Remove all */
     removed = 0;
-    assert_rnp_failure(rnp_remove_security_rule(ffi, NULL, NULL, 0, 0x17, 0, &removed));
+    assert_rnp_failure(rnp_remove_security_rule(ffi, NULL, NULL, 0, 0x100, 0, &removed));
     assert_rnp_success(rnp_remove_security_rule(ffi, NULL, NULL, 0, 0, 0, &removed));
 
     size_t add_removed_hash = 0;
 #if defined(ENABLE_CRYPTO_REFRESH)
     add_removed_hash = 1; // RIPEMD
 #endif
+    size_t sha1_sign_rules = 0;
+    size_t pk_encrypt_rules = 0;
 #if defined(RNP_FIPS_MODE)
     /* FIPS adds 12 Disabled rules: 5 symmetric, 3 hash (2 without
      * CRYPTO_REFRESH), 4 public-key; see sec_profile.cpp */
@@ -7739,13 +7741,18 @@ TEST_F(rnp_tests, test_ffi_security_profile)
     const size_t fips_symm = 5;
     const size_t fips_hash_dupes = 3; /* MD5 + SHA1 + RIPEMD */
     const size_t fips_hash_alg_dupe = 1;
+    pk_encrypt_rules = 1; /* RSA Encrypt */
 #else
     const size_t add_removed_fips = 0;
     const size_t fips_symm = 0;
     const size_t fips_hash_dupes = 0;
     const size_t fips_hash_alg_dupe = 0;
+    sha1_sign_rules = 2;  /* SHA1 SignData + SignKey */
+    pk_encrypt_rules = 2; /* RSA + ELGAMAL Encrypt */
 #endif
-    assert_int_equal(removed, 3 /*HASH*/ + add_removed_hash + 4 /*SYMM*/ + add_removed_fips);
+    assert_int_equal(removed,
+                     3 /*HASH*/ + add_removed_hash + sha1_sign_rules + 4 /*SYMM*/ +
+                       add_removed_fips + pk_encrypt_rules);
     rnp_ffi_destroy(ffi);
     rnp_ffi_create(&ffi, "GPG", "GPG");
     /* Remove all rules for hash */
@@ -7756,7 +7763,7 @@ TEST_F(rnp_tests, test_ffi_security_profile)
     removed = 0;
     assert_rnp_success(
       rnp_remove_security_rule(ffi, RNP_FEATURE_HASH_ALG, NULL, 0, 0, 0, &removed));
-    assert_int_equal(removed, 3 + add_removed_hash + fips_hash_dupes);
+    assert_int_equal(removed, 3 + add_removed_hash + sha1_sign_rules + fips_hash_dupes);
     rnp_ffi_destroy(ffi);
     rnp_ffi_create(&ffi, "GPG", "GPG");
     /* Remove all rules for specific hash */
@@ -7765,7 +7772,7 @@ TEST_F(rnp_tests, test_ffi_security_profile)
     assert_int_equal(removed, 1 + fips_hash_alg_dupe);
     assert_rnp_success(rnp_remove_security_rule(
       ffi, RNP_FEATURE_HASH_ALG, "SHA1", 0, RNP_SECURITY_REMOVE_ALL, 0, &removed));
-    assert_int_equal(removed, 2 + fips_hash_alg_dupe);
+    assert_int_equal(removed, 2 + sha1_sign_rules + fips_hash_alg_dupe);
     rnp_ffi_destroy(ffi);
     rnp_ffi_create(&ffi, "GPG", "GPG");
     /* SHA1 - ancient times */
@@ -7882,15 +7889,21 @@ TEST_F(rnp_tests, test_ffi_security_rule_enumeration)
 #if defined(ENABLE_CRYPTO_REFRESH)
     add_ripemd = 1;
 #endif
+    size_t add_sha1_sign = 0;
+    size_t add_pk_encrypt = 0;
 #if defined(RNP_FIPS_MODE)
     /* The FIPS default profile appends 12 Disabled rules (5 symmetric, 3 hash,
-     * 4 public-key), see sec_profile.cpp */
+     * 4 public-key), plus the default RSA encryption rule, see sec_profile.cpp */
     const size_t fips_rules = 12;
+    add_pk_encrypt = 1;
 #else
     const size_t fips_rules = 0;
+    add_sha1_sign = 2;  /* SHA1 SignData + SignKey */
+    add_pk_encrypt = 2; /* RSA + ELGAMAL Encrypt */
 #endif
-    /* 2 SHA1 (data + key) + MD5 + 4 symmetric ciphers + optional RIPEMD */
-    assert_int_equal(count, 3 + 4 + add_ripemd + fips_rules);
+    /* 2 SHA1 (data + key) + MD5 + 4 symmetric ciphers + optional RIPEMD +
+     * sign rules + public-key encryption rules */
+    assert_int_equal(count, 3 + 4 + add_ripemd + add_sha1_sign + add_pk_encrypt + fips_rules);
 
     /* Out-of-range index */
     uint32_t level = 0;
@@ -7930,7 +7943,7 @@ TEST_F(rnp_tests, test_ffi_security_rule_enumeration)
             if (from == CAST5_3DES_IDEA_BLOWFISH_FROM) {
                 found_cast5 = true;
                 assert_int_equal(level, RNP_SECURITY_INSECURE);
-                assert_int_equal(flags, 0);
+                assert_int_equal(flags, RNP_SECURITY_ENCRYPT);
             }
         }
         if (strcmp(type, "hash") == 0 && strcmp(name, "SHA1") == 0) {

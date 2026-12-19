@@ -27,6 +27,38 @@ Applications can still add, remove, or override rules at runtime with
 `rnp_add_security_rule()`, `rnp_remove_security_rule()`, and the related
 FFI calls. A `Disabled` rule can only be relaxed by an explicit override.
 
+`rnp` applies an action-aware security profile to algorithm use. Rules can be
+scoped to individual operations: key-signature and data-signature verification
+(`RNP_SECURITY_VERIFY_KEY`, `RNP_SECURITY_VERIFY_DATA`), key and data
+signature creation (`RNP_SECURITY_SIGN_KEY`, `RNP_SECURITY_SIGN_DATA`),
+encryption and decryption (`RNP_SECURITY_ENCRYPT`, `RNP_SECURITY_DECRYPT`),
+and key generation (`RNP_SECURITY_GENERATE_KEY`). Rules without an action flag
+apply to every action. Public-key algorithm names (`RSA`, `ELGAMAL`) cover all
+OpenPGP algorithm identifiers of that family.
+
+Default behavior relevant to interoperability and migration:
+
+* Legacy PKCS#1 v1.5 public-key encryption (RSA and ElGamal PKESK) is disabled
+  for new encryption. Decryption of existing messages and RSA
+  signing/verification remain available. Applications that need to create
+  legacy messages can opt in explicitly with `rnp --allow-legacy-encryption`,
+  by adding a `RNP_SECURITY_ENCRYPT` override rule with
+  `rnp_add_security_rule()`, or with `rnpsop encrypt --profile=compatibility`
+  (alias `rfc4880`). When a certificate has both legacy and modern encryption
+  subkeys, the modern subkey is selected automatically.
+* Deprecated 64-bit symmetric ciphers (`CAST5`, `3DES`, `IDEA`, `BLOWFISH`)
+  are disabled for new encryption by default but may still be used for
+  decryption.
+* Creating new signatures with SHA-1 is disabled by default; historical
+  verification follows the timestamped rules below.
+
+Named `rnpsop` profiles select operation defaults and policy presets
+(`rfc4880`/`compatibility`, `rfc9580`/`performance`, `rfc9980`/`security`).
+Use `rnpsop list-profiles <subcommand>` to see the currently available
+profiles. Callers can query the effective policy with
+`rnp_get_security_rule()`, `rnp_get_security_rule_at()` and
+`rnp_get_security_rule_count()`.
+
 == FIPS-compliant mode
 
 `rnp` can be built with a FIPS-compliant default security profile. This is a
@@ -90,7 +122,10 @@ and for every action.
 
 DSA, RSA, ECDSA, and ECDH remain available subject to the OpenSSL FIPS
 provider's own key-size and curve policy. `rnp` defers those checks to
-the provider.
+the provider. The default action-aware encryption policy still deprecates
+legacy PKCS#1 v1.5 PKESK encryption (RSA encryption is `Insecure` by default,
+while ElGamal is `Disabled` as listed above); an explicit override rule can
+enable RSA encryption where an application requires it.
 
 === Querying FIPS mode at runtime
 

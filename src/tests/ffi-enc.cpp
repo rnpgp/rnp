@@ -728,6 +728,76 @@ TEST_F(rnp_tests, test_ffi_encrypt_pk)
     rnp_ffi_destroy(ffi);
 }
 
+/* RIB-01-012: legacy PKCS#1 v1.5 public-key encryption is disabled by the
+ * default security profile, decryption remains allowed, and the action-scoped
+ * rules can be overridden explicitly. */
+TEST_F(rnp_tests, test_ffi_encrypt_legacy_policy)
+{
+    rnp_ffi_t   ffi = NULL;
+    rnp_input_t keyfile = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    /* Load keys without the test helper so no implicit legacy opt-in is added. */
+    assert_rnp_success(rnp_input_from_path(&keyfile, "data/keyrings/1/pubring.gpg"));
+    assert_rnp_success(rnp_load_keys(ffi, "GPG", keyfile, RNP_LOAD_SAVE_PUBLIC_KEYS));
+    assert_rnp_success(rnp_input_destroy(keyfile));
+
+    const uint64_t now = (uint64_t) time(NULL);
+    assert_true(
+      ffi->context.profile.level(
+        rnp::FeatureType::PublicKey, PGP_PKA_RSA, now, rnp::SecurityAction::Encrypt) ==
+      rnp::SecurityLevel::Insecure);
+    /* canonical RSA family IDs share the rule */
+    assert_true(ffi->context.profile.level(rnp::FeatureType::PublicKey,
+                                           PGP_PKA_RSA_ENCRYPT_ONLY,
+                                           now,
+                                           rnp::SecurityAction::Encrypt) ==
+                rnp::SecurityLevel::Insecure);
+    /* decryption and signing remain allowed */
+    assert_true(
+      ffi->context.profile.level(
+        rnp::FeatureType::PublicKey, PGP_PKA_RSA, now, rnp::SecurityAction::Decrypt) ==
+      rnp::SecurityLevel::Default);
+    assert_true(
+      ffi->context.profile.level(
+        rnp::FeatureType::PublicKey, PGP_PKA_RSA, now, rnp::SecurityAction::SignData) ==
+      rnp::SecurityLevel::Default);
+    /* deprecated symmetric ciphers: encrypt blocked, decrypt allowed */
+    assert_true(ffi->context.profile.level(
+                  rnp::FeatureType::Cipher, PGP_SA_CAST5, now, rnp::SecurityAction::Encrypt) ==
+                rnp::SecurityLevel::Insecure);
+    assert_true(ffi->context.profile.level(
+                  rnp::FeatureType::Cipher, PGP_SA_CAST5, now, rnp::SecurityAction::Decrypt) ==
+                rnp::SecurityLevel::Default);
+
+    rnp_key_handle_t key = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "userid", "key0-uid2", &key));
+    rnp_input_t      input = NULL;
+    rnp_output_t     output = NULL;
+    rnp_op_encrypt_t op = NULL;
+    const char *     plaintext = "legacy policy";
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) plaintext, strlen(plaintext), false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_op_encrypt_create(&op, ffi, input, output));
+    assert_int_equal(rnp_op_encrypt_add_recipient(op, key), RNP_ERROR_DEPRECATED_ALGORITHM);
+
+    /* explicit opt-in via the action-scoped override */
+    assert_true(allow_legacy_encryption(ffi));
+    uint32_t flags = RNP_SECURITY_ENCRYPT;
+    uint32_t level = 0;
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_PK_ALG, "RSA", now, &flags, NULL, &level));
+    assert_int_equal(level, RNP_SECURITY_DEFAULT);
+    assert_int_equal(flags, RNP_SECURITY_OVERRIDE | RNP_SECURITY_ENCRYPT);
+    assert_rnp_success(rnp_op_encrypt_add_recipient(op, key));
+    assert_rnp_success(rnp_op_encrypt_execute(op));
+    rnp_op_encrypt_destroy(op);
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+    rnp_key_handle_destroy(key);
+    rnp_ffi_destroy(ffi);
+}
+
 /* Issue #2465: when a suitable key is found but its session-key decryption fails,
  * the error must be RNP_ERROR_DECRYPT_FAILED rather than RNP_ERROR_NO_SUITABLE_KEY. */
 TEST_F(rnp_tests, test_ffi_decrypt_corrupted_pkesk)
@@ -2512,6 +2582,7 @@ TEST_F(rnp_tests, test_ffi_encrypt_primary_vs_subkey_flags)
 {
     rnp_ffi_t ffi = NULL;
     assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_true(allow_legacy_encryption(ffi));
     const char *plaintext = "primary key vs subkey encryption flags";
 
     /* case 1: a primary key which cannot encrypt and has no subkey - encryption must fail */
@@ -3787,6 +3858,7 @@ TEST_F(rnp_tests, test_ffi_backup_archive_roundtrip)
 
     rnp_ffi_t ffi = NULL;
     assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_true(allow_legacy_encryption(ffi));
 
     /* Generate an RSA keypair for the keys-to-backup, and a separate
      * signing keypair + encryption keypair for the archive envelope. */
@@ -3856,6 +3928,7 @@ TEST_F(rnp_tests, test_ffi_backup_archive_roundtrip)
 
     rnp_ffi_t ffi2 = NULL;
     assert_rnp_success(rnp_ffi_create(&ffi2, "GPG", "GPG"));
+    assert_true(allow_legacy_encryption(ffi2));
     /* Import the encryption secret key and signing public key. */
     rnp_input_t in = NULL;
     assert_rnp_success(rnp_input_from_path(&in, "enc_sec.asc"));
@@ -4158,6 +4231,7 @@ TEST_F(rnp_tests, test_ffi_encrypt_recipient_symm_alg)
 {
     rnp_ffi_t ffi = NULL;
     assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_true(allow_legacy_encryption(ffi));
 
     rnp_key_handle_t aes128_recipient = NULL;
     rnp_key_handle_t aes192_recipient = NULL;
@@ -4290,6 +4364,7 @@ TEST_F(rnp_tests, test_ffi_pqc_sign_subkey_recipient_selection)
 {
     rnp_ffi_t ffi = NULL;
     assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_true(allow_legacy_encryption(ffi));
 
     /* signer: v6 ECDSA primary + ML-DSA-65+ED25519 signing subkey + ECDH subkey */
     rnp_key_handle_t pqc_signer = NULL;

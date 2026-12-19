@@ -890,6 +890,11 @@ load_keys_internal(rnp_ffi_t          ffi,
                               input,
                               secret ? RNP_LOAD_SAVE_SECRET_KEYS : RNP_LOAD_SAVE_PUBLIC_KEYS);
     rnp_input_destroy(input);
+    if (res) {
+        /* Test fixtures contain legacy RSA/ElGamal keys; tests exercise
+         * encryption with them unless a test explicitly removes this rule. */
+        allow_legacy_encryption(ffi);
+    }
     return res;
 }
 
@@ -907,6 +912,23 @@ load_keys_kbx_g10(rnp_ffi_t ffi, const std::string &pub, const std::string &sec)
            load_keys_internal(ffi, "G10", sec, true);
 }
 
+bool
+allow_legacy_encryption(rnp_ffi_t ffi)
+{
+    return !rnp_add_security_rule(ffi,
+                                  RNP_FEATURE_PK_ALG,
+                                  "RSA",
+                                  RNP_SECURITY_OVERRIDE | RNP_SECURITY_ENCRYPT,
+                                  0,
+                                  RNP_SECURITY_DEFAULT) &&
+           !rnp_add_security_rule(ffi,
+                                  RNP_FEATURE_PK_ALG,
+                                  "ELGAMAL",
+                                  RNP_SECURITY_OVERRIDE | RNP_SECURITY_ENCRYPT,
+                                  0,
+                                  RNP_SECURITY_DEFAULT);
+}
+
 static bool
 import_keys(rnp_ffi_t ffi, const std::string &path, uint32_t flags)
 {
@@ -916,6 +938,9 @@ import_keys(rnp_ffi_t ffi, const std::string &path, uint32_t flags)
     }
     bool res = !rnp_import_keys(ffi, input, flags, NULL);
     rnp_input_destroy(input);
+    if (res) {
+        allow_legacy_encryption(ffi);
+    }
     return res;
 }
 
@@ -946,6 +971,9 @@ import_keys(rnp_ffi_t ffi, const uint8_t *data, size_t len, uint32_t flags)
     }
     bool res = !rnp_import_keys(ffi, input, flags, NULL);
     rnp_input_destroy(input);
+    if (res) {
+        allow_legacy_encryption(ffi);
+    }
     return res;
 }
 

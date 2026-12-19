@@ -12,12 +12,40 @@ image:https://codecov.io/gh/rnpgp/rnp/branch/main/graph/badge.svg["Code coverage
 
 == Introduction
 
-RNP is a set of OpenPGP (RFC4880) tools that works on Linux, macOS, Windows and
-*BSD built with C++.
+RNP is a set of LibrePGP and OpenPGP tools (RFC 4880, RFC 9580, RFC 9980)
+that work on Linux, macOS, Windows and *BSD, built with C++.
 
 `librnp` is the library used by RNP for all OpenPGP functions, useful
 for developers to build against, different from GPGME.
 
+== Features
+
+* LibrePGP and OpenPGP support: RFC 4880, RFC 9580 (crypto-refresh, v6 keys
+  and signatures), RFC 9980 (post-quantum cryptography) and RFC 9881 ML-DSA
+  key formats, selectable through profiles.
+* Unified, action-aware security profile: rules can target key-signature and
+  data-signature verification, key and data signing, encryption, decryption and
+  key generation independently; rules carry timestamps and optional overrides,
+  and are queryable and configurable through the FFI.
+* Modern public-key algorithms: RSA, DSA, ECDSA/ECDH, EdDSA/Ed25519,
+  Ed25519/X25519, Ed448/X448, ML-DSA-65+Ed25519, ML-DSA-87+Ed448,
+  ML-KEM-768+X25519, ML-KEM-1024+X448, other RFC 9980 composites, SLH-DSA
+  and SM2.
+* Symmetric and hashing algorithms: AES, Camellia, Twofish, SM4, legacy
+  ciphers for historical data, SHA-2, SHA-3, SM3, RIPEMD-160, and AEAD modes
+  OCB, EAX and GCM.
+* Security controls: FIPS-compliant mode, explicit security-rule overrides,
+  RFC 9580-compliant deprecation of legacy algorithms, key-size and parameter
+  validation, memory scrubbing, decompression and output limits.
+* Key management: key generation and subkeys, revocation, expiration,
+  certifications, G10 and KBX key-store support, Autocrypt export, key
+  protection with modern S2K (including Argon2), and PKESK v3/v6.
+* Interfaces and tools: `rnp`, `rnpkeys`, `rnpsop` (Stateless OpenPGP and
+  profile support), `libsopv` (verification-only C API), and a stable C FFI
+  for language bindings.
+* Multiple crypto backends: Botan and OpenSSL 3.x, with OpenSSL 1.1.x and
+  LibreSSL support for compatible feature sets; machine-readable capability
+  reporting via `rnp --capabilities`.
 
 == Supported Platforms
 

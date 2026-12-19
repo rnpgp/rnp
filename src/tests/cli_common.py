@@ -281,7 +281,22 @@ def _gpg_path_args(proc, params):
             if isinstance(param, str) and re.match(r'^[a-zA-Z]:[\\/]', param)
             else param for param in params]
 
+def _legacy_encryption_test_args(proc, params):
+    '''Test fixtures contain legacy RSA/ElGamal keys. Existing CLI tests that
+    exercise encryption with those fixtures explicitly opt in here; tests for
+    the default policy pass --profile/--allow-legacy-encryption or call the
+    binary directly.'''
+    name = str(proc).replace('\\', '/').rsplit('/', 1)[-1].lower()
+    if name not in ('rnp', 'rnp.exe'):
+        return params
+    if '--allow-legacy-encryption' in params:
+        return params
+    if any(param in ('--encrypt', '-e') for param in params):
+        return list(params) + ['--allow-legacy-encryption']
+    return params
+
 def run_proc(proc, params, stdin=None):
+    params = _legacy_encryption_test_args(proc, params)
     # On Windows we need to use spawnv() for handle inheritance in pswd_pipe()
     if is_windows():
         return run_proc_windows(proc, _gpg_path_args(proc, params), stdin)
