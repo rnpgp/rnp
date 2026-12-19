@@ -1,8 +1,9 @@
 /* -*- mode: c; fill-column: 60; -*- */
 /* SPDX-License-Identifier: CC0-1.0 */
-/* Vendored from draft-dkg-openpgp-stateless-cli-16 Appendix B; local edits: added
- * missing semicolon to sop_op_validate_userid_execute, reworded a FIXME note,
- * and added extern "C" guards for C++ consumers. */
+/* Vendored from draft-dkg-openpgp-stateless-cli-16 Appendix B; local edits:
+ * reworded a FIXME note, normalized the sop_ctx_new prototype, added
+ * extern "C" guards for C++ consumers, and omitted the unshipped sopv 1.2
+ * validate-userid declarations (this library implements interface 1.1). */
 #ifndef __SOPV_H__
 #define __SOPV_H__
 
@@ -110,8 +111,7 @@ typedef int64_t sop_time;
 struct sop_ctx_st;
 typedef struct sop_ctx_st sop_ctx;
 
-sop_ctx*
-sop_ctx_new ();
+sop_ctx *sop_ctx_new(void);
 void
 sop_ctx_free (sop_ctx *sop);
 
@@ -401,37 +401,6 @@ sop_op_verify_inline_execute (sop_op_verify *verify,
                               const sop_inlinesigned *msg,
                               sop_verifications **verifications_out,
                               sop_buf **msg_out);
-
-/* sop validate-userid
- *
- * sopv: 1.2
- */
-struct sop_op_validate_userid_st;
-typedef struct sop_op_validate_userid_st sop_op_validate_userid;
-
-sop_err
-sop_op_validate_userid_new (sop_ctx *sop,
-                            sop_op_validate_userid **out);
-
-void
-sop_op_validate_userid_free (sop_op_validate_userid *validate);
-
-sop_err
-sop_op_validate_userid_add_authority (sop_op_validate_userid *validate,
-                                      const sop_certs *authority);
-
-sop_err
-sop_op_validate_userid_at (sop_op_validate_userid *validate,
-                           sop_time when);
-
-sop_err
-sop_op_validate_userid_addr_spec_only (sop_op_validate_userid *validate,
-                                       bool addr_spec_only);
-
-sop_err
-sop_op_validate_userid_execute (sop_op_validate_userid *validate,
-                                const char *userid,
-                                bool *out);
 
 #ifdef __cplusplus
 }

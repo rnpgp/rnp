@@ -22,9 +22,43 @@
 # ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 # POSSIBILITY OF SUCH DAMAGE.
 
+set(SOPV_RNP_OBJECTS $<TARGET_OBJECTS:librnp-obj>)
+if (WIN32 AND BUILD_SHARED_LIBS)
+  # librnp-obj is compiled with librnp_EXPORTS when shared libraries are
+  # enabled, which adds __declspec(dllexport) to every RNP_API function. A
+  # .def file cannot suppress those directives, so compile a static-flavoured
+  # object set for sopv to keep only the sop_* exports.
+  add_library(sopv-rnp-obj OBJECT)
+  get_target_property(_sopv_rnp_sources librnp-obj SOURCES)
+  target_sources(sopv-rnp-obj PRIVATE ${_sopv_rnp_sources})
+  get_target_property(_sopv_rnp_includes librnp-obj INCLUDE_DIRECTORIES)
+  if (_sopv_rnp_includes)
+    target_include_directories(sopv-rnp-obj PRIVATE ${_sopv_rnp_includes})
+  endif()
+  get_target_property(_sopv_rnp_defs librnp-obj COMPILE_DEFINITIONS)
+  if (_sopv_rnp_defs)
+    list(REMOVE_ITEM _sopv_rnp_defs "librnp_EXPORTS")
+    target_compile_definitions(sopv-rnp-obj PRIVATE ${_sopv_rnp_defs})
+  endif()
+  target_compile_definitions(sopv-rnp-obj PRIVATE RNP_STATIC)
+  get_target_property(_sopv_rnp_opts librnp-obj COMPILE_OPTIONS)
+  if (_sopv_rnp_opts)
+    target_compile_options(sopv-rnp-obj PRIVATE ${_sopv_rnp_opts})
+  endif()
+  get_target_property(_sopv_rnp_libs librnp-obj LINK_LIBRARIES)
+  if (_sopv_rnp_libs)
+    target_link_libraries(sopv-rnp-obj PRIVATE ${_sopv_rnp_libs})
+  endif()
+  set_target_properties(sopv-rnp-obj PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    CXX_VISIBILITY_PRESET hidden
+  )
+  set(SOPV_RNP_OBJECTS $<TARGET_OBJECTS:sopv-rnp-obj>)
+endif()
+
 add_library(sopv SHARED
   "${PROJECT_SOURCE_DIR}/src/sopv/sopv.cpp"
-  $<TARGET_OBJECTS:librnp-obj>
+  ${SOPV_RNP_OBJECTS}
   $<TARGET_OBJECTS:rnp-common>
 )
 
@@ -50,6 +84,10 @@ foreach (prop LINK_LIBRARIES INTERFACE_LINK_LIBRARIES INCLUDE_DIRECTORIES INTERF
     set_property(TARGET sopv PROPERTY ${prop} ${val})
   endif()
 endforeach()
+
+if (OpenSSL::applink)
+  target_link_libraries(sopv PRIVATE OpenSSL::applink)
+endif(OpenSSL::applink)
 
 target_include_directories(sopv
   PUBLIC

@@ -336,6 +336,7 @@ build_rnp() {
         -DCMAKE_INSTALL_PREFIX="$PREFIX" \
         -DCMAKE_BUILD_TYPE=Release \
         -DBUILD_SHARED_LIBS=OFF \
+        -DENABLE_SOPV=OFF \
         -DBUILD_TESTING=OFF \
         -DCRYPTO_BACKEND="$BACKEND" \
         -DCMAKE_PREFIX_PATH="$PREFIX" \
