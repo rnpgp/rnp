@@ -1771,8 +1771,29 @@ key_encryption_capable(rnp_key_handle_t key, uint32_t want, bool &alg_supported)
     return true;
 }
 
+/* Check whether the active security profile permits public-key encryption
+ * with this key's algorithm. */
+static bool
+encryption_key_allowed(rnp_ffi_t ffi, rnp_key_handle_t key)
+{
+    char *alg = NULL;
+    if (!key || rnp_key_get_alg(key, &alg) || !alg) {
+        if (alg) {
+            rnp_buffer_destroy(alg);
+        }
+        return false;
+    }
+    uint32_t     flags = RNP_SECURITY_ENCRYPT;
+    uint32_t     level = RNP_SECURITY_DEFAULT;
+    rnp_result_t ret = rnp_get_security_rule(
+      ffi, RNP_FEATURE_PK_ALG, alg, (uint64_t) time(NULL), &flags, NULL, &level);
+    rnp_buffer_destroy(alg);
+    return !ret && (level >= RNP_SECURITY_DEFAULT);
+}
+
 static int
 add_recipient_from_cert(rnp_op_encrypt_t   op,
+                        rnp_ffi_t          ffi,
                         rnp_key_handle_t   primary,
                         const std::string &for_mode,
                         const std::string &cert_fpr)
@@ -1785,19 +1806,31 @@ add_recipient_from_cert(rnp_op_encrypt_t   op,
     }
 
     bool saw_unsupported = false;
+    bool saw_disallowed = false;
     bool supported = false;
     if (key_encryption_capable(primary, want, supported)) {
         if (supported) {
-            rnp_result_t ret = rnp_op_encrypt_add_recipient(op, primary);
-            if (!ret) {
-                return SOP_OK;
+            if (!encryption_key_allowed(ffi, primary)) {
+                saw_disallowed = true;
+            } else {
+                rnp_result_t ret = rnp_op_encrypt_add_recipient(op, primary);
+                if (!ret) {
+                    return SOP_OK;
+                }
+                if ((ret == RNP_ERROR_NO_SUITABLE_KEY) ||
+                    (ret == RNP_ERROR_DEPRECATED_ALGORITHM)) {
+                    if (ret == RNP_ERROR_DEPRECATED_ALGORITHM) {
+                        saw_disallowed = true;
+                    } else {
+                        return SOP_CERT_CANNOT_ENCRYPT;
+                    }
+                } else {
+                    return SOP_UNSPECIFIED_FAILURE;
+                }
             }
-            if (ret == RNP_ERROR_NO_SUITABLE_KEY) {
-                return SOP_CERT_CANNOT_ENCRYPT;
-            }
-            return SOP_UNSPECIFIED_FAILURE;
+        } else {
+            saw_unsupported = true;
         }
-        saw_unsupported = true;
     }
 
     size_t   count = 0;
@@ -1816,6 +1849,10 @@ add_recipient_from_cert(rnp_op_encrypt_t   op,
             }
             if (!sub_supported) {
                 saw_unsupported = true;
+                continue;
+            }
+            if (!encryption_key_allowed(ffi, sub.key)) {
+                saw_disallowed = true;
                 continue;
             }
             uint32_t creation = 0;
@@ -1838,10 +1875,16 @@ add_recipient_from_cert(rnp_op_encrypt_t   op,
         if (!ret) {
             return SOP_OK;
         }
-        if (ret == RNP_ERROR_NO_SUITABLE_KEY) {
+        if ((ret == RNP_ERROR_NO_SUITABLE_KEY) || (ret == RNP_ERROR_DEPRECATED_ALGORITHM)) {
             return SOP_CERT_CANNOT_ENCRYPT;
         }
         return SOP_UNSPECIFIED_FAILURE;
+    }
+    if (saw_disallowed) {
+        warn_msg("certificate %s requires a deprecated encryption algorithm "
+                 "disabled by the active profile",
+                 cert_fpr.c_str());
+        return SOP_CERT_CANNOT_ENCRYPT;
     }
     if (saw_unsupported) {
         warn_msg("certificate %s requires an unsupported encryption algorithm",
@@ -2271,8 +2314,10 @@ cmd_list_profiles(int argc, char **argv)
     }
     if (sub == "encrypt") {
         printf("default: SEIPDv2 when all recipient certificates support it, otherwise "
-               "SEIPDv1; passwords use iterated-and-salted S2K with maximum iterations "
-               "(aliases: compatibility, performance, security)\n");
+               "SEIPDv1; legacy RSA/ElGamal PKESK encryption disabled "
+               "(aliases: performance, security, rfc9580, rfc9980)\n");
+        printf("compatibility: legacy RSA/ElGamal PKCS#1 v1.5 encryption permitted "
+               "(alias: rfc4880)\n");
         return SOP_OK;
     }
     /* the other rnpsop subcommands do not accept a --profile option */
@@ -3009,7 +3054,8 @@ cmd_encrypt(int argc, char **argv)
         cert_args.push_back(arg);
     }
     if (has_profile && (profile != "default") && (profile != "compatibility") &&
-        (profile != "performance") && (profile != "security")) {
+        (profile != "performance") && (profile != "security") && (profile != "rfc4880") &&
+        (profile != "rfc9580") && (profile != "rfc9980")) {
         warn_msg("unsupported profile '%s'", profile.c_str());
         return SOP_UNSUPPORTED_PROFILE;
     }
@@ -3040,6 +3086,22 @@ cmd_encrypt(int argc, char **argv)
     RnpFfi ffi;
     if (!ffi.ok()) {
         return SOP_UNSPECIFIED_FAILURE;
+    }
+    if (has_profile && ((profile == "compatibility") || (profile == "rfc4880"))) {
+        if (rnp_add_security_rule(ffi.get(),
+                                  RNP_FEATURE_PK_ALG,
+                                  "RSA",
+                                  RNP_SECURITY_OVERRIDE | RNP_SECURITY_ENCRYPT,
+                                  0,
+                                  RNP_SECURITY_DEFAULT) ||
+            rnp_add_security_rule(ffi.get(),
+                                  RNP_FEATURE_PK_ALG,
+                                  "ELGAMAL",
+                                  RNP_SECURITY_OVERRIDE | RNP_SECURITY_ENCRYPT,
+                                  0,
+                                  RNP_SECURITY_DEFAULT)) {
+            return SOP_UNSPECIFIED_FAILURE;
+        }
     }
     RnpInput in;
     err = input_from_bytes(in, data);
@@ -3085,7 +3147,7 @@ cmd_encrypt(int argc, char **argv)
                 rnp_op_encrypt_destroy(op);
                 return SOP_UNSPECIFIED_FAILURE;
             }
-            err = add_recipient_from_cert(op, primary.key, for_mode, fpr);
+            err = add_recipient_from_cert(op, ffi.get(), primary.key, for_mode, fpr);
             if (err != SOP_OK) {
                 rnp_op_encrypt_destroy(op);
                 return err;
@@ -3126,6 +3188,11 @@ cmd_encrypt(int argc, char **argv)
         rnp_op_encrypt_destroy(op);
         if (ret == RNP_ERROR_BAD_PASSWORD) {
             return SOP_KEY_IS_PROTECTED;
+        }
+        if (ret == RNP_ERROR_DEPRECATED_ALGORITHM) {
+            warn_msg("encryption requires a deprecated algorithm disabled by the active "
+                     "profile");
+            return SOP_CERT_CANNOT_ENCRYPT;
         }
         if (ret == RNP_ERROR_NO_SUITABLE_KEY) {
             return SOP_KEY_CANNOT_SIGN;

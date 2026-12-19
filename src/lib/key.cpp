@@ -392,13 +392,25 @@ request_signing_key(KeyProvider *           key_provider,
     return cur;
 }
 
+static bool
+key_allowed_for_op(const SecurityContext *sec_ctx, pgp_op_t op, const Key *key) noexcept
+{
+    if (!sec_ctx || (op != PGP_OP_ENCRYPT)) {
+        return true;
+    }
+    return sec_ctx->profile.level(
+             FeatureType::PublicKey, key->alg(), sec_ctx->time(), SecurityAction::Encrypt) >=
+           SecurityLevel::Default;
+}
+
 Key *
-find_suitable_key(pgp_op_t     op,
-                  Key *        key,
-                  KeyProvider *key_provider,
-                  bool         no_primary,
-                  bool         pref_pqc_sub,
-                  bool         allow_external)
+find_suitable_key(pgp_op_t               op,
+                  Key *                  key,
+                  KeyProvider *          key_provider,
+                  bool                   no_primary,
+                  bool                   pref_pqc_sub,
+                  bool                   allow_external,
+                  const SecurityContext *sec_ctx)
 {
     if (!key || !key_provider) {
         return NULL;
@@ -416,7 +428,7 @@ find_suitable_key(pgp_op_t     op,
         return NULL;
     }
     /* Return if specified primary key fits our needs */
-    if (!no_primary && key->usable_for(op)) {
+    if (!no_primary && key->usable_for(op) && key_allowed_for_op(sec_ctx, op, key)) {
 #if defined(ENABLE_PQC)
         if (pref_pqc_sub && (op == PGP_OP_SIGN) && !key->is_pqc()) {
             /* prefer the signer's PQC (composite) signing subkey over the classical
@@ -453,7 +465,7 @@ find_suitable_key(pgp_op_t     op,
     if (!no_primary && secret && key->is_public() && key->usable_for(op, true)) {
         KeyFingerprintSearch search(key->fp());
         Key *                sec = key_provider->request_key(search, op, secret);
-        if (sec && sec->usable_for(op)) {
+        if (sec && sec->usable_for(op) && key_allowed_for_op(sec_ctx, op, sec)) {
             return sec;
         }
     }
@@ -461,7 +473,7 @@ find_suitable_key(pgp_op_t     op,
     Key *subkey = NULL;
     for (auto &fp : key->subkey_fps()) {
         Key *cur = request_signing_key(key_provider, fp, op, secret, allow_external);
-        if (!cur || !cur->usable_for(op)) {
+        if (!cur || !cur->usable_for(op) || !key_allowed_for_op(sec_ctx, op, cur)) {
             continue;
         }
 #if defined(ENABLE_PQC)

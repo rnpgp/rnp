@@ -7539,10 +7539,20 @@ class RnpSop(unittest.TestCase):
             raise_err('rnp signing failed', err)
         return dst
 
+    def _sop_encrypt_test_params(self, params):
+        '''Legacy fixtures in existing tests opt in via the compatibility
+        profile; tests covering default policy pass an explicit --profile.'''
+        params = list(params)
+        if (params and params[0] == 'encrypt' and
+                not any(p.startswith('--profile') for p in params)):
+            params.insert(1, '--profile=compatibility')
+        return params
+
     def sop_run(self, params, stdin_data=None, extra_env=None):
         '''Run rnpsop with byte-safe input/output handling.
         Returns (exitcode, stdout_text, stderr_text).'''
         import subprocess
+        params = self._sop_encrypt_test_params(params)
         env = dict(os.environ)
         if extra_env:
             env.update(extra_env)
@@ -7560,6 +7570,7 @@ class RnpSop(unittest.TestCase):
     def sop_run_bytes(self, params, stdin_data=None, extra_env=None):
         '''Run rnpsop and return raw stdout bytes.'''
         import subprocess
+        params = self._sop_encrypt_test_params(params)
         env = dict(os.environ)
         if extra_env:
             env.update(extra_env)
@@ -8578,16 +8589,21 @@ class RnpSop(unittest.TestCase):
             self.assertEqual(dec, payload)
         ret, _, _ = self.sop_run_bytes(['encrypt', '--for=bogus', cert], payload)
         self.assertEqual(ret, 41)
-        for profile in ['default', 'compatibility', 'performance', 'security']:
+        for profile in ['compatibility', 'rfc4880']:
             ret, _, err = self.sop_run_bytes(['encrypt', '--profile=' + profile, cert],
                                              payload)
             self.assertEqual(ret, 0, err)
+        for profile in ['default', 'performance', 'security', 'rfc9580', 'rfc9980']:
+            ret, _, err = self.sop_run_bytes(['encrypt', '--profile=' + profile, cert],
+                                             payload)
+            self.assertEqual(ret, 17, err)
         ret, _, _ = self.sop_run_bytes(['encrypt', '--profile=bogus', cert], payload)
         self.assertEqual(ret, 89)
         ret, out, err = self.sop_run(['list-profiles', 'encrypt'])
         self.assertEqual(ret, 0, err)
         self.assertIn('default:', out)
-        for alias in ['compatibility', 'performance', 'security']:
+        self.assertIn('compatibility:', out)
+        for alias in ['rfc4880', 'rfc9580', 'rfc9980']:
             self.assertIn(alias, out)
 
         # argument errors

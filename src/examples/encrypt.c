@@ -89,8 +89,8 @@ ffi_encrypt()
 
     /* locate recipient's key and add it to the operation context. While we search by userid
      * (which is easier), you can search by keyid, fingerprint or grip. */
-    if (rnp_locate_key(ffi, "userid", "rsa@key", &key) != RNP_SUCCESS) {
-        fprintf(stdout, "failed to locate recipient key rsa@key.\n");
+    if (rnp_locate_key(ffi, "userid", "25519@key", &key) != RNP_SUCCESS) {
+        fprintf(stdout, "failed to locate recipient key 25519@key.\n");
         goto finish;
     }
 

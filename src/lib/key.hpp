@@ -754,16 +754,20 @@ rnp_result_t pgp_subkey_set_expiration(Key *                          sub,
  *  @param allow_external set true to also consider public keys/subkeys marked
  *         as external as signing keys when no secret key is available (used
  *         for external signing through the FFI callback).
+ *  @param sec_ctx optional security context. When set for PGP_OP_ENCRYPT,
+ *         keys whose public-key algorithm is not allowed for encryption by the
+ *         security profile are skipped during selection.
  *
  *  @returns key or last created subkey with desired usage flag
  *           set or NULL if not found
  */
-Key *find_suitable_key(pgp_op_t     op,
-                       Key *        key,
-                       KeyProvider *key_provider,
-                       bool         no_primary = false,
-                       bool         pref_pqc_sub = false,
-                       bool         allow_external = false);
+Key *find_suitable_key(pgp_op_t               op,
+                       Key *                  key,
+                       KeyProvider *          key_provider,
+                       bool                   no_primary = false,
+                       bool                   pref_pqc_sub = false,
+                       bool                   allow_external = false,
+                       const SecurityContext *sec_ctx = nullptr);
 
 } // namespace rnp
 
