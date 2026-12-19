@@ -1912,7 +1912,7 @@ check_decrypted_symkey(pgp_pubkey_alg_t alg, size_t keylen, rnp::secure_bytes &d
     /* Validate size */
     size_t inc = have_pkesk_checksum(alg) ? 2 : 0;
     if (decbuf.size() != keylen + inc) {
-        RNP_LOG("invalid symmetric key length");
+        RNP_LOG("PKESK session key validation failed");
         return false;
     }
     /* Will be always true for non-experimental pqc/crypto-refresh */
@@ -1925,7 +1925,7 @@ check_decrypted_symkey(pgp_pubkey_alg_t alg, size_t keylen, rnp::secure_bytes &d
         checksum[0] += decbuf[i];
     }
     if (checksum[0] != (decbuf[keylen + 1] | ((uint16_t) decbuf[keylen] << 8))) {
-        RNP_LOG("wrong checksum");
+        RNP_LOG("PKESK session key validation failed");
         return false;
     }
     decbuf.resize(keylen);

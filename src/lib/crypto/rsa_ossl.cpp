@@ -660,7 +660,7 @@ Key::decrypt_pkcs1(rnp::RNG &rng, rnp::secure_bytes &out, const Encrypted &in) c
     }
     if (EVP_PKEY_decrypt_init(ctx.get()) <= 0) {
         /* LCOV_EXCL_START */
-        RNP_LOG("Failed to initialize encryption: %lu", ERR_peek_last_error());
+        RNP_LOG("Decryption failed");
         return RNP_ERROR_GENERIC;
         /* LCOV_EXCL_END */
     }
@@ -671,7 +671,7 @@ Key::decrypt_pkcs1(rnp::RNG &rng, rnp::secure_bytes &out, const Encrypted &in) c
     size_t out_len = out.size();
     if (EVP_PKEY_decrypt(ctx.get(), out.data(), &out_len, in.m.data(), in.m.size()) <= 0) {
         /* LCOV_EXCL_START */
-        RNP_LOG("Encryption failed: %lu", ERR_peek_last_error());
+        RNP_LOG("Decryption failed");
         out.resize(0);
         return RNP_ERROR_GENERIC;
         /* LCOV_EXCL_END */
