@@ -213,6 +213,7 @@ Key::decrypt_pkcs1(rnp::RNG &rng, rnp::secure_bytes &out, const Encrypted &in) c
     out.resize(n.size());
     size_t out_len = out.size();
     if (botan_pk_op_decrypt(decrypt_op.get(), out.data(), &out_len, enc.data(), enc.size())) {
+        RNP_LOG("Decryption failed");
         out.resize(0);
         return RNP_ERROR_GENERIC;
     }

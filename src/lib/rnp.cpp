@@ -3087,6 +3087,14 @@ try {
         FFI_LOG(op->ffi, "Invalid cipher: %s", s2k_cipher);
         return RNP_ERROR_BAD_PARAMETERS;
     }
+    if (op->ffi->context.profile.level(rnp::FeatureType::Cipher,
+                                       symm_alg,
+                                       op->ffi->context.time(),
+                                       rnp::SecurityAction::Encrypt) <
+        rnp::SecurityLevel::Default) {
+        FFI_LOG(op->ffi, "Refusing to encrypt SKESK with deprecated/disallowed cipher");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
     rnp::secure_vector<char> ask_pass(MAX_PASSWORD_LENGTH, '\0');
     if (!password) {
         pgp_password_ctx_t pswdctx(PGP_OP_ENCRYPT_SYM);
@@ -3320,6 +3328,25 @@ try {
      * unless it was explicitly set by the caller */
     if (!op->rnpctx.ealg_explicit) {
         op->rnpctx.derive_ealg();
+    }
+
+    if (op->ffi->context.profile.level(rnp::FeatureType::Cipher,
+                                       op->rnpctx.ealg,
+                                       op->ffi->context.time(),
+                                       rnp::SecurityAction::Encrypt) <
+        rnp::SecurityLevel::Default) {
+        FFI_LOG(op->ffi, "Refusing to encrypt with deprecated/disallowed cipher");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    for (const auto &pass : op->rnpctx.passwords) {
+        if (op->ffi->context.profile.level(rnp::FeatureType::Cipher,
+                                           pass.s2k_cipher,
+                                           op->ffi->context.time(),
+                                           rnp::SecurityAction::Encrypt) <
+            rnp::SecurityLevel::Default) {
+            FFI_LOG(op->ffi, "Refusing to encrypt SKESK with deprecated/disallowed cipher");
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
     }
 
     rnp_result_t ret = RNP_ERROR_GENERIC;
@@ -6333,7 +6360,15 @@ try {
         return RNP_ERROR_NULL_POINTER;
     }
 
-    rnp_result_t            ret = RNP_ERROR_GENERIC;
+    rnp_result_t ret = RNP_ERROR_GENERIC;
+    if (op->ffi->context.profile.level(rnp::FeatureType::PublicKey,
+                                       op->keygen.alg(),
+                                       op->ffi->context.time(),
+                                       rnp::SecurityAction::GenerateKey) <
+        rnp::SecurityLevel::Default) {
+        FFI_LOG(op->ffi, "Refusing to generate key with deprecated/disallowed algorithm");
+        return RNP_ERROR_DEPRECATED_ALGORITHM;
+    }
     rnp::Key                pub;
     rnp::Key                sec;
     pgp_password_provider_t prov;
@@ -6565,6 +6600,20 @@ try {
         return RNP_ERROR_BAD_PASSWORD;
     }
     /* add and certify userid */
+    if (handle->ffi->context.profile.hash_level(
+          hash_alg, handle->ffi->context.time(), rnp::SecurityAction::SignKey) <
+        rnp::SecurityLevel::Default) {
+        FFI_LOG(handle->ffi, "Refusing to certify userid with weak hash algorithm");
+        return RNP_ERROR_SIG_WEAK_HASH;
+    }
+    if (handle->ffi->context.profile.level(rnp::FeatureType::PublicKey,
+                                           secret_key->alg(),
+                                           handle->ffi->context.time(),
+                                           rnp::SecurityAction::SignKey) <
+        rnp::SecurityLevel::Default) {
+        FFI_LOG(handle->ffi, "Refusing to certify userid with deprecated/disallowed key alg");
+        return RNP_ERROR_DEPRECATED_ALGORITHM;
+    }
     secret_key->add_uid_cert(info, hash_alg, handle->ffi->context, public_key);
     return RNP_SUCCESS;
 }
@@ -7228,6 +7277,20 @@ try {
     auto signer = sig->ffi->secring->get_signer(sigpkt);
     if (!signer) {
         return RNP_ERROR_BAD_STATE;
+    }
+    auto &profile = sig->ffi->context.profile;
+    auto  now = sig->ffi->context.time();
+    if (profile.level(
+          rnp::FeatureType::PublicKey, signer->alg(), now, rnp::SecurityAction::SignKey) <
+        rnp::SecurityLevel::Default) {
+        FFI_LOG(sig->ffi,
+                "Refusing to create key signature with deprecated/disallowed key alg");
+        return RNP_ERROR_DEPRECATED_ALGORITHM;
+    }
+    if (profile.hash_level(sigpkt.halg, now, rnp::SecurityAction::SignKey) <
+        rnp::SecurityLevel::Default) {
+        FFI_LOG(sig->ffi, "Refusing to create key signature with weak hash algorithm");
+        return RNP_ERROR_SIG_WEAK_HASH;
     }
     /* Unlock if needed */
     rnp::KeyLocker seclock(*signer);
@@ -8283,8 +8346,13 @@ try {
     if (!key) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    auto *defkey = find_suitable_key(
-      op, key, &primary_key->ffi->key_provider, no_primary, prefer_pqc_enc_subkey);
+    auto *defkey = find_suitable_key(op,
+                                     key,
+                                     &primary_key->ffi->key_provider,
+                                     no_primary,
+                                     prefer_pqc_enc_subkey,
+                                     false,
+                                     &primary_key->ffi->context);
     if (!defkey) {
         *default_key = NULL;
         return RNP_ERROR_NO_SUITABLE_KEY;
