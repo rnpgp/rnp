@@ -1,5 +1,7 @@
 /* -*- mode: c; fill-column: 60; -*- */
 /* SPDX-License-Identifier: CC0-1.0 */
+/* Vendored from draft-dkg-openpgp-stateless-cli-16 Appendix B; local edits: added
+ * missing semicolon to sop_op_validate_userid_execute and reworded a FIXME note. */
 #ifndef __SOPV_H__
 #define __SOPV_H__
 
@@ -323,7 +325,7 @@ sop_verifications_get_signer (const sop_verifications *verifs,
                               size_t signer_index,
                               const sop_certs **out);
 
-/* FIXME: (do we want to get more detailed info
+/* Note: (do we want to get more detailed info
    programmatically?  each verification should also have an
    issuing key fingerprint, a primary key fingerprint, and a
    trailing text string) */

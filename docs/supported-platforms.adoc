@@ -210,6 +210,10 @@ packagers.
 | `ENABLE_G10`
 | `On` \| `Off`
 | `On`. `Off` builds without the G10 key store (the GnuPG-style s-expression key format of the `private-keys-v1.d` directory) and without its `sexpp` library dependency, so the `libsexpp` submodule is not needed at all.
+
+| `ENABLE_SOPV`
+| `On` \| `Off`
+| `On`. Builds the verification-only `libsopv` shared library implementing `sopv.h`; installed in the separate `sopv` install component.
 |===
 
 See `docs/installation.adoc` for build instructions and full option
