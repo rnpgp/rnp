@@ -143,6 +143,7 @@ try {
         "-DCMAKE_INSTALL_PREFIX=$Prefix",
         '-DCMAKE_BUILD_TYPE=Release',
         '-DBUILD_SHARED_LIBS=OFF',
+        '-DENABLE_SOPV=OFF',
         '-DBUILD_TESTING=OFF',
         "-DCRYPTO_BACKEND=$Backend",
         "-DCMAKE_PREFIX_PATH=$Prefix",
