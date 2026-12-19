@@ -34,6 +34,7 @@ extern "C" {
 }
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -57,11 +58,12 @@ struct sop_ctx_st {
 };
 
 struct sop_certs_st {
-    sop_ctx *            ctx = NULL;
-    std::vector<uint8_t> bytes;
-    std::string          label;
-    bool                 has_label = false;
-    rnp_ffi_t            ffi = NULL;
+    sop_ctx *             ctx = NULL;
+    std::vector<uint8_t>  bytes;
+    std::string           label;
+    bool                  has_label = false;
+    rnp_ffi_t             ffi = NULL;
+    std::atomic<unsigned> refs{1};
 
     ~sop_certs_st()
     {
@@ -182,6 +184,23 @@ struct RnpSigHandle {
 };
 
 static void
+certs_retain(const sop_certs *certs)
+{
+    if (certs) {
+        const_cast<sop_certs *>(certs)->refs.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+static void
+certs_release(const sop_certs *certs)
+{
+    if (certs &&
+        (const_cast<sop_certs *>(certs)->refs.fetch_sub(1, std::memory_order_acq_rel) == 1)) {
+        delete certs;
+    }
+}
+
+static void
 log_msg(sop_ctx *ctx, sop_log_level level, const std::string &msg)
 {
     if (ctx && ctx->log_func && (level <= ctx->max_level)) {
@@ -193,11 +212,15 @@ static std::string
 format_iso8601(uint32_t stamp)
 {
     time_t    ttime = (time_t) stamp;
-    struct tm tms;
+    struct tm tms = {};
 #ifdef _WIN32
-    gmtime_s(&tms, &ttime);
+    if (gmtime_s(&tms, &ttime) != 0) {
+        return "";
+    }
 #else
-    gmtime_r(&ttime, &tms);
+    if (!gmtime_r(&ttime, &tms)) {
+        return "";
+    }
 #endif
     char buf[32] = {0};
     strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &tms);
@@ -326,7 +349,9 @@ collect_verifications(rnp_op_verify_t               op,
             continue;
         }
         uint32_t create = 0, expires = 0;
-        rnp_op_verify_signature_get_times(sig, &create, &expires);
+        if (rnp_op_verify_signature_get_times(sig, &create, &expires)) {
+            continue;
+        }
         if (has_not_before && (create < not_before)) {
             continue;
         }
@@ -442,6 +467,11 @@ make_verifications(sop_op_verify_st *  verify,
             }
         }
         verifs->items.push_back(std::move(item));
+    }
+    for (auto &item : verifs->items) {
+        for (const sop_certs *certs : item.signers) {
+            certs_retain(certs);
+        }
     }
     *out = verifs.release();
     return SOP_OK;
@@ -612,7 +642,7 @@ sop_certs_from_bytes(
 void
 sop_certs_free(sop_certs *certs)
 {
-    delete certs;
+    certs_release(certs);
 }
 
 sop_err
@@ -661,7 +691,14 @@ sop_sigs_free(sop_sigs *sigs)
 void
 sop_verifications_free(sop_verifications *verifs)
 {
-    delete verifs;
+    if (verifs) {
+        for (const auto &item : verifs->items) {
+            for (const sop_certs *certs : item.signers) {
+                certs_release(certs);
+            }
+        }
+        delete verifs;
+    }
 }
 
 sop_err
@@ -771,29 +808,30 @@ sop_verifications_get_signer(const sop_verifications *verifs,
 sop_err
 sop_op_verify_new(sop_ctx *sop, sop_op_verify **out)
 {
-    try {
-        if (!sop || !out) {
-            return SOP_INVALID_ARG;
-        }
-        *out = NULL;
-        std::unique_ptr<sop_op_verify> verify(new (std::nothrow) sop_op_verify());
-        if (!verify) {
-            return SOP_INTERNAL_ERROR;
-        }
-        verify->ctx = sop;
-        verify->not_before = sop_time_none;
-        verify->not_after = sop_time_now;
-        *out = verify.release();
-        return SOP_OK;
-    } catch (...) {
+    if (!sop || !out) {
+        return SOP_INVALID_ARG;
+    }
+    *out = NULL;
+    sop_op_verify *verify = new (std::nothrow) sop_op_verify();
+    if (!verify) {
         return SOP_INTERNAL_ERROR;
     }
+    verify->ctx = sop;
+    verify->not_before = sop_time_none;
+    verify->not_after = sop_time_now;
+    *out = verify;
+    return SOP_OK;
 }
 
 void
 sop_op_verify_free(sop_op_verify *verify)
 {
-    delete verify;
+    if (verify) {
+        for (const sop_certs *certs : verify->signers) {
+            certs_release(certs);
+        }
+        delete verify;
+    }
 }
 
 sop_err
@@ -842,6 +880,7 @@ sop_op_verify_add_signers(sop_op_verify *verify, const sop_certs *signers)
             return SOP_INVALID_ARG;
         }
         verify->signers.push_back(signers);
+        certs_retain(signers);
         return SOP_OK;
     } catch (...) {
         return SOP_INTERNAL_ERROR;
@@ -859,12 +898,12 @@ sop_op_verify_detached_execute(sop_op_verify *     verify,
         if (!verify || !sigs || !out) {
             return SOP_INVALID_ARG;
         }
+        if (verify->executed) {
+            return SOP_OPERATION_ALREADY_EXECUTED;
+        }
         *out = NULL;
         if (!msg && sz) {
             return SOP_INVALID_ARG;
-        }
-        if (verify->executed) {
-            return SOP_OPERATION_ALREADY_EXECUTED;
         }
         if (!verify->ctx || !sigs->ctx || (verify->ctx != sigs->ctx)) {
             return SOP_INVALID_ARG;
@@ -952,11 +991,11 @@ sop_op_verify_inline_execute(sop_op_verify *         verify,
         if (!verify || !msg || !verifications_out || !msg_out) {
             return SOP_INVALID_ARG;
         }
-        *verifications_out = NULL;
-        *msg_out = NULL;
         if (verify->executed) {
             return SOP_OPERATION_ALREADY_EXECUTED;
         }
+        *verifications_out = NULL;
+        *msg_out = NULL;
         if (!verify->ctx || !msg->ctx || (verify->ctx != msg->ctx)) {
             return SOP_INVALID_ARG;
         }

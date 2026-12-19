@@ -105,10 +105,14 @@ capture_log(sop_log_level level, void *passthrough, const char *message)
     log_events++;
 }
 
+#ifndef SOPV_TEST_DATA_DIR
+#define SOPV_TEST_DATA_DIR "."
+#endif
+
 int
-main(int argc, char **argv)
+main(void)
 {
-    const char *       data_dir;
+    const char *       data_dir = SOPV_TEST_DATA_DIR;
     uint8_t *          cert_data = NULL, *sig_data = NULL, *msg_data = NULL;
     uint8_t *          inline_data = NULL, *tampered = NULL;
     size_t             cert_len = 0, sig_len = 0, msg_len = 0, inline_len = 0;
@@ -120,7 +124,6 @@ main(int argc, char **argv)
     sop_sigs *         sigs = NULL;
     sop_sigs *         badsigs = NULL;
     sop_op_verify *    op = NULL;
-    sop_op_verify *    op2 = NULL;
     sop_verifications *verifs = NULL;
     sop_inlinesigned * inlinesigned = NULL;
     sop_buf *          text = NULL, *body = NULL;
@@ -130,12 +133,6 @@ main(int argc, char **argv)
     sop_sign_as        mode = SOP_SIGN_AS_BINARY;
     const sop_certs *  signer = NULL;
     char *             text_str = NULL;
-
-    if (argc < 2) {
-        fprintf(stderr, "usage: %s <test-data-dir>\n", argv[0]);
-        return 2;
-    }
-    data_dir = argv[1];
 
     CHECK(read_file(data_dir, "keyrings/1/pubring.gpg", &cert_data, &cert_len));
     CHECK(read_file(data_dir, "test_messages/message.txt.sig", &sig_data, &sig_len));
