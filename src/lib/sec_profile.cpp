@@ -102,11 +102,21 @@ SecurityProfile::add_rule(SecurityRule &&rule)
 bool
 SecurityProfile::del_rule(const SecurityRule &rule)
 {
+    auto same_rule = [&rule](const SecurityRule &item) {
+        if ((item.type != rule.type) || (item.from != rule.from) ||
+            (item.level != rule.level) || (item.override != rule.override) ||
+            (item.action != rule.action)) {
+            return false;
+        }
+        if (item.feature == rule.feature) {
+            return true;
+        }
+        return (rule.type == FeatureType::PublicKey) &&
+               (canonical_feature(rule.type, item.feature) ==
+                canonical_feature(rule.type, rule.feature));
+    };
     size_t old_size = rules_.size();
-    rules_.erase(std::remove_if(rules_.begin(),
-                                rules_.end(),
-                                [rule](const SecurityRule &item) { return item == rule; }),
-                 rules_.end());
+    rules_.erase(std::remove_if(rules_.begin(), rules_.end(), same_rule), rules_.end());
     return old_size != rules_.size();
 }
 

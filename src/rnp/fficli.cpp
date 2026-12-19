@@ -3167,9 +3167,10 @@ cli_rnp_encrypt_and_sign(const rnp_cfg &cfg,
             ret = rnp_op_encrypt_add_recipient(op, key);
             if (ret) {
                 if (ret == RNP_ERROR_DEPRECATED_ALGORITHM) {
-                    ERR_MSG("Recipient key %s uses deprecated PKCS#1 v1.5 public-key "
-                            "encryption; use a modern encryption key or pass "
-                            "--allow-legacy-encryption.",
+                    ERR_MSG("Recipient key %s cannot be used for encryption: its public-key "
+                            "algorithm is disabled by the security profile; use a modern "
+                            "encryption key or pass --allow-legacy-encryption to allow "
+                            "legacy RSA/ElGamal encryption.",
                             cli_rnp_key_fingerprint(key).c_str());
                 } else {
                     ERR_MSG("Failed to add recipient");

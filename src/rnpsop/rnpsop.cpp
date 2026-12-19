@@ -1881,8 +1881,8 @@ add_recipient_from_cert(rnp_op_encrypt_t   op,
         return SOP_UNSPECIFIED_FAILURE;
     }
     if (saw_disallowed) {
-        warn_msg("certificate %s requires a deprecated encryption algorithm "
-                 "disabled by the active profile",
+        warn_msg("certificate %s requires an encryption algorithm disabled by the active "
+                 "profile",
                  cert_fpr.c_str());
         return SOP_CERT_CANNOT_ENCRYPT;
     }
@@ -2155,6 +2155,30 @@ check_update_primary(rnp_key_handle_t primary)
     }
     rnp_buffer_destroy(alg);
     return SOP_OK;
+}
+
+static bool
+certificate_has_encryption_usage(rnp_key_handle_t key)
+{
+    uint32_t flags = 0;
+    if (!rnp_key_get_key_flags(key, &flags) && (flags & KEY_FLAGS_ENCRYPT)) {
+        return true;
+    }
+    size_t count = 0;
+    if (rnp_key_get_subkey_count(key, &count)) {
+        return false;
+    }
+    for (size_t i = 0; i < count; i++) {
+        RnpKey sub;
+        if (rnp_key_get_subkey_at(key, i, &sub.key) || !sub.key) {
+            continue;
+        }
+        flags = 0;
+        if (!rnp_key_get_key_flags(sub.key, &flags) && (flags & KEY_FLAGS_ENCRYPT)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /* ---------- subcommands ---------- */
@@ -3190,8 +3214,7 @@ cmd_encrypt(int argc, char **argv)
             return SOP_KEY_IS_PROTECTED;
         }
         if (ret == RNP_ERROR_DEPRECATED_ALGORITHM) {
-            warn_msg("encryption requires a deprecated algorithm disabled by the active "
-                     "profile");
+            warn_msg("encryption requires an algorithm disabled by the active profile");
             return SOP_CERT_CANNOT_ENCRYPT;
         }
         if (ret == RNP_ERROR_NO_SUITABLE_KEY) {
@@ -4623,13 +4646,9 @@ cmd_update_key(int argc, char **argv)
             warn_msg("key %s cannot be used for signing", fpr.c_str());
             return SOP_PRIMARY_KEY_BAD;
         }
-        if (!signing_only) {
-            RnpKey enckey;
-            if (rnp_key_get_default_key(primary.key, "encrypt", 0, &enckey.key) ||
-                !enckey.key) {
-                warn_msg("key %s cannot be used for encryption", fpr.c_str());
-                return SOP_PRIMARY_KEY_BAD;
-            }
+        if (!signing_only && !certificate_has_encryption_usage(primary.key)) {
+            warn_msg("key %s cannot be used for encryption", fpr.c_str());
+            return SOP_PRIMARY_KEY_BAD;
         }
 
         uint32_t flags = RNP_KEY_EXPORT_SECRET | RNP_KEY_EXPORT_SUBKEYS;

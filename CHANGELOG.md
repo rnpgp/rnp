@@ -19,8 +19,9 @@
   profile (alias `rfc4880`). Rejection returns
   `RNP_ERROR_DEPRECATED_ALGORITHM`.
 * Scope the deprecated 64-bit block ciphers (`CAST5`, `3DES`, `IDEA`,
-  `BLOWFISH`) to encryption; decryption of existing data remains permitted.
-  SHA-1 signature generation is likewise controlled by explicit signing rules.
+  `BLOWFISH`) to encryption; decryption of existing data remains permitted
+  (except where the FIPS profile disables the algorithm). SHA-1 signature
+  generation is likewise controlled by explicit signing rules.
 * Add the `update-key` subcommand to `rnpsop`, refreshing expiration dates on
   keys nearing expiry and upgrading weak self-signature hashes, with support for
   `--signing-only`, `--with-key-password` and `--merge-certs`.

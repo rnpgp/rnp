@@ -1783,7 +1783,7 @@ encrypted_decrypt_cfb_header(pgp_source_encrypted_param_t *param,
 
     if (check_prefix && ((dechdr[blsize] != dechdr[blsize - 2]) ||
                          (dechdr[blsize + 1] != dechdr[blsize - 1]))) {
-        RNP_LOG("checksum check failed");
+        RNP_LOG("Decryption failed");
         goto error;
     }
 
@@ -1912,7 +1912,7 @@ check_decrypted_symkey(pgp_pubkey_alg_t alg, size_t keylen, rnp::secure_bytes &d
     /* Validate size */
     size_t inc = have_pkesk_checksum(alg) ? 2 : 0;
     if (decbuf.size() != keylen + inc) {
-        RNP_LOG("PKESK session key validation failed");
+        RNP_LOG("Decryption failed");
         return false;
     }
     /* Will be always true for non-experimental pqc/crypto-refresh */
@@ -1925,7 +1925,7 @@ check_decrypted_symkey(pgp_pubkey_alg_t alg, size_t keylen, rnp::secure_bytes &d
         checksum[0] += decbuf[i];
     }
     if (checksum[0] != (decbuf[keylen + 1] | ((uint16_t) decbuf[keylen] << 8))) {
-        RNP_LOG("PKESK session key validation failed");
+        RNP_LOG("Decryption failed");
         return false;
     }
     decbuf.resize(keylen);
@@ -1940,6 +1940,7 @@ encrypted_try_key(pgp_source_encrypted_param_t *param,
 {
     auto encmaterial = sesskey.parse_material();
     if (!encmaterial || !seckey.material()) {
+        RNP_LOG("Decryption failed");
         return false;
     }
     seckey.material()->validate(ctx, false);
@@ -1994,6 +1995,7 @@ encrypted_try_key(pgp_source_encrypted_param_t *param,
      * PKCS#1 v1.5 unpadding of a zero-length payload), so guard the decbuf[0]
      * read and the erase() below against an empty session-key buffer. */
     if (decbuf.empty()) {
+        RNP_LOG("Decryption failed");
         return false;
     }
 
@@ -2065,6 +2067,10 @@ encrypted_try_password(pgp_source_encrypted_param_t *param, const char *password
     bool keyavail = false; /* tried password at least once */
 
     for (auto &skey : param->symencs) {
+        if (!cipher_decryption_allowed(param, skey.alg)) {
+            RNP_LOG("Symmetric cipher is disallowed for decryption by the security profile");
+            continue;
+        }
         if (param->handler->ctx->s2k_tries >= MAX_S2K_TRIES) {
             RNP_LOG("Limit of %d S2K derivations for the operation is reached, "
                     "skipping the rest of the SKESK packets",

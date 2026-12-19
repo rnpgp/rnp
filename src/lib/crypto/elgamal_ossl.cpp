@@ -295,7 +295,7 @@ Key::decrypt_pkcs1(rnp::RNG &rng, rnp::secure_bytes &out, const Encrypted &in) c
     BN_set_flags(s, BN_FLG_CONSTTIME);
     if (!BN_mod_inverse(s, s, op.get(), ctx.get())) {
         /* LCOV_EXCL_START */
-        RNP_LOG("Failed to calculate inverse.");
+        RNP_LOG("Decryption failed");
         return RNP_ERROR_GENERIC;
         /* LCOV_EXCL_END */
     }

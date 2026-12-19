@@ -24,7 +24,8 @@ Default behavior relevant to interoperability and migration:
   subkeys, the modern subkey is selected automatically.
 * Deprecated 64-bit symmetric ciphers (`CAST5`, `3DES`, `IDEA`, `BLOWFISH`)
   are disabled for new encryption by default but may still be used for
-  decryption.
+  decryption. In FIPS builds the non-approved algorithms listed below remain
+  `Disabled` for decryption as well.
 * Creating new signatures with SHA-1 is disabled by default; historical
   verification follows the timestamped rules below.
 

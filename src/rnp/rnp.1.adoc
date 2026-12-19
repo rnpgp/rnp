@@ -77,6 +77,11 @@ Specify one or more recipients.
 *--cipher*:::
 Select a specific cipher.
 
+*--allow-legacy-encryption*:::
+Allow encryption to legacy RSA and ElGamal recipient keys using PKCS#1 v1.5
+padding. Such encryption is disabled by the default security profile;
+decryption of existing messages remains available.
+
 *-z 0..9*, *--zlib*, *--zip*, *--bzip*:::
 Select a compression algorithm and level.
 
