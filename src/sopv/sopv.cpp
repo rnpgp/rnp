@@ -209,19 +209,30 @@ log_msg(sop_ctx *ctx, sop_log_level level, const std::string &msg)
 static std::string
 format_iso8601(uint32_t stamp)
 {
-    time_t    ttime = (time_t) stamp;
-    struct tm tms = {};
-#ifdef _WIN32
-    if (gmtime_s(&tms, &ttime) != 0) {
-        return "";
-    }
-#else
-    if (!gmtime_r(&ttime, &tms)) {
-        return "";
-    }
-#endif
+    /* Portable calendar conversion without relying on time_t width (32-bit
+     * time_t cannot represent OpenPGP timestamps after 2038). */
+    const uint32_t days = stamp / 86400;
+    const uint32_t secs = stamp % 86400;
+    int64_t        z = (int64_t) days + 719468;
+    const int64_t  era = (z >= 0 ? z : z - 146096) / 146097;
+    const uint32_t doe = (uint32_t)(z - era * 146097);
+    const uint32_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int64_t        year = (int64_t) yoe + era * 400;
+    const uint32_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const uint32_t mp = (5 * doy + 2) / 153;
+    const uint32_t day = doy - (153 * mp + 2) / 5 + 1;
+    const uint32_t month = mp + (mp < 10 ? 3 : (uint32_t) -9);
+    year += (month <= 2);
     char buf[32] = {0};
-    strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &tms);
+    snprintf(buf,
+             sizeof(buf),
+             "%04d-%02u-%02uT%02u:%02u:%02uZ",
+             (int) year,
+             month,
+             day,
+             secs / 3600,
+             (secs / 60) % 60,
+             secs % 60);
     return buf;
 }
 
@@ -901,7 +912,7 @@ sop_op_verify_detached_execute(sop_op_verify *     verify,
         }
         if (verify->signers.empty()) {
             log_msg(verify->ctx, SOP_LOG_WARNING, "No signers supplied for verification");
-            return SOP_NO_SIGNATURE;
+            return SOP_MISSING_ARG;
         }
         RnpFfi ffi;
         if (!ffi.ok()) {
@@ -992,7 +1003,7 @@ sop_op_verify_inline_execute(sop_op_verify *         verify,
         }
         if (verify->signers.empty()) {
             log_msg(verify->ctx, SOP_LOG_WARNING, "No signers supplied for verification");
-            return SOP_NO_SIGNATURE;
+            return SOP_MISSING_ARG;
         }
         RnpFfi ffi;
         if (!ffi.ok()) {
