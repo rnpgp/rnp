@@ -131,6 +131,9 @@
 
 #### Changed
 
+* Size the AES key-wrap algorithm name buffers so that GCC
+  `-Wformat-truncation` does not warn on the `AES-%zu` formatting in the Botan
+  backend code.
 * Rename the feature-indicator macros defined in `<rnp/rnp_export.h>` from
   `RNP_EXPERIMENTAL_CRYPTO_REFRESH` and `RNP_EXPERIMENTAL_PQC` to
   `RNP_CRYPTO_REFRESH` and `RNP_PQC`, as crypto-refresh (RFC 9580) and

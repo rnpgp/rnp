@@ -259,7 +259,7 @@ encrypt_pkcs5(rnp::RNG &rng, Encrypted &out, const rnp::secure_bytes &in, const 
     size_t mlen = ECDH_WRAPPED_KEY_SIZE;
     out.m.resize(ECDH_WRAPPED_KEY_SIZE);
 #if defined(CRYPTO_BACKEND_BOTAN3)
-    char name[16];
+    char name[32];
     snprintf(name, sizeof(name), "AES-%zu", 8 * kek_len);
     if (botan_nist_kw_enc(name, 0, m.data(), m.size(), kek, kek_len, out.m.data(), &mlen)) {
 #else
@@ -337,7 +337,7 @@ decrypt_pkcs5(rnp::secure_bytes &out, const Encrypted &in, const ec::Key &key)
     size_t deckey_len = MAX_SESSION_KEY_SIZE;
     out.resize(deckey_len);
 #if defined(CRYPTO_BACKEND_BOTAN3)
-    char name[16];
+    char name[32];
     snprintf(name, sizeof(name), "AES-%zu", 8 * kek_len);
     if (botan_nist_kw_dec(
           name, 0, in.m.data(), in.m.size(), kek.data(), kek_len, out.data(), &deckey_len)) {
