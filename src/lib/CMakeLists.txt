@@ -1028,3 +1028,7 @@ endif()
 if (ENABLE_DOC)
   add_adoc_man("${CMAKE_CURRENT_SOURCE_DIR}/librnp.3.adoc" ${RNP_VERSION})
 endif()
+
+if (ENABLE_SOPV)
+  include("${CMAKE_CURRENT_SOURCE_DIR}/../sopv/sopv.cmake")
+endif()
