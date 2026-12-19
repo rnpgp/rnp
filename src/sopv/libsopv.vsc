@@ -1,4 +1,5 @@
 {
- global: sop_*;
+ global:
+  sop_*;
  local: *;
 };

@@ -1,7 +1,8 @@
 /* -*- mode: c; fill-column: 60; -*- */
 /* SPDX-License-Identifier: CC0-1.0 */
 /* Vendored from draft-dkg-openpgp-stateless-cli-16 Appendix B; local edits: added
- * missing semicolon to sop_op_validate_userid_execute and reworded a FIXME note. */
+ * missing semicolon to sop_op_validate_userid_execute, reworded a FIXME note,
+ * and added extern "C" guards for C++ consumers. */
 #ifndef __SOPV_H__
 #define __SOPV_H__
 
@@ -10,6 +11,10 @@
 #include <stdbool.h>
 #include <string.h>
 #include <limits.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /*
   C API for Stateless OpenPGP Verification-only Subset
@@ -427,5 +432,9 @@ sop_err
 sop_op_validate_userid_execute (sop_op_validate_userid *validate,
                                 const char *userid,
                                 bool *out);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* __SOPV_H__ */

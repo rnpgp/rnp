@@ -29,9 +29,7 @@
 #include <rnp/rnp.h>
 #include <rnp/rnp_err.h>
 
-extern "C" {
 #include "sopv.h"
-}
 
 #include <algorithm>
 #include <atomic>
@@ -302,28 +300,18 @@ import_certs_blob(rnp_ffi_t ffi, const uint8_t *data, size_t len, bool &new_publ
 }
 
 static bool
-certs_could_sign(const sop_certs *  certs,
-                 const std::string &key_fpr,
-                 const std::string &primary_fpr)
+certs_could_sign(const sop_certs *certs, const std::string &key_fpr)
 {
     if (!certs || !certs->ffi) {
         return false;
     }
     rnp_key_handle_t key = NULL;
-    if (!rnp_locate_key(certs->ffi, "fingerprint", primary_fpr.c_str(), &key) && key) {
-        rnp_key_handle_destroy(key);
-        return true;
+    if (rnp_locate_key(certs->ffi, "fingerprint", key_fpr.c_str(), &key) && !key) {
+        return false;
     }
     if (key) {
         rnp_key_handle_destroy(key);
-        key = NULL;
-    }
-    if (!rnp_locate_key(certs->ffi, "fingerprint", key_fpr.c_str(), &key) && key) {
-        rnp_key_handle_destroy(key);
         return true;
-    }
-    if (key) {
-        rnp_key_handle_destroy(key);
     }
     return false;
 }
@@ -462,7 +450,7 @@ make_verifications(sop_op_verify_st *  verify,
     }
     for (auto &item : items) {
         for (const sop_certs *certs : verify->signers) {
-            if (certs_could_sign(certs, item.key_fpr, item.primary_fpr)) {
+            if (certs_could_sign(certs, item.key_fpr)) {
                 item.signers.push_back(certs);
             }
         }
@@ -915,7 +903,6 @@ sop_op_verify_detached_execute(sop_op_verify *     verify,
             log_msg(verify->ctx, SOP_LOG_WARNING, "No signers supplied for verification");
             return SOP_NO_SIGNATURE;
         }
-        verify->executed = true;
         RnpFfi ffi;
         if (!ffi.ok()) {
             return SOP_INTERNAL_ERROR;
@@ -924,6 +911,7 @@ sop_op_verify_detached_execute(sop_op_verify *     verify,
         if (err != SOP_OK) {
             return err;
         }
+        verify->executed = true;
         static const uint8_t empty_msg[1] = {0};
         const uint8_t *      msgdata = msg ? msg : empty_msg;
         RnpInput             data_in;
@@ -1006,7 +994,6 @@ sop_op_verify_inline_execute(sop_op_verify *         verify,
             log_msg(verify->ctx, SOP_LOG_WARNING, "No signers supplied for verification");
             return SOP_NO_SIGNATURE;
         }
-        verify->executed = true;
         RnpFfi ffi;
         if (!ffi.ok()) {
             return SOP_INTERNAL_ERROR;
@@ -1015,6 +1002,7 @@ sop_op_verify_inline_execute(sop_op_verify *         verify,
         if (err != SOP_OK) {
             return err;
         }
+        verify->executed = true;
         RnpInput in;
         if (rnp_input_from_memory(&in.in, msg->bytes.data(), msg->bytes.size(), true)) {
             return SOP_INTERNAL_ERROR;
@@ -1034,9 +1022,10 @@ sop_op_verify_inline_execute(sop_op_verify *         verify,
         if (err != SOP_OK) {
             return err;
         }
-        std::unique_ptr<sop_verifications> verif_guard(verifs);
-        uint8_t *                          body = NULL;
-        size_t                             body_len = 0;
+        std::unique_ptr<sop_verifications, void (*)(sop_verifications *)> verif_guard(
+          verifs, sop_verifications_free);
+        uint8_t *body = NULL;
+        size_t   body_len = 0;
         if (rnp_output_memory_get_buf(out.out, &body, &body_len, false)) {
             return SOP_INTERNAL_ERROR;
         }
