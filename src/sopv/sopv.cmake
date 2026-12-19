@@ -64,7 +64,7 @@ if (APPLE)
   target_link_options(sopv PRIVATE -Wl,-exported_symbols_list "${PROJECT_SOURCE_DIR}/src/sopv/libsopv.symbols")
   set_property(TARGET sopv PROPERTY LINK_DEPENDS "${PROJECT_SOURCE_DIR}/src/sopv/libsopv.symbols")
 elseif(NOT WIN32)
-  target_link_options(sopv PRIVATE "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/libsopv.vsc")
+  target_link_options(sopv PRIVATE "-Wl,--version-script=${PROJECT_SOURCE_DIR}/src/sopv/libsopv.vsc")
   set_property(TARGET sopv PROPERTY LINK_DEPENDS "${PROJECT_SOURCE_DIR}/src/sopv/libsopv.vsc")
 endif()
 
