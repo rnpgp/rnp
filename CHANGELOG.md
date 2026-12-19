@@ -27,6 +27,11 @@
 * Add the `update-key` subcommand to `rnpsop`, refreshing expiration dates on
   keys nearing expiry and upgrading weak self-signature hashes, with support for
   `--signing-only`, `--with-key-password` and `--merge-certs`.
+* Add `libsopv` (`ENABLE_SOPV`, on by default): a shared library implementing
+  the verification-only Stateless OpenPGP C API (`sopv.h`, version 1.0 plus the
+  1.1 accessors) built from the librnp objects without depending on `librnp.so`,
+  installed with SONAME `libsopv.so.0` and the CC0 `sopv.h` header in the
+  separate `sopv` install component.
 * Add `rnp_log_set_fd()` and `rnp_log_set_callback()` to direct the library's diagnostic
   log output to a file descriptor or a callback with user context instead of `stderr`.
   Installing a sink enables logging; passing `-1`/`NULL` restores the default.
