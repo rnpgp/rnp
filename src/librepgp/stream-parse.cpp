@@ -1737,11 +1737,27 @@ cleartext_src_read(pgp_source_t *src, void *buf, size_t len, size_t *readres)
 }
 
 static bool
+cipher_decryption_allowed(pgp_source_encrypted_param_t *param, pgp_symm_alg_t alg)
+{
+    if (!param || !param->handler || !param->handler->ctx) {
+        return true;
+    }
+    auto &sec_ctx = param->handler->ctx->sec_ctx;
+    return sec_ctx.profile.level(
+             rnp::FeatureType::Cipher, alg, sec_ctx.time(), rnp::SecurityAction::Decrypt) >=
+           rnp::SecurityLevel::Default;
+}
+
+static bool
 encrypted_decrypt_cfb_header(pgp_source_encrypted_param_t *param,
                              pgp_symm_alg_t                alg,
                              uint8_t *                     key,
                              bool                          check_prefix)
 {
+    if (!cipher_decryption_allowed(param, alg)) {
+        RNP_LOG("Symmetric cipher is disallowed for decryption by the security profile");
+        return false;
+    }
     pgp_crypt_t crypt;
     uint8_t     enchdr[PGP_MAX_BLOCK_SIZE + 2];
     uint8_t     dechdr[PGP_MAX_BLOCK_SIZE + 2];
@@ -1805,6 +1821,11 @@ encrypted_start_aead(pgp_source_encrypted_param_t *param, pgp_symm_alg_t alg, ui
     return false;
 #else
     size_t gran;
+
+    if (!cipher_decryption_allowed(param, alg)) {
+        RNP_LOG("AEAD cipher is disallowed for decryption by the security profile");
+        return false;
+    }
 
     if (alg != param->aead_hdr.ealg) {
         return false;
@@ -1927,6 +1948,12 @@ encrypted_try_key(pgp_source_encrypted_param_t *param,
         RNP_LOG("Attempt to decrypt using the key with invalid material.");
         return false;
         /* LCOV_EXCL_END */
+    }
+    if (ctx.profile.level(
+          rnp::FeatureType::PublicKey, sesskey.alg, ctx.time(), rnp::SecurityAction::Decrypt) <
+        rnp::SecurityLevel::Default) {
+        RNP_LOG("Public key algorithm is disallowed for decryption by the security profile");
+        return false;
     }
 
 #if defined(ENABLE_CRYPTO_REFRESH)

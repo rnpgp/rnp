@@ -231,11 +231,10 @@ rnp_ctx_t::derive_ealg()
         if (!pgp_is_sa_supported(alg, true)) {
             continue;
         }
-        if (sec_ctx.profile.has_rule(rnp::FeatureType::Cipher, alg, sec_ctx.time())) {
-            if (sec_ctx.profile.get_rule(rnp::FeatureType::Cipher, alg, sec_ctx.time())
-                  .level != rnp::SecurityLevel::Default) {
-                continue;
-            }
+        if (sec_ctx.profile.level(
+              rnp::FeatureType::Cipher, alg, sec_ctx.time(), rnp::SecurityAction::Encrypt) !=
+            rnp::SecurityLevel::Default) {
+            continue;
         }
         if (!pgp_key_size(alg)) {
             continue;

@@ -241,6 +241,9 @@ void reload_pubring(rnp_ffi_t *ffi);
 void reload_keyrings(rnp_ffi_t *ffi);
 bool load_keys_gpg(rnp_ffi_t ffi, const std::string &pub, const std::string &sec = "");
 bool load_keys_kbx_g10(rnp_ffi_t ffi, const std::string &pub, const std::string &sec = "");
+/* Explicitly opt in to legacy PKCS#1 v1.5 public-key encryption for tests that
+ * intentionally exercise legacy recipient fixtures. */
+bool allow_legacy_encryption(rnp_ffi_t ffi);
 
 /* key import shortcuts */
 bool import_all_keys(rnp_ffi_t ffi, const std::string &path);

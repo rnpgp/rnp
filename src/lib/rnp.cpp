@@ -897,6 +897,8 @@ rnp_result_to_string(rnp_result_t result)
         return "Unhandled critical signature subpacket";
     case RNP_ERROR_SIG_WRONG_SIGNER:
         return "Signature is issued by another key";
+    case RNP_ERROR_DEPRECATED_ALGORITHM:
+        return "Algorithm is deprecated by the security profile";
     }
 
     return "Unsupported error code";
@@ -1330,8 +1332,28 @@ try {
     }
     /* check flags */
     bool rule_override = extract_flag(flags, RNP_SECURITY_OVERRIDE);
-    bool verify_key = extract_flag(flags, RNP_SECURITY_VERIFY_KEY);
-    bool verify_data = extract_flag(flags, RNP_SECURITY_VERIFY_DATA);
+    std::vector<rnp::SecurityAction> actions;
+    if (extract_flag(flags, RNP_SECURITY_VERIFY_KEY)) {
+        actions.push_back(rnp::SecurityAction::VerifyKey);
+    }
+    if (extract_flag(flags, RNP_SECURITY_VERIFY_DATA)) {
+        actions.push_back(rnp::SecurityAction::VerifyData);
+    }
+    if (extract_flag(flags, RNP_SECURITY_SIGN_KEY)) {
+        actions.push_back(rnp::SecurityAction::SignKey);
+    }
+    if (extract_flag(flags, RNP_SECURITY_SIGN_DATA)) {
+        actions.push_back(rnp::SecurityAction::SignData);
+    }
+    if (extract_flag(flags, RNP_SECURITY_ENCRYPT)) {
+        actions.push_back(rnp::SecurityAction::Encrypt);
+    }
+    if (extract_flag(flags, RNP_SECURITY_DECRYPT)) {
+        actions.push_back(rnp::SecurityAction::Decrypt);
+    }
+    if (extract_flag(flags, RNP_SECURITY_GENERATE_KEY)) {
+        actions.push_back(rnp::SecurityAction::GenerateKey);
+    }
     if (flags) {
         FFI_LOG(ffi, "Unknown flags: %" PRIu32, flags);
         return RNP_ERROR_BAD_PARAMETERS;
@@ -1340,17 +1362,13 @@ try {
     rnp::SecurityRule newrule(ftype, fvalue, sec_level, from);
     newrule.override = rule_override;
     /* Add rule for any action */
-    if (!verify_key && !verify_data) {
+    if (actions.empty()) {
         ffi->profile().add_rule(newrule);
         return RNP_SUCCESS;
     }
-    /* Add rule for each specified key usage */
-    if (verify_key) {
-        newrule.action = rnp::SecurityAction::VerifyKey;
-        ffi->profile().add_rule(newrule);
-    }
-    if (verify_data) {
-        newrule.action = rnp::SecurityAction::VerifyData;
+    /* Add rule for each specified action */
+    for (auto action : actions) {
+        newrule.action = action;
         ffi->profile().add_rule(newrule);
     }
     return RNP_SUCCESS;
@@ -1366,7 +1384,45 @@ get_security_action(uint32_t flags)
     if (flags & RNP_SECURITY_VERIFY_DATA) {
         return rnp::SecurityAction::VerifyData;
     }
+    if (flags & RNP_SECURITY_SIGN_KEY) {
+        return rnp::SecurityAction::SignKey;
+    }
+    if (flags & RNP_SECURITY_SIGN_DATA) {
+        return rnp::SecurityAction::SignData;
+    }
+    if (flags & RNP_SECURITY_ENCRYPT) {
+        return rnp::SecurityAction::Encrypt;
+    }
+    if (flags & RNP_SECURITY_DECRYPT) {
+        return rnp::SecurityAction::Decrypt;
+    }
+    if (flags & RNP_SECURITY_GENERATE_KEY) {
+        return rnp::SecurityAction::GenerateKey;
+    }
     return rnp::SecurityAction::Any;
+}
+
+static uint32_t
+security_action_flag(rnp::SecurityAction action) noexcept
+{
+    switch (action) {
+    case rnp::SecurityAction::VerifyKey:
+        return RNP_SECURITY_VERIFY_KEY;
+    case rnp::SecurityAction::VerifyData:
+        return RNP_SECURITY_VERIFY_DATA;
+    case rnp::SecurityAction::SignKey:
+        return RNP_SECURITY_SIGN_KEY;
+    case rnp::SecurityAction::SignData:
+        return RNP_SECURITY_SIGN_DATA;
+    case rnp::SecurityAction::Encrypt:
+        return RNP_SECURITY_ENCRYPT;
+    case rnp::SecurityAction::Decrypt:
+        return RNP_SECURITY_DECRYPT;
+    case rnp::SecurityAction::GenerateKey:
+        return RNP_SECURITY_GENERATE_KEY;
+    default:
+        return 0;
+    }
 }
 
 rnp_result_t
@@ -1398,16 +1454,7 @@ try {
     /* fill the results */
     if (flags) {
         *flags = rule.override ? RNP_SECURITY_OVERRIDE : 0;
-        switch (rule.action) {
-        case rnp::SecurityAction::VerifyKey:
-            *flags |= RNP_SECURITY_VERIFY_KEY;
-            break;
-        case rnp::SecurityAction::VerifyData:
-            *flags |= RNP_SECURITY_VERIFY_DATA;
-            break;
-        default:
-            break;
-        }
+        *flags |= security_action_flag(rule.action);
     }
     if (from) {
         *from = rule.from;
@@ -1448,7 +1495,10 @@ try {
     bool                remove_all = extract_flag(flags, RNP_SECURITY_REMOVE_ALL);
     bool                rule_override = extract_flag(flags, RNP_SECURITY_OVERRIDE);
     rnp::SecurityAction action = get_security_action(flags);
-    extract_flag(flags, RNP_SECURITY_VERIFY_DATA | RNP_SECURITY_VERIFY_KEY);
+    extract_flag(flags,
+                 RNP_SECURITY_VERIFY_DATA | RNP_SECURITY_VERIFY_KEY | RNP_SECURITY_SIGN_KEY |
+                   RNP_SECURITY_SIGN_DATA | RNP_SECURITY_ENCRYPT | RNP_SECURITY_DECRYPT |
+                   RNP_SECURITY_GENERATE_KEY);
     if (flags) {
         FFI_LOG(ffi, "Unknown flags: %" PRIu32, flags);
         return RNP_ERROR_BAD_PARAMETERS;
@@ -1574,12 +1624,7 @@ try {
         if (rule.override) {
             *flags |= RNP_SECURITY_OVERRIDE;
         }
-        if (rule.action == rnp::SecurityAction::VerifyKey) {
-            *flags |= RNP_SECURITY_VERIFY_KEY;
-        }
-        if (rule.action == rnp::SecurityAction::VerifyData) {
-            *flags |= RNP_SECURITY_VERIFY_DATA;
-        }
+        *flags |= security_action_flag(rule.action);
     }
     return RNP_SUCCESS;
 }
@@ -2893,8 +2938,18 @@ try {
                                   get_key_prefer_public(handle),
                                   &handle->ffi->key_provider,
                                   false,
-                                  prefer_pqc);
+                                  prefer_pqc,
+                                  false,
+                                  &op->rnpctx.sec_ctx);
     if (!key) {
+        /* distinguish a policy rejection from a genuinely unusable key */
+        if (find_suitable_key(PGP_OP_ENCRYPT,
+                              get_key_prefer_public(handle),
+                              &handle->ffi->key_provider,
+                              false,
+                              prefer_pqc)) {
+            return RNP_ERROR_DEPRECATED_ALGORITHM;
+        }
         return RNP_ERROR_NO_SUITABLE_KEY;
     }
     op->rnpctx.recipients.push_back(key);
@@ -3060,12 +3115,13 @@ static bool
 rnp_check_old_ciphers(rnp_ffi_t ffi, const char *cipher)
 {
     uint32_t security_level = 0;
+    uint32_t flags = RNP_SECURITY_ENCRYPT;
 
     if (rnp_get_security_rule(ffi,
                               RNP_FEATURE_SYMM_ALG,
                               cipher,
                               ffi->context.time(),
-                              NULL,
+                              &flags,
                               NULL,
                               &security_level)) {
         FFI_LOG(ffi, "Failed to get security rules for cipher algorithm \'%s\'!", cipher);
@@ -3231,7 +3287,7 @@ rnp_op_add_signatures(rnp_op_sign_signatures_t &opsigs, rnp_ctx_t &ctx)
         }
         /* Refuse weak hash algorithms unless enabled by the security profile. */
         if (ctx.sec_ctx.profile.hash_level(
-              sinfo.halg, ctx.sec_ctx.time(), rnp::SecurityAction::Any) <
+              sinfo.halg, ctx.sec_ctx.time(), rnp::SecurityAction::SignData) <
             rnp::SecurityLevel::Default) {
             FFI_LOG(sig.ffi,
                     "Refusing to sign with weak hash algorithm '%s'",

@@ -33,6 +33,23 @@
 #include <cstring>
 
 namespace rnp {
+static int
+canonical_feature(FeatureType type, int feature) noexcept
+{
+    if (type != FeatureType::PublicKey) {
+        return feature;
+    }
+    switch (feature) {
+    case PGP_PKA_RSA_ENCRYPT_ONLY:
+    case PGP_PKA_RSA_SIGN_ONLY:
+        return PGP_PKA_RSA;
+    case PGP_PKA_ELGAMAL_ENCRYPT_OR_SIGN:
+        return PGP_PKA_ELGAMAL;
+    default:
+        return feature;
+    }
+}
+
 bool
 SecurityRule::operator==(const SecurityRule &src) const
 {
@@ -52,7 +69,12 @@ SecurityRule::matches(FeatureType    ftype,
                       uint64_t       ftime,
                       SecurityAction faction) const noexcept
 {
-    if ((type != ftype) || (feature != fval) || (from > ftime)) {
+    if ((type != ftype) || (from > ftime)) {
+        return false;
+    }
+    if ((feature != fval) &&
+        !((type == FeatureType::PublicKey) &&
+          (canonical_feature(type, feature) == canonical_feature(ftype, fval)))) {
         return false;
     }
     return (action == SecurityAction::Any) || (faction == SecurityAction::Any) ||
@@ -96,7 +118,13 @@ SecurityProfile::clear_rules(FeatureType type, int feature)
     rules_.erase(std::remove_if(rules_.begin(),
                                 rules_.end(),
                                 [type, feature](const SecurityRule &item) {
-                                    return (item.type == type) && (item.feature == feature);
+                                    if (item.type != type) {
+                                        return false;
+                                    }
+                                    return (item.feature == feature) ||
+                                           ((type == FeatureType::PublicKey) &&
+                                            (canonical_feature(type, item.feature) ==
+                                             canonical_feature(type, feature)));
                                 }),
                  rules_.end());
 }

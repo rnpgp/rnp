@@ -135,7 +135,13 @@ TEST_F(rnp_tests, test_cli_rnp_keyfile)
     assert_int_equal(rnp_unlink(FILES "/hello.txt.asc"), 0);
 
     /* encrypt with keyfile, using default key */
-    ret = call_rnp("rnp", "--keyfile", MKEYS "key-pub.asc", "-e", FILES "/hello.txt", NULL);
+    ret = call_rnp("rnp",
+                   "--keyfile",
+                   MKEYS "key-pub.asc",
+                   "--allow-legacy-encryption",
+                   "-e",
+                   FILES "/hello.txt",
+                   NULL);
     assert_int_equal(ret, 0);
     assert_true(rnp_file_exists(FILES "/hello.txt.pgp"));
     /* decrypt it with raw seckey, without userids and sigs */
@@ -171,6 +177,7 @@ TEST_F(rnp_tests, test_cli_rnp_keyfile)
                    "-r",
                    "AF1114A47F5F5B28",
                    "--armor",
+                   "--allow-legacy-encryption",
                    "-e",
                    FILES "/hello.txt",
                    NULL);
@@ -233,8 +240,15 @@ static bool
 test_cli_g10_key_encrypt(const char *userid)
 {
     /* encrypt */
-    int ret =
-      call_rnp("rnp", "--homedir", G10KEYS, "-r", userid, "-e", FILES "/hello.txt", NULL);
+    int ret = call_rnp("rnp",
+                       "--homedir",
+                       G10KEYS,
+                       "--allow-legacy-encryption",
+                       "-r",
+                       userid,
+                       "-e",
+                       FILES "/hello.txt",
+                       NULL);
     if (ret) {
         rnp_unlink(FILES "/hello.txt.pgp");
         return false;
@@ -274,7 +288,13 @@ TEST_F(rnp_tests, test_cli_g10_operations)
     assert_int_equal(rnp_unlink(FILES "/hello.txt.pgp"), 0);
 
     /* encrypt with default g10 key */
-    ret = call_rnp("rnp", "--homedir", G10KEYS, "-e", FILES "/hello.txt", NULL);
+    ret = call_rnp("rnp",
+                   "--homedir",
+                   G10KEYS,
+                   "--allow-legacy-encryption",
+                   "-e",
+                   FILES "/hello.txt",
+                   NULL);
     assert_int_equal(ret, 0);
 
     /* decrypt it back */
@@ -530,8 +550,14 @@ TEST_F(rnp_tests, test_cli_rnp)
     assert_int_equal(ret, 0);
 
     /* encrypt with default key */
-    ret = call_rnp(
-      "rnp", "--homedir", KEYS "/1", "--encrypt", FILES "/hello.txt", "--overwrite", NULL);
+    ret = call_rnp("rnp",
+                   "--homedir",
+                   KEYS "/1",
+                   "--allow-legacy-encryption",
+                   "--encrypt",
+                   FILES "/hello.txt",
+                   "--overwrite",
+                   NULL);
     assert_int_equal(ret, 0);
 
     /* sign and verify back with g10 key */
@@ -556,6 +582,7 @@ TEST_F(rnp_tests, test_cli_rnp)
         ret = call_rnp("rnp",
                        "--homedir",
                        KEYS "/3",
+                       "--allow-legacy-encryption",
                        "-r",
                        "4BE147BB22DF1E60",
                        "--encrypt",
@@ -575,6 +602,35 @@ TEST_F(rnp_tests, test_cli_rnp)
                        NULL);
         assert_int_equal(ret, 0);
     }
+}
+
+TEST_F(rnp_tests, test_cli_legacy_encryption_policy)
+{
+    /* Default policy rejects legacy PKCS#1 v1.5 recipient keys. */
+    int ret = call_rnp("rnp",
+                       "--homedir",
+                       KEYS "/1",
+                       "--encrypt",
+                       FILES "/hello.txt",
+                       "--output",
+                       FILES "/legacy-policy.pgp",
+                       NULL);
+    assert_int_not_equal(ret, 0);
+    assert_false(rnp_file_exists(FILES "/legacy-policy.pgp"));
+
+    /* Explicit opt-in permits the deprecated mode. */
+    ret = call_rnp("rnp",
+                   "--homedir",
+                   KEYS "/1",
+                   "--allow-legacy-encryption",
+                   "--encrypt",
+                   FILES "/hello.txt",
+                   "--output",
+                   FILES "/legacy-policy.pgp",
+                   NULL);
+    assert_int_equal(ret, 0);
+    assert_true(rnp_file_exists(FILES "/legacy-policy.pgp"));
+    assert_int_equal(rnp_unlink(FILES "/legacy-policy.pgp"), 0);
 }
 
 TEST_F(rnp_tests, test_cli_examples)
@@ -936,6 +992,7 @@ TEST_F(rnp_tests, test_cli_rnp_permissive_key_load)
                               "--homedir",
                               homedir,
                               "--permissive",
+                              "--allow-legacy-encryption",
                               "--encrypt",
                               FILES "/hello.txt",
                               "--overwrite",
