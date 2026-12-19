@@ -721,6 +721,21 @@ cli_rnp_t::init(const rnp_cfg &cfg)
                               RNP_SECURITY_DEFAULT);
     }
 
+    if (cfg_.has(CFG_ALLOW_LEGACY_ENCRYPTION)) {
+        rnp_add_security_rule(ffi,
+                              RNP_FEATURE_PK_ALG,
+                              "RSA",
+                              RNP_SECURITY_OVERRIDE | RNP_SECURITY_ENCRYPT,
+                              0,
+                              RNP_SECURITY_DEFAULT);
+        rnp_add_security_rule(ffi,
+                              RNP_FEATURE_PK_ALG,
+                              "ELGAMAL",
+                              RNP_SECURITY_OVERRIDE | RNP_SECURITY_ENCRYPT,
+                              0,
+                              RNP_SECURITY_DEFAULT);
+    }
+
     // by default use stdin password provider
     if (rnp_ffi_set_pass_provider(ffi, ffi_pass_callback_stdin, this)) {
         goto done;
@@ -3149,8 +3164,17 @@ cli_rnp_encrypt_and_sign(const rnp_cfg &cfg,
             goto done;
         }
         for (rnp_key_handle_t key : enckeys) {
-            if (rnp_op_encrypt_add_recipient(op, key)) {
-                ERR_MSG("Failed to add recipient");
+            ret = rnp_op_encrypt_add_recipient(op, key);
+            if (ret) {
+                if (ret == RNP_ERROR_DEPRECATED_ALGORITHM) {
+                    ERR_MSG("Recipient key %s cannot be used for encryption: its public-key "
+                            "algorithm is disabled by the security profile; use a modern "
+                            "encryption key or pass --allow-legacy-encryption to allow "
+                            "legacy RSA/ElGamal encryption.",
+                            cli_rnp_key_fingerprint(key).c_str());
+                } else {
+                    ERR_MSG("Failed to add recipient");
+                }
                 goto done;
             }
         }
@@ -3267,12 +3291,13 @@ cli_rnp_check_old_ciphers(cli_rnp_t *rnp)
     }
 
     uint32_t security_level = 0;
+    uint32_t flags = RNP_SECURITY_ENCRYPT;
 
     if (rnp_get_security_rule(rnp->ffi,
                               RNP_FEATURE_SYMM_ALG,
                               rnp->cfg().get_cipher().c_str(),
                               rnp->cfg().time(),
-                              NULL,
+                              &flags,
                               NULL,
                               &security_level)) {
         ERR_MSG("Failed to get security rules for cipher algorithm \'%s\'!",

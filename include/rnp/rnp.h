@@ -152,6 +152,11 @@ typedef uint32_t rnp_result_t;
 #define RNP_SECURITY_OVERRIDE (1U << 0)
 #define RNP_SECURITY_VERIFY_KEY (1U << 1)
 #define RNP_SECURITY_VERIFY_DATA (1U << 2)
+#define RNP_SECURITY_SIGN_KEY (1U << 3)
+#define RNP_SECURITY_SIGN_DATA (1U << 4)
+#define RNP_SECURITY_ENCRYPT (1U << 5)
+#define RNP_SECURITY_DECRYPT (1U << 6)
+#define RNP_SECURITY_GENERATE_KEY (1U << 7)
 #define RNP_SECURITY_REMOVE_ALL (1U << 16)
 
 /**
@@ -709,8 +714,8 @@ RNP_API rnp_result_t rnp_supported_features(const char *type, char **result);
  *        keyrings are loaded or keyring should be reloaded after updating rules.
  *
  * @param ffi initialized FFI object.
- * @param type type of the feature, cannot be NULL. Currently only RNP_FEATURE_HASH_ALG is
- *             supported.
+ * @param type type of the feature, cannot be NULL. Supported values are
+ *             RNP_FEATURE_HASH_ALG, RNP_FEATURE_SYMM_ALG and RNP_FEATURE_PK_ALG.
  * @param name name of the feature, i.e. SHA1, MD5. The same values are used in
  *             rnp_supports_feature()/rnp_supported_features().
  * @param flags additional flags. Following ones currently supported:
@@ -718,10 +723,17 @@ RNP_API rnp_result_t rnp_supported_features(const char *type, char **result);
  *                May be used to temporarily enable or disable some feature value (e.g., to
  *                enable verification of SHA1 or MD5 signature), and then revert changes via
  *                rnp_remove_security_rule().
- *              - RNP_SECURITY_VERIFY_KEY : limit rule only to the key signature verification.
- *              - RNP_SECURITY_VERIFY_DATA : limit rule only to the data signature
- *                verification.
- *              Note: by default rule applies to all possible usages.
+ *              - RNP_SECURITY_VERIFY_KEY : limit rule only to key signature verification.
+ *              - RNP_SECURITY_VERIFY_DATA : limit rule only to data signature verification.
+ *              - RNP_SECURITY_SIGN_KEY : limit rule to creating key signatures.
+ *              - RNP_SECURITY_SIGN_DATA : limit rule to creating data signatures.
+ *              - RNP_SECURITY_ENCRYPT : limit rule to encryption (public-key session
+ *                key encryption and symmetric encryption).
+ *              - RNP_SECURITY_DECRYPT : limit rule to decryption (public-key session
+ *                key decryption and symmetric decryption).
+ *              - RNP_SECURITY_GENERATE_KEY : limit rule to key generation.
+ *              Action flags may be combined; when none is given the rule applies to any
+ *              action. Note: by default rule applies to all possible usages.
  *
  * @param from timestamp, from when the rule is active. Objects that have creation time (like
  *             signatures) are matched with the closest rules from the past, unless there is
@@ -758,16 +770,21 @@ RNP_API rnp_result_t rnp_add_security_rule(rnp_ffi_t   ffi,
  *        with empty flags and `from`.
  *
  * @param ffi initialized FFI object.
- * @param type feature type to search for. Only RNP_FEATURE_HASH_ALG is supported right now.
+ * @param type feature type to search for. Supported values are
+ *             RNP_FEATURE_HASH_ALG, RNP_FEATURE_SYMM_ALG and RNP_FEATURE_PK_ALG.
  * @param name feature name, i.e. SHA1 or so on.
  * @param time timestamp for which feature should be checked.
  * @param flags if non-NULL then rule's flags will be put here. In this case *flags must be
  *              initialized to the desired usage limitation:
  *               - 0 to look up for any usage (this is also assumed if flags parameter is
  *                 NULL).
- *               - RNP_SECURITY_VERIFY_KEY, RNP_SECURITY_VERIFY_DATA and so on to look up for
- *                 the specific usage. Please note that constants cannot be ORed here, only
- *                 single one must be present.
+ *               - RNP_SECURITY_VERIFY_KEY, RNP_SECURITY_VERIFY_DATA,
+ *                 RNP_SECURITY_SIGN_KEY, RNP_SECURITY_SIGN_DATA,
+ *                 RNP_SECURITY_ENCRYPT, RNP_SECURITY_DECRYPT or
+ *                 RNP_SECURITY_GENERATE_KEY to look up for the specific usage.
+ *                 Please note that action flags cannot be ORed in this input, only a
+ *                 single one must be present (override/removal flags are handled
+ *                 separately).
  * @param from if non-NULL then rule's from time will be put here.
  * @param level cannot be NULL. Security level will be stored here.
  * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi, type, name or level is NULL,
@@ -793,8 +810,10 @@ RNP_API rnp_result_t rnp_get_security_rule(rnp_ffi_t   ffi,
  * @param level security level of the rule.
  * @param flags additional flags, following are defined at the moment:
  *          - RNP_SECURITY_OVERRIDE : rule should match this flag
- *          - RNP_SECURITY_VERIFY_KEY, RNP_SECURITY_VERIFY_DATA : rule should match these flags
- *            (can be ORed together)
+ *          - RNP_SECURITY_VERIFY_KEY, RNP_SECURITY_VERIFY_DATA,
+ *            RNP_SECURITY_SIGN_KEY, RNP_SECURITY_SIGN_DATA,
+ *            RNP_SECURITY_ENCRYPT, RNP_SECURITY_DECRYPT,
+ *            RNP_SECURITY_GENERATE_KEY : rule should match the given action
  *          - RNP_SECURITY_REMOVE_ALL : remove all rules for type and name.
  * @param from timestamp, for when the rule should be removed. Ignored if
  *             RNP_SECURITY_REMOVE_ALL_FROM is specified.
@@ -836,7 +855,9 @@ RNP_API rnp_result_t rnp_get_security_rule_count(rnp_ffi_t ffi, size_t *count);
  *             via rnp_buffer_destroy. May be NULL.
  * @param level on success, security level (RNP_SECURITY_PROHIBITED, INSECURE, or DEFAULT).
  * @param from on success, timestamp from which the rule applies.
- * @param flags on success, rule flags (RNP_SECURITY_OVERRIDE, VERIFY_KEY, VERIFY_DATA).
+ * @param flags on success, rule flags (RNP_SECURITY_OVERRIDE and any
+ *              RNP_SECURITY_VERIFY_KEY, VERIFY_DATA, SIGN_KEY, SIGN_DATA,
+ *              ENCRYPT, DECRYPT or GENERATE_KEY action).
  * @return RNP_SUCCESS on success or RNP_ERROR_BAD_PARAMETERS if idx is out of range.
  */
 RNP_API rnp_result_t rnp_get_security_rule_at(rnp_ffi_t ffi,
@@ -4440,7 +4461,11 @@ RNP_API rnp_result_t rnp_op_encrypt_create(rnp_op_encrypt_t *op,
  * @param op opaque encrypting context. Must be allocated and initialized.
  * @param key public key, used for encryption. Key is not checked for
  *        validity or expiration.
- * @return RNP_SUCCESS if operation succeeds or error code otherwise.
+ * @return RNP_SUCCESS if operation succeeds, RNP_ERROR_NO_SUITABLE_KEY if no
+ *         encryption-capable key is available, or RNP_ERROR_DEPRECATED_ALGORITHM
+ *         if the only available encryption key is disabled by the security profile
+ *         (for legacy PKCS#1 v1.5 RSA/ElGamal encryption, opt in with
+ *         RNP_SECURITY_OVERRIDE | RNP_SECURITY_ENCRYPT).
  */
 RNP_API rnp_result_t rnp_op_encrypt_add_recipient(rnp_op_encrypt_t op, rnp_key_handle_t key);
 

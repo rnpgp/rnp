@@ -4,6 +4,24 @@
 
 #### Added
 
+* Make the security profile action-aware: add `RNP_SECURITY_SIGN_KEY`,
+  `RNP_SECURITY_SIGN_DATA`, `RNP_SECURITY_ENCRYPT`, `RNP_SECURITY_DECRYPT` and
+  `RNP_SECURITY_GENERATE_KEY` flags (and matching `SecurityAction` values) so
+  rules can differ between encryption and decryption and between signing and
+  verification. Public-key algorithm names such as `RSA` and `ELGAMAL` now
+  cover every algorithm identifier in the family.
+* Disable legacy PKCS#1 v1.5 public-key encryption (RSA and ElGamal PKESK)
+  by default for encryption, as required by RFC 9580, while keeping decryption
+  of existing messages available. Modern encryption subkeys are selected
+  automatically; explicit opt-in is available through
+  `rnp --allow-legacy-encryption`, `rnp_add_security_rule()` with
+  `RNP_SECURITY_ENCRYPT`, and the `rnpsop encrypt --profile=compatibility`
+  profile (alias `rfc4880`). Rejection returns
+  `RNP_ERROR_DEPRECATED_ALGORITHM`.
+* Scope the deprecated 64-bit block ciphers (`CAST5`, `3DES`, `IDEA`,
+  `BLOWFISH`) to encryption; decryption of existing data remains permitted
+  (except where the FIPS profile disables the algorithm). SHA-1 signature
+  generation is likewise controlled by explicit signing rules.
 * Add the `update-key` subcommand to `rnpsop`, refreshing expiration dates on
   keys nearing expiry and upgrading weak self-signature hashes, with support for
   `--signing-only`, `--with-key-password` and `--merge-certs`.

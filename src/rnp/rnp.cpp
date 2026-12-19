@@ -65,6 +65,7 @@ static const char *usage =
   "    --v3-pkesk-only       Only create v3 PKESK (otherwise v6 will be created if "
   "appropriate).\n"
 #endif
+  "    --allow-legacy-encryption  Allow deprecated PKCS#1 v1.5 public-key encryption.\n"
   "    --cipher name         Specify symmetric cipher, used for encryption.\n"
   "    --aead[=EAX, OCB, GCM] Use AEAD for encryption.\n"
 #if defined(ENABLE_PQC)
@@ -194,6 +195,7 @@ enum optdefs {
     OPT_NOWRAP,
     OPT_CURTIME,
     OPT_ALLOW_OLD_CIPHERS,
+    OPT_ALLOW_LEGACY_ENCRYPTION,
     OPT_SETFNAME,
     OPT_ALLOW_HIDDEN,
     OPT_ALLOW_UNPROTECTED,
@@ -273,6 +275,7 @@ static const struct option long_options[] = {
   {"no-wrap", no_argument, nullptr, OPT_NOWRAP},
   {"current-time", required_argument, nullptr, OPT_CURTIME},
   {"allow-old-ciphers", no_argument, nullptr, OPT_ALLOW_OLD_CIPHERS},
+  {"allow-legacy-encryption", no_argument, nullptr, OPT_ALLOW_LEGACY_ENCRYPTION},
   {"set-filename", required_argument, nullptr, OPT_SETFNAME},
   {"allow-hidden", no_argument, nullptr, OPT_ALLOW_HIDDEN},
   {"allow-unprotected", no_argument, nullptr, OPT_ALLOW_UNPROTECTED},
@@ -611,6 +614,9 @@ setoption(rnp_cfg &cfg, int val, const char *arg)
         return true;
     case OPT_ALLOW_OLD_CIPHERS:
         cfg.set_bool(CFG_ALLOW_OLD_CIPHERS, true);
+        return true;
+    case OPT_ALLOW_LEGACY_ENCRYPTION:
+        cfg.set_bool(CFG_ALLOW_LEGACY_ENCRYPTION, true);
         return true;
     case OPT_SETFNAME:
         cfg.set_str(CFG_SETFNAME, arg);

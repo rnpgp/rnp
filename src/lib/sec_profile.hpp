@@ -36,7 +36,16 @@ namespace rnp {
 
 enum class FeatureType { Hash, Cipher, PublicKey };
 enum class SecurityLevel { Disabled, Insecure, Default };
-enum class SecurityAction { Any, VerifyKey, VerifyData };
+enum class SecurityAction {
+    Any,
+    VerifyKey,
+    VerifyData,
+    SignKey,
+    SignData,
+    Encrypt,
+    Decrypt,
+    GenerateKey
+};
 
 struct SecurityRule {
     FeatureType    type;
@@ -87,6 +96,10 @@ class SecurityProfile {
     SecurityLevel                    hash_level(pgp_hash_alg_t hash,
                                                 uint64_t       time,
                                                 SecurityAction action = SecurityAction::Any) const noexcept;
+    SecurityLevel                    level(FeatureType    type,
+                                           int            value,
+                                           uint64_t       time,
+                                           SecurityAction action = SecurityAction::Any) const noexcept;
     SecurityLevel                    def_level() const;
     const std::vector<SecurityRule> &rules() const noexcept;
 };

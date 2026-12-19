@@ -107,6 +107,8 @@
 #define CFG_CURTIME "curtime" /* date or timestamp to override the system's time */
 #define CFG_ALLOW_OLD_CIPHERS \
     "allow-old-ciphers" /* Allow to use 64-bit ciphers (CAST5, 3DES, IDEA, BLOWFISH) */
+#define CFG_ALLOW_LEGACY_ENCRYPTION \
+    "allow-legacy-encryption" /* Allow deprecated PKCS#1 v1.5 public-key encryption */
 #define CFG_ALLOW_HIDDEN "allow-hidden"           /* allow hidden recipients */
 #define CFG_ALLOW_UNPROTECTED "allow-unprotected" /* allow SED packets without MDC */
 

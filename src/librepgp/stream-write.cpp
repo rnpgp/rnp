@@ -678,8 +678,14 @@ encrypted_add_recipient(rnp_ctx_t &              ctx,
     auto param = static_cast<pgp_dest_encrypted_param_t *>(dst.param);
 
     /* Use primary key if good for encryption, otherwise look in subkey list */
-    userkey = find_suitable_key(PGP_OP_ENCRYPT, userkey, &ctx.key_provider);
+    auto *origkey = userkey;
+    userkey = find_suitable_key(
+      PGP_OP_ENCRYPT, userkey, &ctx.key_provider, false, false, false, &ctx.sec_ctx);
     if (!userkey) {
+        /* distinguish a policy rejection from a genuinely unusable key */
+        if (find_suitable_key(PGP_OP_ENCRYPT, origkey, &ctx.key_provider)) {
+            return RNP_ERROR_DEPRECATED_ALGORITHM;
+        }
         return RNP_ERROR_NO_SUITABLE_KEY;
     }
 #if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)

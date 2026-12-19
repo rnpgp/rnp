@@ -31,6 +31,23 @@
 #include <algorithm>
 
 namespace rnp {
+static int
+canonical_feature(FeatureType type, int feature) noexcept
+{
+    if (type != FeatureType::PublicKey) {
+        return feature;
+    }
+    switch (feature) {
+    case PGP_PKA_RSA_ENCRYPT_ONLY:
+    case PGP_PKA_RSA_SIGN_ONLY:
+        return PGP_PKA_RSA;
+    case PGP_PKA_ELGAMAL_ENCRYPT_OR_SIGN:
+        return PGP_PKA_ELGAMAL;
+    default:
+        return feature;
+    }
+}
+
 bool
 SecurityRule::operator==(const SecurityRule &src) const
 {
@@ -50,7 +67,12 @@ SecurityRule::matches(FeatureType    ftype,
                       uint64_t       ftime,
                       SecurityAction faction) const noexcept
 {
-    if ((type != ftype) || (feature != fval) || (from > ftime)) {
+    if ((type != ftype) || (from > ftime)) {
+        return false;
+    }
+    if ((feature != fval) &&
+        !((type == FeatureType::PublicKey) &&
+          (canonical_feature(type, feature) == canonical_feature(ftype, fval)))) {
         return false;
     }
     return (action == SecurityAction::Any) || (faction == SecurityAction::Any) ||
@@ -80,11 +102,21 @@ SecurityProfile::add_rule(SecurityRule &&rule)
 bool
 SecurityProfile::del_rule(const SecurityRule &rule)
 {
+    auto same_rule = [&rule](const SecurityRule &item) {
+        if ((item.type != rule.type) || (item.from != rule.from) ||
+            (item.level != rule.level) || (item.override != rule.override) ||
+            (item.action != rule.action)) {
+            return false;
+        }
+        if (item.feature == rule.feature) {
+            return true;
+        }
+        return (rule.type == FeatureType::PublicKey) &&
+               (canonical_feature(rule.type, item.feature) ==
+                canonical_feature(rule.type, rule.feature));
+    };
     size_t old_size = rules_.size();
-    rules_.erase(std::remove_if(rules_.begin(),
-                                rules_.end(),
-                                [rule](const SecurityRule &item) { return item == rule; }),
-                 rules_.end());
+    rules_.erase(std::remove_if(rules_.begin(), rules_.end(), same_rule), rules_.end());
     return old_size != rules_.size();
 }
 
@@ -94,7 +126,13 @@ SecurityProfile::clear_rules(FeatureType type, int feature)
     rules_.erase(std::remove_if(rules_.begin(),
                                 rules_.end(),
                                 [type, feature](const SecurityRule &item) {
-                                    return (item.type == type) && (item.feature == feature);
+                                    if (item.type != type) {
+                                        return false;
+                                    }
+                                    return (item.feature == feature) ||
+                                           ((type == FeatureType::PublicKey) &&
+                                            (canonical_feature(type, item.feature) ==
+                                             canonical_feature(type, feature)));
                                 }),
                  rules_.end());
 }
@@ -154,20 +192,32 @@ SecurityProfile::get_rule(FeatureType    type,
 }
 
 SecurityLevel
+SecurityProfile::level(FeatureType    type,
+                       int            value,
+                       uint64_t       time,
+                       SecurityAction action) const noexcept
+{
+    const SecurityRule *res = nullptr;
+    for (const auto &rule : rules_) {
+        if (!rule.matches(type, value, time, action)) {
+            continue;
+        }
+        if (rule.override) {
+            return rule.level;
+        }
+        if (!res || (res->from < rule.from)) {
+            res = &rule;
+        }
+    }
+    return res ? res->level : def_level();
+}
+
+SecurityLevel
 SecurityProfile::hash_level(pgp_hash_alg_t hash,
                             uint64_t       time,
                             SecurityAction action) const noexcept
 {
-    if (!has_rule(FeatureType::Hash, hash, time, action)) {
-        return def_level();
-    }
-
-    try {
-        return get_rule(FeatureType::Hash, hash, time, action).level;
-    } catch (const std::exception &e) {
-        /* this should never happen however we need to satisfy noexcept specifier */
-        return def_level();
-    }
+    return level(FeatureType::Hash, hash, time, action);
 }
 
 SecurityLevel
@@ -202,17 +252,59 @@ SecurityContext::SecurityContext() : time_(0), prov_state_(NULL), rng(RNG::Type:
                       SecurityAction::VerifyKey});
     /* Mark MD5 insecure since 2012-01-01 */
     profile.add_rule({FeatureType::Hash, PGP_HASH_MD5, SecurityLevel::Insecure, 1325376000});
-    /* Mark CAST5, 3DES, IDEA, BLOWFISH insecure since 2024-10-01*/
-    profile.add_rule({FeatureType::Cipher, PGP_SA_CAST5, SecurityLevel::Insecure, 1727730000});
-    profile.add_rule(
-      {FeatureType::Cipher, PGP_SA_TRIPLEDES, SecurityLevel::Insecure, 1727730000});
-    profile.add_rule({FeatureType::Cipher, PGP_SA_IDEA, SecurityLevel::Insecure, 1727730000});
-    profile.add_rule(
-      {FeatureType::Cipher, PGP_SA_BLOWFISH, SecurityLevel::Insecure, 1727730000});
+    /* Mark CAST5, 3DES, IDEA, BLOWFISH insecure for encryption since 2024-10-01 */
+    profile.add_rule({FeatureType::Cipher,
+                      PGP_SA_CAST5,
+                      SecurityLevel::Insecure,
+                      1727730000,
+                      SecurityAction::Encrypt});
+    profile.add_rule({FeatureType::Cipher,
+                      PGP_SA_TRIPLEDES,
+                      SecurityLevel::Insecure,
+                      1727730000,
+                      SecurityAction::Encrypt});
+    profile.add_rule({FeatureType::Cipher,
+                      PGP_SA_IDEA,
+                      SecurityLevel::Insecure,
+                      1727730000,
+                      SecurityAction::Encrypt});
+    profile.add_rule({FeatureType::Cipher,
+                      PGP_SA_BLOWFISH,
+                      SecurityLevel::Insecure,
+                      1727730000,
+                      SecurityAction::Encrypt});
 #if defined(ENABLE_CRYPTO_REFRESH)
     /* Mark RIPEMD insecure since 2024-01-19 by default */
     profile.add_rule(
       {FeatureType::Hash, PGP_HASH_RIPEMD, SecurityLevel::Insecure, 1705629600});
+#endif
+#if !defined(RNP_FIPS_MODE)
+    /* Must not generate new signatures with SHA-1 (RFC 9580 9.5). FIPS builds
+     * obtain the same result from the Disabled Any-action rule below. */
+    profile.add_rule({FeatureType::Hash,
+                      PGP_HASH_SHA1,
+                      SecurityLevel::Insecure,
+                      1547856000,
+                      SecurityAction::SignData});
+    profile.add_rule({FeatureType::Hash,
+                      PGP_HASH_SHA1,
+                      SecurityLevel::Insecure,
+                      1705629600,
+                      SecurityAction::SignKey});
+#endif
+    /* Legacy PKCS#1 v1.5 public-key encryption is deprecated for encryption;
+     * decryption remains available for historical messages. */
+    profile.add_rule({FeatureType::PublicKey,
+                      PGP_PKA_RSA,
+                      SecurityLevel::Insecure,
+                      0,
+                      SecurityAction::Encrypt});
+#if !defined(RNP_FIPS_MODE)
+    profile.add_rule({FeatureType::PublicKey,
+                      PGP_PKA_ELGAMAL,
+                      SecurityLevel::Insecure,
+                      0,
+                      SecurityAction::Encrypt});
 #endif
 #if defined(RNP_FIPS_MODE)
     /*
