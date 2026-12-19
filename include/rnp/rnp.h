@@ -855,7 +855,9 @@ RNP_API rnp_result_t rnp_get_security_rule_count(rnp_ffi_t ffi, size_t *count);
  *             via rnp_buffer_destroy. May be NULL.
  * @param level on success, security level (RNP_SECURITY_PROHIBITED, INSECURE, or DEFAULT).
  * @param from on success, timestamp from which the rule applies.
- * @param flags on success, rule flags (RNP_SECURITY_OVERRIDE, VERIFY_KEY, VERIFY_DATA).
+ * @param flags on success, rule flags (RNP_SECURITY_OVERRIDE and any
+ *              RNP_SECURITY_VERIFY_KEY, VERIFY_DATA, SIGN_KEY, SIGN_DATA,
+ *              ENCRYPT, DECRYPT or GENERATE_KEY action).
  * @return RNP_SUCCESS on success or RNP_ERROR_BAD_PARAMETERS if idx is out of range.
  */
 RNP_API rnp_result_t rnp_get_security_rule_at(rnp_ffi_t ffi,
@@ -4459,7 +4461,11 @@ RNP_API rnp_result_t rnp_op_encrypt_create(rnp_op_encrypt_t *op,
  * @param op opaque encrypting context. Must be allocated and initialized.
  * @param key public key, used for encryption. Key is not checked for
  *        validity or expiration.
- * @return RNP_SUCCESS if operation succeeds or error code otherwise.
+ * @return RNP_SUCCESS if operation succeeds, RNP_ERROR_NO_SUITABLE_KEY if no
+ *         encryption-capable key is available, or RNP_ERROR_DEPRECATED_ALGORITHM
+ *         if the only available encryption key is disabled by the security profile
+ *         (for legacy PKCS#1 v1.5 RSA/ElGamal encryption, opt in with
+ *         RNP_SECURITY_OVERRIDE | RNP_SECURITY_ENCRYPT).
  */
 RNP_API rnp_result_t rnp_op_encrypt_add_recipient(rnp_op_encrypt_t op, rnp_key_handle_t key);
 

@@ -162,6 +162,7 @@ TEST_F(rnp_tests, test_cli_rnp_keyfile)
     ret = call_rnp("rnp",
                    "--keyfile",
                    MKEYS "key-pub.asc",
+                   "--allow-legacy-encryption",
                    "-r",
                    "16CD16F267CCDD4F",
                    "--armor",
@@ -606,6 +607,9 @@ TEST_F(rnp_tests, test_cli_rnp)
 
 TEST_F(rnp_tests, test_cli_legacy_encryption_policy)
 {
+#if defined(RNP_FIPS_MODE)
+    GTEST_SKIP() << "Legacy fixture self-signatures use SHA-1, disabled in FIPS mode";
+#endif
     /* Default policy rejects legacy PKCS#1 v1.5 recipient keys. */
     int ret = call_rnp("rnp",
                        "--homedir",

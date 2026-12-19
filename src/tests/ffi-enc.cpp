@@ -728,11 +728,14 @@ TEST_F(rnp_tests, test_ffi_encrypt_pk)
     rnp_ffi_destroy(ffi);
 }
 
-/* RIB-01-012: legacy PKCS#1 v1.5 public-key encryption is disabled by the
- * default security profile, decryption remains allowed, and the action-scoped
- * rules can be overridden explicitly. */
+/* Legacy PKCS#1 v1.5 public-key encryption is disabled by the default
+ * security profile, decryption remains allowed, and the action-scoped rules
+ * can be overridden explicitly. */
 TEST_F(rnp_tests, test_ffi_encrypt_legacy_policy)
 {
+#if defined(RNP_FIPS_MODE)
+    GTEST_SKIP() << "Legacy fixture self-signatures use SHA-1, disabled in FIPS mode";
+#endif
     rnp_ffi_t   ffi = NULL;
     rnp_input_t keyfile = NULL;
     assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
@@ -765,9 +768,15 @@ TEST_F(rnp_tests, test_ffi_encrypt_legacy_policy)
     assert_true(ffi->context.profile.level(
                   rnp::FeatureType::Cipher, PGP_SA_CAST5, now, rnp::SecurityAction::Encrypt) ==
                 rnp::SecurityLevel::Insecure);
+#if defined(RNP_FIPS_MODE)
+    assert_true(ffi->context.profile.level(
+                  rnp::FeatureType::Cipher, PGP_SA_CAST5, now, rnp::SecurityAction::Decrypt) ==
+                rnp::SecurityLevel::Disabled);
+#else
     assert_true(ffi->context.profile.level(
                   rnp::FeatureType::Cipher, PGP_SA_CAST5, now, rnp::SecurityAction::Decrypt) ==
                 rnp::SecurityLevel::Default);
+#endif
 
     rnp_key_handle_t key = NULL;
     assert_rnp_success(rnp_locate_key(ffi, "userid", "key0-uid2", &key));
@@ -780,6 +789,18 @@ TEST_F(rnp_tests, test_ffi_encrypt_legacy_policy)
     assert_rnp_success(rnp_output_to_memory(&output, 0));
     assert_rnp_success(rnp_op_encrypt_create(&op, ffi, input, output));
     assert_int_equal(rnp_op_encrypt_add_recipient(op, key), RNP_ERROR_DEPRECATED_ALGORITHM);
+
+    /* default encryption key lookup follows the same policy */
+    rnp_key_handle_t primary = NULL;
+    rnp_key_handle_t defkey = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "keyid", "7bc6709b15c23a4a", &primary));
+    assert_int_equal(rnp_key_get_default_key(primary, "encrypt", 0, &defkey),
+                     RNP_ERROR_NO_SUITABLE_KEY);
+    assert_null(defkey);
+    rnp_key_handle_destroy(primary);
+    /* SKESK key cipher is policy checked too */
+    assert_int_equal(rnp_op_encrypt_add_password(op, "password", NULL, 0, "CAST5"),
+                     RNP_ERROR_BAD_PARAMETERS);
 
     /* explicit opt-in via the action-scoped override */
     assert_true(allow_legacy_encryption(ffi));
@@ -795,6 +816,81 @@ TEST_F(rnp_tests, test_ffi_encrypt_legacy_policy)
     rnp_input_destroy(input);
     rnp_output_destroy(output);
     rnp_key_handle_destroy(key);
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, test_ffi_security_action_enforcement)
+{
+#if defined(RNP_FIPS_MODE)
+    GTEST_SKIP() << "Legacy fixture self-signatures use SHA-1, disabled in FIPS mode";
+#endif
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_true(
+      load_keys_gpg(ffi, "data/keyrings/1/pubring.gpg", "data/keyrings/1/secring.gpg"));
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password"));
+
+    /* action-scoped FFI add/get/remove round-trip */
+    assert_rnp_success(rnp_add_security_rule(ffi,
+                                             RNP_FEATURE_HASH_ALG,
+                                             "SHA1",
+                                             RNP_SECURITY_OVERRIDE | RNP_SECURITY_SIGN_KEY |
+                                               RNP_SECURITY_SIGN_DATA,
+                                             0,
+                                             RNP_SECURITY_DEFAULT));
+    for (uint32_t action : {RNP_SECURITY_SIGN_KEY, RNP_SECURITY_SIGN_DATA}) {
+        uint32_t flags = action;
+        uint32_t level = 0;
+        assert_rnp_success(rnp_get_security_rule(
+          ffi, RNP_FEATURE_HASH_ALG, "SHA1", (uint64_t) time(NULL), &flags, NULL, &level));
+        assert_int_equal(level, RNP_SECURITY_DEFAULT);
+        assert_int_equal(flags, RNP_SECURITY_OVERRIDE | action);
+        size_t removed = 0;
+        assert_rnp_success(rnp_remove_security_rule(ffi,
+                                                    RNP_FEATURE_HASH_ALG,
+                                                    "SHA1",
+                                                    RNP_SECURITY_DEFAULT,
+                                                    RNP_SECURITY_OVERRIDE | action,
+                                                    0,
+                                                    &removed));
+        assert_int_equal(removed, 1);
+    }
+
+    /* SignKey policy applies to user ID certification */
+    rnp_key_handle_t primary = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "keyid", "7bc6709b15c23a4a", &primary));
+    assert_int_equal(rnp_key_add_uid(primary, "policy-uid@example.com", "SHA1", 0, 0, false),
+                     RNP_ERROR_SIG_WEAK_HASH);
+
+    /* GenerateKey policy applies to key generation */
+    assert_rnp_success(rnp_add_security_rule(ffi,
+                                             RNP_FEATURE_PK_ALG,
+                                             "EDDSA",
+                                             RNP_SECURITY_OVERRIDE | RNP_SECURITY_GENERATE_KEY,
+                                             0,
+                                             RNP_SECURITY_PROHIBITED));
+    rnp_key_handle_t key = NULL;
+    assert_int_equal(rnp_generate_key_ex(
+                       ffi, "EDDSA", NULL, 0, 0, NULL, NULL, "policy@example.com", NULL, &key),
+                     RNP_ERROR_DEPRECATED_ALGORITHM);
+    assert_null(key);
+
+    /* Encrypt policy applies to the SKESK key cipher as well */
+    rnp_input_t      input = NULL;
+    rnp_output_t     output = NULL;
+    rnp_op_encrypt_t op = NULL;
+    const char *     plaintext = "policy";
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) plaintext, strlen(plaintext), false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_op_encrypt_create(&op, ffi, input, output));
+    assert_int_equal(rnp_op_encrypt_add_password(op, "password", NULL, 0, "CAST5"),
+                     RNP_ERROR_BAD_PARAMETERS);
+    rnp_op_encrypt_destroy(op);
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+    rnp_key_handle_destroy(primary);
     rnp_ffi_destroy(ffi);
 }
 

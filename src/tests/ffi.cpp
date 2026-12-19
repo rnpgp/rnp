@@ -772,6 +772,14 @@ TEST_F(rnp_tests, test_ffi_add_userid)
       RNP_SUCCESS, rnp_key_add_uid(key_handle, new_userid, "SHA256", 2147317200, 0x00, false));
 
     int uid_count_expected = 3;
+    if (ripemd160_enabled()) {
+        assert_rnp_success(rnp_add_security_rule(ffi,
+                                                 RNP_FEATURE_HASH_ALG,
+                                                 "RIPEMD160",
+                                                 RNP_SECURITY_OVERRIDE | RNP_SECURITY_SIGN_KEY,
+                                                 0,
+                                                 RNP_SECURITY_DEFAULT));
+    }
     int res =
       rnp_key_add_uid(key_handle, ripemd_hash_userid, "RIPEMD160", 2147317200, 0, false);
     if (ripemd160_enabled()) {
@@ -7503,7 +7511,7 @@ TEST_F(rnp_tests, test_ffi_fips_mode_default_rules)
     for (auto &entry : disabled) {
         uint32_t level = 99;
         uint64_t from = 999;
-        uint32_t flags = 99;
+        uint32_t flags = 0;
         assert_rnp_success(
           rnp_get_security_rule(ffi, entry.type, entry.name, 0, &flags, &from, &level));
         assert_int_equal(level, RNP_SECURITY_PROHIBITED);
@@ -7512,7 +7520,7 @@ TEST_F(rnp_tests, test_ffi_fips_mode_default_rules)
     /* Sanity check: AES-256 must remain available (not Disabled). */
     uint32_t aes_level = 99;
     uint64_t aes_from = 999;
-    uint32_t aes_flags = 99;
+    uint32_t aes_flags = 0;
     assert_rnp_success(rnp_get_security_rule(
       ffi, RNP_FEATURE_SYMM_ALG, "AES256", 0, &aes_flags, &aes_from, &aes_level));
     assert_int_equal(aes_level, RNP_SECURITY_DEFAULT);
@@ -8035,7 +8043,8 @@ TEST_F(rnp_tests, test_result_to_string)
       {RNP_ERROR_ACCESS, RNP_ERROR_WRITE},
       {RNP_ERROR_BAD_STATE, RNP_ERROR_SIGNATURE_UNKNOWN},
       {RNP_ERROR_NOT_ENOUGH_DATA, RNP_ERROR_EOF},
-      {RNP_ERROR_SIG_ERROR, RNP_ERROR_SIG_WRONG_SIGNER}};
+      {RNP_ERROR_SIG_ERROR, RNP_ERROR_SIG_WRONG_SIGNER},
+      {RNP_ERROR_DEPRECATED_ALGORITHM, RNP_ERROR_DEPRECATED_ALGORITHM}};
 
     for (auto &range : error_codes) {
         for (code = range.first; code <= range.second; code++) {
@@ -8116,7 +8125,8 @@ TEST_F(rnp_tests, test_result_to_string)
       {RNP_ERROR_SIG_INVALID_BINDING, "Invalid primary key binding signature"},
       {RNP_ERROR_SIG_UNUSABLE_KEY, "Signer key is not usable for verification"},
       {RNP_ERROR_SIG_UNHANDLED_CRITICAL, "Unhandled critical signature subpacket"},
-      {RNP_ERROR_SIG_WRONG_SIGNER, "Signature is issued by another key"}};
+      {RNP_ERROR_SIG_WRONG_SIGNER, "Signature is issued by another key"},
+      {RNP_ERROR_DEPRECATED_ALGORITHM, "Algorithm is deprecated by the security profile"}};
 
     for (auto &pair : code_strings) {
         assert_string_equal(rnp_result_to_string(pair.first), pair.second);

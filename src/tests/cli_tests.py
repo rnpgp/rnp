@@ -4348,7 +4348,7 @@ class Misc(unittest.TestCase):
         srcenc = data_path('test_messages/message.enc-password')
         ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--password', 'password1', '-d', srcenc])
         self.assertNotEqual(ret, 0)
-        self.assertIn('checksum check failed', err)
+        self.assertIn('Decryption failed', err)
         dec = os.path.join(WORKDIR, 'decrypted')
         ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--password', 'password', '-d', srcenc, '--output', dec])
         self.assertEqual(ret, 0)
@@ -8583,7 +8583,13 @@ class RnpSop(unittest.TestCase):
             v6data = b'v' * 65400
             ret, v6enc, err = self.sop_run_bytes(['encrypt', v6cert], v6data)
             self.assertEqual(ret, 0, err)
+            ret, v6enc_default, err = self.sop_run_bytes(
+                ['encrypt', '--profile=default', v6cert], v6data)
+            self.assertEqual(ret, 0, err)
             ret, v6dec, err = self.sop_run_bytes(['decrypt', v6tsk], v6enc)
+            self.assertEqual(ret, 0, err)
+            self.assertEqual(v6dec, v6data)
+            ret, v6dec, err = self.sop_run_bytes(['decrypt', v6tsk], v6enc_default)
             self.assertEqual(ret, 0, err)
             self.assertEqual(v6dec, v6data)
 
