@@ -515,7 +515,7 @@ jobs:
           github.event_name != 'pull_request' &&
           !(matrix.target.container != '' && matrix.target.triple == 'aarch64-unknown-linux-musl')
         # zizmor: ignore[superfluous-actions] the action tolerates unmatched globs per target
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           files: |
