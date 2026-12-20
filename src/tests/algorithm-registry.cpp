@@ -575,6 +575,13 @@ TEST_F(rnp_tests, test_algorithm_registry_key_projection)
                      (int) PGP_KF_SIGN);
     assert_int_equal((int) rnp_op_generate_st::default_key_flags(PGP_PKA_ECDH, true),
                      (int) PGP_KF_ENCRYPT);
+    assert_int_equal((int) rnp_op_generate_st::default_key_flags(PGP_PKA_RSA_SIGN_ONLY, false),
+                     (int) PGP_KF_NONE);
+    assert_int_equal((int) rnp_op_generate_st::default_key_flags(PGP_PKA_RSA_ENCRYPT_ONLY, false),
+                     (int) PGP_KF_NONE);
+    assert_int_equal(
+      (int) rnp_op_generate_st::default_key_flags(PGP_PKA_ELGAMAL_ENCRYPT_OR_SIGN, false),
+      (int) PGP_KF_NONE);
 
     /* key parameter defaults for every compiled-in public-key algorithm */
     for (size_t i = 0; i < count; i++) {

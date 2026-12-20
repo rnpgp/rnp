@@ -1291,7 +1291,13 @@ bool
 Key::is_pqc_alg(pgp_pubkey_alg_t alg)
 {
     const registry::AlgInfo *info = registry::find_pk_by_id(static_cast<unsigned>(alg));
-    return info && (info->gates & registry::GatePQC);
+    if (!info || !(info->gates & registry::GatePQC)) {
+        return false;
+    }
+    /* Some PQC rows require RFC 9580 support; preserve the older build-gate
+     * behavior when ENABLE_PQC is on without ENABLE_CRYPTO_REFRESH. */
+    return !(info->gates & registry::GateCryptoRefresh) ||
+           ((registry::enabled_gates() & registry::GateCryptoRefresh) != 0);
 }
 
 bool

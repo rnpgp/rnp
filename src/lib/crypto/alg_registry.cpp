@@ -1299,7 +1299,7 @@ static const KeygenDefaults *
 pk_keygen_defaults(unsigned pk_id)
 {
     const AlgInfo *info = find_pk_by_id(pk_id);
-    return info ? &info->keygen : NULL;
+    return (info && (primary_id(*info) == pk_id)) ? &info->keygen : NULL;
 }
 
 int
