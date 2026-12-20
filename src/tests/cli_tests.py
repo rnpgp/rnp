@@ -7621,6 +7621,8 @@ class RnpSop(unittest.TestCase):
         ret, out, err = self.sop_run(['list-profiles', 'generate-key'])
         self.assertEqual(ret, 0, err)
         self.assertTrue(out.startswith('rfc4880:'))
+        self.assertIn('aliases: default, compatibility', out)
+        self.assertNotIn('default:', out)
         pk_algs = rnp_pk_alg_names()
         have9580 = (RNP_CRYPTO_REFRESH and ('ED448' in pk_algs) and ('X448' in pk_algs))
         have9980 = (have9580 and RNP_PQC and ('ML-DSA-65+ED25519' in pk_algs) and
@@ -7633,6 +7635,12 @@ class RnpSop(unittest.TestCase):
             self.assertIn('rfc9980:', out)
         else:
             self.assertNotIn('rfc9980:', out)
+        ret, out, err = self.sop_run(['list-profiles', 'encrypt'])
+        self.assertEqual(ret, 0, err)
+        self.assertTrue(out.startswith('default:'))
+        for alias in ['compatibility', 'performance', 'security', 'rfc4880', 'rfc9580',
+                      'rfc9980', 'librepgp']:
+            self.assertIn(alias, out)
         ret, _, err = self.sop_run(['list-profiles'])
         self.assertEqual(ret, 19)
         ret, _, err = self.sop_run(['list-profiles', 'nosuchsubcommand'])
@@ -8578,7 +8586,9 @@ class RnpSop(unittest.TestCase):
             self.assertEqual(dec, payload)
         ret, _, _ = self.sop_run_bytes(['encrypt', '--for=bogus', cert], payload)
         self.assertEqual(ret, 41)
-        for profile in ['default', 'compatibility', 'performance', 'security']:
+        for profile in ['default', 'compatibility', 'performance', 'security',
+                        'rfc4880', 'rfc9580', 'rfc9980', 'librepgp',
+                        'librepgp-compatibility']:
             ret, _, err = self.sop_run_bytes(['encrypt', '--profile=' + profile, cert],
                                              payload)
             self.assertEqual(ret, 0, err)
@@ -8587,7 +8597,8 @@ class RnpSop(unittest.TestCase):
         ret, out, err = self.sop_run(['list-profiles', 'encrypt'])
         self.assertEqual(ret, 0, err)
         self.assertIn('default:', out)
-        for alias in ['compatibility', 'performance', 'security']:
+        for alias in ['compatibility', 'performance', 'security', 'rfc4880', 'rfc9580',
+                      'rfc9980', 'librepgp']:
             self.assertIn(alias, out)
 
         # argument errors

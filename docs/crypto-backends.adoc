@@ -37,7 +37,9 @@ satisfied, the policy status (default, deprecated, insecure), whether the
 FIPS-mode profile prohibits it, the NIST quantum security level where
 meaningful, the role capabilities (sign, encrypt, wrap, KDF, hash, AEAD) and
 the algorithm parameters (key/block/hash sizes, key-generation defaults and
-bounds). `available` reflects the backend and gates of the running build. The
+bounds). `available` reflects the backend and gates of the running build;
+the policy status and FIPS prohibition are derived from the shared
+security-profile definition (`src/lib/sec_profile_defs.hpp`). The
 registry behind this report is the single source of truth for algorithm
 metadata (`src/lib/crypto/alg_registry.cpp`); consistency tests fail the build
 when a compiled-in algorithm is missing from the registry, when a registry
