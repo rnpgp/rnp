@@ -43,6 +43,7 @@
 #include "crypto/mem.h"
 #include "stream-packet.h"
 #include "stream-key.h"
+#include "packet_metadata.hpp"
 #include <algorithm>
 
 size_t
@@ -397,69 +398,43 @@ stream_parse_marker(pgp_source_t &src)
     }
 }
 
+static bool
+packet_has_flag(int tag, uint32_t flag)
+{
+    if ((tag < 0) || (tag > 0xff)) {
+        return false;
+    }
+    return pgp::packet_spec(static_cast<pgp_pkt_type_t>(tag)).has_flag(flag);
+}
+
 bool
 is_key_pkt(int tag)
 {
-    switch (tag) {
-    case PGP_PKT_PUBLIC_KEY:
-    case PGP_PKT_PUBLIC_SUBKEY:
-    case PGP_PKT_SECRET_KEY:
-    case PGP_PKT_SECRET_SUBKEY:
-#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
-    case PGP_PKT_PERSISTENT_SYMMETRIC_KEY:
-#endif
-        return true;
-    default:
-        return false;
-    }
+    return packet_has_flag(tag, pgp::PACKET_KEY);
 }
 
 bool
 is_subkey_pkt(int tag)
 {
-    return (tag == PGP_PKT_PUBLIC_SUBKEY) || (tag == PGP_PKT_SECRET_SUBKEY);
+    return packet_has_flag(tag, pgp::PACKET_SUBKEY);
 }
 
 bool
 is_primary_key_pkt(int tag)
 {
-    switch (tag) {
-    case PGP_PKT_PUBLIC_KEY:
-    case PGP_PKT_SECRET_KEY:
-#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
-    case PGP_PKT_PERSISTENT_SYMMETRIC_KEY:
-#endif
-        return true;
-    default:
-        return false;
-    }
+    return packet_has_flag(tag, pgp::PACKET_PRIMARY);
 }
 
 bool
 is_public_key_pkt(int tag)
 {
-    switch (tag) {
-    case PGP_PKT_PUBLIC_KEY:
-    case PGP_PKT_PUBLIC_SUBKEY:
-        return true;
-    default:
-        return false;
-    }
+    return packet_has_flag(tag, pgp::PACKET_PUBLIC);
 }
 
 bool
 is_secret_key_pkt(int tag)
 {
-    switch (tag) {
-    case PGP_PKT_SECRET_KEY:
-    case PGP_PKT_SECRET_SUBKEY:
-#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
-    case PGP_PKT_PERSISTENT_SYMMETRIC_KEY:
-#endif
-        return true;
-    default:
-        return false;
-    }
+    return packet_has_flag(tag, pgp::PACKET_SECRET);
 }
 
 bool
@@ -1151,17 +1126,17 @@ pgp_sk_sesskey_t::parse(pgp_source_t &src)
     }
 
     /* version */
-    uint8_t bt;
-    if (!pkt.get(bt) || ((bt != PGP_SKSK_V4) && (bt != PGP_SKSK_V5))) {
-#if defined(ENABLE_CRYPTO_REFRESH)
-        if (bt == PGP_SKSK_V6) {
-            version = bt;
-            return parse_v6(pkt);
-        }
-#endif
+    uint8_t bt = 0;
+    if (!pkt.get(bt) || !pgp::packet_spec(PGP_PKT_SK_SESSION_KEY).supports_version(bt)) {
         RNP_LOG("wrong packet version");
         return RNP_ERROR_BAD_FORMAT;
     }
+#if defined(ENABLE_CRYPTO_REFRESH)
+    if (bt == PGP_SKSK_V6) {
+        version = bt;
+        return parse_v6(pkt);
+    }
+#endif
     version = bt;
     /* symmetric algorithm */
     if (!pkt.get(bt)) {
@@ -1287,11 +1262,7 @@ pgp_pk_sesskey_t::parse(pgp_source_t &src)
         RNP_LOG("Error when reading packet version");
         return RNP_ERROR_BAD_FORMAT;
     }
-#if defined(ENABLE_CRYPTO_REFRESH)
-    if ((bt != PGP_PKSK_V3) && (bt != PGP_PKSK_V6)) {
-#else
-    if ((bt != PGP_PKSK_V3)) {
-#endif
+    if (!pgp::packet_spec(PGP_PKT_PK_SESSION_KEY).supports_version(bt)) {
         RNP_LOG("wrong packet version");
         return RNP_ERROR_BAD_FORMAT;
     }
@@ -1477,17 +1448,19 @@ pgp_one_pass_sig_t::parse(pgp_source_t &src)
     if ((pkt.size() < 1) || !pkt.get(version)) {
         return RNP_ERROR_BAD_FORMAT;
     }
-    switch ((pgp_ops_version_t) version) {
-    case PGP_OPS_V3:
-        return parse_v3(pkt);
-#if defined(ENABLE_CRYPTO_REFRESH)
-    case PGP_OPS_V6:
-        return parse_v6(pkt);
-#endif
-    default:
+    if (!pgp::packet_spec(PGP_PKT_ONE_PASS_SIG).supports_version(version)) {
         RNP_LOG("wrong packet version");
         return RNP_ERROR_BAD_FORMAT;
     }
+    if (version == PGP_OPS_V3) {
+        return parse_v3(pkt);
+    }
+#if defined(ENABLE_CRYPTO_REFRESH)
+    return parse_v6(pkt);
+#else
+    RNP_LOG("wrong packet version");
+    return RNP_ERROR_BAD_FORMAT;
+#endif
 }
 
 #if defined(ENABLE_CRYPTO_REFRESH)

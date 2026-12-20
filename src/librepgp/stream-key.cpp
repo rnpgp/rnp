@@ -44,6 +44,7 @@
 #include "stream-armor.h"
 #include "stream-packet.h"
 #include "stream-sig.h"
+#include "packet_metadata.hpp"
 #include "types.h"
 #include "key.hpp"
 #include "crypto/signatures.h"
@@ -1370,20 +1371,7 @@ pgp_key_pkt_t::parse(pgp_source_t &src)
         RNP_LOG("unable to retrieve key packet version");
         return RNP_ERROR_BAD_FORMAT;
     }
-    switch (ver) {
-    case PGP_V2:
-        FALLTHROUGH_STATEMENT;
-    case PGP_V3:
-        FALLTHROUGH_STATEMENT;
-    case PGP_V4:
-        FALLTHROUGH_STATEMENT;
-    case PGP_V5:
-        break;
-#if defined(ENABLE_CRYPTO_REFRESH)
-    case PGP_V6:
-        break;
-#endif
-    default:
+    if (!pgp::packet_spec((pgp_pkt_type_t) atag).supports_version(ver)) {
         RNP_LOG("wrong key packet version");
         return RNP_ERROR_BAD_FORMAT;
     }
@@ -1405,12 +1393,9 @@ pgp_key_pkt_t::parse(pgp_source_t &src)
 #if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
     if (tag == PGP_PKT_PERSISTENT_SYMMETRIC_KEY) {
         /* draft-ietf-openpgp-persistent-symmetric-keys: only version 6 is
-         * defined, the algorithm field is the special algorithm ID 0, and the
-         * body layout is identical to the v6 secret key packet. */
-        if (version != PGP_V6) {
-            RNP_LOG("persistent symmetric key packet must be version 6");
-            return RNP_ERROR_BAD_FORMAT;
-        }
+         * defined (enforced by the packet metadata), the algorithm field is
+         * the special algorithm ID 0, and the body layout is identical to the
+         * v6 secret key packet. */
         if (analg != 0) {
             RNP_LOG("persistent symmetric key packet must use algorithm ID 0");
             return RNP_ERROR_BAD_FORMAT;

@@ -1079,6 +1079,156 @@ class ReplacementKey : public Raw {
     RawPtr clone() const override;
 };
 
+/* Typed visitor for signature subpacket values.  The base implementation of
+ * each typed overload falls back to visit(const Raw &), so a renderer only
+ * overrides the subpacket types it knows how to render. */
+class Visitor {
+  public:
+    virtual ~Visitor() = default;
+
+    virtual void visit(const Raw &subpkt) = 0;
+
+    virtual void
+    visit(const CreationTime &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const ExpirationTime &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const ExportableCert &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const Trust &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const RegExp &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const Revocable &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const KeyExpirationTime &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const PreferredSymmetric &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const RevocationKey &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const IssuerKeyID &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const NotationData &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const PreferredHash &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const PreferredCompress &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const KeyserverPrefs &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const PreferredKeyserver &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const PrimaryUserID &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const PolicyURI &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const KeyFlags &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const SignersUserID &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const RevocationReason &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const Features &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const EmbeddedSignature &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const IssuerFingerprint &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+#if defined(ENABLE_CRYPTO_REFRESH)
+    virtual void
+    visit(const IntendedRecipientFingerprint &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+#endif
+    virtual void
+    visit(const PreferredAEAD &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+#if defined(ENABLE_CRYPTO_REFRESH)
+    virtual void
+    visit(const PreferredAEADv6 &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+#endif
+    virtual void
+    visit(const ReplacementKey &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+};
+
 class List {
   public:
     std::vector<RawPtr> items;

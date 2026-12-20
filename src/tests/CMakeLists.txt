@@ -110,6 +110,7 @@ set(RNP_TEST_SOURCES
   cipher_cxx.cpp
   cli.cpp
   exportkey.cpp
+  packet-metadata.cpp
   sig-subpacket.cpp
   replacement-key.cpp
   ffi.cpp

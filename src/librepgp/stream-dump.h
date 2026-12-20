@@ -169,6 +169,9 @@ class DumpContext {
 class DumpContextDst : public DumpContext {
     pgp_dest_t dst{};
 
+    class SubpacketDumper;
+    class PacketDumper;
+
     void print_keyid(const std::string &name, const pgp::KeyID &keyid);
     void print_fp(const std::string &name, const pgp::Fingerprint &fp, bool size = true);
     void print_grip(const pgp::KeyGrip &grip);
@@ -206,6 +209,9 @@ class DumpContextDst : public DumpContext {
 class DumpContextJson : public DumpContext {
     nlohmann::ordered_json *json;
 
+    class SubpacketDumper;
+    class PacketDumper;
+
     bool add_keyid(nlohmann::ordered_json &obj, const char *name, const pgp::KeyID &keyid);
     bool add_fp(nlohmann::ordered_json &obj, const char *name, const pgp::Fingerprint &fp);
     bool add_grip(nlohmann::ordered_json &obj, const char *name, const pgp::KeyGrip &grip);
@@ -225,6 +231,7 @@ class DumpContextJson : public DumpContext {
     rnp_result_t dump_pk_session_key(nlohmann::ordered_json &pkt);
     rnp_result_t dump_sk_session_key(nlohmann::ordered_json &pkt);
     rnp_result_t dump_encrypted(nlohmann::ordered_json &pkt, pgp_packet_hdr_t &hdr);
+    rnp_result_t dump_aead_encrypted(nlohmann::ordered_json &pkt, pgp_packet_hdr_t &hdr);
     /* Try to decrypt the encrypted packet and dump the decrypted packet sequence,
      * otherwise skip the contents of the packet. */
     rnp_result_t dump_decrypted(nlohmann::ordered_json &pkt, pgp_packet_hdr_t &hdr);

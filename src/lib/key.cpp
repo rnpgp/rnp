@@ -38,6 +38,7 @@
 #include <librepgp/stream-key.h>
 #include <librepgp/stream-sig.h>
 #include <librepgp/stream-armor.h>
+#include "packet_metadata.hpp"
 
 #include <stdio.h>
 #include <string.h>
@@ -951,11 +952,11 @@ signature_replacement_key(const pgp::pkt::Signature &sig)
      * more than one such subpacket, even if malformed, a receiving
      * implementation MUST disregard them all." A single malformed subpacket
      * is also ignored (draft section 4). */
+    const auto &spec = pgp::subpacket_spec(pgp::pkt::sigsub::Type::Private_100);
     const pgp::pkt::sigsub::ReplacementKey *res = nullptr;
     size_t                                  count = 0;
     for (const auto &sub : sig.subpkts.items) {
-        if (!sub->hashed() ||
-            (sub->raw_type() != static_cast<uint8_t>(pgp::pkt::sigsub::Type::Private_100))) {
+        if (!spec.area_allowed(sub->hashed()) || (sub->raw_type() != spec.raw_type)) {
             continue;
         }
         count++;
@@ -2224,8 +2225,12 @@ Key::validate_sig(SignatureInfo &          sinfo,
 
     /* Check for unknown critical notations, unhashed ones may be added by anyone */
     for (auto &subpkt : sinfo.sig->subpkts) {
-        if (!subpkt->hashed() || !subpkt->critical() ||
-            (subpkt->type() != pgp::pkt::sigsub::Type::NotationData)) {
+        if (!subpkt->hashed() || !subpkt->critical()) {
+            continue;
+        }
+        const auto &spec = pgp::subpacket_spec(subpkt->raw_type());
+        if ((spec.criticality != pgp::SubpacketCriticality::RejectCriticalNotation) ||
+            (subpkt->type() != spec.type)) {
             continue;
         }
         auto &notation = dynamic_cast<pgp::pkt::sigsub::NotationData &>(*subpkt);

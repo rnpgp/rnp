@@ -42,6 +42,7 @@
 #include "stream-armor.h"
 #include "stream-packet.h"
 #include "stream-sig.h"
+#include "packet_metadata.hpp"
 #include "str-utils.h"
 #include "types.h"
 #include "crypto/s2k.h"
@@ -218,14 +219,7 @@ namespace {
 bool
 is_valid_seipd_version(uint8_t version)
 {
-    if (version == 1
-#ifdef ENABLE_CRYPTO_REFRESH
-        || version == 2
-#endif
-    ) {
-        return true;
-    }
-    return false;
+    return pgp::packet_spec(PGP_PKT_SE_IP_DATA).supports_version(version);
 }
 
 } // namespace
@@ -238,24 +232,17 @@ is_pgp_source(pgp_source_t &src)
         return false;
     }
 
-    int ptype = get_packet_type(buf);
-    switch (ptype) {
-    case PGP_PKT_PK_SESSION_KEY:
-    case PGP_PKT_SK_SESSION_KEY:
-    case PGP_PKT_ONE_PASS_SIG:
-    case PGP_PKT_SIGNATURE:
-    case PGP_PKT_SE_DATA:
-    case PGP_PKT_SE_IP_DATA:
-    case PGP_PKT_COMPRESSED:
-    case PGP_PKT_LITDATA:
-    case PGP_PKT_MARKER:
-        return true;
-    default:
-        /* RFC 9580, 4.3 and 5.14: a message may begin with an unknown
-         * non-critical packet (type IDs 40-63) or a padding packet, which
-         * are then skipped */
-        return ((ptype >= 40) && (ptype <= 63)) || (ptype == PGP_PKT_PADDING);
+    int type = get_packet_type(buf);
+    if (type >= 0) {
+        const auto armor = pgp::packet_spec(static_cast<pgp_pkt_type_t>(type)).armor;
+        if ((armor == PGP_ARMORED_MESSAGE) || (armor == PGP_ARMORED_SIGNATURE)) {
+            return true;
+        }
     }
+    /* RFC 9580, 4.3 and 5.14: a message may begin with an unknown
+     * non-critical packet (type IDs 40-63) or a padding packet, which
+     * are then skipped */
+    return ((type >= 40) && (type <= 63)) || (type == PGP_PKT_PADDING);
 }
 
 static bool
@@ -2490,8 +2477,8 @@ encrypted_read_packet_data(pgp_source_encrypted_param_t *param)
                 return RNP_ERROR_READ;
             }
             ptype = get_packet_type(ptag);
-            switch (ptype) {
-            case PGP_PKT_SK_SESSION_KEY: {
+            const auto &spec = pgp::packet_spec(static_cast<pgp_pkt_type_t>(ptype));
+            if (spec.has_flag(pgp::PACKET_SK_SESSION_KEY)) {
                 pgp_sk_sesskey_t skey;
                 rnp_result_t     ret = skey.parse(*param->pkt.readsrc);
                 if (ret == RNP_ERROR_READ) {
@@ -2504,9 +2491,7 @@ encrypted_read_packet_data(pgp_source_encrypted_param_t *param)
                     continue;
                 }
                 param->symencs.push_back(std::move(skey));
-                break;
-            }
-            case PGP_PKT_PK_SESSION_KEY: {
+            } else if (spec.has_flag(pgp::PACKET_PK_SESSION_KEY)) {
                 pgp_pk_sesskey_t pkey;
                 rnp_result_t     ret = pkey.parse(*param->pkt.readsrc);
                 if (ret == RNP_ERROR_READ) {
@@ -2519,14 +2504,9 @@ encrypted_read_packet_data(pgp_source_encrypted_param_t *param)
                     continue;
                 }
                 param->pubencs.push_back(std::move(pkey));
-                break;
-            }
-            case PGP_PKT_SE_DATA:
-            case PGP_PKT_SE_IP_DATA:
-            case PGP_PKT_AEAD_ENCRYPTED:
+            } else if (spec.has_flag(pgp::PACKET_ENCRYPTED)) {
                 stop = true;
-                break;
-            default:
+            } else {
                 /* RFC 9580, 4.3: unknown non-critical packets (type IDs 40-63) and
                  * padding packets (5.14) are ignored */
                 if (((ptype >= 40) && (ptype <= 63)) || (ptype == PGP_PKT_PADDING)) {
@@ -3236,19 +3216,18 @@ init_packet_sequence(pgp_processing_ctx_t &ctx, pgp_source_t &src)
 
         pgp_source_t psrc = {};
         rnp_result_t ret = RNP_ERROR_BAD_FORMAT;
-        switch (type) {
-        case PGP_PKT_PK_SESSION_KEY:
-        case PGP_PKT_SK_SESSION_KEY:
+        const auto & spec = pgp::packet_spec(static_cast<pgp_pkt_type_t>(type));
+        switch (spec.stream_action) {
+        case pgp::PacketStreamAction::Encrypted:
             ret = init_encrypted_src(&ctx.handler, &psrc, lsrc);
             break;
-        case PGP_PKT_ONE_PASS_SIG:
-        case PGP_PKT_SIGNATURE:
+        case pgp::PacketStreamAction::Signed:
             ret = init_signed_src(&ctx.handler, &psrc, lsrc);
             break;
-        case PGP_PKT_COMPRESSED:
+        case pgp::PacketStreamAction::Compressed:
             ret = init_compressed_src(&psrc, lsrc, &ctx.decomp_left);
             break;
-        case PGP_PKT_LITDATA:
+        case pgp::PacketStreamAction::Literal:
             if ((lsrc != &src) && (lsrc->type != PGP_STREAM_ENCRYPTED) &&
                 (lsrc->type != PGP_STREAM_SIGNED) && (lsrc->type != PGP_STREAM_COMPRESSED)) {
                 RNP_LOG("unexpected literal pkt");
@@ -3257,7 +3236,7 @@ init_packet_sequence(pgp_processing_ctx_t &ctx, pgp_source_t &src)
             }
             ret = init_literal_src(&psrc, lsrc);
             break;
-        case PGP_PKT_MARKER:
+        case pgp::PacketStreamAction::Marker:
             if (ctx.sources.size() != srcnum) {
                 RNP_LOG("Warning: marker packet wrapped in pgp stream.");
             }

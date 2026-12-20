@@ -25,6 +25,7 @@
  */
 
 #include "sig_subpacket.hpp"
+#include "packet_metadata.hpp"
 #include "utils.h"
 #include "logging.h"
 #include "librepgp/stream-sig.h"
@@ -75,7 +76,9 @@ Raw::parse(const uint8_t *data, size_t size, size_t depth)
         return false;
     }
     if (!parse_data(data, size)) {
-        return false;
+        if (!subpacket_spec(raw_type_).lenient_parse) {
+            return false;
+        }
     }
     data_.assign(data, data + size);
     return true;
@@ -84,7 +87,7 @@ Raw::parse(const uint8_t *data, size_t size, size_t depth)
 const std::vector<uint8_t> &
 Raw::write()
 {
-    if (data_.empty()) {
+    if (subpacket_spec(raw_type_).strict_write && data_.empty()) {
         write_data();
     }
     return data_;
@@ -93,30 +96,14 @@ Raw::write()
 static void
 report_unknown(uint8_t type, bool critical)
 {
-    switch (type) {
-    case (uint8_t) Type::Private_101:
-    case (uint8_t) Type::Private_102:
-    case (uint8_t) Type::Private_103:
-    case (uint8_t) Type::Private_104:
-    case (uint8_t) Type::Private_105:
-    case (uint8_t) Type::Private_106:
-    case (uint8_t) Type::Private_107:
-    case (uint8_t) Type::Private_108:
-    case (uint8_t) Type::Private_109:
-    case (uint8_t) Type::Private_110:
+    switch (subpacket_spec(type).status) {
+    case SubpacketStatus::Private:
         if (critical) {
             RNP_LOG("unknown critical private subpacket %" PRIu8, type);
         }
         return;
-    case (uint8_t) Type::Reserved_1:
-    case (uint8_t) Type::Reserved_8:
-    case (uint8_t) Type::Placeholder:
-    case (uint8_t) Type::Reserved_13:
-    case (uint8_t) Type::Reserved_14:
-    case (uint8_t) Type::Reserved_15:
-    case (uint8_t) Type::Reserved_17:
-    case (uint8_t) Type::Reserved_18:
-    case (uint8_t) Type::Reserved_19:
+    case SubpacketStatus::Reserved:
+    case SubpacketStatus::Placeholder:
         /* do not report reserved/placeholder subpacket */
         return;
     default:
@@ -127,69 +114,12 @@ report_unknown(uint8_t type, bool critical)
 RawPtr
 Raw::create(uint8_t type, bool hashed, bool critical)
 {
-    switch (type) {
-    case (uint8_t) Type::CreationTime:
-        return RawPtr(new CreationTime(hashed, critical));
-    case (uint8_t) Type::ExpirationTime:
-        return RawPtr(new ExpirationTime(hashed, critical));
-    case (uint8_t) Type::ExportableCert:
-        return RawPtr(new ExportableCert(hashed, critical));
-    case (uint8_t) Type::Trust:
-        return RawPtr(new Trust(hashed, critical));
-    case (uint8_t) Type::RegExp:
-        return RawPtr(new RegExp(hashed, critical));
-    case (uint8_t) Type::Revocable:
-        return RawPtr(new Revocable(hashed, critical));
-    case (uint8_t) Type::KeyExpirationTime:
-        return RawPtr(new KeyExpirationTime(hashed, critical));
-    case (uint8_t) Type::PreferredSymmetric:
-        return RawPtr(new PreferredSymmetric(hashed, critical));
-    case (uint8_t) Type::RevocationKey:
-        return RawPtr(new RevocationKey(hashed, critical));
-    case (uint8_t) Type::IssuerKeyID:
-        return RawPtr(new IssuerKeyID(hashed, critical));
-    case (uint8_t) Type::NotationData:
-        return RawPtr(new NotationData(hashed, critical));
-    case (uint8_t) Type::PreferredHash:
-        return RawPtr(new PreferredHash(hashed, critical));
-    case (uint8_t) Type::PreferredCompress:
-        return RawPtr(new PreferredCompress(hashed, critical));
-    case (uint8_t) Type::KeyserverPrefs:
-        return RawPtr(new KeyserverPrefs(hashed, critical));
-    case (uint8_t) Type::PreferredKeyserver:
-        return RawPtr(new PreferredKeyserver(hashed, critical));
-    case (uint8_t) Type::PrimaryUserID:
-        return RawPtr(new PrimaryUserID(hashed, critical));
-    case (uint8_t) Type::PolicyURI:
-        return RawPtr(new PolicyURI(hashed, critical));
-    case (uint8_t) Type::KeyFlags:
-        return RawPtr(new KeyFlags(hashed, critical));
-    case (uint8_t) Type::SignersUserID:
-        return RawPtr(new SignersUserID(hashed, critical));
-    case (uint8_t) Type::RevocationReason:
-        return RawPtr(new RevocationReason(hashed, critical));
-    case (uint8_t) Type::Features:
-        return RawPtr(new Features(hashed, critical));
-    case (uint8_t) Type::EmbeddedSignature:
-        return RawPtr(new EmbeddedSignature(hashed, critical));
-    case (uint8_t) Type::IssuerFingerprint:
-        return RawPtr(new IssuerFingerprint(hashed, critical));
-    case (uint8_t) Type::PreferredAEAD:
-        return RawPtr(new PreferredAEAD(hashed, critical));
-    case (uint8_t) Type::Private_100:
-        /* Type 100 is the TEMPORARY code point of the replacement-key subpacket
-         * (draft-ietf-openpgp-replacementkey) until a permanent one is assigned. */
-        return RawPtr(new ReplacementKey(hashed, critical));
-#if defined(ENABLE_CRYPTO_REFRESH)
-    case (uint8_t) Type::IntendedRecipientFingerprint:
-        return RawPtr(new IntendedRecipientFingerprint(hashed, critical));
-    case (uint8_t) Type::PreferredAEADv6:
-        return RawPtr(new PreferredAEADv6(hashed, critical));
-#endif
-    default:
-        report_unknown(type, critical);
-        return RawPtr(new Raw(type, hashed, critical));
+    const auto &spec = subpacket_spec(type);
+    if (spec.create) {
+        return spec.create(hashed, critical);
     }
+    report_unknown(type, critical);
+    return RawPtr(new Raw(type, hashed, critical));
 }
 
 RawPtr
