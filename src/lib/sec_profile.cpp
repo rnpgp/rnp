@@ -307,68 +307,6 @@ compile_security_profile(BuiltinProfile profile)
     return result;
 }
 
-static bool
-profile_chain_contains(BuiltinProfile profile, BuiltinProfile ancestor) noexcept
-{
-    for (BuiltinProfile id = profile; id != BuiltinProfile::None;) {
-        if (id == ancestor) {
-            return true;
-        }
-        const BuiltinProfileSpec *spec = builtin_profile_by_id(id);
-        if (!spec) {
-            return false;
-        }
-        id = spec->base;
-    }
-    return false;
-}
-
-ShippedPolicyStatus
-builtin_policy_status(const char *algorithm) noexcept
-{
-    if (!algorithm) {
-        return ShippedPolicyStatus::Default;
-    }
-    size_t                    rule_count = 0;
-    const BuiltinProfileRule *rows = builtin_profile_rules(&rule_count);
-    for (size_t i = 0; i < rule_count; i++) {
-        const BuiltinProfileRule &row = rows[i];
-        if (!profile_chain_contains(BuiltinProfile::Default, row.profile)) {
-            continue;
-        }
-        if ((strcmp(row.algorithm, algorithm) == 0) &&
-            ((row.level == SecurityLevel::Disabled) ||
-             (row.level == SecurityLevel::Insecure))) {
-            return ShippedPolicyStatus::Insecure;
-        }
-    }
-    if (builtin_algorithm_deprecated(algorithm)) {
-        return ShippedPolicyStatus::Deprecated;
-    }
-    return ShippedPolicyStatus::Default;
-}
-
-bool
-builtin_fips_prohibited(const char *algorithm) noexcept
-{
-    if (!algorithm) {
-        return false;
-    }
-    size_t                    rule_count = 0;
-    const BuiltinProfileRule *rows = builtin_profile_rules(&rule_count);
-    for (size_t i = 0; i < rule_count; i++) {
-        const BuiltinProfileRule &row = rows[i];
-        if (!profile_chain_contains(BuiltinProfile::Fips, row.profile)) {
-            continue;
-        }
-        if ((strcmp(row.algorithm, algorithm) == 0) &&
-            (row.level == SecurityLevel::Disabled)) {
-            return true;
-        }
-    }
-    return false;
-}
-
 SecurityContext::SecurityContext() : time_(0), prov_state_(NULL), rng(RNG::Type::DRBG)
 {
     /* Initialize crypto provider if needed (currently only for OpenSSL 3.0) */
