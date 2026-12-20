@@ -114,7 +114,6 @@ void
 Key::invalidate_signature_projections()
 {
     proj_.invalidate_signatures();
-    proj_.validity.reset();
     for (auto &uid : uids_) {
         uid.reset_projections();
     }
@@ -736,6 +735,7 @@ Key::replace_sig(const pgp::SigID &id, const pgp::pkt::Signature &newsig)
         uids_[uid].replace_sig(oldid, res.sigid);
     }
     invalidate_signature_projections();
+    proj_.validity.reset();
     return res;
 }
 
@@ -793,6 +793,7 @@ Key::del_sig(const pgp::SigID &sigid)
     bool removed = sigs_map_.erase(sigid);
     if (removed) {
         invalidate_signature_projections();
+        proj_.validity.reset();
     }
     return removed;
 }
@@ -827,6 +828,7 @@ Key::del_sigs(const pgp::SigIDs &sigs)
     sigs_ = std::move(newsigs);
     if (res) {
         invalidate_signature_projections();
+        proj_.validity.reset();
     }
     return res;
 }
@@ -915,6 +917,7 @@ Key::del_uid(size_t idx)
         }
     }
     invalidate_signature_projections();
+    proj_.validity.reset();
 }
 
 bool
