@@ -179,6 +179,7 @@ jobs:
             -DCMAKE_SYSROOT="${SYSROOT}" \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_SHARED_LIBS=OFF \
+            -DENABLE_SOPV=OFF \
             -DBUILD_TESTING=OFF \
             -DENABLE_DOC=OFF \
             -DDOWNLOAD_GTEST=OFF \

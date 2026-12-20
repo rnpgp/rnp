@@ -365,6 +365,22 @@ main(void)
     sop_op_verify_free(op);
     op = NULL;
 
+    /* invalid packet headers and malformed cleartext headers are rejected */
+    {
+        sop_sigs *        badsigs3 = NULL;
+        sop_inlinesigned *badinline3 = NULL;
+        static const uint8_t bad_packet[] = {'B', 0x00};
+        static const char    bad_cleartext[] = "-----BEGIN PGP SIGNED MESSAGE-----garbage";
+        CHECK(sop_sigs_from_bytes(ctx, bad_packet, sizeof(bad_packet), &badsigs3) ==
+              SOP_BAD_DATA);
+        CHECK(badsigs3 == NULL);
+        CHECK(sop_inlinesigned_from_bytes(ctx,
+                                          (const uint8_t *) bad_cleartext,
+                                          strlen(bad_cleartext),
+                                          &badinline3) == SOP_BAD_DATA);
+        CHECK(badinline3 == NULL);
+    }
+
     /* trailing garbage is rejected for signatures and inline-signed messages */
     {
         uint8_t *         bad = NULL;

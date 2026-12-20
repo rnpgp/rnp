@@ -245,6 +245,7 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE=toolchain.cmake \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_SHARED_LIBS=OFF \
+            -DENABLE_SOPV=OFF \
             -DBUILD_TESTING=ON \
             -DDOWNLOAD_GTEST=ON \
             -DENABLE_DOC=OFF \
