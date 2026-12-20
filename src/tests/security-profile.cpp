@@ -272,16 +272,14 @@ TEST_F(rnp_tests, test_security_profile_precedence_and_overrides)
                                                 100,
                                                 rnp::SecurityAction::VerifyData,
                                                 true));
-    assert_int_equal(action_override.level(rnp::FeatureType::Hash,
-                                            PGP_HASH_SHA256,
-                                            1000,
-                                            rnp::SecurityAction::Any),
-                     rnp::SecurityLevel::Default);
-    assert_int_equal(action_override.level(rnp::FeatureType::Hash,
-                                            PGP_HASH_SHA256,
-                                            1000,
-                                            rnp::SecurityAction::VerifyData),
-                     rnp::SecurityLevel::Insecure);
+    assert_int_equal(
+      action_override.level(
+        rnp::FeatureType::Hash, PGP_HASH_SHA256, 1000, rnp::SecurityAction::Any),
+      rnp::SecurityLevel::Default);
+    assert_int_equal(
+      action_override.level(
+        rnp::FeatureType::Hash, PGP_HASH_SHA256, 1000, rnp::SecurityAction::VerifyData),
+      rnp::SecurityLevel::Insecure);
 
     /* Stricter level wins when matching rules have the same timestamp. */
     rnp::SecurityProfile tie;
