@@ -360,6 +360,10 @@ main(void)
     CHECK(sop_verifications_count(verifs, &count) == SOP_OK && count >= 1);
     CHECK(sop_op_verify_inline_execute(op, inlinesigned, &verifs, &body) ==
           SOP_OPERATION_ALREADY_EXECUTED);
+    sop_verifications_free(verifs);
+    verifs = NULL;
+    sop_op_verify_free(op);
+    op = NULL;
 
     /* trailing garbage is rejected for signatures and inline-signed messages */
     {
