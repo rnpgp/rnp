@@ -379,6 +379,12 @@ signature_validate(const pgp::pkt::Signature & sig,
         RNP_LOG("Insecure hash algorithm %d, marking signature as invalid.", sig.halg);
         res.add_error(RNP_ERROR_SIG_WEAK_HASH);
     }
+    if (ctx.profile.level(rnp::FeatureType::PublicKey, sig.palg, sig.creation(), action) <
+        rnp::SecurityLevel::Default) {
+        RNP_LOG("Deprecated/disallowed public-key algorithm %d, marking signature as invalid.",
+                (int) sig.palg);
+        res.add_error(RNP_ERROR_DEPRECATED_ALGORITHM);
+    }
 
     /* check that hash matches minimum requirements */
     if (!key.sig_hash_allowed(hash.alg())) {

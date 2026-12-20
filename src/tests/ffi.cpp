@@ -7558,7 +7558,7 @@ TEST_F(rnp_tests, test_ffi_security_profile)
       rnp_get_security_rule(ffi, RNP_FEATURE_HASH_ALG, "MD5", 0, &flags, &from, &level));
     assert_int_equal(from, 0);
 #if defined(RNP_FIPS_MODE)
-    /* The FIPS Disabled rule wins for every timestamp and action. */
+    /* The FIPS default profile disables MD5 from time 0. */
     assert_int_equal(level, RNP_SECURITY_PROHIBITED);
 #else
     assert_int_equal(level, RNP_SECURITY_DEFAULT);
@@ -7566,10 +7566,9 @@ TEST_F(rnp_tests, test_ffi_security_profile)
     assert_rnp_success(rnp_get_security_rule(
       ffi, RNP_FEATURE_HASH_ALG, "MD5", time(NULL), &flags, &from, &level));
 #if defined(RNP_FIPS_MODE)
-    /* The FIPS Disabled rule wins for every timestamp and action. */
     assert_int_equal(from, 0);
-    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
     assert_int_equal(flags, 0);
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
 #else
     assert_int_equal(from, MD5_FROM);
     assert_int_equal(level, RNP_SECURITY_INSECURE);
@@ -7670,10 +7669,10 @@ TEST_F(rnp_tests, test_ffi_security_profile)
 #if defined(RNP_FIPS_MODE)
     assert_int_equal(from, 0);
     assert_int_equal(level, RNP_SECURITY_PROHIBITED);
-    assert_int_equal(flags, 0);
 #else
     assert_int_equal(from, MD5_FROM);
     assert_int_equal(level, RNP_SECURITY_INSECURE);
+#endif
     assert_int_equal(flags, 0);
 #endif
     /* Add for data sigs only */
@@ -7743,9 +7742,9 @@ TEST_F(rnp_tests, test_ffi_security_profile)
     size_t sha1_sign_rules = 0;
     size_t pk_encrypt_rules = 0;
 #if defined(RNP_FIPS_MODE)
-    /* FIPS adds 12 Disabled rules: 5 symmetric, 3 hash (2 without
-     * CRYPTO_REFRESH), 4 public-key; see sec_profile.cpp */
-    const size_t add_removed_fips = 12;
+    /* FIPS adds 11 Disabled rules: 5 symmetric, 3 hash (2 without
+     * CRYPTO_REFRESH), 3 public-key; see sec_profile.cpp */
+    const size_t add_removed_fips = 11;
     const size_t fips_symm = 5;
     const size_t fips_hash_dupes = 3; /* MD5 + SHA1 + RIPEMD */
     const size_t fips_hash_alg_dupe = 1;
@@ -7795,11 +7794,10 @@ TEST_F(rnp_tests, test_ffi_security_profile)
     assert_int_equal(level, RNP_SECURITY_DEFAULT);
 #endif
     assert_int_equal(flags, 0);
-    /* SHA1 - now, data verify disabled, key sig verify is enabled */
-    flags = 0;
     auto now = time(NULL);
 #if defined(RNP_FIPS_MODE)
     /* The FIPS Disabled rule wins for every timestamp and action. */
+    flags = 0;
     assert_rnp_success(
       rnp_get_security_rule(ffi, RNP_FEATURE_HASH_ALG, "SHA1", now, &flags, &from, &level));
     assert_int_equal(from, 0);
@@ -7836,7 +7834,7 @@ TEST_F(rnp_tests, test_ffi_security_profile)
     assert_int_equal(flags, 0);
 #else
     bool sha1_cutoff = now > SHA1_KEY_FROM;
-    /* This would pick default rule closer to the date independent on usage */
+    flags = 0;
     assert_rnp_success(
       rnp_get_security_rule(ffi, RNP_FEATURE_HASH_ALG, "SHA1", now, &flags, &from, &level));
     auto expect_from = sha1_cutoff ? SHA1_KEY_FROM : SHA1_DATA_FROM;
@@ -7900,9 +7898,9 @@ TEST_F(rnp_tests, test_ffi_security_rule_enumeration)
     size_t add_sha1_sign = 0;
     size_t add_pk_encrypt = 0;
 #if defined(RNP_FIPS_MODE)
-    /* The FIPS default profile appends 12 Disabled rules (5 symmetric, 3 hash,
-     * 4 public-key), plus the default RSA encryption rule, see sec_profile.cpp */
-    const size_t fips_rules = 12;
+    /* The FIPS default profile appends 11 Disabled rules (5 symmetric, 3 hash,
+     * 3 public-key), plus the default RSA encryption rule, see sec_profile.cpp */
+    const size_t fips_rules = 11;
     add_pk_encrypt = 1;
 #else
     const size_t fips_rules = 0;
@@ -7938,7 +7936,7 @@ TEST_F(rnp_tests, test_ffi_security_rule_enumeration)
           rnp_get_security_rule_at(ffi, i, &type, &name, &level, &from, &flags));
         assert_non_null(type);
         assert_non_null(name);
-        if (strcmp(type, "hash") == 0 && strcmp(name, "MD5") == 0) {
+        if (strcmp(type, RNP_FEATURE_HASH_ALG) == 0 && strcmp(name, "MD5") == 0) {
             /* Match the base insecure rule; under FIPS an extra Disabled
              * rule (from = 0) is enumerated alongside it. */
             if (from == MD5_FROM) {
@@ -7947,14 +7945,14 @@ TEST_F(rnp_tests, test_ffi_security_rule_enumeration)
                 assert_int_equal(flags, 0);
             }
         }
-        if (strcmp(type, "symmetric") == 0 && strcmp(name, "CAST5") == 0) {
+        if (strcmp(type, RNP_FEATURE_SYMM_ALG) == 0 && strcmp(name, "CAST5") == 0) {
             if (from == CAST5_3DES_IDEA_BLOWFISH_FROM) {
                 found_cast5 = true;
                 assert_int_equal(level, RNP_SECURITY_INSECURE);
                 assert_int_equal(flags, RNP_SECURITY_ENCRYPT);
             }
         }
-        if (strcmp(type, "hash") == 0 && strcmp(name, "SHA1") == 0) {
+        if (strcmp(type, RNP_FEATURE_HASH_ALG) == 0 && strcmp(name, "SHA1") == 0) {
             if (flags == RNP_SECURITY_VERIFY_DATA && from == SHA1_DATA_FROM) {
                 found_sha1_data = true;
             }
@@ -8008,7 +8006,7 @@ TEST_F(rnp_tests, test_ffi_security_rule_enumeration)
           rnp_get_security_rule_at(ffi, i, &type, &name, &level, &from, &flags));
         assert_non_null(type);
         assert_non_null(name);
-        if (strcmp(type, "public-key") == 0 && strcmp(name, "EDDSA") == 0 &&
+        if (strcmp(type, RNP_FEATURE_PK_ALG) == 0 && strcmp(name, "EDDSA") == 0 &&
             flags == RNP_SECURITY_OVERRIDE) {
             found_eddsa = true;
             assert_int_equal(level, RNP_SECURITY_PROHIBITED);

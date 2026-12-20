@@ -1849,7 +1849,13 @@ add_recipient_from_cert(rnp_op_encrypt_t   op,
         if (!ret) {
             return SOP_OK;
         }
-        if ((ret == RNP_ERROR_NO_SUITABLE_KEY) || (ret == RNP_ERROR_DEPRECATED_ALGORITHM)) {
+        if (ret == RNP_ERROR_DEPRECATED_ALGORITHM) {
+            warn_msg("certificate %s requires an encryption algorithm disabled by the active "
+                     "profile",
+                     cert_fpr.c_str());
+            return SOP_CERT_CANNOT_ENCRYPT;
+        }
+        if (ret == RNP_ERROR_NO_SUITABLE_KEY) {
             return SOP_CERT_CANNOT_ENCRYPT;
         }
         return SOP_UNSPECIFIED_FAILURE;
@@ -2132,10 +2138,20 @@ check_update_primary(rnp_key_handle_t primary)
 }
 
 static bool
+key_valid_for_encryption(rnp_key_handle_t key)
+{
+    bool     valid = false;
+    uint32_t flags = 0;
+    if (rnp_key_is_valid(key, &valid) || !valid) {
+        return false;
+    }
+    return !rnp_key_get_key_flags(key, &flags) && (flags & KEY_FLAGS_ENCRYPT);
+}
+
+static bool
 certificate_has_encryption_usage(rnp_key_handle_t key)
 {
-    uint32_t flags = 0;
-    if (!rnp_key_get_key_flags(key, &flags) && (flags & KEY_FLAGS_ENCRYPT)) {
+    if (key_valid_for_encryption(key)) {
         return true;
     }
     size_t count = 0;
@@ -2147,8 +2163,7 @@ certificate_has_encryption_usage(rnp_key_handle_t key)
         if (rnp_key_get_subkey_at(key, i, &sub.key) || !sub.key) {
             continue;
         }
-        flags = 0;
-        if (!rnp_key_get_key_flags(sub.key, &flags) && (flags & KEY_FLAGS_ENCRYPT)) {
+        if (key_valid_for_encryption(sub.key)) {
             return true;
         }
     }

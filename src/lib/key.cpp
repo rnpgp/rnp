@@ -396,12 +396,22 @@ request_signing_key(KeyProvider *           key_provider,
 static bool
 key_allowed_for_op(const SecurityContext *sec_ctx, pgp_op_t op, const Key *key) noexcept
 {
-    if (!sec_ctx || (op != PGP_OP_ENCRYPT)) {
+    if (!sec_ctx) {
         return true;
     }
-    return sec_ctx->profile.level(
-             FeatureType::PublicKey, key->alg(), sec_ctx->time(), SecurityAction::Encrypt) >=
-           SecurityLevel::Default;
+    if (op == PGP_OP_ENCRYPT) {
+        return sec_ctx->profile.level(FeatureType::PublicKey,
+                                      key->alg(),
+                                      sec_ctx->time(),
+                                      SecurityAction::Encrypt) >= SecurityLevel::Default;
+    }
+    if (op == PGP_OP_SIGN) {
+        return sec_ctx->profile.level(FeatureType::PublicKey,
+                                      key->alg(),
+                                      sec_ctx->time(),
+                                      SecurityAction::SignData) >= SecurityLevel::Default;
+    }
+    return true;
 }
 
 Key *
@@ -2621,12 +2631,30 @@ Key::sign_init(RNG &                rng,
 #endif
 }
 
+static void
+check_key_sign_policy(const Key &signer, pgp_hash_alg_t halg, const SecurityContext &ctx)
+{
+    if (ctx.profile.hash_level(halg, ctx.time(), SecurityAction::SignKey) <
+        SecurityLevel::Default) {
+        RNP_LOG("Refusing key signature with weak hash algorithm %d", (int) halg);
+        throw rnp_exception(RNP_ERROR_SIG_WEAK_HASH);
+    }
+    if (ctx.profile.level(
+          FeatureType::PublicKey, signer.alg(), ctx.time(), SecurityAction::SignKey) <
+        SecurityLevel::Default) {
+        RNP_LOG("Refusing key signature with deprecated/disallowed algorithm %d",
+                (int) signer.alg());
+        throw rnp_exception(RNP_ERROR_DEPRECATED_ALGORITHM);
+    }
+}
+
 void
 Key::sign_cert(const pgp_key_pkt_t &   key,
                const pgp_userid_pkt_t &uid,
                pgp::pkt::Signature &   sig,
                SecurityContext &       ctx)
 {
+    check_key_sign_policy(*this, sig.halg, ctx);
     sig.fill_hashed_data();
     auto hash = signature_hash_certification(sig, key, uid);
     signature_calculate(sig, *pkt_.material, *hash, ctx);
@@ -2635,6 +2663,7 @@ Key::sign_cert(const pgp_key_pkt_t &   key,
 void
 Key::sign_direct(const pgp_key_pkt_t &key, pgp::pkt::Signature &sig, SecurityContext &ctx)
 {
+    check_key_sign_policy(*this, sig.halg, ctx);
     sig.fill_hashed_data();
     auto hash = signature_hash_direct(sig, key);
     signature_calculate(sig, *pkt_.material, *hash, ctx);
@@ -2643,6 +2672,7 @@ Key::sign_direct(const pgp_key_pkt_t &key, pgp::pkt::Signature &sig, SecurityCon
 void
 Key::sign_binding(const pgp_key_pkt_t &key, pgp::pkt::Signature &sig, SecurityContext &ctx)
 {
+    check_key_sign_policy(*this, sig.halg, ctx);
     sig.fill_hashed_data();
     auto hash = is_primary() ? signature_hash_binding(sig, pkt(), key) :
                                signature_hash_binding(sig, key, pkt());

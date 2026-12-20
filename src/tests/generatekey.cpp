@@ -397,9 +397,12 @@ TEST_F(rnp_tests, rnpkeys_generatekey_verifySupportedHashAlg)
         /* Setting up rnp again and decrypting memory */
         printf("keystore: %s, hashalg %s\n", keystore, hashAlg[i]);
         /* Generate key with specified hash algorithm */
-        bool supported = hash_supported(hashAlg[i]);
-        assert_true(generate_test_key(keystore, hashAlg[i], hashAlg[i], NULL) == supported);
-        if (!supported) {
+        bool        supported = hash_supported(hashAlg[i]);
+        std::string lhash = lowercase(hashAlg[i]);
+        bool        weak_key_sig = (lhash == "md5") || (lhash == "sha1");
+        assert_true(generate_test_key(keystore, hashAlg[i], hashAlg[i], NULL) ==
+                    (supported && !weak_key_sig));
+        if (!supported || weak_key_sig) {
             continue;
         }
         /* Load and check key */

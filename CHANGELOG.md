@@ -10,10 +10,12 @@
   rules can differ between encryption and decryption and between signing and
   verification. Public-key algorithm names such as `RSA` and `ELGAMAL` now
   cover every algorithm identifier in the family.
-* Disable legacy PKCS#1 v1.5 public-key encryption (RSA and ElGamal PKESK)
-  by default for encryption, as required by RFC 9580, while keeping decryption
-  of existing messages available. Modern encryption subkeys are selected
-  automatically; explicit opt-in is available through
+* Mark legacy PKCS#1 v1.5 public-key encryption (RSA and ElGamal PKESK) as
+  insecure by default for encryption, rejecting it for new encryption
+  following RFC 9580 (which prohibits ElGamal encryption and deprecates
+  PKCS#1 v1.5), while keeping decryption of existing messages available.
+  Modern encryption subkeys are selected automatically; explicit opt-in is
+  available through
   `rnp --allow-legacy-encryption`, `rnp_add_security_rule()` with
   `RNP_SECURITY_ENCRYPT`, and the `rnpsop encrypt --profile=compatibility`
   profile (alias `rfc4880`). Rejection returns

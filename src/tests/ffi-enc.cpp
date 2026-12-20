@@ -743,6 +743,11 @@ TEST_F(rnp_tests, test_ffi_encrypt_legacy_policy)
     assert_rnp_success(rnp_input_from_path(&keyfile, "data/keyrings/1/pubring.gpg"));
     assert_rnp_success(rnp_load_keys(ffi, "GPG", keyfile, RNP_LOAD_SAVE_PUBLIC_KEYS));
     assert_rnp_success(rnp_input_destroy(keyfile));
+    assert_rnp_success(rnp_input_from_path(&keyfile, "data/keyrings/1/secring.gpg"));
+    assert_rnp_success(rnp_load_keys(ffi, "GPG", keyfile, RNP_LOAD_SAVE_SECRET_KEYS));
+    assert_rnp_success(rnp_input_destroy(keyfile));
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password"));
 
     const uint64_t now = (uint64_t) time(NULL);
     assert_true(
@@ -752,6 +757,12 @@ TEST_F(rnp_tests, test_ffi_encrypt_legacy_policy)
     /* canonical RSA family IDs share the rule */
     assert_true(ffi->context.profile.level(rnp::FeatureType::PublicKey,
                                            PGP_PKA_RSA_ENCRYPT_ONLY,
+                                           now,
+                                           rnp::SecurityAction::Encrypt) ==
+                rnp::SecurityLevel::Insecure);
+    /* canonical ElGamal family IDs share the rule */
+    assert_true(ffi->context.profile.level(rnp::FeatureType::PublicKey,
+                                           PGP_PKA_ELGAMAL_ENCRYPT_OR_SIGN,
                                            now,
                                            rnp::SecurityAction::Encrypt) ==
                 rnp::SecurityLevel::Insecure);
@@ -768,15 +779,9 @@ TEST_F(rnp_tests, test_ffi_encrypt_legacy_policy)
     assert_true(ffi->context.profile.level(
                   rnp::FeatureType::Cipher, PGP_SA_CAST5, now, rnp::SecurityAction::Encrypt) ==
                 rnp::SecurityLevel::Insecure);
-#if defined(RNP_FIPS_MODE)
-    assert_true(ffi->context.profile.level(
-                  rnp::FeatureType::Cipher, PGP_SA_CAST5, now, rnp::SecurityAction::Decrypt) ==
-                rnp::SecurityLevel::Disabled);
-#else
     assert_true(ffi->context.profile.level(
                   rnp::FeatureType::Cipher, PGP_SA_CAST5, now, rnp::SecurityAction::Decrypt) ==
                 rnp::SecurityLevel::Default);
-#endif
 
     rnp_key_handle_t key = NULL;
     assert_rnp_success(rnp_locate_key(ffi, "userid", "key0-uid2", &key));
@@ -798,9 +803,60 @@ TEST_F(rnp_tests, test_ffi_encrypt_legacy_policy)
                      RNP_ERROR_NO_SUITABLE_KEY);
     assert_null(defkey);
     rnp_key_handle_destroy(primary);
-    /* SKESK key cipher is policy checked too */
+    /* SKESK key cipher and hash are policy checked too */
     assert_int_equal(rnp_op_encrypt_add_password(op, "password", NULL, 0, "CAST5"),
                      RNP_ERROR_BAD_PARAMETERS);
+    assert_int_equal(rnp_op_encrypt_add_password(op, "password", "MD5", 0, "AES256"),
+                     RNP_ERROR_BAD_PARAMETERS);
+
+    /* Adding a modern encryption subkey lets the default profile select it
+     * automatically. Use a separate FFI so the legacy key handles above are
+     * not modified. */
+    {
+        rnp_ffi_t mffi = NULL;
+        assert_rnp_success(rnp_ffi_create(&mffi, "GPG", "GPG"));
+        assert_rnp_success(
+          rnp_ffi_set_pass_provider(mffi, ffi_string_password_provider, (void *) "password"));
+        assert_rnp_success(rnp_input_from_path(&keyfile, "data/keyrings/1/pubring.gpg"));
+        assert_rnp_success(rnp_load_keys(mffi, "GPG", keyfile, RNP_LOAD_SAVE_PUBLIC_KEYS));
+        assert_rnp_success(rnp_input_destroy(keyfile));
+        assert_rnp_success(rnp_input_from_path(&keyfile, "data/keyrings/1/secring.gpg"));
+        assert_rnp_success(rnp_load_keys(mffi, "GPG", keyfile, RNP_LOAD_SAVE_SECRET_KEYS));
+        assert_rnp_success(rnp_input_destroy(keyfile));
+
+        rnp_key_handle_t  mprimary = NULL;
+        rnp_op_generate_t gen = NULL;
+        rnp_key_handle_t  mdef = NULL;
+        rnp_input_t       min = NULL;
+        rnp_output_t      mout = NULL;
+        rnp_op_encrypt_t  mop = NULL;
+        assert_rnp_success(rnp_locate_key(mffi, "keyid", "7bc6709b15c23a4a", &mprimary));
+        /* only the legacy RSA subkey exists so far */
+        assert_int_equal(rnp_key_get_default_key(mprimary, "encrypt", 0, &mdef),
+                         RNP_ERROR_NO_SUITABLE_KEY);
+        assert_null(mdef);
+        assert_rnp_success(rnp_op_generate_subkey_create(&gen, mffi, mprimary, "ECDH"));
+        assert_rnp_success(rnp_op_generate_set_curve(gen, "NIST P-256"));
+        assert_rnp_success(rnp_op_generate_execute(gen));
+        rnp_op_generate_destroy(gen);
+        assert_rnp_success(rnp_key_get_default_key(mprimary, "encrypt", 0, &mdef));
+        assert_non_null(mdef);
+        char *alg = NULL;
+        assert_rnp_success(rnp_key_get_alg(mdef, &alg));
+        assert_string_equal(alg, "ECDH");
+        rnp_buffer_destroy(alg);
+        rnp_key_handle_destroy(mdef);
+        assert_rnp_success(
+          rnp_input_from_memory(&min, (const uint8_t *) plaintext, strlen(plaintext), false));
+        assert_rnp_success(rnp_output_to_memory(&mout, 0));
+        assert_rnp_success(rnp_op_encrypt_create(&mop, mffi, min, mout));
+        assert_rnp_success(rnp_op_encrypt_add_recipient(mop, mprimary));
+        rnp_op_encrypt_destroy(mop);
+        rnp_input_destroy(min);
+        rnp_output_destroy(mout);
+        rnp_key_handle_destroy(mprimary);
+        rnp_ffi_destroy(mffi);
+    }
 
     /* explicit opt-in via the action-scoped override */
     assert_true(allow_legacy_encryption(ffi));
@@ -814,9 +870,125 @@ TEST_F(rnp_tests, test_ffi_encrypt_legacy_policy)
     assert_rnp_success(rnp_op_encrypt_execute(op));
     rnp_op_encrypt_destroy(op);
     rnp_input_destroy(input);
+
+    uint8_t *encbuf = NULL;
+    size_t   enclen = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &encbuf, &enclen, false));
+    assert_true(enclen > 0);
+    std::vector<uint8_t> ciphertext(encbuf, encbuf + enclen);
     rnp_output_destroy(output);
     rnp_key_handle_destroy(key);
     rnp_ffi_destroy(ffi);
+
+    /* Decryption remains allowed under a fresh default profile, and an
+     * action-scoped Decrypt rule can prohibit it. */
+    auto decrypt_message = [&](rnp_ffi_t                   ffi_arg,
+                               const std::vector<uint8_t> &data) -> rnp_result_t {
+        rnp_input_t  in = NULL;
+        rnp_output_t out = NULL;
+        if (rnp_input_from_memory(&in, data.data(), data.size(), false)) {
+            return RNP_ERROR_GENERIC;
+        }
+        if (rnp_output_to_memory(&out, 0)) {
+            rnp_input_destroy(in);
+            return RNP_ERROR_GENERIC;
+        }
+        rnp_result_t ret = rnp_decrypt(ffi_arg, in, out);
+        if (!ret) {
+            uint8_t *buf = NULL;
+            size_t   len = 0;
+            if (!rnp_output_memory_get_buf(out, &buf, &len, false) &&
+                (std::string((const char *) buf, len) != plaintext)) {
+                ret = RNP_ERROR_GENERIC;
+            }
+        }
+        rnp_input_destroy(in);
+        rnp_output_destroy(out);
+        return ret;
+    };
+
+    rnp_ffi_t dffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&dffi, "GPG", "GPG"));
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(dffi, ffi_string_password_provider, (void *) "password"));
+    assert_rnp_success(rnp_input_from_path(&keyfile, "data/keyrings/1/pubring.gpg"));
+    assert_rnp_success(rnp_load_keys(dffi, "GPG", keyfile, RNP_LOAD_SAVE_PUBLIC_KEYS));
+    assert_rnp_success(rnp_input_destroy(keyfile));
+    assert_rnp_success(rnp_input_from_path(&keyfile, "data/keyrings/1/secring.gpg"));
+    assert_rnp_success(rnp_load_keys(dffi, "GPG", keyfile, RNP_LOAD_SAVE_SECRET_KEYS));
+    assert_rnp_success(rnp_input_destroy(keyfile));
+
+    assert_rnp_success(decrypt_message(dffi, ciphertext));
+    assert_rnp_success(rnp_add_security_rule(dffi,
+                                             RNP_FEATURE_PK_ALG,
+                                             "RSA",
+                                             RNP_SECURITY_OVERRIDE | RNP_SECURITY_DECRYPT,
+                                             0,
+                                             RNP_SECURITY_PROHIBITED));
+    assert_int_not_equal(decrypt_message(dffi, ciphertext), RNP_SUCCESS);
+    size_t removed = 0;
+    assert_rnp_success(rnp_remove_security_rule(dffi,
+                                                RNP_FEATURE_PK_ALG,
+                                                "RSA",
+                                                RNP_SECURITY_PROHIBITED,
+                                                RNP_SECURITY_OVERRIDE | RNP_SECURITY_DECRYPT,
+                                                0,
+                                                &removed));
+    assert_int_equal(removed, 1);
+    assert_rnp_success(decrypt_message(dffi, ciphertext));
+
+    /* Symmetric (SKESK) decryption also honours Decrypt rules for the
+     * session-key cipher and S2K hash. */
+    rnp_input_t      pin = NULL;
+    rnp_output_t     pout = NULL;
+    rnp_op_encrypt_t pop = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&pin, (const uint8_t *) plaintext, strlen(plaintext), false));
+    assert_rnp_success(rnp_output_to_memory(&pout, 0));
+    assert_rnp_success(rnp_op_encrypt_create(&pop, dffi, pin, pout));
+    assert_rnp_success(rnp_op_encrypt_set_cipher(pop, "AES256"));
+    assert_rnp_success(rnp_op_encrypt_add_password(pop, "password", "SHA256", 0, "AES256"));
+    assert_rnp_success(rnp_op_encrypt_execute(pop));
+    rnp_op_encrypt_destroy(pop);
+    rnp_input_destroy(pin);
+    uint8_t *penc = NULL;
+    size_t   penlen = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(pout, &penc, &penlen, false));
+    std::vector<uint8_t> symtext(penc, penc + penlen);
+    rnp_output_destroy(pout);
+    assert_rnp_success(decrypt_message(dffi, symtext));
+    assert_rnp_success(rnp_add_security_rule(dffi,
+                                             RNP_FEATURE_SYMM_ALG,
+                                             "AES256",
+                                             RNP_SECURITY_OVERRIDE | RNP_SECURITY_DECRYPT,
+                                             0,
+                                             RNP_SECURITY_PROHIBITED));
+    assert_int_not_equal(decrypt_message(dffi, symtext), RNP_SUCCESS);
+    assert_rnp_success(rnp_remove_security_rule(dffi,
+                                                RNP_FEATURE_SYMM_ALG,
+                                                "AES256",
+                                                RNP_SECURITY_PROHIBITED,
+                                                RNP_SECURITY_OVERRIDE | RNP_SECURITY_DECRYPT,
+                                                0,
+                                                &removed));
+    assert_int_equal(removed, 1);
+    assert_rnp_success(rnp_add_security_rule(dffi,
+                                             RNP_FEATURE_HASH_ALG,
+                                             "SHA256",
+                                             RNP_SECURITY_OVERRIDE | RNP_SECURITY_DECRYPT,
+                                             0,
+                                             RNP_SECURITY_PROHIBITED));
+    assert_int_not_equal(decrypt_message(dffi, symtext), RNP_SUCCESS);
+    assert_rnp_success(rnp_remove_security_rule(dffi,
+                                                RNP_FEATURE_HASH_ALG,
+                                                "SHA256",
+                                                RNP_SECURITY_PROHIBITED,
+                                                RNP_SECURITY_OVERRIDE | RNP_SECURITY_DECRYPT,
+                                                0,
+                                                &removed));
+    assert_int_equal(removed, 1);
+    assert_rnp_success(decrypt_message(dffi, symtext));
+    rnp_ffi_destroy(dffi);
 }
 
 TEST_F(rnp_tests, test_ffi_security_action_enforcement)
@@ -857,11 +1029,51 @@ TEST_F(rnp_tests, test_ffi_security_action_enforcement)
         assert_int_equal(removed, 1);
     }
 
-    /* SignKey policy applies to user ID certification */
+    /* SignKey policy applies to user ID and photo certification */
     rnp_key_handle_t primary = NULL;
     assert_rnp_success(rnp_locate_key(ffi, "keyid", "7bc6709b15c23a4a", &primary));
     assert_int_equal(rnp_key_add_uid(primary, "policy-uid@example.com", "SHA1", 0, 0, false),
                      RNP_ERROR_SIG_WEAK_HASH);
+    const uint8_t jpeg[] = {
+      0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01, 0xFF, 0xD9};
+    assert_int_equal(rnp_key_add_photo(primary, jpeg, sizeof(jpeg), "SHA1", 0, 0, false),
+                     RNP_ERROR_SIG_WEAK_HASH);
+    /* SignKey policy applies to revocation signatures */
+    assert_int_equal(rnp_key_revoke(primary, 0, "SHA1", NULL, NULL), RNP_ERROR_SIG_WEAK_HASH);
+    /* VerifyData public-key policy applies to signature verification */
+    rnp_input_t vsrc = NULL;
+    rnp_input_t vsig = NULL;
+    assert_rnp_success(rnp_input_from_path(&vsrc, "data/test_messages/message.txt"));
+    assert_rnp_success(rnp_input_from_path(&vsig, "data/test_messages/message.txt.sig"));
+    rnp_op_verify_t verify = NULL;
+    assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, vsrc, vsig));
+    assert_rnp_success(rnp_op_verify_execute(verify));
+    rnp_op_verify_destroy(verify);
+    assert_rnp_success(rnp_add_security_rule(ffi,
+                                             RNP_FEATURE_PK_ALG,
+                                             "RSA",
+                                             RNP_SECURITY_OVERRIDE | RNP_SECURITY_VERIFY_DATA,
+                                             0,
+                                             RNP_SECURITY_PROHIBITED));
+    rnp_input_destroy(vsrc);
+    rnp_input_destroy(vsig);
+    assert_rnp_success(rnp_input_from_path(&vsrc, "data/test_messages/message.txt"));
+    assert_rnp_success(rnp_input_from_path(&vsig, "data/test_messages/message.txt.sig"));
+    assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, vsrc, vsig));
+    assert_int_not_equal(rnp_op_verify_execute(verify), RNP_SUCCESS);
+    rnp_op_verify_destroy(verify);
+    rnp_input_destroy(vsrc);
+    rnp_input_destroy(vsig);
+    size_t removed_verify = 0;
+    assert_rnp_success(
+      rnp_remove_security_rule(ffi,
+                               RNP_FEATURE_PK_ALG,
+                               "RSA",
+                               RNP_SECURITY_PROHIBITED,
+                               RNP_SECURITY_OVERRIDE | RNP_SECURITY_VERIFY_DATA,
+                               0,
+                               &removed_verify));
+    assert_int_equal(removed_verify, 1);
 
     /* GenerateKey policy applies to key generation */
     assert_rnp_success(rnp_add_security_rule(ffi,
@@ -875,8 +1087,20 @@ TEST_F(rnp_tests, test_ffi_security_action_enforcement)
                        ffi, "EDDSA", NULL, 0, 0, NULL, NULL, "policy@example.com", NULL, &key),
                      RNP_ERROR_DEPRECATED_ALGORITHM);
     assert_null(key);
+    assert_rnp_success(rnp_add_security_rule(ffi,
+                                             RNP_FEATURE_PK_ALG,
+                                             "RSA",
+                                             RNP_SECURITY_OVERRIDE | RNP_SECURITY_GENERATE_KEY,
+                                             0,
+                                             RNP_SECURITY_PROHIBITED));
+    char *      results = NULL;
+    const char *json =
+      "{\"primary\":{\"type\":\"RSA\",\"length\":1024,\"userid\":\"json@example.com\"}}";
+    assert_int_equal(rnp_generate_key_json(ffi, json, &results),
+                     RNP_ERROR_DEPRECATED_ALGORITHM);
+    assert_null(results);
 
-    /* Encrypt policy applies to the SKESK key cipher as well */
+    /* Encrypt policy applies to the SKESK key cipher and hash as well */
     rnp_input_t      input = NULL;
     rnp_output_t     output = NULL;
     rnp_op_encrypt_t op = NULL;
@@ -887,10 +1111,172 @@ TEST_F(rnp_tests, test_ffi_security_action_enforcement)
     assert_rnp_success(rnp_op_encrypt_create(&op, ffi, input, output));
     assert_int_equal(rnp_op_encrypt_add_password(op, "password", NULL, 0, "CAST5"),
                      RNP_ERROR_BAD_PARAMETERS);
+    assert_int_equal(rnp_op_encrypt_add_password(op, "password", "MD5", 0, "AES256"),
+                     RNP_ERROR_BAD_PARAMETERS);
     rnp_op_encrypt_destroy(op);
     rnp_input_destroy(input);
     rnp_output_destroy(output);
     rnp_key_handle_destroy(primary);
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, test_ffi_security_rule_precedence)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    const uint64_t now = (uint64_t) time(NULL);
+    uint32_t       flags = RNP_SECURITY_VERIFY_KEY | RNP_SECURITY_VERIFY_DATA;
+    uint32_t       level = 0;
+    uint64_t       from = 0;
+
+    /* get accepts only a single action flag */
+    assert_int_equal(
+      rnp_get_security_rule(ffi, RNP_FEATURE_HASH_ALG, "SHA256", now, &flags, NULL, &level),
+      RNP_ERROR_BAD_PARAMETERS);
+
+    /* multi-action add and removal */
+    assert_rnp_success(rnp_add_security_rule(ffi,
+                                             RNP_FEATURE_HASH_ALG,
+                                             "SHA512",
+                                             RNP_SECURITY_OVERRIDE | RNP_SECURITY_SIGN_KEY |
+                                               RNP_SECURITY_SIGN_DATA,
+                                             7,
+                                             RNP_SECURITY_PROHIBITED));
+    for (uint32_t action : {RNP_SECURITY_SIGN_KEY, RNP_SECURITY_SIGN_DATA}) {
+        uint32_t f = action;
+        level = 0;
+        from = 0;
+        assert_rnp_success(
+          rnp_get_security_rule(ffi, RNP_FEATURE_HASH_ALG, "SHA512", now, &f, &from, &level));
+        assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+        assert_int_equal(from, 7);
+        assert_int_equal(f, RNP_SECURITY_OVERRIDE | action);
+    }
+    size_t removed = 0;
+    assert_rnp_success(rnp_remove_security_rule(ffi,
+                                                RNP_FEATURE_HASH_ALG,
+                                                "SHA512",
+                                                RNP_SECURITY_PROHIBITED,
+                                                RNP_SECURITY_OVERRIDE | RNP_SECURITY_SIGN_KEY |
+                                                  RNP_SECURITY_SIGN_DATA,
+                                                7,
+                                                &removed));
+    assert_int_equal(removed, 2);
+    uint32_t f = RNP_SECURITY_SIGN_DATA;
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_HASH_ALG, "SHA512", now, &f, NULL, &level));
+    assert_int_equal(level, RNP_SECURITY_DEFAULT);
+
+    /* exact-action override beats earlier wildcard override; later
+     * same-specificity override wins */
+    assert_rnp_success(rnp_add_security_rule(
+      ffi, RNP_FEATURE_HASH_ALG, "MD5", RNP_SECURITY_OVERRIDE, 0, RNP_SECURITY_DEFAULT));
+    assert_rnp_success(rnp_add_security_rule(ffi,
+                                             RNP_FEATURE_HASH_ALG,
+                                             "MD5",
+                                             RNP_SECURITY_OVERRIDE | RNP_SECURITY_SIGN_DATA,
+                                             0,
+                                             RNP_SECURITY_PROHIBITED));
+    f = RNP_SECURITY_SIGN_DATA;
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_HASH_ALG, "MD5", now, &f, NULL, &level));
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+    assert_int_equal(f, RNP_SECURITY_OVERRIDE | RNP_SECURITY_SIGN_DATA);
+    f = RNP_SECURITY_SIGN_KEY;
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_HASH_ALG, "MD5", now, &f, NULL, &level));
+    assert_int_equal(level, RNP_SECURITY_DEFAULT);
+    assert_int_equal(f, RNP_SECURITY_OVERRIDE);
+    assert_rnp_success(rnp_add_security_rule(ffi,
+                                             RNP_FEATURE_HASH_ALG,
+                                             "MD5",
+                                             RNP_SECURITY_OVERRIDE | RNP_SECURITY_SIGN_DATA,
+                                             0,
+                                             RNP_SECURITY_DEFAULT));
+    f = RNP_SECURITY_SIGN_DATA;
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_HASH_ALG, "MD5", now, &f, NULL, &level));
+    assert_int_equal(level, RNP_SECURITY_DEFAULT);
+    assert_rnp_success(rnp_remove_security_rule(ffi,
+                                                RNP_FEATURE_HASH_ALG,
+                                                "MD5",
+                                                RNP_SECURITY_DEFAULT,
+                                                RNP_SECURITY_OVERRIDE | RNP_SECURITY_SIGN_DATA,
+                                                0,
+                                                &removed));
+    assert_int_equal(removed, 1);
+    assert_rnp_success(rnp_remove_security_rule(ffi,
+                                                RNP_FEATURE_HASH_ALG,
+                                                "MD5",
+                                                RNP_SECURITY_PROHIBITED,
+                                                RNP_SECURITY_OVERRIDE | RNP_SECURITY_SIGN_DATA,
+                                                0,
+                                                &removed));
+    assert_int_equal(removed, 1);
+    assert_rnp_success(rnp_remove_security_rule(ffi,
+                                                RNP_FEATURE_HASH_ALG,
+                                                "MD5",
+                                                RNP_SECURITY_DEFAULT,
+                                                RNP_SECURITY_OVERRIDE,
+                                                0,
+                                                &removed));
+    assert_int_equal(removed, 1);
+
+    /* a Disabled non-override rule wins over a newer Insecure rule */
+    assert_rnp_success(rnp_add_security_rule(
+      ffi, RNP_FEATURE_PK_ALG, "ECDSA", RNP_SECURITY_ENCRYPT, 0, RNP_SECURITY_PROHIBITED));
+    assert_rnp_success(rnp_add_security_rule(
+      ffi, RNP_FEATURE_PK_ALG, "ECDSA", RNP_SECURITY_ENCRYPT, 100, RNP_SECURITY_INSECURE));
+    f = RNP_SECURITY_ENCRYPT;
+    from = 0;
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_PK_ALG, "ECDSA", now, &f, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+    assert_int_equal(from, 0);
+    /* a Disabled rule wins on equal `from` with the RSA default rule */
+    assert_rnp_success(rnp_add_security_rule(
+      ffi, RNP_FEATURE_PK_ALG, "RSA", RNP_SECURITY_ENCRYPT, 0, RNP_SECURITY_PROHIBITED));
+    f = RNP_SECURITY_ENCRYPT;
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_PK_ALG, "RSA", now, &f, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+    assert_rnp_success(rnp_remove_security_rule(ffi,
+                                                RNP_FEATURE_PK_ALG,
+                                                "RSA",
+                                                RNP_SECURITY_PROHIBITED,
+                                                RNP_SECURITY_ENCRYPT,
+                                                0,
+                                                &removed));
+    assert_int_equal(removed, 1);
+    f = RNP_SECURITY_ENCRYPT;
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_PK_ALG, "RSA", now, &f, NULL, &level));
+    assert_int_equal(level, RNP_SECURITY_INSECURE);
+
+    /* canonical public-key family deletion */
+    auto &            profile = ffi->context.profile;
+    rnp::SecurityRule alias(rnp::FeatureType::PublicKey,
+                            PGP_PKA_RSA_ENCRYPT_ONLY,
+                            rnp::SecurityLevel::Insecure,
+                            now,
+                            rnp::SecurityAction::Decrypt);
+    profile.add_rule(alias);
+    rnp::SecurityRule canon(rnp::FeatureType::PublicKey,
+                            PGP_PKA_RSA,
+                            rnp::SecurityLevel::Insecure,
+                            now,
+                            rnp::SecurityAction::Decrypt);
+    assert_true(profile.del_rule(canon));
+    assert_true(profile.level(rnp::FeatureType::PublicKey,
+                              PGP_PKA_RSA_ENCRYPT_ONLY,
+                              now,
+                              rnp::SecurityAction::Decrypt) == rnp::SecurityLevel::Default);
+    profile.add_rule(alias);
+    profile.clear_rules(rnp::FeatureType::PublicKey, PGP_PKA_RSA);
+    assert_true(profile.level(rnp::FeatureType::PublicKey,
+                              PGP_PKA_RSA_ENCRYPT_ONLY,
+                              now,
+                              rnp::SecurityAction::Decrypt) == rnp::SecurityLevel::Default);
     rnp_ffi_destroy(ffi);
 }
 

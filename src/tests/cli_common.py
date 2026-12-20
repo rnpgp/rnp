@@ -284,8 +284,8 @@ def _gpg_path_args(proc, params):
 def _legacy_encryption_test_args(proc, params):
     '''Test fixtures contain legacy RSA/ElGamal keys. Existing CLI tests that
     exercise encryption with those fixtures explicitly opt in here; tests for
-    the default policy pass --profile/--allow-legacy-encryption or call the
-    binary directly.'''
+    the default policy pass --allow-legacy-encryption or call the binary
+    directly.'''
     name = str(proc).replace('\\', '/').rsplit('/', 1)[-1].lower()
     if name not in ('rnp', 'rnp.exe'):
         return params
