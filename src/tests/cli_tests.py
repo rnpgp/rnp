@@ -987,8 +987,9 @@ def rnp_detached_signing_rnp_to_gpg(filesize):
 
 def rnp_cleartext_signing_rnp_to_gpg(filesize):
     src, asc = reg_workfiles('cleartext', '.txt', EXT_ASC)
-    # Generate random file of required size
-    random_text(src, filesize)
+    # Generate random text with only LF/CRLF line endings: GnuPG collapses
+    # repeated CRs in cleartext signatures while RNP preserves them.
+    random_text_canonical(src, filesize)
     # Sign file with RNP
     rnp_sign_cleartext(src, asc, [KEY_SIGN_RNP], [PASSWORD])
     # Verify signature with RNP
@@ -1031,8 +1032,9 @@ def rnp_detached_signing_gpg_to_rnp(filesize, textsig=False):
 
 def rnp_cleartext_signing_gpg_to_rnp(filesize):
     src, asc = reg_workfiles('cleartext', '.txt', EXT_ASC)
-    # Generate random file of required size
-    random_text(src, filesize)
+    # GnuPG collapses repeated CRs in cleartext signatures while RNP preserves
+    # them; keep the interop input free of extra CRs.
+    random_text_canonical(src, filesize)
     # Sign file with GPG
     gpg_sign_cleartext(src, asc, KEY_SIGN_GPG)
     # Verify signature with RNP
@@ -7060,6 +7062,7 @@ class SignDefault(unittest.TestCase):
         random_text(src, 128000)
 
         for keynum in range(1, len(USERIDS) + 1):
+            random_text(src, 128000)
             # Normal signing
             rnp_sign_file(src, dst, USERIDS[:keynum], KEYPASS[:keynum])
             gpg_verify_file(dst, ver)
@@ -7073,7 +7076,8 @@ class SignDefault(unittest.TestCase):
             rnp_verify_detached(sig)
             remove_files(sig)
 
-            # Cleartext signing
+            # Cleartext signing (canonical input for GnuPG compatibility)
+            random_text_canonical(src, 128000)
             rnp_sign_cleartext(src, dst, USERIDS[:keynum], KEYPASS[:keynum])
             gpg_verify_cleartext(dst)
             rnp_verify_cleartext(dst)
@@ -7100,6 +7104,7 @@ class SignDefault(unittest.TestCase):
         random_text(src, 128000)
 
         for keynum in range(1, len(USERIDS) + 1):
+            random_text(src, 128000)
             # Normal signing
             rnp_sign_file(src, dst, USERIDS[:keynum], KEYPASS[:keynum])
             gpg_verify_file(dst, ver)
@@ -7113,7 +7118,8 @@ class SignDefault(unittest.TestCase):
             rnp_verify_detached(sig)
             remove_files(sig)
 
-            # Cleartext signing
+            # Cleartext signing (canonical input for GnuPG compatibility)
+            random_text_canonical(src, 128000)
             rnp_sign_cleartext(src, dst, USERIDS[:keynum], KEYPASS[:keynum])
             gpg_verify_cleartext(dst)
             rnp_verify_cleartext(dst)
