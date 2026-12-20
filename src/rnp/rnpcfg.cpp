@@ -294,14 +294,19 @@ rnp_cfg::get_list(const std::string &key) const
 int
 rnp_cfg::get_pswdtries() const
 {
-    auto &numtries = get_str(CFG_NUMTRIES);
-    int   num = atoi(numtries.c_str());
-    if (numtries.empty() || (num <= 0)) {
-        return MAX_PASSWORD_ATTEMPTS;
-    } else if (numtries == "unlimited") {
+    const std::string &numtries = get_str(CFG_NUMTRIES);
+    if (!numtries.empty()) {
+        if (numtries == "unlimited") {
+            return INFINITE_ATTEMPTS;
+        }
+        int num = atoi(numtries.c_str());
+        return (num > 0) ? num : MAX_PASSWORD_ATTEMPTS;
+    }
+    int num = get_int(CFG_NUMTRIES);
+    if (num == INFINITE_ATTEMPTS) {
         return INFINITE_ATTEMPTS;
     }
-    return num;
+    return (num > 0) ? num : MAX_PASSWORD_ATTEMPTS;
 }
 
 const std::string

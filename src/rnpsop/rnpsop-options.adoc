@@ -1,0 +1,99 @@
+// This section is generated from the shared CLI option definitions.
+// Regenerate with: rnp-cli-docgen <rnp|rnpkeys|rnpsop> <output>
+
+*--extended*:::
+Report extended version information.
+
+*--backend*:::
+Report backend information.
+
+*--sop-spec*:::
+Report the targeted SOP specification.
+
+*--sopv*:::
+Report the supported sopv interface version.
+
+*--not-before* DATE:::
+Ignore signatures created before DATE.
+
+*--not-after* DATE:::
+Ignore signatures created after DATE.
+
+*--verifications-out* VERIFICATIONS:::
+Write verification results to VERIFICATIONS.
+
+*--verify-with* CERTS:::
+Verify signatures using CERTS.
+
+*--verify-not-before* DATE:::
+Ignore signatures created before DATE.
+
+*--verify-not-after* DATE:::
+Ignore signatures created after DATE.
+
+*--addr-spec-only*:::
+Compare only the addr-spec part of the user ID.
+
+*--validate-at* DATE:::
+Validate at DATE.
+
+*--no-armor*:::
+Do not ASCII-armor the output.
+
+*--signatures-out* SIGNATURES:::
+Write detached signature(s) to SIGNATURES.
+
+*--micalg-out* MICALG:::
+Write the message integrity algorithm to MICALG.
+
+*--with-key-password* PASSWORD:::
+Read a key password from PASSWORD.
+
+*--as* {binary|text}:::
+Treat the payload as binary or text.
+
+*--as* {binary|text|clearsigned}:::
+Treat the payload as binary, text or clearsigned.
+
+*--with-password* PASSWORD:::
+Read a password from PASSWORD.
+
+*--sign-with* KEYS:::
+Sign with the secret keys in KEYS.
+
+*--profile* PROFILE:::
+Use the named profile.
+
+*--session-key-out* SESSIONKEY:::
+Write the session key to SESSIONKEY.
+
+*--with-session-key* SESSIONKEY:::
+Decrypt using the session key in SESSIONKEY.
+
+*--for* {storage|communications|any}:::
+Select the intended use of the ciphertext.
+
+*--signing-only*:::
+Generate or update a signing-only key.
+
+*--userid* USERID:::
+Certify USERID.
+
+*--no-require-self-sig*:::
+Allow certifying a user ID without a valid self-signature.
+
+*--new-key-password* PASSWORD:::
+Read the new key password from PASSWORD.
+
+*--old-key-password* PASSWORD:::
+Read an old key password from PASSWORD.
+
+*--revoke-deprecated-keys*:::
+Revoke deprecated keys.
+
+*--no-added-capabilities*:::
+Do not add newly available capabilities.
+
+*--merge-certs* CERTS:::
+Merge certificates from CERTS.
+

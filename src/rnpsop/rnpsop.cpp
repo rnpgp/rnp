@@ -100,6 +100,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "cli/cli_options.h"
+#include "cli/typed_options.h"
 #include "str-utils.h"
 #include "crypto/alg_registry.h"
 #include "sec_profile_defs.hpp"
@@ -178,76 +180,8 @@ debug_msg(const char *fmt, ...)
 static void
 print_usage(FILE *fp)
 {
-    fprintf(
-      fp,
-      "Usage: %s <subcommand> [options]\n"
-      "\n"
-      "Stateless OpenPGP Command Line interface tool.\n"
-      "\n"
-      "Subcommands:\n"
-      "  version [--extended|--backend|--sop-spec|--sopv]\n"
-      "      Report version information.\n"
-      "  list-profiles SUBCOMMAND\n"
-      "      List the profiles supported by SUBCOMMAND.\n"
-      "  verify [--not-before=DATE] [--not-after=DATE] [--] SIGNATURES CERTS [CERTS...]\n"
-      "      Verify detached signatures over the DATA read from standard input.\n"
-      "  inline-verify [--not-before=DATE] [--not-after=DATE]\n"
-      "                [--verifications-out=VERIFICATIONS] [--] CERTS [CERTS...]\n"
-      "      Verify an inline-signed message read from standard input and emit\n"
-      "      the message body on standard output.\n"
-      "  validate-userid [--addr-spec-only] [--validate-at=DATE] [--]\n"
-      "                  USERID CERTS [CERTS...]\n"
-      "      Validate that each standard input certificate has USERID bound by\n"
-      "      a valid signature from one of the authority CERTS.\n"
-      "  extract-cert [--no-armor] [--] [KEYS...]\n"
-      "      Split Transferable Secret Keys into OpenPGP certificates.\n"
-      "  armor\n"
-      "      ASCII-armor an OpenPGP packet stream read from standard input.\n"
-      "  dearmor\n"
-      "      Remove ASCII armor from an OpenPGP stream read from standard input.\n"
-      "  inline-detach [--no-armor] --signatures-out=SIGNATURES\n"
-      "      Split an inline-signed message into its payload (on standard output)\n"
-      "      and detached signature(s).\n"
-      "  sign [--no-armor] [--micalg-out=MICALG]\n"
-      "       [--with-key-password=PASSWORD...] [--as={binary|text}] [--] KEYS [KEYS...]\n"
-      "      Create detached signatures over the DATA read from standard input.\n"
-      "  inline-sign [--no-armor] [--with-key-password=PASSWORD...]\n"
-      "              [--as={binary|text|clearsigned}] [--] KEYS [KEYS...]\n"
-      "      Create an inline-signed message from the DATA read from standard input.\n"
-      "  encrypt [--as={binary|text}] [--no-armor] [--with-password=PASSWORD...]\n"
-      "          [--sign-with=KEYS...] [--with-key-password=PASSWORD...]\n"
-      "          [--profile=PROFILE] [--session-key-out=SESSIONKEY]\n"
-      "          [--for={storage|communications|any}] [--] [CERTS...]\n"
-      "      Encrypt DATA read from standard input to certificates and/or passwords.\n"
-      "  decrypt [--session-key-out=SESSIONKEY] [--with-session-key=SESSIONKEY...]\n"
-      "          [--with-password=PASSWORD...] [--with-key-password=PASSWORD...]\n"
-      "          [--verifications-out=VERIFICATIONS [--verify-with=CERTS...]\n"
-      "           [--verify-not-before=DATE] [--verify-not-after=DATE]] [--] [KEYS...]\n"
-      "      Decrypt CIPHERTEXT read from standard input.\n"
-      "  generate-key [--no-armor] [--with-key-password=PASSWORD]\n"
-      "               [--profile=PROFILE] [--signing-only] [--] [USERID...]\n"
-      "      Generate a new OpenPGP key.\n"
-      "  revoke-key [--no-armor] [--with-key-password=PASSWORD...]\n"
-      "      Create revocation certificates for the standard input secret keys.\n"
-      "  certify-userid [--no-armor] --userid=USERID [--userid=USERID...]\n"
-      "                 [--with-key-password=PASSWORD...] [--no-require-self-sig]\n"
-      "                 [--] KEYS [KEYS...]\n"
-      "      Certify the requested User IDs of the standard input certificates.\n"
-      "  merge-certs [--no-armor] [--] CERTS [CERTS...]\n"
-      "      Merge certificates with the named certificates on standard input.\n"
-      "  change-key-password [--no-armor] [--new-key-password=PASSWORD]\n"
-      "                      [--old-key-password=PASSWORD...]\n"
-      "      Change or remove the password of standard input secret keys.\n"
-      "  update-key [--no-armor] [--signing-only] [--revoke-deprecated-keys]\n"
-      "             [--no-added-capabilities] [--with-key-password=PASSWORD...]\n"
-      "             [--merge-certs=CERTS...]\n"
-      "      Refresh expiration dates and upgrade weak self-signature hashes of\n"
-      "      standard input secret keys.\n"
-      "\n"
-      "DATE is an ISO-8601 timestamp, `now`, or `-` for no limit.\n"
-      "Indirect inputs may use the @ENV:NAME and @FD:NUMBER designators, and\n"
-      "indirect outputs may use the @FD:NUMBER designator.\n",
-      PROGRAM_NAME);
+    std::string help = cli::render_help(cli::App::Rnpsop);
+    fputs(help.c_str(), fp);
 }
 
 /* ---------- basic I/O helpers ---------- */
@@ -1429,33 +1363,6 @@ verification_line(const Verification &                  ver,
 
 /* ---------- option parsing ---------- */
 
-/* Match the long option optname in arg, with either --opt=value or --opt value.
- * Returns 1 if matched (value is set), 0 if the option does not match, and
- * -1 if the option matched but its value is missing. */
-static int
-option_value(
-  int argc, char **argv, int &idx, const char *arg, const char *optname, std::string &value)
-{
-    size_t optlen = strlen(optname);
-    if (strncmp(arg, optname, optlen) != 0) {
-        return 0;
-    }
-    if (arg[optlen] == '=') {
-        value = arg + optlen + 1;
-        return 1;
-    }
-    if (arg[optlen] != '\0') {
-        return 0;
-    }
-    idx++;
-    if (idx >= argc) {
-        warn_msg("option %s requires a value", optname);
-        return -1;
-    }
-    value = argv[idx];
-    return 1;
-}
-
 /*
  * Check an output target early, before producing anything: only @FD: is a
  * valid designator for outputs and a file may not be overwritten.
@@ -2170,30 +2077,247 @@ certificate_has_encryption_usage(rnp_key_handle_t key)
     return false;
 }
 
+/* ---------- shared option parsing ---------- */
+
+static int
+handle_sop_option(cli::SopOptions &opts, uint64_t subcommand, const cli::ParsedOption &parsed)
+{
+    const cli::OptionSpec &spec = *parsed.spec;
+    switch (spec.id) {
+    case cli::SOP_OPT_EXTENDED:
+        opts.extended = true;
+        return SOP_OK;
+    case cli::SOP_OPT_BACKEND:
+        opts.backend = true;
+        return SOP_OK;
+    case cli::SOP_OPT_SOP_SPEC:
+        opts.sop_spec = true;
+        return SOP_OK;
+    case cli::SOP_OPT_SOPV:
+        opts.sopv = true;
+        return SOP_OK;
+    case cli::SOP_OPT_DEBUG:
+        opts.debug = true;
+        g_debug = true;
+        return SOP_OK;
+    case cli::SOP_OPT_NOT_BEFORE: {
+        bool is_none = false;
+        if (!parse_sop_date(parsed.value, is_none, opts.not_before)) {
+            warn_msg("invalid --not-before value '%s'", parsed.value.c_str());
+            return SOP_BAD_DATA;
+        }
+        opts.given_not_before = true;
+        opts.has_not_before = !is_none;
+        return SOP_OK;
+    }
+    case cli::SOP_OPT_NOT_AFTER: {
+        bool is_none = false;
+        if (!parse_sop_date(parsed.value, is_none, opts.not_after)) {
+            warn_msg("invalid --not-after value '%s'", parsed.value.c_str());
+            return SOP_BAD_DATA;
+        }
+        opts.given_not_after = true;
+        opts.has_not_after = !is_none;
+        return SOP_OK;
+    }
+    case cli::SOP_OPT_VERIFICATIONS_OUT:
+        opts.verifications_out = parsed.value;
+        opts.has_verifications_out = true;
+        return SOP_OK;
+    case cli::SOP_OPT_VERIFY_OUT:
+        warn_msg("--verify-out is deprecated, use --verifications-out");
+        opts.verifications_out = parsed.value;
+        opts.has_verifications_out = true;
+        return SOP_OK;
+    case cli::SOP_OPT_VERIFY_WITH:
+        opts.verify_args.push_back(parsed.value);
+        return SOP_OK;
+    case cli::SOP_OPT_VERIFY_NOT_BEFORE: {
+        bool is_none = false;
+        if (!parse_sop_date(parsed.value, is_none, opts.verify_not_before)) {
+            warn_msg("invalid --verify-not-before value '%s'", parsed.value.c_str());
+            return SOP_BAD_DATA;
+        }
+        opts.given_verify_not_before = true;
+        opts.has_verify_not_before = !is_none;
+        return SOP_OK;
+    }
+    case cli::SOP_OPT_VERIFY_NOT_AFTER: {
+        bool is_none = false;
+        if (!parse_sop_date(parsed.value, is_none, opts.verify_not_after)) {
+            warn_msg("invalid --verify-not-after value '%s'", parsed.value.c_str());
+            return SOP_BAD_DATA;
+        }
+        opts.given_verify_not_after = true;
+        opts.has_verify_not_after = !is_none;
+        return SOP_OK;
+    }
+    case cli::SOP_OPT_ADDR_SPEC_ONLY:
+        opts.addr_spec_only = true;
+        return SOP_OK;
+    case cli::SOP_OPT_VALIDATE_AT:
+        if (!parse_sop_date(parsed.value, opts.validate_at_none, opts.validate_at)) {
+            warn_msg("invalid --validate-at value '%s'", parsed.value.c_str());
+            return SOP_BAD_DATA;
+        }
+        opts.has_validate_at = true;
+        return SOP_OK;
+    case cli::SOP_OPT_NO_ARMOR:
+        opts.armor = false;
+        return SOP_OK;
+    case cli::SOP_OPT_SIGNATURES_OUT:
+        opts.signatures_out = parsed.value;
+        opts.has_signatures_out = true;
+        return SOP_OK;
+    case cli::SOP_OPT_MICALG_OUT:
+        opts.micalg_out = parsed.value;
+        opts.has_micalg_out = true;
+        return SOP_OK;
+    case cli::SOP_OPT_WITH_KEY_PASSWORD:
+        if (subcommand == cli::SOP_CMD_GENERATE_KEY) {
+            std::vector<uint8_t> blob;
+            int                  err = read_input(parsed.value, blob);
+            if (err != SOP_OK) {
+                return err;
+            }
+            if (!is_valid_utf8(blob)) {
+                warn_msg("password is not valid UTF-8");
+                return SOP_PASSWORD_NOT_HUMAN_READABLE;
+            }
+            while (!blob.empty() && ((blob.back() == ' ') || (blob.back() == '\t') ||
+                                     (blob.back() == '\r') || (blob.back() == '\n'))) {
+                blob.pop_back();
+            }
+            try {
+                opts.generated_password.assign((const char *) blob.data(), blob.size());
+            } catch (const std::exception &e) {
+                warn_msg("failed to buffer password: %s", e.what());
+                return SOP_UNSPECIFIED_FAILURE;
+            }
+            opts.has_password = true;
+            return SOP_OK;
+        }
+        return read_password_option(parsed.value, opts.key_passwords);
+    case cli::SOP_OPT_AS:
+        opts.as = parsed.value;
+        return SOP_OK;
+    case cli::SOP_OPT_WITH_PASSWORD:
+        if (subcommand == cli::SOP_CMD_ENCRYPT) {
+            std::string pw;
+            int         err = read_encrypt_password_option(parsed.value, pw);
+            if (err != SOP_OK) {
+                return err;
+            }
+            opts.skesk_passwords.push_back(pw);
+            opts.has_password = true;
+            return SOP_OK;
+        }
+        return read_password_option(parsed.value, opts.skesk_passwords);
+    case cli::SOP_OPT_SIGN_WITH:
+        opts.sign_args.push_back(parsed.value);
+        return SOP_OK;
+    case cli::SOP_OPT_PROFILE:
+        opts.profile = parsed.value;
+        opts.has_profile = true;
+        return SOP_OK;
+    case cli::SOP_OPT_SESSION_KEY_OUT:
+        opts.session_key_out = parsed.value;
+        opts.has_session_key_out = true;
+        return SOP_OK;
+    case cli::SOP_OPT_WITH_SESSION_KEY:
+        opts.session_key_args.push_back(parsed.value);
+        return SOP_OK;
+    case cli::SOP_OPT_FOR:
+        opts.for_mode = parsed.value;
+        opts.has_for = true;
+        return SOP_OK;
+    case cli::SOP_OPT_SIGNING_ONLY:
+        opts.signing_only = true;
+        return SOP_OK;
+    case cli::SOP_OPT_USERID:
+        opts.userids.push_back(parsed.value);
+        return SOP_OK;
+    case cli::SOP_OPT_NO_REQUIRE_SELF_SIG:
+        opts.no_require_self_sig = true;
+        return SOP_OK;
+    case cli::SOP_OPT_NEW_KEY_PASSWORD: {
+        int err = read_indirect_value(parsed.value, opts.new_password);
+        if (err != SOP_OK) {
+            return err;
+        }
+        opts.has_new_password = true;
+        return SOP_OK;
+    }
+    case cli::SOP_OPT_OLD_KEY_PASSWORD:
+        return read_password_option(parsed.value, opts.old_passwords);
+    case cli::SOP_OPT_REVOKE_DEPRECATED_KEYS:
+        opts.revoke_deprecated_keys = true;
+        return SOP_OK;
+    case cli::SOP_OPT_NO_ADDED_CAPABILITIES:
+        opts.no_added_capabilities = true;
+        return SOP_OK;
+    case cli::SOP_OPT_MERGE_CERTS:
+        opts.merge_certs.push_back(parsed.value);
+        return SOP_OK;
+    default:
+        warn_msg("unsupported option '--%s'", spec.long_name.c_str());
+        return SOP_UNSUPPORTED_OPTION;
+    }
+}
+
+static int
+parse_sop_command(const char *              subcommand,
+                  uint64_t                  subcommand_bit,
+                  int                       argc,
+                  char **                   argv,
+                  cli::SopOptions &         opts,
+                  std::vector<std::string> &positionals,
+                  bool                      allow_dashdash = true)
+{
+    (void) subcommand;
+    cli::ParseOptions parse_opts;
+    parse_opts.first_index = 2;
+    parse_opts.allow_dashdash = allow_dashdash;
+    parse_opts.allow_short_options = false;
+    parse_opts.allow_abbreviations = false;
+    parse_opts.subcommands = subcommand_bit;
+
+    cli::ParseResult result = cli::parse_args(
+      cli::App::Rnpsop, argc, argv, parse_opts, [&](const cli::ParsedOption &parsed) {
+          return handle_sop_option(opts, subcommand_bit, parsed);
+      });
+    if (!result.ok()) {
+        int code = cli::map_parse_error(cli::App::Rnpsop, result);
+        if (result.error != cli::ParseErrorKind::HandlerError) {
+            warn_msg("%s", result.message.c_str());
+        }
+        return code;
+    }
+    positionals = std::move(result.positionals);
+    return SOP_OK;
+}
+
 /* ---------- subcommands ---------- */
 
 static int
 cmd_version(int argc, char **argv)
 {
-    bool extended = false, backend = false, sopspec = false, sopv = false;
-    for (int i = 2; i < argc; i++) {
-        std::string arg = argv[i];
-        if (arg == "--extended") {
-            extended = true;
-        } else if (arg == "--backend") {
-            backend = true;
-        } else if (arg == "--sop-spec") {
-            sopspec = true;
-        } else if (arg == "--sopv") {
-            sopv = true;
-        } else if (arg == "--debug") {
-            g_debug = true;
-        } else {
-            warn_msg("unsupported option '%s'", argv[i]);
-            return SOP_UNSUPPORTED_OPTION;
-        }
+    cli::SopOptions          opts;
+    std::vector<std::string> positionals;
+    int                      parse_err =
+      parse_sop_command("version", cli::SOP_CMD_VERSION, argc, argv, opts, positionals, false);
+    if (parse_err != SOP_OK) {
+        return parse_err;
     }
-    int flags = (int) extended + (int) backend + (int) sopspec + (int) sopv;
+    if (!positionals.empty()) {
+        warn_msg("unsupported option '%s'", positionals[0].c_str());
+        return SOP_UNSUPPORTED_OPTION;
+    }
+    bool extended = opts.extended;
+    bool backend = opts.backend;
+    bool sopspec = opts.sop_spec;
+    bool sopv = opts.sopv;
+    int  flags = (int) extended + (int) backend + (int) sopspec + (int) sopv;
     if (flags > 1) {
         warn_msg("--extended, --backend, --sop-spec and --sopv are mutually exclusive");
         return SOP_INCOMPATIBLE_OPTIONS;
@@ -2224,13 +2348,7 @@ cmd_version(int argc, char **argv)
 static bool
 is_known_subcommand(const std::string &sub)
 {
-    return (sub == "version") || (sub == "list-profiles") || (sub == "verify") ||
-           (sub == "inline-verify") || (sub == "validate-userid") || (sub == "extract-cert") ||
-           (sub == "armor") || (sub == "dearmor") || (sub == "inline-detach") ||
-           (sub == "sign") || (sub == "inline-sign") || (sub == "encrypt") ||
-           (sub == "decrypt") || (sub == "generate-key") || (sub == "revoke-key") ||
-           (sub == "certify-userid") || (sub == "merge-certs") ||
-           (sub == "change-key-password") || (sub == "update-key");
+    return cli::find_sop_command(sub) != nullptr;
 }
 
 static bool
@@ -2439,48 +2557,6 @@ cmd_list_profiles(int argc, char **argv)
 }
 
 static int
-parse_time_window(int       argc,
-                  char **   argv,
-                  int &     idx,
-                  uint64_t &not_before,
-                  bool &    has_not_before,
-                  bool &    given_not_before,
-                  uint64_t &not_after,
-                  bool &    has_not_after,
-                  bool &    given_not_after)
-{
-    std::string value;
-    bool        is_none = false;
-    int         res = option_value(argc, argv, idx, argv[idx], "--not-before", value);
-    if (res == 0) {
-        res = option_value(argc, argv, idx, argv[idx], "--not-after", value);
-        if (res == 0) {
-            return 0; /* not our option */
-        }
-        if (res == -1) {
-            return SOP_MISSING_ARG;
-        }
-        if (!parse_sop_date(value, is_none, not_after)) {
-            warn_msg("invalid --not-after value '%s'", value.c_str());
-            return SOP_BAD_DATA;
-        }
-        given_not_after = true;
-        has_not_after = !is_none;
-        return -1; /* consumed */
-    }
-    if (res == -1) {
-        return SOP_MISSING_ARG;
-    }
-    if (!parse_sop_date(value, is_none, not_before)) {
-        warn_msg("invalid --not-before value '%s'", value.c_str());
-        return SOP_BAD_DATA;
-    }
-    given_not_before = true;
-    has_not_before = !is_none;
-    return -1; /* consumed */
-}
-
-static int
 setup_cert_ffi(const std::vector<std::string> &      cert_args,
                RnpFfi &                              ffi,
                std::vector<std::vector<uint8_t>> &   blobs,
@@ -2531,15 +2607,18 @@ report_no_signature()
 static int
 cmd_armor(int argc, char **argv)
 {
-    for (int i = 2; i < argc; i++) {
-        if (strcmp(argv[i], "--debug") == 0) {
-            g_debug = true;
-            continue;
-        }
-        if (argv[i][0] == '-') {
-            warn_msg("unsupported option '%s'", argv[i]);
+    cli::SopOptions          opts;
+    std::vector<std::string> positionals;
+    int                      parse_err =
+      parse_sop_command("armor", cli::SOP_CMD_ARMOR, argc, argv, opts, positionals, false);
+    if (parse_err != SOP_OK) {
+        return parse_err;
+    }
+    if (!positionals.empty()) {
+        if (!positionals[0].empty() && positionals[0][0] == '-') {
+            warn_msg("unsupported option '%s'", positionals[0].c_str());
         } else {
-            warn_msg("unexpected argument '%s'", argv[i]);
+            warn_msg("unexpected argument '%s'", positionals[0].c_str());
         }
         return SOP_UNSUPPORTED_OPTION;
     }
@@ -2597,15 +2676,18 @@ cmd_armor(int argc, char **argv)
 static int
 cmd_dearmor(int argc, char **argv)
 {
-    for (int i = 2; i < argc; i++) {
-        if (strcmp(argv[i], "--debug") == 0) {
-            g_debug = true;
-            continue;
-        }
-        if (argv[i][0] == '-') {
-            warn_msg("unsupported option '%s'", argv[i]);
+    cli::SopOptions          opts;
+    std::vector<std::string> positionals;
+    int                      parse_err =
+      parse_sop_command("dearmor", cli::SOP_CMD_DEARMOR, argc, argv, opts, positionals, false);
+    if (parse_err != SOP_OK) {
+        return parse_err;
+    }
+    if (!positionals.empty()) {
+        if (!positionals[0].empty() && positionals[0][0] == '-') {
+            warn_msg("unsupported option '%s'", positionals[0].c_str());
         } else {
-            warn_msg("unexpected argument '%s'", argv[i]);
+            warn_msg("unexpected argument '%s'", positionals[0].c_str());
         }
         return SOP_UNSUPPORTED_OPTION;
     }
@@ -2645,43 +2727,20 @@ cmd_dearmor(int argc, char **argv)
 static int
 cmd_inline_detach(int argc, char **argv)
 {
-    bool        armor = true;
-    bool        dashdash = false;
-    bool        has_sigout = false;
-    std::string sigout;
-    for (int i = 2; i < argc; i++) {
-        std::string arg = argv[i];
-        if (!dashdash) {
-            if (arg == "--") {
-                dashdash = true;
-                continue;
-            }
-            if (arg == "--debug") {
-                g_debug = true;
-                continue;
-            }
-            if (arg == "--no-armor") {
-                armor = false;
-                continue;
-            }
-            std::string value;
-            int         res = option_value(argc, argv, i, argv[i], "--signatures-out", value);
-            if (res == 1) {
-                sigout = value;
-                has_sigout = true;
-                continue;
-            }
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (arg.compare(0, 2, "--") == 0) {
-                warn_msg("unsupported option '%s'", argv[i]);
-                return SOP_UNSUPPORTED_OPTION;
-            }
-        }
-        warn_msg("unexpected argument '%s'", argv[i]);
+    cli::SopOptions          opts;
+    std::vector<std::string> positionals;
+    int                      parse_err = parse_sop_command(
+      "inline-detach", cli::SOP_CMD_INLINE_DETACH, argc, argv, opts, positionals);
+    if (parse_err != SOP_OK) {
+        return parse_err;
+    }
+    if (!positionals.empty()) {
+        warn_msg("unexpected argument '%s'", positionals[0].c_str());
         return SOP_UNSUPPORTED_OPTION;
     }
+    bool &       armor = opts.armor;
+    bool &       has_sigout = opts.has_signatures_out;
+    std::string &sigout = opts.signatures_out;
     if (!has_sigout) {
         warn_msg("inline-detach requires --signatures-out");
         return SOP_MISSING_ARG;
@@ -2783,68 +2842,19 @@ cmd_inline_detach(int argc, char **argv)
 static int
 cmd_sign(int argc, char **argv)
 {
-    bool                     armor = true;
-    bool                     dashdash = false;
-    bool                     has_micalg = false;
-    std::string              micalg_out;
-    std::string              as = "binary";
-    std::vector<std::string> key_args;
-    std::vector<std::string> passwords;
-    for (int i = 2; i < argc; i++) {
-        std::string arg = argv[i];
-        if (!dashdash) {
-            if (arg == "--") {
-                dashdash = true;
-                continue;
-            }
-            if (arg == "--debug") {
-                g_debug = true;
-                continue;
-            }
-            if (arg == "--no-armor") {
-                armor = false;
-                continue;
-            }
-            std::string value;
-            int         res = option_value(argc, argv, i, argv[i], "--micalg-out", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                micalg_out = value;
-                has_micalg = true;
-                continue;
-            }
-            res = option_value(argc, argv, i, argv[i], "--with-key-password", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                int err = read_password_option(value, passwords);
-                if (err != SOP_OK) {
-                    return err;
-                }
-                continue;
-            }
-            res = option_value(argc, argv, i, argv[i], "--as", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                if ((value != "binary") && (value != "text")) {
-                    warn_msg("invalid --as value '%s'", value.c_str());
-                    return SOP_BAD_DATA;
-                }
-                as = value;
-                continue;
-            }
-            if (arg.compare(0, 2, "--") == 0) {
-                warn_msg("unsupported option '%s'", argv[i]);
-                return SOP_UNSUPPORTED_OPTION;
-            }
-        }
-        key_args.push_back(arg);
+    cli::SopOptions          opts;
+    std::vector<std::string> positionals;
+    int                      parse_err =
+      parse_sop_command("sign", cli::SOP_CMD_SIGN, argc, argv, opts, positionals);
+    if (parse_err != SOP_OK) {
+        return parse_err;
     }
+    bool &                    armor = opts.armor;
+    bool &                    has_micalg = opts.has_micalg_out;
+    std::string &             micalg_out = opts.micalg_out;
+    std::string &             as = opts.as;
+    std::vector<std::string> &key_args = positionals;
+    std::vector<std::string> &passwords = opts.key_passwords;
     if (key_args.empty()) {
         warn_msg("sign requires at least one KEYS argument");
         return SOP_MISSING_ARG;
@@ -2923,57 +2933,17 @@ cmd_sign(int argc, char **argv)
 static int
 cmd_inline_sign(int argc, char **argv)
 {
-    bool                     armor = true;
-    bool                     dashdash = false;
-    std::string              as = "binary";
-    std::vector<std::string> key_args;
-    std::vector<std::string> passwords;
-    for (int i = 2; i < argc; i++) {
-        std::string arg = argv[i];
-        if (!dashdash) {
-            if (arg == "--") {
-                dashdash = true;
-                continue;
-            }
-            if (arg == "--debug") {
-                g_debug = true;
-                continue;
-            }
-            if (arg == "--no-armor") {
-                armor = false;
-                continue;
-            }
-            std::string value;
-            int res = option_value(argc, argv, i, argv[i], "--with-key-password", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                int err = read_password_option(value, passwords);
-                if (err != SOP_OK) {
-                    return err;
-                }
-                continue;
-            }
-            res = option_value(argc, argv, i, argv[i], "--as", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                if ((value != "binary") && (value != "text") && (value != "clearsigned")) {
-                    warn_msg("invalid --as value '%s'", value.c_str());
-                    return SOP_BAD_DATA;
-                }
-                as = value;
-                continue;
-            }
-            if (arg.compare(0, 2, "--") == 0) {
-                warn_msg("unsupported option '%s'", argv[i]);
-                return SOP_UNSUPPORTED_OPTION;
-            }
-        }
-        key_args.push_back(arg);
+    cli::SopOptions          opts;
+    std::vector<std::string> positionals;
+    int                      parse_err = parse_sop_command(
+      "inline-sign", cli::SOP_CMD_INLINE_SIGN, argc, argv, opts, positionals);
+    if (parse_err != SOP_OK) {
+        return parse_err;
     }
+    bool &                    armor = opts.armor;
+    std::string &             as = opts.as;
+    std::vector<std::string> &key_args = positionals;
+    std::vector<std::string> &passwords = opts.key_passwords;
     if (key_args.empty()) {
         warn_msg("inline-sign requires at least one KEYS argument");
         return SOP_MISSING_ARG;
@@ -3050,122 +3020,26 @@ cmd_inline_sign(int argc, char **argv)
 static int
 cmd_encrypt(int argc, char **argv)
 {
-    bool                     armor = true;
-    bool                     dashdash = false;
-    bool                     has_password = false;
-    bool                     has_profile = false;
-    bool                     has_session_key_out = false;
-    bool                     has_for = false;
-    std::string              as = "binary";
-    std::string              profile;
-    std::string              for_mode = "any";
-    std::string              session_key_out;
-    std::vector<std::string> skesk_passwords;
-    std::vector<std::string> key_passwords;
-    std::vector<std::string> sign_args;
-    std::vector<std::string> cert_args;
-
-    for (int i = 2; i < argc; i++) {
-        std::string arg = argv[i];
-        if (!dashdash) {
-            if (arg == "--") {
-                dashdash = true;
-                continue;
-            }
-            if (arg == "--debug") {
-                g_debug = true;
-                continue;
-            }
-            if (arg == "--no-armor") {
-                armor = false;
-                continue;
-            }
-            std::string value;
-            int         res = option_value(argc, argv, i, argv[i], "--as", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                if ((value != "binary") && (value != "text")) {
-                    warn_msg("invalid --as value '%s'", value.c_str());
-                    return SOP_BAD_DATA;
-                }
-                as = value;
-                continue;
-            }
-            res = option_value(argc, argv, i, argv[i], "--with-password", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                std::string pw;
-                int         err = read_encrypt_password_option(value, pw);
-                if (err != SOP_OK) {
-                    return err;
-                }
-                skesk_passwords.push_back(pw);
-                has_password = true;
-                continue;
-            }
-            res = option_value(argc, argv, i, argv[i], "--with-key-password", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                std::string pw;
-                int         err = read_encrypt_password_option(value, pw);
-                if (err != SOP_OK) {
-                    return err;
-                }
-                key_passwords.push_back(pw);
-                continue;
-            }
-            res = option_value(argc, argv, i, argv[i], "--sign-with", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                sign_args.push_back(value);
-                continue;
-            }
-            res = option_value(argc, argv, i, argv[i], "--profile", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                profile = value;
-                has_profile = true;
-                continue;
-            }
-            res = option_value(argc, argv, i, argv[i], "--session-key-out", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                session_key_out = value;
-                has_session_key_out = true;
-                continue;
-            }
-            res = option_value(argc, argv, i, argv[i], "--for", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                if ((value != "storage") && (value != "communications") && (value != "any")) {
-                    warn_msg("invalid --for value '%s'", value.c_str());
-                    return SOP_BAD_DATA;
-                }
-                for_mode = value;
-                has_for = true;
-                continue;
-            }
-            if (arg.compare(0, 2, "--") == 0) {
-                warn_msg("unsupported option '%s'", argv[i]);
-                return SOP_UNSUPPORTED_OPTION;
-            }
-        }
-        cert_args.push_back(arg);
+    cli::SopOptions          opts;
+    std::vector<std::string> positionals;
+    int                      parse_err =
+      parse_sop_command("encrypt", cli::SOP_CMD_ENCRYPT, argc, argv, opts, positionals);
+    if (parse_err != SOP_OK) {
+        return parse_err;
     }
+    bool &                    armor = opts.armor;
+    bool &                    has_password = opts.has_password;
+    bool &                    has_profile = opts.has_profile;
+    bool &                    has_session_key_out = opts.has_session_key_out;
+    bool &                    has_for = opts.has_for;
+    std::string &             as = opts.as;
+    std::string &             profile = opts.profile;
+    std::string &             for_mode = opts.for_mode;
+    std::string &             session_key_out = opts.session_key_out;
+    std::vector<std::string> &skesk_passwords = opts.skesk_passwords;
+    std::vector<std::string> &key_passwords = opts.key_passwords;
+    std::vector<std::string> &sign_args = opts.sign_args;
+    std::vector<std::string> &cert_args = positionals;
     const rnp::BuiltinProfileSpec *encrypt_profile = NULL;
     if (has_profile) {
         encrypt_profile =
@@ -3369,136 +3243,28 @@ cmd_encrypt(int argc, char **argv)
 static int
 cmd_decrypt(int argc, char **argv)
 {
-    bool                     dashdash = false;
-    bool                     has_session_key_out = false;
-    bool                     has_verifications_out = false;
-    bool                     has_verify_not_before = false;
-    bool                     has_verify_not_after = false;
-    bool                     given_verify_not_before = false;
-    bool                     given_verify_not_after = false;
-    std::string              session_key_out;
-    std::string              verifications_out;
-    uint64_t                 verify_not_before = 0;
-    uint64_t                 verify_not_after = 0;
-    std::vector<std::string> session_key_args;
-    std::vector<std::string> skesk_passwords;
-    std::vector<std::string> key_passwords;
-    std::vector<std::string> verify_args;
-    std::vector<std::string> key_args;
-
-    for (int i = 2; i < argc; i++) {
-        std::string arg = argv[i];
-        if (!dashdash) {
-            if (arg == "--") {
-                dashdash = true;
-                continue;
-            }
-            if (arg == "--debug") {
-                g_debug = true;
-                continue;
-            }
-            std::string value;
-            int         res = option_value(argc, argv, i, argv[i], "--session-key-out", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                session_key_out = value;
-                has_session_key_out = true;
-                continue;
-            }
-            res = option_value(argc, argv, i, argv[i], "--with-session-key", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                session_key_args.push_back(value);
-                continue;
-            }
-            res = option_value(argc, argv, i, argv[i], "--with-password", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                int err = read_password_option(value, skesk_passwords);
-                if (err != SOP_OK) {
-                    return err;
-                }
-                continue;
-            }
-            res = option_value(argc, argv, i, argv[i], "--with-key-password", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                int err = read_password_option(value, key_passwords);
-                if (err != SOP_OK) {
-                    return err;
-                }
-                continue;
-            }
-            res = option_value(argc, argv, i, argv[i], "--verifications-out", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                verifications_out = value;
-                has_verifications_out = true;
-                continue;
-            }
-            res = option_value(argc, argv, i, argv[i], "--verify-out", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                warn_msg("--verify-out is deprecated, use --verifications-out");
-                verifications_out = value;
-                has_verifications_out = true;
-                continue;
-            }
-            res = option_value(argc, argv, i, argv[i], "--verify-with", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                verify_args.push_back(value);
-                continue;
-            }
-            res = option_value(argc, argv, i, argv[i], "--verify-not-before", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                bool is_none = false;
-                if (!parse_sop_date(value, is_none, verify_not_before)) {
-                    warn_msg("invalid --verify-not-before value '%s'", value.c_str());
-                    return SOP_BAD_DATA;
-                }
-                given_verify_not_before = true;
-                has_verify_not_before = !is_none;
-                continue;
-            }
-            res = option_value(argc, argv, i, argv[i], "--verify-not-after", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                bool is_none = false;
-                if (!parse_sop_date(value, is_none, verify_not_after)) {
-                    warn_msg("invalid --verify-not-after value '%s'", value.c_str());
-                    return SOP_BAD_DATA;
-                }
-                given_verify_not_after = true;
-                has_verify_not_after = !is_none;
-                continue;
-            }
-            if (arg.compare(0, 2, "--") == 0) {
-                warn_msg("unsupported option '%s'", argv[i]);
-                return SOP_UNSUPPORTED_OPTION;
-            }
-        }
-        key_args.push_back(arg);
+    cli::SopOptions          opts;
+    std::vector<std::string> positionals;
+    int                      parse_err =
+      parse_sop_command("decrypt", cli::SOP_CMD_DECRYPT, argc, argv, opts, positionals);
+    if (parse_err != SOP_OK) {
+        return parse_err;
     }
+    bool &                    has_session_key_out = opts.has_session_key_out;
+    bool &                    has_verifications_out = opts.has_verifications_out;
+    bool &                    has_verify_not_before = opts.has_verify_not_before;
+    bool &                    has_verify_not_after = opts.has_verify_not_after;
+    bool &                    given_verify_not_before = opts.given_verify_not_before;
+    bool &                    given_verify_not_after = opts.given_verify_not_after;
+    std::string &             session_key_out = opts.session_key_out;
+    std::string &             verifications_out = opts.verifications_out;
+    uint64_t &                verify_not_before = opts.verify_not_before;
+    uint64_t &                verify_not_after = opts.verify_not_after;
+    std::vector<std::string> &session_key_args = opts.session_key_args;
+    std::vector<std::string> &skesk_passwords = opts.skesk_passwords;
+    std::vector<std::string> &key_passwords = opts.key_passwords;
+    std::vector<std::string> &verify_args = opts.verify_args;
+    std::vector<std::string> &key_args = positionals;
 
     bool want_verify = has_verifications_out || !verify_args.empty() ||
                        given_verify_not_before || given_verify_not_after;
@@ -3905,77 +3671,20 @@ done:
 static int
 cmd_generate_key(int argc, char **argv)
 {
-    bool                     armor = true;
-    bool                     signing_only = false;
-    bool                     dashdash = false;
-    bool                     has_password = false;
-    bool                     has_profile = false;
-    std::string              password;
-    std::string              profile;
-    std::vector<std::string> userids;
-    for (int i = 2; i < argc; i++) {
-        std::string arg = argv[i];
-        if (!dashdash) {
-            if (arg == "--") {
-                dashdash = true;
-                continue;
-            }
-            if (arg == "--debug") {
-                g_debug = true;
-                continue;
-            }
-            if (arg == "--no-armor") {
-                armor = false;
-                continue;
-            }
-            if (arg == "--signing-only") {
-                signing_only = true;
-                continue;
-            }
-            std::string value;
-            int         res = option_value(argc, argv, i, argv[i], "--profile", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                profile = value;
-                has_profile = true;
-                continue;
-            }
-            res = option_value(argc, argv, i, argv[i], "--with-key-password", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                std::vector<uint8_t> blob;
-                int                  err = read_input(value, blob);
-                if (err != SOP_OK) {
-                    return err;
-                }
-                if (!is_valid_utf8(blob)) {
-                    warn_msg("password is not valid UTF-8");
-                    return SOP_PASSWORD_NOT_HUMAN_READABLE;
-                }
-                while (!blob.empty() && ((blob.back() == ' ') || (blob.back() == '\t') ||
-                                         (blob.back() == '\r') || (blob.back() == '\n'))) {
-                    blob.pop_back();
-                }
-                try {
-                    password.assign((const char *) blob.data(), blob.size());
-                } catch (const std::exception &e) {
-                    warn_msg("failed to buffer password: %s", e.what());
-                    return SOP_UNSPECIFIED_FAILURE;
-                }
-                has_password = true;
-                continue;
-            }
-            if (arg.compare(0, 2, "--") == 0) {
-                warn_msg("unsupported option '%s'", argv[i]);
-                return SOP_UNSUPPORTED_OPTION;
-            }
-        }
-        userids.push_back(arg);
+    cli::SopOptions          opts;
+    std::vector<std::string> positionals;
+    int                      parse_err = parse_sop_command(
+      "generate-key", cli::SOP_CMD_GENERATE_KEY, argc, argv, opts, positionals);
+    if (parse_err != SOP_OK) {
+        return parse_err;
     }
+    bool &                    armor = opts.armor;
+    bool &                    signing_only = opts.signing_only;
+    bool &                    has_password = opts.has_password;
+    bool &                    has_profile = opts.has_profile;
+    std::string &             password = opts.generated_password;
+    std::string &             profile = opts.profile;
+    std::vector<std::string> &userids = positionals;
     const rnp::BuiltinProfileSpec *gen_profile =
       rnp::find_builtin_profile_for("rfc4880", rnp::ProfileUsageGenerateKey);
     if (!gen_profile) {
@@ -4068,46 +3777,21 @@ cmd_generate_key(int argc, char **argv)
 static int
 cmd_revoke_key(int argc, char **argv)
 {
-    bool                     armor = true;
-    bool                     dashdash = false;
-    std::vector<std::string> passwords;
-    for (int i = 2; i < argc; i++) {
-        std::string arg = argv[i];
-        if (!dashdash) {
-            if (arg == "--") {
-                dashdash = true;
-                continue;
-            }
-            if (arg == "--debug") {
-                g_debug = true;
-                continue;
-            }
-            if (arg == "--no-armor") {
-                armor = false;
-                continue;
-            }
-            std::string value;
-            int res = option_value(argc, argv, i, argv[i], "--with-key-password", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                int err = read_password_option(value, passwords);
-                if (err != SOP_OK) {
-                    return err;
-                }
-                continue;
-            }
-            if (arg.compare(0, 2, "--") == 0) {
-                warn_msg("unsupported option '%s'", argv[i]);
-                return SOP_UNSUPPORTED_OPTION;
-            }
-        }
-        warn_msg("unexpected argument '%s'", argv[i]);
+    cli::SopOptions          opts;
+    std::vector<std::string> positionals;
+    int                      parse_err =
+      parse_sop_command("revoke-key", cli::SOP_CMD_REVOKE_KEY, argc, argv, opts, positionals);
+    if (parse_err != SOP_OK) {
+        return parse_err;
+    }
+    if (!positionals.empty()) {
+        warn_msg("unexpected argument '%s'", positionals[0].c_str());
         return SOP_UNSUPPORTED_OPTION;
     }
-    std::vector<uint8_t> blob;
-    int                  err = read_stdin(blob);
+    bool &                    armor = opts.armor;
+    std::vector<std::string> &passwords = opts.key_passwords;
+    std::vector<uint8_t>      blob;
+    int                       err = read_stdin(blob);
     if (err != SOP_OK) {
         return err;
     }
@@ -4262,58 +3946,18 @@ certify_uid_for_target(rnp_key_handle_t   target,
 static int
 cmd_certify_userid(int argc, char **argv)
 {
-    bool                     armor = true;
-    bool                     dashdash = false;
-    bool                     require_self_sig = true;
-    std::vector<std::string> userids;
-    std::vector<std::string> key_args;
-    std::vector<std::string> passwords;
-    for (int i = 2; i < argc; i++) {
-        std::string arg = argv[i];
-        if (!dashdash) {
-            if (arg == "--") {
-                dashdash = true;
-                continue;
-            }
-            if (arg == "--debug") {
-                g_debug = true;
-                continue;
-            }
-            if (arg == "--no-armor") {
-                armor = false;
-                continue;
-            }
-            if (arg == "--no-require-self-sig") {
-                require_self_sig = false;
-                continue;
-            }
-            std::string value;
-            int         res = option_value(argc, argv, i, argv[i], "--userid", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                userids.push_back(value);
-                continue;
-            }
-            res = option_value(argc, argv, i, argv[i], "--with-key-password", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                int err = read_password_option(value, passwords);
-                if (err != SOP_OK) {
-                    return err;
-                }
-                continue;
-            }
-            if (arg.compare(0, 2, "--") == 0) {
-                warn_msg("unsupported option '%s'", argv[i]);
-                return SOP_UNSUPPORTED_OPTION;
-            }
-        }
-        key_args.push_back(arg);
+    cli::SopOptions          opts;
+    std::vector<std::string> positionals;
+    int                      parse_err = parse_sop_command(
+      "certify-userid", cli::SOP_CMD_CERTIFY_USERID, argc, argv, opts, positionals);
+    if (parse_err != SOP_OK) {
+        return parse_err;
     }
+    bool &                    armor = opts.armor;
+    bool                      require_self_sig = !opts.no_require_self_sig;
+    std::vector<std::string> &userids = opts.userids;
+    std::vector<std::string> &key_args = positionals;
+    std::vector<std::string> &passwords = opts.key_passwords;
     if (userids.empty()) {
         warn_msg("certify-userid requires at least one --userid option");
         return SOP_MISSING_ARG;
@@ -4440,60 +4084,23 @@ change_key_password_component(rnp_key_handle_t                key,
 static int
 cmd_change_key_password(int argc, char **argv)
 {
-    bool                     armor = true;
-    bool                     dashdash = false;
-    bool                     has_new = false;
-    std::string              new_password;
-    std::vector<std::string> old_passwords;
-    for (int i = 2; i < argc; i++) {
-        std::string arg = argv[i];
-        if (!dashdash) {
-            if (arg == "--") {
-                dashdash = true;
-                continue;
-            }
-            if (arg == "--debug") {
-                g_debug = true;
-                continue;
-            }
-            if (arg == "--no-armor") {
-                armor = false;
-                continue;
-            }
-            std::string value;
-            int res = option_value(argc, argv, i, argv[i], "--new-key-password", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                int err = read_indirect_value(value, new_password);
-                if (err != SOP_OK) {
-                    return err;
-                }
-                has_new = true;
-                continue;
-            }
-            res = option_value(argc, argv, i, argv[i], "--old-key-password", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                int err = read_password_option(value, old_passwords);
-                if (err != SOP_OK) {
-                    return err;
-                }
-                continue;
-            }
-            if (arg.compare(0, 2, "--") == 0) {
-                warn_msg("unsupported option '%s'", argv[i]);
-                return SOP_UNSUPPORTED_OPTION;
-            }
-        }
-        warn_msg("unexpected argument '%s'", argv[i]);
+    cli::SopOptions          opts;
+    std::vector<std::string> positionals;
+    int                      parse_err = parse_sop_command(
+      "change-key-password", cli::SOP_CMD_CHANGE_KEY_PASSWORD, argc, argv, opts, positionals);
+    if (parse_err != SOP_OK) {
+        return parse_err;
+    }
+    if (!positionals.empty()) {
+        warn_msg("unexpected argument '%s'", positionals[0].c_str());
         return SOP_UNSUPPORTED_OPTION;
     }
-    std::vector<uint8_t> blob;
-    int                  err = read_stdin(blob);
+    bool &                    armor = opts.armor;
+    bool &                    has_new = opts.has_new_password;
+    std::string &             new_password = opts.new_password;
+    std::vector<std::string> &old_passwords = opts.old_passwords;
+    std::vector<uint8_t>      blob;
+    int                       err = read_stdin(blob);
     if (err != SOP_OK) {
         return err;
     }
@@ -4558,65 +4165,21 @@ cmd_change_key_password(int argc, char **argv)
 static int
 cmd_update_key(int argc, char **argv)
 {
-    bool                     armor = true;
-    bool                     signing_only = false;
-    bool                     dashdash = false;
-    std::vector<std::string> key_passwords;
-    std::vector<std::string> merge_certs;
-
-    for (int i = 2; i < argc; i++) {
-        std::string arg = argv[i];
-        if (!dashdash) {
-            if (arg == "--") {
-                dashdash = true;
-                continue;
-            }
-            if (arg == "--debug") {
-                g_debug = true;
-                continue;
-            }
-            if (arg == "--no-armor") {
-                armor = false;
-                continue;
-            }
-            if (arg == "--signing-only") {
-                signing_only = true;
-                continue;
-            }
-            if (arg == "--revoke-deprecated-keys") {
-                continue;
-            }
-            if (arg == "--no-added-capabilities") {
-                continue;
-            }
-            std::string value;
-            int res = option_value(argc, argv, i, argv[i], "--with-key-password", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                int err = read_password_option(value, key_passwords);
-                if (err != SOP_OK) {
-                    return err;
-                }
-                continue;
-            }
-            res = option_value(argc, argv, i, argv[i], "--merge-certs", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                merge_certs.push_back(value);
-                continue;
-            }
-            if (arg.compare(0, 2, "--") == 0) {
-                warn_msg("unsupported option '%s'", argv[i]);
-                return SOP_UNSUPPORTED_OPTION;
-            }
-        }
-        warn_msg("unexpected argument '%s'", argv[i]);
+    cli::SopOptions          opts;
+    std::vector<std::string> positionals;
+    int                      parse_err =
+      parse_sop_command("update-key", cli::SOP_CMD_UPDATE_KEY, argc, argv, opts, positionals);
+    if (parse_err != SOP_OK) {
+        return parse_err;
+    }
+    if (!positionals.empty()) {
+        warn_msg("unexpected argument '%s'", positionals[0].c_str());
         return SOP_UNSUPPORTED_OPTION;
     }
+    bool &                    armor = opts.armor;
+    bool &                    signing_only = opts.signing_only;
+    std::vector<std::string> &key_passwords = opts.key_passwords;
+    std::vector<std::string> &merge_certs = opts.merge_certs;
 
     std::vector<uint8_t> blob;
     int                  err = read_stdin(blob);
@@ -4784,33 +4347,17 @@ cmd_update_key(int argc, char **argv)
 static int
 cmd_merge_certs(int argc, char **argv)
 {
-    bool                     armor = true;
-    bool                     dashdash = false;
-    std::vector<std::string> cert_args;
-    for (int i = 2; i < argc; i++) {
-        std::string arg = argv[i];
-        if (!dashdash) {
-            if (arg == "--") {
-                dashdash = true;
-                continue;
-            }
-            if (arg == "--debug") {
-                g_debug = true;
-                continue;
-            }
-            if (arg == "--no-armor") {
-                armor = false;
-                continue;
-            }
-            if (arg.compare(0, 2, "--") == 0) {
-                warn_msg("unsupported option '%s'", argv[i]);
-                return SOP_UNSUPPORTED_OPTION;
-            }
-        }
-        cert_args.push_back(arg);
+    cli::SopOptions          opts;
+    std::vector<std::string> positionals;
+    int                      parse_err = parse_sop_command(
+      "merge-certs", cli::SOP_CMD_MERGE_CERTS, argc, argv, opts, positionals);
+    if (parse_err != SOP_OK) {
+        return parse_err;
     }
-    std::vector<uint8_t> stdin_blob;
-    int                  err = read_stdin(stdin_blob);
+    bool &                    armor = opts.armor;
+    std::vector<std::string> &cert_args = positionals;
+    std::vector<uint8_t>      stdin_blob;
+    int                       err = read_stdin(stdin_blob);
     if (err != SOP_OK) {
         return err;
     }
@@ -4870,44 +4417,19 @@ cmd_merge_certs(int argc, char **argv)
 static int
 cmd_verify(int argc, char **argv)
 {
-    uint64_t                 not_before = 0, not_after = 0;
-    bool                     has_not_before = false, has_not_after = false;
-    bool                     given_not_before = false, given_not_after = false;
-    bool                     dashdash = false;
-    std::vector<std::string> positional;
-    for (int i = 2; i < argc; i++) {
-        std::string arg = argv[i];
-        if (!dashdash) {
-            if (arg == "--") {
-                dashdash = true;
-                continue;
-            }
-            if (arg == "--debug") {
-                g_debug = true;
-                continue;
-            }
-            int res = parse_time_window(argc,
-                                        argv,
-                                        i,
-                                        not_before,
-                                        has_not_before,
-                                        given_not_before,
-                                        not_after,
-                                        has_not_after,
-                                        given_not_after);
-            if (res == -1) {
-                continue;
-            }
-            if (res != 0) {
-                return res;
-            }
-            if (arg.compare(0, 2, "--") == 0) {
-                warn_msg("unsupported option '%s'", argv[i]);
-                return SOP_UNSUPPORTED_OPTION;
-            }
-        }
-        positional.push_back(arg);
+    cli::SopOptions          opts;
+    std::vector<std::string> positionals;
+    int                      parse_err =
+      parse_sop_command("verify", cli::SOP_CMD_VERIFY, argc, argv, opts, positionals);
+    if (parse_err != SOP_OK) {
+        return parse_err;
     }
+    uint64_t &                not_before = opts.not_before;
+    uint64_t &                not_after = opts.not_after;
+    bool &                    has_not_before = opts.has_not_before;
+    bool &                    has_not_after = opts.has_not_after;
+    bool &                    given_not_after = opts.given_not_after;
+    std::vector<std::string> &positional = positionals;
     /* SIGNATURES CERTS [CERTS...] */
     if (positional.empty()) {
         warn_msg("verify requires a SIGNATURES argument");
@@ -4978,56 +4500,21 @@ cmd_verify(int argc, char **argv)
 static int
 cmd_inline_verify(int argc, char **argv)
 {
-    uint64_t                 not_before = 0, not_after = 0;
-    bool                     has_not_before = false, has_not_after = false;
-    bool                     given_not_before = false, given_not_after = false;
-    bool                     dashdash = false;
-    std::string              verifications_out;
-    bool                     has_verifications_out = false;
-    std::vector<std::string> positional;
-    for (int i = 2; i < argc; i++) {
-        std::string arg = argv[i];
-        if (!dashdash) {
-            if (arg == "--") {
-                dashdash = true;
-                continue;
-            }
-            if (arg == "--debug") {
-                g_debug = true;
-                continue;
-            }
-            int res = parse_time_window(argc,
-                                        argv,
-                                        i,
-                                        not_before,
-                                        has_not_before,
-                                        given_not_before,
-                                        not_after,
-                                        has_not_after,
-                                        given_not_after);
-            if (res == -1) {
-                continue;
-            }
-            if (res != 0) {
-                return res;
-            }
-            std::string value;
-            res = option_value(argc, argv, i, argv[i], "--verifications-out", value);
-            if (res == 1) {
-                verifications_out = value;
-                has_verifications_out = true;
-                continue;
-            }
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (arg.compare(0, 2, "--") == 0) {
-                warn_msg("unsupported option '%s'", argv[i]);
-                return SOP_UNSUPPORTED_OPTION;
-            }
-        }
-        positional.push_back(arg);
+    cli::SopOptions          opts;
+    std::vector<std::string> positionals;
+    int                      parse_err = parse_sop_command(
+      "inline-verify", cli::SOP_CMD_INLINE_VERIFY, argc, argv, opts, positionals);
+    if (parse_err != SOP_OK) {
+        return parse_err;
     }
+    uint64_t &                not_before = opts.not_before;
+    uint64_t &                not_after = opts.not_after;
+    bool &                    has_not_before = opts.has_not_before;
+    bool &                    has_not_after = opts.has_not_after;
+    bool &                    given_not_after = opts.given_not_after;
+    std::string &             verifications_out = opts.verifications_out;
+    bool &                    has_verifications_out = opts.has_verifications_out;
+    std::vector<std::string> &positional = positionals;
     if (positional.empty()) {
         warn_msg("inline-verify requires at least one CERTS argument");
         return SOP_MISSING_ARG;
@@ -5111,31 +4598,15 @@ cmd_inline_verify(int argc, char **argv)
 static int
 cmd_extract_cert(int argc, char **argv)
 {
-    bool                     armor = true;
-    bool                     dashdash = false;
-    std::vector<std::string> positional;
-    for (int i = 2; i < argc; i++) {
-        std::string arg = argv[i];
-        if (!dashdash) {
-            if (arg == "--") {
-                dashdash = true;
-                continue;
-            }
-            if (arg == "--debug") {
-                g_debug = true;
-                continue;
-            }
-            if (arg == "--no-armor") {
-                armor = false;
-                continue;
-            }
-            if (arg.compare(0, 2, "--") == 0) {
-                warn_msg("unsupported option '%s'", argv[i]);
-                return SOP_UNSUPPORTED_OPTION;
-            }
-        }
-        positional.push_back(arg);
+    cli::SopOptions          opts;
+    std::vector<std::string> positionals;
+    int                      parse_err = parse_sop_command(
+      "extract-cert", cli::SOP_CMD_EXTRACT_CERT, argc, argv, opts, positionals);
+    if (parse_err != SOP_OK) {
+        return parse_err;
     }
+    bool &                            armor = opts.armor;
+    std::vector<std::string> &        positional = positionals;
     std::vector<std::vector<uint8_t>> blobs(positional.size());
     if (positional.empty()) {
         /* KEYS may be supplied on standard input */
@@ -5191,48 +4662,18 @@ cmd_extract_cert(int argc, char **argv)
 static int
 cmd_validate_userid(int argc, char **argv)
 {
-    bool                     addr_spec_only = false;
-    bool                     dashdash = false;
-    bool                     has_validate_at = false;
-    bool                     validate_at_none = false;
-    uint64_t                 validate_at = 0;
-    std::vector<std::string> positional;
-
-    for (int i = 2; i < argc; i++) {
-        std::string arg = argv[i];
-        if (!dashdash) {
-            if (arg == "--") {
-                dashdash = true;
-                continue;
-            }
-            if (arg == "--debug") {
-                g_debug = true;
-                continue;
-            }
-            if (arg == "--addr-spec-only") {
-                addr_spec_only = true;
-                continue;
-            }
-            std::string value;
-            int         res = option_value(argc, argv, i, argv[i], "--validate-at", value);
-            if (res == -1) {
-                return SOP_MISSING_ARG;
-            }
-            if (res == 1) {
-                if (!parse_sop_date(value, validate_at_none, validate_at)) {
-                    warn_msg("invalid --validate-at value '%s'", value.c_str());
-                    return SOP_BAD_DATA;
-                }
-                has_validate_at = true;
-                continue;
-            }
-            if (arg.compare(0, 2, "--") == 0) {
-                warn_msg("unsupported option '%s'", argv[i]);
-                return SOP_UNSUPPORTED_OPTION;
-            }
-        }
-        positional.push_back(arg);
+    cli::SopOptions          opts;
+    std::vector<std::string> positionals;
+    int                      parse_err = parse_sop_command(
+      "validate-userid", cli::SOP_CMD_VALIDATE_USERID, argc, argv, opts, positionals);
+    if (parse_err != SOP_OK) {
+        return parse_err;
     }
+    bool &                    addr_spec_only = opts.addr_spec_only;
+    bool &                    has_validate_at = opts.has_validate_at;
+    bool &                    validate_at_none = opts.validate_at_none;
+    uint64_t &                validate_at = opts.validate_at;
+    std::vector<std::string> &positional = positionals;
     /* USERID CERTS [CERTS...] */
     if (positional.empty()) {
         warn_msg("validate-userid requires a USERID argument");
@@ -5393,52 +4834,77 @@ rnpsop_main(int argc, char **argv)
     using namespace rnpsop;
     if (argc < 2) {
         print_usage(stderr);
-        return SOP_MISSING_ARG;
+        return cli::map_exit_code(cli::App::Rnpsop, cli::CliStatus::NoArguments);
     }
     std::string sub = argv[1];
     if ((sub == "help") || (sub == "--help") || (sub == "-h")) {
         print_usage(stdout);
         return SOP_OK;
     }
-    int res = SOP_UNSUPPORTED_SUBCOMMAND;
-    if (sub == "version") {
-        res = cmd_version(argc, argv);
-    } else if (sub == "list-profiles") {
-        res = cmd_list_profiles(argc, argv);
-    } else if (sub == "verify") {
-        res = cmd_verify(argc, argv);
-    } else if (sub == "inline-verify") {
-        res = cmd_inline_verify(argc, argv);
-    } else if (sub == "extract-cert") {
-        res = cmd_extract_cert(argc, argv);
-    } else if (sub == "validate-userid") {
-        res = cmd_validate_userid(argc, argv);
-    } else if (sub == "armor") {
-        res = cmd_armor(argc, argv);
-    } else if (sub == "dearmor") {
-        res = cmd_dearmor(argc, argv);
-    } else if (sub == "inline-detach") {
-        res = cmd_inline_detach(argc, argv);
-    } else if (sub == "sign") {
-        res = cmd_sign(argc, argv);
-    } else if (sub == "inline-sign") {
-        res = cmd_inline_sign(argc, argv);
-    } else if (sub == "encrypt") {
-        res = cmd_encrypt(argc, argv);
-    } else if (sub == "decrypt") {
-        res = cmd_decrypt(argc, argv);
-    } else if (sub == "generate-key") {
-        res = cmd_generate_key(argc, argv);
-    } else if (sub == "revoke-key") {
-        res = cmd_revoke_key(argc, argv);
-    } else if (sub == "certify-userid") {
-        res = cmd_certify_userid(argc, argv);
-    } else if (sub == "merge-certs") {
-        res = cmd_merge_certs(argc, argv);
-    } else if (sub == "change-key-password") {
-        res = cmd_change_key_password(argc, argv);
-    } else if (sub == "update-key") {
-        res = cmd_update_key(argc, argv);
+    int res = cli::map_exit_code(cli::App::Rnpsop, cli::CliStatus::UnsupportedCommand);
+    const cli::CommandSpec *cmd = cli::find_sop_command(sub);
+    if (cmd) {
+        switch (cmd->bit) {
+        case cli::SOP_CMD_VERSION:
+            res = cmd_version(argc, argv);
+            break;
+        case cli::SOP_CMD_LIST_PROFILES:
+            res = cmd_list_profiles(argc, argv);
+            break;
+        case cli::SOP_CMD_VERIFY:
+            res = cmd_verify(argc, argv);
+            break;
+        case cli::SOP_CMD_INLINE_VERIFY:
+            res = cmd_inline_verify(argc, argv);
+            break;
+        case cli::SOP_CMD_VALIDATE_USERID:
+            res = cmd_validate_userid(argc, argv);
+            break;
+        case cli::SOP_CMD_EXTRACT_CERT:
+            res = cmd_extract_cert(argc, argv);
+            break;
+        case cli::SOP_CMD_ARMOR:
+            res = cmd_armor(argc, argv);
+            break;
+        case cli::SOP_CMD_DEARMOR:
+            res = cmd_dearmor(argc, argv);
+            break;
+        case cli::SOP_CMD_INLINE_DETACH:
+            res = cmd_inline_detach(argc, argv);
+            break;
+        case cli::SOP_CMD_SIGN:
+            res = cmd_sign(argc, argv);
+            break;
+        case cli::SOP_CMD_INLINE_SIGN:
+            res = cmd_inline_sign(argc, argv);
+            break;
+        case cli::SOP_CMD_ENCRYPT:
+            res = cmd_encrypt(argc, argv);
+            break;
+        case cli::SOP_CMD_DECRYPT:
+            res = cmd_decrypt(argc, argv);
+            break;
+        case cli::SOP_CMD_GENERATE_KEY:
+            res = cmd_generate_key(argc, argv);
+            break;
+        case cli::SOP_CMD_REVOKE_KEY:
+            res = cmd_revoke_key(argc, argv);
+            break;
+        case cli::SOP_CMD_CERTIFY_USERID:
+            res = cmd_certify_userid(argc, argv);
+            break;
+        case cli::SOP_CMD_MERGE_CERTS:
+            res = cmd_merge_certs(argc, argv);
+            break;
+        case cli::SOP_CMD_CHANGE_KEY_PASSWORD:
+            res = cmd_change_key_password(argc, argv);
+            break;
+        case cli::SOP_CMD_UPDATE_KEY:
+            res = cmd_update_key(argc, argv);
+            break;
+        default:
+            break;
+        }
     } else {
         warn_msg("unsupported subcommand '%s'", argv[1]);
         print_usage(stderr);

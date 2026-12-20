@@ -1010,3 +1010,43 @@ TEST_F(rnp_tests, test_cli_rnp_permissive_key_load)
 
     delete_recursively(homedir);
 }
+
+TEST_F(rnp_tests, test_cli_option_validation_fixes)
+{
+    /* Invalid option values must fail instead of logging and continuing. */
+    assert_int_equal(2, call_rnp("rnp", "-r", "", "-s", FILES "/hello.txt", NULL));
+    assert_int_equal(2, call_rnp("rnp", "-z", "10", "-s", FILES "/hello.txt", NULL));
+    assert_int_equal(
+      2, call_rnp("rnp", "--pass-fd", "abc", "--list-packets", FILES "/hello.txt", NULL));
+    assert_int_equal(
+      2, call_rnp("rnp", "--numtries", "bogus", "--list-packets", FILES "/hello.txt", NULL));
+    assert_int_equal(
+      2, call_rnp("rnp", "--aead-chunk-bits", "17", "-e", FILES "/hello.txt", NULL));
+    assert_int_equal(1, call_rnp("rnpkeys", "--pass-fd", "abc", "--list-keys", NULL));
+
+    /* --help must not be reported as a conflicting command. */
+    assert_int_equal(0, call_rnp("rnp", "-s", "--help", NULL));
+    assert_int_equal(0, call_rnp("rnp", "--help", "-s", NULL));
+    assert_int_equal(0, call_rnp("rnp", "-s", "-v", "--help", NULL));
+    assert_int_equal(0, call_rnp("rnpkeys", "-g", "--help", NULL));
+    assert_int_equal(0, call_rnp("rnpkeys", "-g", "-l", "--help", NULL));
+}
+
+TEST_F(rnp_tests, test_cli_rnp_results_option)
+{
+    char *      dir = make_temp_dir();
+    std::string results = rnp::path::append(dir, "results.txt");
+    int         ret = call_rnp("rnp",
+                       "--homedir",
+                       "data/keyrings/1",
+                       "--results",
+                       results.c_str(),
+                       "-v",
+                       "data/test_messages/message.txt.sig",
+                       NULL);
+    assert_int_equal(ret, 0);
+    assert_true(rnp_file_exists(results.c_str()));
+    std::string text = file_to_str(results);
+    assert_true(text.find("Good signature") != std::string::npos);
+    delete_recursively(dir);
+}

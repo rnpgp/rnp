@@ -41,6 +41,7 @@ endif()
 # so it does not need the cli helpers shared by rnp and rnpkeys.
 add_executable(rnpsop
   rnpsop.cpp
+  ../cli/cli_options.cpp
 )
 
 if(BUILD_SHARED_LIBS)

@@ -384,10 +384,22 @@ Skip keys and signatures which fail to parse while loading keyrings or the key f
 +
 By default *rnp* fails the operation when a keyring contains malformed material. Note that keys with an unknown or unsupported-in-this-build public key algorithm are always skipped (primary keys with all of their user ids and subkeys, or the unsupported subkey alone), regardless of this option. See *rnpkeys(1)* for the equivalent option used during key import.
 
+=== Option summary
+
+include::rnp-options.adoc[]
+
 == EXIT STATUS
 
 _0_::
   Success.
+
+_1_::
+  Operation failure, or a command-line syntax error such as an unknown option or a
+  missing option argument.
+
+_2_::
+  An invalid option value, no arguments, a conflicting command, or an
+  initialization error.
 
 _Non-zero_::
   Failure.

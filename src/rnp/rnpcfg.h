@@ -45,7 +45,6 @@
 #define CFG_NO_OUTPUT "no_output"        /* do not output any data - just verify or process */
 #define CFG_INFILE "infile"              /* name/path of the input file */
 #define CFG_SETFNAME "setfname"          /* file name to embed into the literal data packet */
-#define CFG_RESULTS "results"            /* name/path for results, not used right now */
 #define CFG_KEYSTOREFMT "keystorefmt"    /* keyring format : GPG, G10, KBX */
 #define CFG_COREDUMPS "coredumps"        /* enable/disable core dumps. 1 or 0. */
 #define CFG_NEEDSSECKEY "needsseckey"    /* needs secret key for the ongoing operation */
@@ -72,13 +71,13 @@
 #define CFG_S2K_MSEC "s2k-msec"     /* number of milliseconds S2K should target */
 #define CFG_ENCRYPT_PK "encrypt_pk" /* public key should be used during encryption */
 #define CFG_ENCRYPT_SK "encrypt_sk" /* password encryption should be used */
-#define CFG_IO_RESS "ress"          /* results stream */
+#define CFG_IO_RESS "ress"          /* results stream (see --results) */
 #define CFG_NUMBITS "numbits"       /* number of bits in generated key */
 #define CFG_EXPERT "expert"         /* expert key generation mode */
 #define CFG_ZLEVEL "zlevel"         /* compression level: 0..9 (0 for no compression) */
 #define CFG_ZALG "zalg"             /* compression algorithm: zip, zlib or bzip2 */
 #define CFG_AEAD "aead"             /* if nonzero then AEAD encryption mode, int */
-#define CFG_AEAD_CHUNK "aead_chunk" /* AEAD chunk size bits, int from 0 to 56 */
+#define CFG_AEAD_CHUNK "aead_chunk" /* AEAD chunk size bits, int from 0 to 16 */
 #define CFG_KEYSTORE_DISABLED \
     "disable_keystore"            /* indicates whether keystore must be initialized */
 #define CFG_FORCE "force"         /* force command to succeed operation */

@@ -265,6 +265,24 @@ void        cli_rnp_print_feature(FILE *fp, const char *type, const char *printe
 const std::string cli_rnp_alg_to_ffi(const std::string &alg);
 
 /**
+ * @brief Resolve and validate a hash algorithm name for the CLI.
+ *
+ * @param hash algorithm name as supplied on the command line
+ * @param normalized receives the FFI algorithm name on success
+ * @return true if the algorithm is supported, or false otherwise.
+ */
+bool cli_rnp_normalize_hash(const std::string &hash, std::string &normalized);
+
+/**
+ * @brief Resolve and validate a symmetric cipher name for the CLI.
+ *
+ * @param cipher algorithm name as supplied on the command line
+ * @param normalized receives the FFI algorithm name on success
+ * @return true if the algorithm is supported, or false otherwise.
+ */
+bool cli_rnp_normalize_cipher(const std::string &cipher, std::string &normalized);
+
+/**
  * @brief Attempt to set hash algorithm using the value provided.
  *
  * @param cfg config
