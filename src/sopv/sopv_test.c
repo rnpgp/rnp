@@ -142,10 +142,16 @@ main(void)
     CHECK(read_file(data_dir, "test_key_validity/alice-pub.asc", &cert_data, &cert_len));
     CHECK(read_file(data_dir, "test_key_validity/alice-source.txt.sig", &sig_data, &sig_len));
     CHECK(read_file(data_dir, "test_stream_signatures/source.txt", &msg_data, &msg_len));
+#if defined(SOPV_TEST_CRYPTO_REFRESH)
     CHECK(
       read_file(data_dir, "RFC9580/A.3.transferable-pubkey-v6.asc", &cert2_data, &cert2_len));
     CHECK(read_file(
       data_dir, "RFC9580/A.7.-sample-inline-signed-message.asc", &inline_data, &inline_len));
+#else
+    CHECK(read_file(data_dir, "test_key_validity/alice-pub.asc", &cert2_data, &cert2_len));
+    CHECK(read_file(
+      data_dir, "test_key_validity/alice-source.txt.signed", &inline_data, &inline_len));
+#endif
     CHECK(read_file(data_dir,
                     "test_key_validity/alice-superseded-cert.pgp",
                     &revoked_soft_data,
@@ -326,6 +332,7 @@ main(void)
     op = NULL;
 
     /* inline verification returns the message body */
+#if defined(SOPV_TEST_CRYPTO_REFRESH)
     static const char expected_body[] =
       "What we need from the grocery store:\n\n- tofu\n- vegetables\n- noodles\n";
     CHECK(sop_certs_from_bytes(ctx, cert2_data, cert2_len, "a3.asc", &certs2) == SOP_OK);
@@ -338,6 +345,18 @@ main(void)
     CHECK(verifs != NULL && body != NULL);
     CHECK(sop_buf_size(body) == sizeof(expected_body) - 1);
     CHECK(memcmp(sop_buf_data(body), expected_body, sizeof(expected_body) - 1) == 0);
+#else
+    CHECK(sop_certs_from_bytes(ctx, cert2_data, cert2_len, "alice.asc", &certs2) == SOP_OK);
+    CHECK(sop_inlinesigned_from_bytes(ctx, inline_data, inline_len, &inlinesigned) == SOP_OK);
+    verifs = NULL;
+    body = NULL;
+    CHECK(sop_op_verify_new(ctx, &op) == SOP_OK);
+    CHECK(sop_op_verify_add_signers(op, certs2) == SOP_OK);
+    CHECK(sop_op_verify_inline_execute(op, inlinesigned, &verifs, &body) == SOP_OK);
+    CHECK(verifs != NULL && body != NULL);
+    CHECK(sop_buf_size(body) == msg_len);
+    CHECK(memcmp(sop_buf_data(body), msg_data, msg_len) == 0);
+#endif
     CHECK(sop_verifications_count(verifs, &count) == SOP_OK && count >= 1);
     CHECK(sop_op_verify_inline_execute(op, inlinesigned, &verifs, &body) ==
           SOP_OPERATION_ALREADY_EXECUTED);

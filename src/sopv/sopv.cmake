@@ -130,7 +130,8 @@ if (BUILD_TESTING)
   add_executable(sopv_test "${PROJECT_SOURCE_DIR}/src/sopv/sopv_test.c")
   target_include_directories(sopv_test PRIVATE "${PROJECT_SOURCE_DIR}/include")
   target_compile_definitions(sopv_test PRIVATE
-    SOPV_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/src/tests/data")
+    SOPV_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/src/tests/data"
+    $<$<BOOL:${ENABLE_CRYPTO_REFRESH}>:SOPV_TEST_CRYPTO_REFRESH>)
   target_link_libraries(sopv_test PRIVATE sopv)
   add_test(NAME sopv_test COMMAND sopv_test)
 endif()
