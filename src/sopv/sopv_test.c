@@ -367,17 +367,16 @@ main(void)
 
     /* invalid packet headers and malformed cleartext headers are rejected */
     {
-        sop_sigs *        badsigs3 = NULL;
-        sop_inlinesigned *badinline3 = NULL;
+        sop_sigs *           badsigs3 = NULL;
+        sop_inlinesigned *   badinline3 = NULL;
         static const uint8_t bad_packet[] = {'B', 0x00};
         static const char    bad_cleartext[] = "-----BEGIN PGP SIGNED MESSAGE-----garbage";
         CHECK(sop_sigs_from_bytes(ctx, bad_packet, sizeof(bad_packet), &badsigs3) ==
               SOP_BAD_DATA);
         CHECK(badsigs3 == NULL);
-        CHECK(sop_inlinesigned_from_bytes(ctx,
-                                          (const uint8_t *) bad_cleartext,
-                                          strlen(bad_cleartext),
-                                          &badinline3) == SOP_BAD_DATA);
+        CHECK(sop_inlinesigned_from_bytes(
+                ctx, (const uint8_t *) bad_cleartext, strlen(bad_cleartext), &badinline3) ==
+              SOP_BAD_DATA);
         CHECK(badinline3 == NULL);
     }
 

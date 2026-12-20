@@ -611,7 +611,7 @@ validate_cleartext_signed(const uint8_t *data, size_t len)
         return false;
     }
     pos = sig_begin;
-    bool have_end = false;
+    bool   have_end = false;
     size_t sig_end_offset = 0;
     while (pos < len) {
         size_t line_start = pos;
@@ -642,8 +642,7 @@ validate_cleartext_signed(const uint8_t *data, size_t len)
         return false;
     }
     for (size_t i = pos; i < len; i++) {
-        if ((data[i] != ' ') && (data[i] != '\t') && (data[i] != '\r') &&
-            (data[i] != '\n')) {
+        if ((data[i] != ' ') && (data[i] != '\t') && (data[i] != '\r') && (data[i] != '\n')) {
             return false;
         }
     }
