@@ -127,18 +127,24 @@ TEST_F(rnp_tests, test_cli_option_definition_table)
                     if (available) {
                         EXPECT_NE(help.find("--" + spec.long_name), std::string::npos)
                           << "missing from help: --" << spec.long_name;
+                        EXPECT_NE(man.find("--" + spec.long_name), std::string::npos)
+                          << "missing from man fragment: --" << spec.long_name;
+                    } else {
+                        EXPECT_EQ(man.find("--" + spec.long_name), std::string::npos)
+                          << "unavailable option in man fragment: --" << spec.long_name;
                     }
-                    EXPECT_NE(man.find("--" + spec.long_name), std::string::npos)
-                      << "missing from man fragment: --" << spec.long_name;
                 } else if (spec.short_name) {
                     std::string shortopt = "-";
                     shortopt += spec.short_name;
                     if (available) {
                         EXPECT_NE(help.find(shortopt), std::string::npos)
                           << "missing from help: " << shortopt;
+                        EXPECT_NE(man.find("*" + shortopt + "*"), std::string::npos)
+                          << "missing from man fragment: " << shortopt;
+                    } else {
+                        EXPECT_EQ(man.find("*" + shortopt + "*"), std::string::npos)
+                          << "unavailable option in man fragment: " << shortopt;
                     }
-                    EXPECT_NE(man.find("*" + shortopt + "*"), std::string::npos)
-                      << "missing from man fragment: " << shortopt;
                 }
                 EXPECT_FALSE(spec.help.empty());
             }
@@ -163,14 +169,24 @@ TEST_F(rnp_tests, test_cli_option_definition_table)
         }
     }
 
-    /* The generated man fragments are checked in and must match the table. */
+    /* The checked-in man fragments represent the full-feature build; compare
+     * them exactly only when every feature-gated option is available. */
     const std::string source_dir = RNP_SOURCE_DIR;
-    EXPECT_EQ(read_text_file(source_dir + "/src/rnp/rnp-options.adoc"),
-              cli::render_man_options(cli::App::Rnp));
-    EXPECT_EQ(read_text_file(source_dir + "/src/rnpkeys/rnpkeys-options.adoc"),
-              cli::render_man_options(cli::App::Rnpkeys));
-    EXPECT_EQ(read_text_file(source_dir + "/src/rnpsop/rnpsop-options.adoc"),
-              cli::render_man_options(cli::App::Rnpsop));
+    bool              all_available = true;
+    for (const auto &spec : cli::options()) {
+        if ((spec.flags & cli::OPTION_HIDDEN) == 0 && !cli::option_available(spec)) {
+            all_available = false;
+            break;
+        }
+    }
+    if (all_available) {
+        EXPECT_EQ(read_text_file(source_dir + "/src/rnp/rnp-options.adoc"),
+                  cli::render_man_options(cli::App::Rnp));
+        EXPECT_EQ(read_text_file(source_dir + "/src/rnpkeys/rnpkeys-options.adoc"),
+                  cli::render_man_options(cli::App::Rnpkeys));
+        EXPECT_EQ(read_text_file(source_dir + "/src/rnpsop/rnpsop-options.adoc"),
+                  cli::render_man_options(cli::App::Rnpsop));
+    }
 
     std::string rnp_man = read_text_file(source_dir + "/src/rnp/rnp.1.adoc");
     std::string rnpkeys_man = read_text_file(source_dir + "/src/rnpkeys/rnpkeys.1.adoc");
@@ -318,6 +334,10 @@ TEST_F(rnp_tests, test_cli_option_parser_validation)
     auto unknown = parse(cli::App::Rnp, {"--bogus"}, rnp);
     EXPECT_EQ(unknown.result.error, cli::ParseErrorKind::UnknownOption);
     EXPECT_EQ(cli::map_parse_error(cli::App::Rnp, unknown.result), 1);
+
+    auto empty_name = parse(cli::App::Rnp, {"--=value"}, rnp);
+    EXPECT_EQ(empty_name.result.error, cli::ParseErrorKind::UnknownOption);
+    EXPECT_EQ(cli::map_parse_error(cli::App::Rnp, empty_name.result), 1);
 
     auto unexpected = parse(cli::App::Rnp, {"--armor=yes"}, rnp);
     EXPECT_EQ(unexpected.result.error, cli::ParseErrorKind::UnexpectedValue);

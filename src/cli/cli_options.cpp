@@ -2442,6 +2442,9 @@ parse_args(
                 bool        attached = eq != std::string::npos;
                 std::string name = attached ? body.substr(0, eq) : body;
                 std::string value = attached ? body.substr(eq + 1) : std::string();
+                if (name.empty()) {
+                    return fail_unknown(arg);
+                }
 
                 LongOptionMatch match = find_long_option(
                   table, app, config.subcommands, name, config.allow_abbreviations);
@@ -2761,7 +2764,7 @@ render_man_options(App app)
 
     std::vector<std::string> emitted;
     for (const auto &spec : table) {
-        if ((spec.app != app) || (spec.flags & OPTION_HIDDEN)) {
+        if ((spec.app != app) || (spec.flags & OPTION_HIDDEN) || !option_available(spec)) {
             continue;
         }
         std::string key = std::to_string(spec.id) + ":" + spec.long_name + ":" + spec.metavar +
