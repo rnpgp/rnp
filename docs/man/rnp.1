@@ -673,11 +673,324 @@ Skip keys and signatures which fail to parse while loading keyrings or the key f
 .sp
 By default \fBrnp\fP fails the operation when a keyring contains malformed material. Note that keys with an unknown or unsupported\-in\-this\-build public key algorithm are always skipped (primary keys with all of their user ids and subkeys, or the unsupported subkey alone), regardless of this option. See \fBrnpkeys(1)\fP for the equivalent option used during key import.
 .RE
+.SS "Option summary"
+.sp
+\fB\-h\fP, \fB\-\-help\fP
+.RS 4
+This help message.
+.RE
+.sp
+\fB\-V\fP, \fB\-\-version\fP
+.RS 4
+Print RNP version information.
+.RE
+.sp
+\fB\-\-capabilities\fP
+.RS 4
+Print the algorithm capability report as JSON.
+.RE
+.sp
+\fB\-e\fP, \fB\-\-encrypt\fP
+.RS 4
+Encrypt data using the public key(s).
+.RE
+.sp
+\fB\-r\fP, \fB\-\-recipient\fP key
+.RS 4
+Specify recipient\(cqs key via uid/keyid/fingerprint.
+.RE
+.sp
+\fB\-\-v3\-pkesk\-only\fP
+.RS 4
+Only create v3 PKESK (otherwise v6 will be created if appropriate).
+.RE
+.sp
+\fB\-\-enable\-v6\-skesk\fP
+.RS 4
+Enable creation of v6 SKESK if AEAD is used.
+.RE
+.sp
+\fB\-\-cipher\fP name
+.RS 4
+Specify symmetric cipher, used for encryption.
+.RE
+.sp
+\fB\-\-aead\fP [=EAX, OCB, GCM]
+.RS 4
+Use AEAD for encryption.
+.RE
+.sp
+\fB\-\-no\-pqc\-sign\-subkey\fP
+.RS 4
+Do not prefer the signer\(cqs PQC signing subkey for encrypt\-and\-sign.
+.RE
+.sp
+\fB\-z\fP 0..9
+.RS 4
+Set the compression level.
+.RE
+.sp
+\fB\-\-zip\fP
+.RS 4
+Use the ZIP compression algorithm.
+.RE
+.sp
+\fB\-\-zlib\fP
+.RS 4
+Use the ZLib compression algorithm.
+.RE
+.sp
+\fB\-\-bzip\fP, \fB\-\-bzip2\fP
+.RS 4
+Use the BZip2 compression algorithm.
+.RE
+.sp
+\fB\-\-armor\fP, \fB\-\-ascii\fP, \fB\-\-armour\fP
+.RS 4
+Apply ASCII armor to the encryption/signing output.
+.RE
+.sp
+\fB\-\-no\-wrap\fP
+.RS 4
+Do not wrap the output in a literal data packet.
+.RE
+.sp
+\fB\-c\fP, \fB\-\-symmetric\fP
+.RS 4
+Encrypt data using the password(s).
+.RE
+.sp
+\fB\-\-passwords\fP num
+.RS 4
+Encrypt to the specified number of passwords.
+.RE
+.sp
+\fB\-s\fP, \fB\-\-sign\fP
+.RS 4
+Sign data. May be combined with encryption.
+.RE
+.sp
+\fB\-\-detach\fP, \fB\-\-detached\fP
+.RS 4
+Produce detached signature.
+.RE
+.sp
+\fB\-\-text\fP
+.RS 4
+Use canonical text document signature (signature type 0x01).
+.RE
+.sp
+\fB\-u\fP, \fB\-\-userid\fP uid
+.RS 4
+Specify signing key(s) via uid/keyid/fingerprint.
+.RE
+.sp
+\fB\-\-hash\fP alg
+.RS 4
+Specify hash algorithm, used during signing.
+.RE
+.sp
+\fB\-\-allow\-weak\-hash\fP
+.RS 4
+Allow usage of a weak hash algorithm.
+.RE
+.sp
+\fB\-\-allow\-sha1\-key\-sigs\fP
+.RS 4
+Allow usage of a SHA\-1 key signatures.
+.RE
+.sp
+\fB\-\-clearsign\fP
+.RS 4
+Cleartext\-sign data.
+.RE
+.sp
+\fB\-d\fP, \fB\-\-decrypt\fP
+.RS 4
+Decrypt and output data, verifying signatures.
+.RE
+.sp
+\fB\-\-allow\-unprotected\fP
+.RS 4
+Allow decryption of data without integrity protection.
+.RE
+.sp
+\fB\-v\fP, \fB\-\-verify\fP
+.RS 4
+Verify signatures, without outputting data.
+.RE
+.sp
+\fB\-\-verify\-cat\fP
+.RS 4
+Verify signatures, and output the data (like \-\-decrypt, but for signed\-only or detached\-signature messages).
+.RE
+.sp
+\fB\-\-source\fP file
+.RS 4
+Specify source for the detached signature.
+.RE
+.sp
+\fB\-\-dearmor\fP
+.RS 4
+Strip ASCII armor from the data, outputting binary.
+.RE
+.sp
+\fB\-\-enarmor\fP [=msg|pubkey|seckey|sign]
+.RS 4
+Add ASCII armor to the data.
+.RE
+.sp
+\fB\-\-list\-packets\fP
+.RS 4
+List OpenPGP packets from the input.
+.RE
+.sp
+\fB\-\-json\fP
+.RS 4
+Use JSON output instead of human\-readable.
+.RE
+.sp
+\fB\-\-grips\fP
+.RS 4
+Dump key fingerprints and grips.
+.RE
+.sp
+\fB\-\-mpi\fP
+.RS 4
+Dump MPI values from packets (key material is not masked).
+.RE
+.sp
+\fB\-\-raw\fP
+.RS 4
+Dump raw packet contents as well (cannot be combined with \-\-strip\-confidential).
+.RE
+.sp
+\fB\-\-strip\-confidential\fP
+.RS 4
+Mask confidential values: user IDs, key IDs, fingerprints and grips are replaced with placeholders; masked JSON values are placeholder strings, not hex.
+.RE
+.sp
+\fB\-\-homedir\fP, \fB\-\-home\fP path
+.RS 4
+Override home directory (default is ~/.rnp/).
+.RE
+.sp
+\fB\-f\fP, \fB\-\-keyfile\fP file
+.RS 4
+Load key(s) only from the file specified.
+.RE
+.sp
+\fB\-\-output\fP [file, \-]
+.RS 4
+Write data to the specified file or stdout.
+.RE
+.sp
+\fB\-\-overwrite\fP
+.RS 4
+Overwrite output file without a prompt.
+.RE
+.sp
+\fB\-\-password\fP password
+.RS 4
+Password used during operation.
+.RE
+.sp
+\fB\-\-pass\-fd\fP num
+.RS 4
+Read password(s) from the file descriptor.
+.RE
+.sp
+\fB\-\-results\fP file
+.RS 4
+Write operation results to the specified file.
+.RE
+.sp
+\fB\-\-numtries\fP num|unlimited
+.RS 4
+Number of password attempts, or \*(Aqunlimited\*(Aq.
+.RE
+.sp
+\fB\-\-s2k\-iterations\fP num
+.RS 4
+Set the number of iterations for the S2K process.
+.RE
+.sp
+\fB\-\-s2k\-msec\fP msec
+.RS 4
+Calculate S2K iterations based on a provided time in milliseconds.
+.RE
+.sp
+\fB\-\-aead\-chunk\-bits\fP bits
+.RS 4
+Set AEAD chunk size bits, from 0 to 16.
+.RE
+.sp
+\fB\-\-creation\fP time
+.RS 4
+Override signature creation time.
+.RE
+.sp
+\fB\-\-expiration\fP, \fB\-\-expiry\fP time
+.RS 4
+Set signature expiration time.
+.RE
+.sp
+\fB\-\-keystore\-format\fP format
+.RS 4
+Set keystore format (GPG, KBX, G10 or GPG21).
+.RE
+.sp
+\fB\-\-notty\fP
+.RS 4
+Do not output anything to the TTY.
+.RE
+.sp
+\fB\-\-current\-time\fP time
+.RS 4
+Override system\(cqs time.
+.RE
+.sp
+\fB\-\-set\-filename\fP name
+.RS 4
+Override file name, stored inside of OpenPGP message.
+.RE
+.sp
+\fB\-\-permissive\fP
+.RS 4
+Skip keys/signatures which fail to parse during keyring loading.
+.RE
+.sp
+\fB\-\-allow\-old\-ciphers\fP
+.RS 4
+Allow to use 64\-bit ciphers (CAST5, 3DES, IDEA, BLOWFISH).
+.RE
+.sp
+\fB\-\-allow\-hidden\fP
+.RS 4
+Allow hidden recipient support.
+.RE
+.sp
+\fB\-\-coredumps\fP
+.RS 4
+Allow core dumps instead of disabling them.
+.RE
 .SH "EXIT STATUS"
 .sp
 \fI0\fP
 .RS 4
 Success.
+.RE
+.sp
+\fI1\fP
+.RS 4
+Operation failure, or a command\-line syntax error such as an unknown option or a
+missing option argument.
+.RE
+.sp
+\fI2\fP
+.RS 4
+An invalid option value, no arguments, a conflicting command, or an
+initialization error.
 .RE
 .sp
 \fINon\-zero\fP

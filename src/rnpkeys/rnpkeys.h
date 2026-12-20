@@ -26,53 +26,10 @@ typedef enum {
     CMD_EDIT_KEY,
     CMD_SHOW_PHOTO,
     CMD_VERSION,
-    CMD_HELP,
-
-    /* options */
-    OPT_KEY_STORE_FORMAT,
-    OPT_USERID,
-    OPT_HOMEDIR,
-    OPT_NUMBITS,
-    OPT_ALG,
-    OPT_SUB_ALG,
-    OPT_ALLOW_WEAK_HASH,
-    OPT_ALLOW_SHA1,
-    OPT_HASH_ALG,
-    OPT_COREDUMPS,
-    OPT_PASSWDFD,
-    OPT_PASSWD,
-    OPT_RESULTS,
-    OPT_CIPHER,
-    OPT_EXPERT,
-    OPT_OUTPUT,
-    OPT_OVERWRITE,
-    OPT_FORCE,
-    OPT_SECRET,
-    OPT_S2K_ITER,
-    OPT_S2K_MSEC,
-    OPT_EXPIRATION,
-    OPT_WITH_SIGS,
-    OPT_REV_TYPE,
-    OPT_REV_REASON,
-    OPT_PERMISSIVE,
-    OPT_NOTTY,
-    OPT_FIX_25519_BITS,
-    OPT_CHK_25519_BITS,
-    OPT_CURTIME,
-    OPT_ALLOW_OLD_CIPHERS,
-    OPT_ADD_SUBKEY,
-    OPT_ADD_PHOTO,
-    OPT_SET_EXPIRE,
-    OPT_KEYFILE,
-    OPT_VERBOSE,
-
-    /* debug */
-    OPT_DEBUG
+    CMD_HELP
 } optdefs_t;
 
 bool rnp_cmd(cli_rnp_t *rnp, optdefs_t cmd, const char *f);
-bool setoption(rnp_cfg &cfg, optdefs_t *cmd, int val, const char *arg);
-void print_usage(const char *usagemsg);
 
 /**
  * @brief Initializes rnpkeys. Function allocates memory dynamically for

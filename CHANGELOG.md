@@ -156,12 +156,25 @@
 * Write CLI output through a temporary file in the target directory and rename it
   when the operation succeeds, so a failed verification, decryption, signing or
   encryption no longer leaves a truncated output file behind. (#573)
+* CLI validation fixes made while sharing the option definitions:
+  `--pass-fd` now requires a numeric descriptor, `--numtries unlimited` works,
+  empty `--recipient` values and invalid compression levels fail instead of being
+  ignored, `rnp --results` writes to the results stream, `--help` no longer
+  conflicts with a command, and `rnpkeys --help` reports the correct default RSA
+  key size (3072). (#2774)
 
 #### Changed
 
 * Size the AES key-wrap algorithm name buffers so that GCC
   `-Wformat-truncation` does not warn on the `AES-%zu` formatting in the Botan
   backend code.
+* `rnp`, `rnpkeys` and `rnpsop` now share one command/option definition table and
+  option parser instead of three independent parsers. Options are parsed into
+  typed option structures, `--help` and the man page option summaries are
+  generated from the shared definitions, and a drift test keeps the checked-in
+  man fragments in sync. The exit-code mapping is centralised and documented in
+  the man pages. Existing option spellings, aliases and argument syntax remain
+  compatible. (#2774)
 * Rename the feature-indicator macros defined in `<rnp/rnp_export.h>` from
   `RNP_EXPERIMENTAL_CRYPTO_REFRESH` and `RNP_EXPERIMENTAL_PQC` to
   `RNP_CRYPTO_REFRESH` and `RNP_PQC`, as crypto-refresh (RFC 9580) and

@@ -50,6 +50,7 @@ endif()
 # for the headers
 add_executable(rnp
   rnp.cpp
+  ../cli/cli_options.cpp
   fficli.cpp
   rnpcfg.cpp
   ../rnpkeys/tui.cpp

@@ -1,0 +1,153 @@
+// This section is generated from the shared CLI option definitions.
+// Regenerate with: rnp-cli-docgen <rnp|rnpkeys|rnpsop> <output>
+
+*-h*, *--help*:::
+This help message.
+
+*-V*, *--version*:::
+Print RNP version information.
+
+*-g*, *--generate-key*, *--gen*, *--gen-key*, *--generate*:::
+Generate a new keypair (default is RSA).
+
+*--userid* userid:::
+Specify key's userid.
+
+*--alg* algorithm:::
+Set primary key algorithm (default is RSA).
+
+*--sub-alg* algorithm:::
+Add a subkey with the specified algorithm.
+
+*--expert*:::
+Select key type, size, and additional parameters.
+
+*--numbits* bits:::
+Override default key size (3072).
+
+*--expiration* time:::
+Set key and subkey expiration time.
+
+*--cipher* cipher:::
+Set cipher used to encrypt a secret key.
+
+*--hash* hash:::
+Set hash which is used for key derivation.
+
+*--allow-weak-hash*:::
+Allow usage of a weak hash algorithm.
+
+*--allow-sha1-key-sigs*:::
+Allow usage of a SHA-1 key signatures.
+
+*-l*, *--list-keys*:::
+List keys in the keyrings.
+
+*--secret*:::
+List or export secret keys instead of public ones.
+
+*--with-sigs*:::
+List signatures as well.
+
+*--import*:::
+Import keys or signatures.
+
+*--import-keys*, *--import-key*:::
+Import keys.
+
+*--import-sigs*:::
+Import signatures.
+
+*--permissive*:::
+Skip erroring keys/sigs instead of failing.
+
+*--export-key*:::
+Export a key.
+
+*--export-autocrypt-key*:::
+Export a key in Autocrypt format.
+
+*--export-rev*, *--export-revocation*:::
+Export a key's revocation.
+
+*--rev-type* type:::
+Set revocation type.
+
+*--rev-reason* reason:::
+Human-readable reason for revocation.
+
+*--revoke-key*:::
+Revoke a key specified.
+
+*--remove-key*:::
+Remove a key specified.
+
+*--edit-key*:::
+Edit key properties.
+
+*--add-subkey*:::
+Add new subkey.
+
+*--add-photo* FILE:::
+Add photo ID to the key.
+
+*--check-cv25519-bits*:::
+Check whether Cv25519 subkey bits are correct.
+
+*--fix-cv25519-bits*:::
+Fix Cv25519 subkey bits.
+
+*--set-expire* time:::
+Set key expiration time.
+
+*--showphoto*:::
+Extract the photo ID of the key.
+
+*--homedir*, *--home* dir:::
+Override home directory (default is ~/.rnp/).
+
+*--password* password:::
+Password, which should be used during operation.
+
+*--pass-fd* num:::
+Read password(s) from the file descriptor.
+
+*--force*:::
+Force operation (like secret key removal).
+
+*--keyfile* file:::
+Load key(s) only from the file specified.
+
+*--output* [file, -]:::
+Write data to the specified file or stdout.
+
+*--overwrite*:::
+Overwrite output file without a prompt.
+
+*--results* file:::
+Write operation results to the specified file.
+
+*--notty*:::
+Do not write anything to the TTY.
+
+*--verbose*:::
+Print additional information about the ongoing operation.
+
+*--current-time* time:::
+Override system's time.
+
+*--allow-old-ciphers*:::
+Allow to use 64-bit ciphers (CAST5, 3DES, IDEA, BLOWFISH).
+
+*--keystore-format* format:::
+Set keystore format (GPG, KBX, G10 or GPG21).
+
+*--s2k-iterations* num:::
+Set the number of iterations for the S2K process.
+
+*--s2k-msec* msec:::
+Calculate S2K iterations based on a provided time in milliseconds.
+
+*--coredumps*:::
+Allow core dumps instead of disabling them.
+

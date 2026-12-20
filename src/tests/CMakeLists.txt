@@ -91,6 +91,7 @@ if(CRYPTO_BACKEND_BOTAN3)
 endif()
 
 set(RNP_TEST_SOURCES
+  ../cli/cli_options.cpp
   ../rnp/rnpcfg.cpp
   ../rnp/fficli.cpp
   ../rnp/rnp.cpp
@@ -109,6 +110,7 @@ set(RNP_TEST_SOURCES
   cipher.cpp
   cipher_cxx.cpp
   cli.cpp
+  cli_options.cpp
   exportkey.cpp
   packet-metadata.cpp
   sig-subpacket.cpp
@@ -250,10 +252,13 @@ if (CRYPTO_BACKEND_LOWERCASE STREQUAL "openssl")
   target_link_libraries(rnp_tests PRIVATE OpenSSL::Crypto)
 endif()
 
+file(TO_CMAKE_PATH "${PROJECT_SOURCE_DIR}" RNP_TEST_SOURCE_DIR)
+
 target_compile_definitions(rnp_tests
   PRIVATE
     RNP_RUN_TESTS
     RNP_STATIC
+    RNP_SOURCE_DIR="${RNP_TEST_SOURCE_DIR}"
     # let the crypto-refresh/pqc-gated test files see the feature flags
     $<$<BOOL:${ENABLE_CRYPTO_REFRESH}>:ENABLE_CRYPTO_REFRESH>
     $<$<BOOL:${ENABLE_PQC}>:ENABLE_PQC>

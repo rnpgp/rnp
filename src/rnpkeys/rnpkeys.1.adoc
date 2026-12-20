@@ -443,10 +443,18 @@ Print additional information about the ongoing operation. +
 During the key import *rnpkeys* reports the number of the key it is about to process, and
 names the last successfully processed key if the import stops in the middle of the input.
 
+==== Option summary
+
+include::rnpkeys-options.adoc[]
+
 == EXIT STATUS
 
 _0_::
   Success.
+
+_1_::
+  Failure, including command-line syntax errors, invalid option values,
+  conflicting commands, and initialization errors.
 
 _Non-zero_::
   Failure.

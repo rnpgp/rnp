@@ -1410,11 +1410,34 @@ cli_rnp_alg_to_ffi(const std::string &alg)
 }
 
 bool
+cli_rnp_normalize_hash(const std::string &hash, std::string &normalized)
+{
+    bool        supported = false;
+    std::string alg = cli_rnp_alg_to_ffi(hash);
+    if (rnp_supports_feature(RNP_FEATURE_HASH_ALG, alg.c_str(), &supported) || !supported) {
+        return false;
+    }
+    normalized = std::move(alg);
+    return true;
+}
+
+bool
+cli_rnp_normalize_cipher(const std::string &cipher, std::string &normalized)
+{
+    bool        supported = false;
+    std::string alg = cli_rnp_alg_to_ffi(cipher);
+    if (rnp_supports_feature(RNP_FEATURE_SYMM_ALG, alg.c_str(), &supported) || !supported) {
+        return false;
+    }
+    normalized = std::move(alg);
+    return true;
+}
+
+bool
 cli_rnp_set_hash(rnp_cfg &cfg, const std::string &hash)
 {
-    bool  supported = false;
-    auto &alg = cli_rnp_alg_to_ffi(hash);
-    if (rnp_supports_feature(RNP_FEATURE_HASH_ALG, alg.c_str(), &supported) || !supported) {
+    std::string alg;
+    if (!cli_rnp_normalize_hash(hash, alg)) {
         ERR_MSG("Unsupported hash algorithm: %s", hash.c_str());
         return false;
     }
@@ -1425,9 +1448,8 @@ cli_rnp_set_hash(rnp_cfg &cfg, const std::string &hash)
 bool
 cli_rnp_set_cipher(rnp_cfg &cfg, const std::string &cipher)
 {
-    bool  supported = false;
-    auto &alg = cli_rnp_alg_to_ffi(cipher);
-    if (rnp_supports_feature(RNP_FEATURE_SYMM_ALG, alg.c_str(), &supported) || !supported) {
+    std::string alg;
+    if (!cli_rnp_normalize_cipher(cipher, alg)) {
         ERR_MSG("Unsupported encryption algorithm: %s", cipher.c_str());
         return false;
     }

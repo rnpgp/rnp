@@ -376,6 +376,21 @@ add_subdirectory(src/rnp)
 add_subdirectory(src/rnpkeys)
 add_subdirectory(src/rnpsop)
 
+# Generates the AsciiDoc option summary fragments checked in next to the man
+# page sources, so `--help` and man documentation share one option definition.
+add_executable(rnp-cli-docgen
+  src/cli/cli_docgen.cpp
+  src/cli/cli_options.cpp
+  $<TARGET_OBJECTS:rnp-common>
+)
+target_include_directories(rnp-cli-docgen
+  PRIVATE
+    "${PROJECT_SOURCE_DIR}/src"
+    "${PROJECT_SOURCE_DIR}/src/lib"
+    "${PROJECT_BINARY_DIR}/src/lib"
+    "${PROJECT_SOURCE_DIR}/src/common"
+)
+
 # Capability-matrix and CBOM generators (issues #2645 / #2646).
 # Opt-in developer/release targets: nothing depends on them, so a default
 # build (and CI) never runs them. `capability-matrix` regenerates the
