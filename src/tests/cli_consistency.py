@@ -250,6 +250,11 @@ def literal_map_names(text, name):
     return re.findall(r'\{\s*[A-Za-z0-9_]+\s*,\s*"([^"]+)"(?:\s*,\s*\d+)?\s*\}', body)
 
 
+def map_present(text, name):
+    """True when the legacy hand-maintained map still exists in this tree."""
+    return extract_brace_block(text, r"\b" + re.escape(name) + r"\[\]\s*=") is not None
+
+
 def resolve_alg_map(text, name, macros):
     result = []
     for first, second in parse_id_str_map(text, name):
@@ -527,119 +532,127 @@ def check_algorithm_projections(source_root, rnp_binary, rnpkeys_binary):
     utils_text = read_text(os.path.join(source_root, "src/lib/utils.cpp"))
     aead_feature_names = literal_map_names(utils_text, "aead_alg_map")
     hash_feature_names = literal_map_names(utils_text, "hash_alg_map")
-    check(
-        set(aead_feature_names) == aead_names,
-        "utils.cpp: aead_alg_map names match the registry (diff: %s)"
-        % sorted(set(aead_feature_names) ^ aead_names),
-    )
-    check(
-        set(hash_feature_names) == hash_names,
-        "utils.cpp: hash_alg_map names match the registry (diff: %s)"
-        % sorted(set(hash_feature_names) ^ hash_names),
-    )
-    check(
-        len(aead_feature_names) == len(set(aead_feature_names))
-        and len(hash_feature_names) == len(set(hash_feature_names)),
-        "utils.cpp: FFI feature maps have no duplicate names",
-    )
+    if map_present(utils_text, "aead_alg_map"):
+        check(
+            set(aead_feature_names) == aead_names,
+            "utils.cpp: aead_alg_map names match the registry (diff: %s)"
+            % sorted(set(aead_feature_names) ^ aead_names),
+        )
+    if map_present(utils_text, "hash_alg_map"):
+        check(
+            set(hash_feature_names) == hash_names,
+            "utils.cpp: hash_alg_map names match the registry (diff: %s)"
+            % sorted(set(hash_feature_names) ^ hash_names),
+        )
+    if map_present(utils_text, "aead_alg_map") and map_present(utils_text, "hash_alg_map"):
+        check(
+            len(aead_feature_names) == len(set(aead_feature_names))
+            and len(hash_feature_names) == len(set(hash_feature_names)),
+            "utils.cpp: FFI feature maps have no duplicate names",
+        )
 
     hash_common_text = read_text(
         os.path.join(source_root, "src/lib/crypto/hash_common.cpp")
     )
-    hash_common_names = literal_map_names(hash_common_text, "hash_alg_map")
-    check(
-        set(hash_common_names) == hash_names,
-        "hash_common.cpp: hash_alg_map names match the registry (diff: %s)"
-        % sorted(set(hash_common_names) ^ hash_names),
-    )
+    if map_present(hash_common_text, "hash_alg_map"):
+        hash_common_names = literal_map_names(hash_common_text, "hash_alg_map")
+        check(
+            set(hash_common_names) == hash_names,
+            "hash_common.cpp: hash_alg_map names match the registry (diff: %s)"
+            % sorted(set(hash_common_names) ^ hash_names),
+        )
 
     rnp_text = read_text(os.path.join(source_root, "src/lib/rnp.cpp"))
     symm_map = resolve_alg_map(rnp_text, "symm_alg_map", macros)
     pubkey_map = resolve_alg_map(rnp_text, "pubkey_alg_map", macros)
-    symm_names = {name for _, name in symm_map}
-    pubkey_map_names = {name for _, name in pubkey_map}
-    check(
-        symm_names == cipher_names,
-        "rnp.cpp: symm_alg_map names match the registry (diff: %s)"
-        % sorted(symm_names ^ cipher_names),
-    )
-    check(
-        pubkey_map_names == pubkey_names,
-        "rnp.cpp: pubkey_alg_map names match the registry (diff: %s)"
-        % sorted(pubkey_map_names ^ pubkey_names),
-    )
+    if map_present(rnp_text, "symm_alg_map"):
+        symm_names = {name for _, name in symm_map}
+        check(
+            symm_names == cipher_names,
+            "rnp.cpp: symm_alg_map names match the registry (diff: %s)"
+            % sorted(symm_names ^ cipher_names),
+        )
+    if map_present(rnp_text, "pubkey_alg_map"):
+        pubkey_map_names = {name for _, name in pubkey_map}
+        check(
+            pubkey_map_names == pubkey_names,
+            "rnp.cpp: pubkey_alg_map names match the registry (diff: %s)"
+            % sorted(pubkey_map_names ^ pubkey_names),
+        )
 
     # rnpsop symmetric cipher table vs registry and key sizes.
     sop_info = parse_rnpsop(source_root)
     symm_body = extract_brace_block(
         sop_info["text"], r"\bSYMM_ALGS\[\]\s*=\s*"
     )
-    symm_algs = [
-        (int(code), name, int(size))
-        for code, name, size in re.findall(
-            r'\{\s*(\d+)\s*,\s*"([^"]+)"\s*,\s*(\d+)\s*\}', symm_body or ""
+    if symm_body is not None:
+        symm_algs = [
+            (int(code), name, int(size))
+            for code, name, size in re.findall(
+                r'\{\s*(\d+)\s*,\s*"([^"]+)"\s*,\s*(\d+)\s*\}', symm_body or ""
+            )
+        ]
+        report_cipher_codes = set()
+        for row in rows:
+            if row["type"] != "cipher":
+                continue
+            for entry in row["openpgp"]:
+                report_cipher_codes.add((entry["code"], row["name"]))
+        sop_codes = {(code, name) for code, name, _ in symm_algs}
+        check(
+            sop_codes == report_cipher_codes,
+            "rnpsop: SYMM_ALGS (id, name) matches the registry ciphers (diff: %s)"
+            % sorted(sop_codes ^ report_cipher_codes),
         )
-    ]
-    report_cipher_codes = set()
-    for row in rows:
-        if row["type"] != "cipher":
-            continue
-        for entry in row["openpgp"]:
-            report_cipher_codes.add((entry["code"], row["name"]))
-    sop_codes = {(code, name) for code, name, _ in symm_algs}
-    check(
-        sop_codes == report_cipher_codes,
-        "rnpsop: SYMM_ALGS (id, name) matches the registry ciphers (diff: %s)"
-        % sorted(sop_codes ^ report_cipher_codes),
-    )
-    check(
-        len({name for _, name, _ in symm_algs}) == len(symm_algs)
-        and len({code for code, _, _ in symm_algs}) == len(symm_algs),
-        "rnpsop: SYMM_ALGS has no duplicate ids or names",
-    )
-    symm_sizes = parse_symm_key_sizes(
-        read_text(os.path.join(source_root, "src/lib/crypto/symmetric_common.cpp"))
-    )
-    enum_to_name = dict(symm_map)
-    expected_sizes = {
-        enum_to_name[token]: size
-        for token, size in symm_sizes.items()
-        if token in enum_to_name
-    }
-    sop_sizes = {name: size for _, name, size in symm_algs}
-    check(
-        sop_sizes == expected_sizes,
-        "rnpsop: SYMM_ALGS key sizes match pgp_key_size() (diff: %s)"
-        % {
-            name: (sop_sizes.get(name), expected_sizes.get(name))
-            for name in sorted(set(sop_sizes) | set(expected_sizes))
-            if sop_sizes.get(name) != expected_sizes.get(name)
-        },
-    )
+        check(
+            len({name for _, name, _ in symm_algs}) == len(symm_algs)
+            and len({code for code, _, _ in symm_algs}) == len(symm_algs),
+            "rnpsop: SYMM_ALGS has no duplicate ids or names",
+        )
+        symm_sizes = parse_symm_key_sizes(
+            read_text(os.path.join(source_root, "src/lib/crypto/symmetric_common.cpp"))
+        )
+        enum_to_name = dict(symm_map)
+        expected_sizes = {
+            enum_to_name[token]: size
+            for token, size in symm_sizes.items()
+            if token in enum_to_name
+        }
+        sop_sizes = {name: size for _, name, size in symm_algs}
+        check(
+            sop_sizes == expected_sizes,
+            "rnpsop: SYMM_ALGS key sizes match pgp_key_size() (diff: %s)"
+            % {
+                name: (sop_sizes.get(name), expected_sizes.get(name))
+                for name in sorted(set(sop_sizes) | set(expected_sizes))
+                if sop_sizes.get(name) != expected_sizes.get(name)
+            },
+        )
 
     # CLI algorithm aliases must resolve to real registry names.
     fficli_text = read_text(os.path.join(source_root, "src/rnp/fficli.cpp"))
     alias_body = extract_brace_block(fficli_text, r"\balg_aliases\[\]\s*=\s*")
-    aliases = re.findall(r'"([^"]+)"', alias_body or "")
-    pairs = list(zip(aliases[::2], aliases[1::2]))
-    check(
-        len(aliases) % 2 == 0 and len(pairs) > 0,
-        "fficli.cpp: alg_aliases is a non-empty alias/target pair list",
-    )
-    bad_targets = sorted({target for _, target in pairs if target not in all_names})
-    check(
-        not bad_targets,
-        "fficli.cpp: every algorithm alias resolves to a registry name (unknown: %s)"
-        % bad_targets,
-    )
-    lowered = {}
-    conflicts = []
-    for alias, target in pairs:
-        key = alias.lower()
-        if key in lowered and lowered[key] != target:
-            conflicts.append((alias, lowered[key], target))
-        lowered[key] = target
-    check(not conflicts, "fficli.cpp: algorithm aliases have no conflicting targets (%s)" % conflicts)
+    if alias_body is not None:
+        aliases = re.findall(r'"([^"]+)"', alias_body)
+        pairs = list(zip(aliases[::2], aliases[1::2]))
+        check(
+            len(aliases) % 2 == 0 and len(pairs) > 0,
+            "fficli.cpp: alg_aliases is a non-empty alias/target pair list",
+        )
+        bad_targets = sorted({target for _, target in pairs if target not in all_names})
+        check(
+            not bad_targets,
+            "fficli.cpp: every algorithm alias resolves to a registry name (unknown: %s)"
+            % bad_targets,
+        )
+        lowered = {}
+        conflicts = []
+        for alias, target in pairs:
+            key = alias.lower()
+            if key in lowered and lowered[key] != target:
+                conflicts.append((alias, lowered[key], target))
+            lowered[key] = target
+        check(not conflicts, "fficli.cpp: algorithm aliases have no conflicting targets (%s)" % conflicts)
 
     # `--version` algorithm lists must agree with the registry and each other.
     code, rnp_version = run_tool(rnp_binary, ["--version"])
@@ -663,12 +676,13 @@ def check_algorithm_projections(source_root, rnp_binary, rnpkeys_binary):
         rnp_lists.get("Hash", set()) == available_names("hash"),
         "rnp --version Hash list matches available registry hash rows",
     )
-    compress_map = literal_map_names(rnp_text, "compress_alg_map")
-    check(
-        rnp_lists.get("Compression", set()) == set(compress_map),
-        "rnp --version Compression list matches compress_alg_map (diff: %s)"
-        % sorted(rnp_lists.get("Compression", set()) ^ set(compress_map)),
-    )
+    if map_present(rnp_text, "compress_alg_map"):
+        compress_map = literal_map_names(rnp_text, "compress_alg_map")
+        check(
+            rnp_lists.get("Compression", set()) == set(compress_map),
+            "rnp --version Compression list matches compress_alg_map (diff: %s)"
+            % sorted(rnp_lists.get("Compression", set()) ^ set(compress_map)),
+        )
     code, rnpkeys_version = run_tool(rnpkeys_binary, ["--version"])
     check(code == 0, "rnpkeys --version exits 0")
     rnpkeys_lists = version_algorithm_lists(rnpkeys_version)

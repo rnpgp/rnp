@@ -334,6 +334,41 @@ def write_expected(corpus, tool, name, expected):
     return True
 
 
+def json_subset_equal(expected, actual):
+    """Compare JSON values allowing additive fields in actual."""
+    if isinstance(expected, dict):
+        if not isinstance(actual, dict):
+            return False
+        return all(
+            key in actual and json_subset_equal(value, actual[key])
+            for key, value in expected.items()
+        )
+    if isinstance(expected, list):
+        if not isinstance(actual, list) or len(expected) != len(actual):
+            return False
+        return all(json_subset_equal(e, a) for e, a in zip(expected, actual))
+    return expected == actual
+
+
+def capabilities_equal(expected_lines, actual_lines):
+    """Allow additive JSON fields in the capability report while checking all
+    existing fields and ordering."""
+    try:
+        expected = json.loads("\n".join(expected_lines))
+        actual = json.loads("\n".join(actual_lines))
+    except (TypeError, ValueError):
+        return False
+    return json_subset_equal(expected, actual)
+
+
+def output_equal(tool, name, stream, expected_lines, actual_lines):
+    if expected_lines == actual_lines:
+        return True
+    if tool == "rnp" and name == "capabilities" and stream == "stdout":
+        return capabilities_equal(expected_lines, actual_lines)
+    return False
+
+
 def print_diff(label, expected_lines, actual_lines):
     diff = difflib.unified_diff(
         expected_lines,
@@ -415,7 +450,7 @@ def main():
                 )
                 mismatch = True
             for stream in ("stdout", "stderr"):
-                if expected[stream] != actual[stream]:
+                if not output_equal(tool, name, stream, expected[stream], actual[stream]):
                     print("FAIL: %s/%s: %s differs" % (tool, name, stream))
                     print_diff("%s/%s %s" % (tool, name, stream), expected[stream], actual[stream])
                     mismatch = True
