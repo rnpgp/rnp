@@ -106,7 +106,19 @@ read_text_file(const std::string &path)
         ADD_FAILURE() << "cannot open " << path;
         return std::string();
     }
-    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    std::string contents((std::istreambuf_iterator<char>(in)),
+                         std::istreambuf_iterator<char>());
+    /* Checkout line endings can be CRLF on Windows; compare canonical LF. */
+    std::string normalized;
+    normalized.reserve(contents.size());
+    for (size_t i = 0; i < contents.size(); i++) {
+        if ((contents[i] == '\r') && ((i + 1) < contents.size()) &&
+            (contents[i + 1] == '\n')) {
+            continue;
+        }
+        normalized.push_back(contents[i]);
+    }
+    return normalized;
 }
 
 } // namespace
