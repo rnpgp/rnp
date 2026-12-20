@@ -70,22 +70,35 @@ typedef enum pgp_message_t {
 } pgp_message_t;
 
 typedef struct pgp_processing_ctx_t {
-    pgp_parse_handler_t     handler;
-    pgp_source_t *          signed_src;
-    pgp_source_t *          literal_src;
-    pgp_message_t           msg_type;
-    pgp_dest_t              output;
-    uint64_t                decomp_left{}; /* remaining decompressed bytes over all layers */
-    std::list<pgp_source_t> sources;
+    pgp_parse_handler_t handler;
+    pgp_source_t *      signed_src;
+    pgp_source_t *      literal_src;
+    pgp_message_t       msg_type;
+    pgp_dest_t          output;
+    uint64_t            decomp_left{}; /* remaining decompressed bytes over all layers */
+    std::vector<std::unique_ptr<rnp::Source>> sources;
 
     ~pgp_processing_ctx_t();
 } pgp_processing_ctx_t;
 
+struct PartialSourceDeleter {
+    void
+    operator()(pgp_source_t *src) const noexcept
+    {
+        if (src) {
+            src->close();
+            delete src;
+        }
+    }
+};
+
 /* common fields for encrypted, compressed and literal data */
 typedef struct pgp_source_packet_param_t {
-    pgp_source_t *   readsrc; /* source to read from, could be partial*/
-    pgp_source_t *   origsrc; /* original source passed to init_*_src */
-    pgp_packet_hdr_t hdr;     /* packet header info */
+    pgp_source_t *   readsrc = nullptr; /* source to read from, could be partial */
+    pgp_source_t *   origsrc = nullptr; /* original source passed to init_*_src */
+    pgp_packet_hdr_t hdr{};             /* packet header info */
+    /* owning holder for the partial-length packet reader, when present */
+    std::unique_ptr<pgp_source_t, PartialSourceDeleter> partial;
 } pgp_source_packet_param_t;
 
 typedef struct pgp_source_encrypted_param_t {
@@ -186,24 +199,24 @@ typedef struct pgp_source_signed_param_t {
 } pgp_source_signed_param_t;
 
 typedef struct pgp_source_compressed_param_t {
-    pgp_source_packet_param_t pkt; /* underlying packet-related params */
-    pgp_compression_type_t    alg;
-    uint64_t *                decomp_left; /* shared decompressed-data budget of the message */
+    pgp_source_packet_param_t pkt{}; /* underlying packet-related params */
+    pgp_compression_type_t    alg{};
+    uint64_t *decomp_left{}; /* shared decompressed-data budget of the message */
     union {
         z_stream z;
 #ifdef HAVE_BZLIB_H
         bz_stream bz;
 #endif
     };
-    uint8_t in[PGP_INPUT_CACHE_SIZE / 2];
-    size_t  inpos;
-    size_t  inlen;
-    bool    zend;
+    uint8_t in[PGP_INPUT_CACHE_SIZE / 2]{};
+    size_t  inpos{};
+    size_t  inlen{};
+    bool    zend{};
 } pgp_source_compressed_param_t;
 
 typedef struct pgp_source_literal_param_t {
-    pgp_source_packet_param_t pkt; /* underlying packet-related params */
-    pgp_literal_hdr_t         hdr; /* literal packet fields */
+    pgp_source_packet_param_t pkt{}; /* underlying packet-related params */
+    pgp_literal_hdr_t         hdr{}; /* literal packet fields */
 } pgp_source_literal_param_t;
 
 typedef struct pgp_source_partial_param_t {
@@ -355,13 +368,7 @@ literal_src_close(pgp_source_t *src)
 {
     pgp_source_literal_param_t *param = (pgp_source_literal_param_t *) src->param;
     if (param) {
-        if (param->pkt.hdr.partial) {
-            param->pkt.readsrc->close();
-            free(param->pkt.readsrc);
-            param->pkt.readsrc = NULL;
-        }
-
-        free(src->param);
+        delete param;
         src->param = NULL;
     }
 }
@@ -493,12 +500,6 @@ compressed_src_close(pgp_source_t *src)
         return; // LCOV_EXCL_LINE
     }
 
-    if (param->pkt.hdr.partial) {
-        param->pkt.readsrc->close();
-        free(param->pkt.readsrc);
-        param->pkt.readsrc = NULL;
-    }
-
 #ifdef HAVE_BZLIB_H
     if (param->alg == PGP_C_BZIP2) {
         BZ2_bzDecompressEnd(&param->bz);
@@ -508,7 +509,7 @@ compressed_src_close(pgp_source_t *src)
         inflateEnd(&param->z);
     }
 
-    free(src->param);
+    delete param;
     src->param = NULL;
 }
 
@@ -985,11 +986,6 @@ encrypted_src_close(pgp_source_t *src)
     pgp_source_encrypted_param_t *param = (pgp_source_encrypted_param_t *) src->param;
     if (!param) {
         return;
-    }
-    if (param->pkt.hdr.partial) {
-        param->pkt.readsrc->close();
-        free(param->pkt.readsrc);
-        param->pkt.readsrc = NULL;
     }
 
     if (!param->use_cfb()) {
@@ -1951,7 +1947,7 @@ encrypted_try_key(pgp_source_encrypted_param_t *param,
         assert(ecdh);
         ecdh->enc.fp = seckey.fp().vec();
     }
-    auto err = seckey.pkt().material->decrypt(ctx, decbuf, *encmaterial);
+    auto err = seckey.material()->decrypt(ctx, decbuf, *encmaterial);
     if (err) {
         return false;
     }
@@ -2207,17 +2203,18 @@ init_packet_params(pgp_source_packet_param_t &param)
     }
 
     /* initialize partial reader if needed */
-    pgp_source_t *partsrc = (pgp_source_t *) calloc(1, sizeof(*partsrc));
+    std::unique_ptr<pgp_source_t, PartialSourceDeleter> partsrc(new (std::nothrow)
+                                                                  pgp_source_t{});
     if (!partsrc) {
         return RNP_ERROR_OUT_OF_MEMORY;
     }
-    rnp_result_t errcode = init_partial_pkt_src(partsrc, param.readsrc, param.hdr);
+    rnp_result_t errcode = init_partial_pkt_src(partsrc.get(), param.readsrc, param.hdr);
     if (errcode) {
-        free(partsrc);
         return errcode;
     }
     param.origsrc = param.readsrc;
-    param.readsrc = partsrc;
+    param.readsrc = partsrc.get();
+    param.partial = std::move(partsrc);
     return RNP_SUCCESS;
 }
 
@@ -2230,11 +2227,16 @@ init_literal_src(pgp_source_t *src, pgp_source_t *readsrc)
     uint8_t                     nlen = 0;
     uint8_t                     timestamp[4];
 
-    if (!init_src_common(src, sizeof(*param))) {
+    if (!init_src_common(src, 0)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
+    param = new (std::nothrow) pgp_source_literal_param_t();
+    if (!param) {
+        src->close();
+        return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+    }
+    src->param = param;
 
-    param = (pgp_source_literal_param_t *) src->param;
     param->pkt.readsrc = readsrc;
     src->raw_read = literal_src_read;
     src->raw_close = literal_src_close;
@@ -2318,11 +2320,16 @@ init_compressed_src(pgp_source_t *src, pgp_source_t *readsrc, uint64_t *decomp_l
     uint8_t                        alg;
     int                            zret;
 
-    if (!init_src_common(src, sizeof(*param))) {
+    if (!init_src_common(src, 0)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
+    param = new (std::nothrow) pgp_source_compressed_param_t();
+    if (!param) {
+        src->close();
+        return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+    }
+    src->param = param;
 
-    param = (pgp_source_compressed_param_t *) src->param;
     param->pkt.readsrc = readsrc;
     param->decomp_left = decomp_left;
     src->raw_read = compressed_src_read;
@@ -3178,7 +3185,7 @@ finish:
 pgp_processing_ctx_t::~pgp_processing_ctx_t()
 {
     for (auto &src : sources) {
-        src.close();
+        src->close();
     }
 }
 
@@ -3214,18 +3221,22 @@ init_packet_sequence(pgp_processing_ctx_t &ctx, pgp_source_t &src)
             return RNP_ERROR_BAD_FORMAT;
         }
 
-        pgp_source_t psrc = {};
-        rnp_result_t ret = RNP_ERROR_BAD_FORMAT;
-        const auto & spec = pgp::packet_spec(static_cast<pgp_pkt_type_t>(type));
+        std::unique_ptr<rnp::Source> node(new (std::nothrow) rnp::Source());
+        if (!node) {
+            return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+        }
+        pgp_source_t *psrc = &node->src();
+        rnp_result_t  ret = RNP_ERROR_BAD_FORMAT;
+        const auto &  spec = pgp::packet_spec(static_cast<pgp_pkt_type_t>(type));
         switch (spec.stream_action) {
         case pgp::PacketStreamAction::Encrypted:
-            ret = init_encrypted_src(&ctx.handler, &psrc, lsrc);
+            ret = init_encrypted_src(&ctx.handler, psrc, lsrc);
             break;
         case pgp::PacketStreamAction::Signed:
-            ret = init_signed_src(&ctx.handler, &psrc, lsrc);
+            ret = init_signed_src(&ctx.handler, psrc, lsrc);
             break;
         case pgp::PacketStreamAction::Compressed:
-            ret = init_compressed_src(&psrc, lsrc, &ctx.decomp_left);
+            ret = init_compressed_src(psrc, lsrc, &ctx.decomp_left);
             break;
         case pgp::PacketStreamAction::Literal:
             if ((lsrc != &src) && (lsrc->type != PGP_STREAM_ENCRYPTED) &&
@@ -3234,7 +3245,7 @@ init_packet_sequence(pgp_processing_ctx_t &ctx, pgp_source_t &src)
                 ret = RNP_ERROR_BAD_FORMAT;
                 break;
             }
-            ret = init_literal_src(&psrc, lsrc);
+            ret = init_literal_src(psrc, lsrc);
             break;
         case pgp::PacketStreamAction::Marker:
             if (ctx.sources.size() != srcnum) {
@@ -3275,11 +3286,10 @@ init_packet_sequence(pgp_processing_ctx_t &ctx, pgp_source_t &src)
         }
 
         try {
-            ctx.sources.push_back(psrc);
-            lsrc = &ctx.sources.back();
+            ctx.sources.push_back(std::move(node));
+            lsrc = &ctx.sources.back()->src();
         } catch (const std::exception &e) {
             /* LCOV_EXCL_START */
-            psrc.close();
             RNP_LOG("%s", e.what());
             return RNP_ERROR_OUT_OF_MEMORY;
             /* LCOV_EXCL_END */
@@ -3304,18 +3314,19 @@ init_packet_sequence(pgp_processing_ctx_t &ctx, pgp_source_t &src)
 static rnp_result_t
 init_cleartext_sequence(pgp_processing_ctx_t &ctx, pgp_source_t &src)
 {
-    pgp_source_t clrsrc = {};
-    rnp_result_t res;
-
-    if ((res = init_signed_src(&ctx.handler, &clrsrc, &src))) {
+    std::unique_ptr<rnp::Source> node(new (std::nothrow) rnp::Source());
+    if (!node) {
+        return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+    }
+    rnp_result_t res = init_signed_src(&ctx.handler, &node->src(), &src);
+    if (res) {
         return res;
     }
     try {
-        ctx.sources.push_back(clrsrc);
+        ctx.sources.push_back(std::move(node));
     } catch (const std::exception &e) {
         /* LCOV_EXCL_START */
         RNP_LOG("%s", e.what());
-        clrsrc.close();
         return RNP_ERROR_OUT_OF_MEMORY;
         /* LCOV_EXCL_END */
     }
@@ -3325,23 +3336,24 @@ init_cleartext_sequence(pgp_processing_ctx_t &ctx, pgp_source_t &src)
 static rnp_result_t
 init_armored_sequence(pgp_processing_ctx_t &ctx, pgp_source_t &src)
 {
-    pgp_source_t armorsrc = {};
-    rnp_result_t res;
-
-    if ((res = init_armored_src(&armorsrc, &src))) {
+    std::unique_ptr<rnp::Source> node(new (std::nothrow) rnp::Source());
+    if (!node) {
+        return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+    }
+    rnp_result_t res = init_armored_src(&node->src(), &src);
+    if (res) {
         return res;
     }
 
     try {
-        ctx.sources.push_back(armorsrc);
+        ctx.sources.push_back(std::move(node));
     } catch (const std::exception &e) {
         /* LCOV_EXCL_START */
         RNP_LOG("%s", e.what());
-        armorsrc.close();
         return RNP_ERROR_OUT_OF_MEMORY;
         /* LCOV_EXCL_END */
     }
-    return init_packet_sequence(ctx, ctx.sources.back());
+    return init_packet_sequence(ctx, ctx.sources.back()->src());
 }
 
 rnp_result_t
@@ -3424,7 +3436,7 @@ process_pgp_source(pgp_parse_handler_t *handler, pgp_source_t &src)
             goto finish;
         }
         /* file processing case */
-        decsrc = &ctx.sources.back();
+        decsrc = &ctx.sources.back()->src();
         const pgp_literal_hdr_t *lithdr = nullptr;
 
         if (ctx.literal_src) {
@@ -3465,7 +3477,7 @@ process_pgp_source(pgp_parse_handler_t *handler, pgp_source_t &src)
     /* finalizing the input. Signatures are checked on this step */
     if (!res) {
         for (auto &ctxsrc : ctx.sources) {
-            fres = ctxsrc.finish();
+            fres = ctxsrc->finish();
             if (fres) {
                 res = fres;
             }

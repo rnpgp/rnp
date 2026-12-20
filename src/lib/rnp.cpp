@@ -4971,7 +4971,7 @@ try {
         FFI_LOG(key->ffi, "Failed to tweak 25519 key bits.");
         return RNP_ERROR_BAD_STATE;
     }
-    if (!seckey->write_sec_rawpkt(seckey->pkt(), "", key->ffi->context)) {
+    if (!seckey->write_sec_rawpkt("", key->ffi->context)) {
         FFI_LOG(key->ffi, "Failed to update rawpkt.");
         return RNP_ERROR_BAD_STATE;
     }
@@ -9133,8 +9133,9 @@ try {
             return RNP_ERROR_GENERIC;
         }
     }
-    bool res = key->protect(
-      decrypted_key ? *decrypted_key : key->pkt(), protection, pass, handle->ffi->context);
+    bool res = decrypted_key ?
+                 key->protect(*decrypted_key, protection, pass, handle->ffi->context) :
+                 key->protect(protection, pass, handle->ffi->context);
     delete decrypted_key;
     return res ? RNP_SUCCESS : RNP_ERROR_GENERIC;
 }
@@ -9262,7 +9263,12 @@ try {
             return RNP_ERROR_GENERIC;
         }
     }
-    pgp_key_pkt_t &target = decrypted_key ? *decrypted_key : key->pkt();
+    pgp_key_pkt_t target;
+    if (decrypted_key) {
+        target = std::move(*decrypted_key);
+    } else {
+        target = key->pkt();
+    }
     if (!target.material || !target.material->secret()) {
         delete decrypted_key;
         return RNP_ERROR_BAD_PARAMETERS;
@@ -9308,8 +9314,8 @@ try {
     rnp_result_t ret = key->write_sec_rawpkt(target, pass, handle->ffi->context) ?
                          RNP_SUCCESS :
                          RNP_ERROR_GENERIC;
-    if ((ret == RNP_SUCCESS) && decrypted_key) {
-        key->pkt() = std::move(target);
+    if (ret == RNP_SUCCESS) {
+        key->set_pkt(std::move(target));
     }
     delete decrypted_key;
     return ret;

@@ -399,10 +399,66 @@ rnp_result_t init_null_dest(pgp_dest_t *dst);
 rnp_result_t dst_write_src(pgp_source_t *src, pgp_dest_t *dst, uint64_t limit = 0);
 
 namespace rnp {
-/* Temporary wrapper to destruct stack-based pgp_source_t */
+/* Explicit non-owning reference to a source. Pipeline nodes borrow their
+ * neighbour this way; the referenced source must outlive the borrower. */
+class BorrowedSource {
+    pgp_source_t *src_;
+
+  public:
+    explicit BorrowedSource(pgp_source_t &src) noexcept : src_(&src)
+    {
+    }
+
+    pgp_source_t &
+    get() const noexcept
+    {
+        return *src_;
+    }
+
+    pgp_source_t *
+    operator->() const noexcept
+    {
+        return src_;
+    }
+
+    operator pgp_source_t &() const noexcept
+    {
+        return *src_;
+    }
+};
+
+/* Explicit non-owning reference to a destination. */
+class BorrowedDest {
+    pgp_dest_t *dst_;
+
+  public:
+    explicit BorrowedDest(pgp_dest_t &dst) noexcept : dst_(&dst)
+    {
+    }
+
+    pgp_dest_t &
+    get() const noexcept
+    {
+        return *dst_;
+    }
+
+    pgp_dest_t *
+    operator->() const noexcept
+    {
+        return dst_;
+    }
+
+    operator pgp_dest_t &() const noexcept
+    {
+        return *dst_;
+    }
+};
+
+/* RAII owner of a stack-based pgp_source_t C handle. */
 class Source {
   protected:
     pgp_source_t src_;
+    bool         closed_ = false;
 
   public:
     Source(const Source &) = delete;
@@ -414,7 +470,28 @@ class Source {
 
     virtual ~Source()
     {
-        src_.close();
+        close();
+    }
+
+    void
+    close()
+    {
+        if (!closed_) {
+            src_.close();
+            closed_ = true;
+        }
+    }
+
+    bool
+    closed() const noexcept
+    {
+        return closed_;
+    }
+
+    rnp_result_t
+    finish()
+    {
+        return src_.finish();
     }
 
     virtual pgp_source_t &
@@ -492,11 +569,12 @@ class MemorySource : public Source {
     }
 };
 
-/* Temporary wrapper to destruct stack-based pgp_dest_t */
+/* RAII owner of a stack-based pgp_dest_t C handle. */
 class Dest {
   protected:
     pgp_dest_t dst_;
     bool       discard_;
+    bool       closed_ = false;
 
   public:
     Dest(const Dest &) = delete;
@@ -508,7 +586,36 @@ class Dest {
 
     virtual ~Dest()
     {
-        dst_close(&dst_, discard_);
+        close();
+    }
+
+    /* Close the destination, finishing it first unless discard is set.
+     * Idempotent: a later close()/destructor call is a no-op. */
+    void
+    close(bool discard)
+    {
+        if (!closed_) {
+            dst_close(&dst_, discard);
+            closed_ = true;
+        }
+    }
+
+    void
+    close()
+    {
+        close(discard_);
+    }
+
+    bool
+    closed() const noexcept
+    {
+        return closed_;
+    }
+
+    rnp_result_t
+    finish()
+    {
+        return dst_finish(&dst_);
     }
 
     void

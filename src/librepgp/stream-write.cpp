@@ -58,6 +58,8 @@
 #include "defaults.h"
 #include <time.h>
 #include <algorithm>
+#include <memory>
+#include <utility>
 #ifdef ENABLE_CRYPTO_REFRESH
 #include "v2_seipd.h"
 #include "crypto/hkdf.hpp"
@@ -764,7 +766,7 @@ encrypted_add_recipient(rnp_ctx_t &              ctx,
         assert(ecdh);
         ecdh->enc.fp = userkey->fp().vec();
     }
-    auto ret = userkey->pkt().material->encrypt(ctx.sec_ctx, *material, enckey);
+    auto ret = userkey->material()->encrypt(ctx.sec_ctx, *material, enckey);
     if (ret) {
         return ret;
     }
@@ -1525,7 +1527,7 @@ signed_fill_signature(pgp_dest_signed_param_t &param,
         /* the private-key operation is delegated to the external signer callback */
         signature_calculate_external(sig,
                                      signer.key->fp(),
-                                     *signer.key->pkt().material,
+                                     *signer.key->material(),
                                      param.ctx->external_signer,
                                      *listh->clone(),
                                      param.ctx->sec_ctx,
@@ -1540,7 +1542,7 @@ signed_fill_signature(pgp_dest_signed_param_t &param,
         throw rnp::rnp_exception(RNP_ERROR_BAD_PASSWORD);
     }
     signature_calculate(
-      sig, *signer.key->pkt().material, *listh->clone(), param.ctx->sec_ctx, hdr);
+      sig, *signer.key->material(), *listh->clone(), param.ctx->sec_ctx, hdr);
 }
 
 static void
@@ -1764,7 +1766,7 @@ signed_add_signer(pgp_dest_signed_param_t &param,
     }
     /* validate signing key material if didn't before */
     signer.key->material()->validate(param.ctx->sec_ctx, false);
-    if (!signer.key->pkt().material->valid()) {
+    if (!signer.key->material()->valid()) {
         RNP_LOG("attempt to sign to the key with invalid material");
         return RNP_ERROR_NO_SUITABLE_KEY;
     }
@@ -2287,10 +2289,135 @@ init_literal_dst(pgp_literal_hdr_t &hdr, pgp_dest_t &dst, pgp_dest_t &writedst)
     return RNP_SUCCESS;
 }
 
+/* Owning pipeline nodes. Each node owns a pgp_dest_t C handle initialized by
+ * the corresponding init_*_dst() helper and borrows the downstream handle via
+ * rnp::BorrowedDest. Pipeline nodes are closed in reverse creation order. */
+namespace {
+
+class CompressedDestNode : public rnp::Dest {
+  public:
+    CompressedDestNode(rnp_ctx_t &ctx, rnp::BorrowedDest writedst)
+    {
+        rnp_result_t ret = init_compressed_dst(ctx, dst_, writedst.get());
+        if (ret) {
+            closed_ = true; /* init_compressed_dst() closed the handle on failure */
+            throw rnp::rnp_exception(ret);
+        }
+    }
+};
+
+class EncryptedDestNode : public rnp::Dest {
+  public:
+    EncryptedDestNode(rnp_ctx_t &ctx, rnp::BorrowedDest writedst)
+    {
+        rnp_result_t ret = init_encrypted_dst(ctx, dst_, writedst.get());
+        if (ret) {
+            closed_ = true; /* init_encrypted_dst() closed the handle on failure */
+            throw rnp::rnp_exception(ret);
+        }
+    }
+};
+
+class SignedDestNode : public rnp::Dest {
+  public:
+    SignedDestNode(rnp_ctx_t &ctx, rnp::BorrowedDest writedst)
+    {
+        rnp_result_t ret = init_signed_dst(ctx, dst_, writedst.get());
+        if (ret) {
+            closed_ = true; /* init_signed_dst() closed the handle on failure */
+            throw rnp::rnp_exception(ret);
+        }
+    }
+};
+
+class LiteralDestNode : public rnp::Dest {
+  public:
+    LiteralDestNode(pgp_literal_hdr_t &hdr, rnp::BorrowedDest writedst)
+    {
+        rnp_result_t ret = init_literal_dst(hdr, dst_, writedst.get());
+        if (ret) {
+            closed_ = true; /* init_literal_dst() closed the handle on failure */
+            throw rnp::rnp_exception(ret);
+        }
+    }
+};
+
+/* Owns an ordered chain of destination nodes, outermost first. */
+class DestPipeline {
+    std::vector<std::unique_ptr<rnp::Dest>> nodes_;
+
+  public:
+    DestPipeline() = default;
+    DestPipeline(const DestPipeline &) = delete;
+    DestPipeline(DestPipeline &&) = delete;
+
+    ~DestPipeline()
+    {
+        close(true);
+    }
+
+    template <typename Node, typename... Args>
+    Node &
+    add(Args &&...args)
+    {
+        std::unique_ptr<Node> node(new Node(std::forward<Args>(args)...));
+        Node &                ref = *node;
+        nodes_.push_back(std::move(node));
+        return ref;
+    }
+
+    size_t
+    size() const noexcept
+    {
+        return nodes_.size();
+    }
+
+    rnp::Dest &
+    at(size_t idx)
+    {
+        return *nodes_.at(idx);
+    }
+
+    pgp_dest_t &
+    dst_at(size_t idx)
+    {
+        return nodes_.at(idx)->dst();
+    }
+
+    /* Borrow the innermost node, or the external output if the chain is empty. */
+    rnp::BorrowedDest
+    downstream(pgp_dest_t &output)
+    {
+        return nodes_.empty() ? rnp::BorrowedDest(output) :
+                                rnp::BorrowedDest(nodes_.back()->dst());
+    }
+
+    rnp_result_t
+    finish()
+    {
+        for (size_t i = nodes_.size(); i > 0; i--) {
+            rnp_result_t ret = nodes_[i - 1]->finish();
+            if (ret) {
+                return ret;
+            }
+        }
+        return RNP_SUCCESS;
+    }
+
+    void
+    close(bool discard)
+    {
+        for (size_t i = nodes_.size(); i > 0; i--) {
+            nodes_[i - 1]->close(discard);
+        }
+    }
+};
+
+} // namespace
+
 static rnp_result_t
 process_stream_sequence(pgp_source_t &src,
-                        pgp_dest_t *  streams,
-                        unsigned      count,
+                        DestPipeline &pipeline,
                         pgp_dest_t *  sstream,
                         pgp_dest_t *  wstream)
 {
@@ -2319,8 +2446,8 @@ process_stream_sequence(pgp_source_t &src,
         if (wstream) {
             dst_write(wstream, readbuf.get(), read);
 
-            for (int i = count - 1; i >= 0; i--) {
-                if (streams[i].werr) {
+            for (size_t i = pipeline.size(); i > 0; i--) {
+                if (pipeline.dst_at(i - 1).werr) {
                     RNP_LOG("failed to process data");
                     return RNP_ERROR_WRITE;
                 }
@@ -2329,8 +2456,8 @@ process_stream_sequence(pgp_source_t &src,
     }
 
     /* finalizing destinations */
-    for (int i = count - 1; i >= 0; i--) {
-        rnp_result_t ret = dst_finish(&streams[i]);
+    for (size_t i = pipeline.size(); i > 0; i--) {
+        rnp_result_t ret = pipeline.at(i - 1).finish();
         if (ret) {
             RNP_LOG("failed to finish stream");
             return ret;
@@ -2342,99 +2469,90 @@ process_stream_sequence(pgp_source_t &src,
 rnp_result_t
 rnp_sign_src(rnp_ctx_t &ctx, pgp_source_t &src, pgp_dest_t &dst)
 {
-    /* stack of the streams would be as following:
+    /* pipeline order:
        [armoring stream] - if armoring is enabled
        [compressing stream, partial writing stream] - compression is enabled, and not detached
        signing stream
        literal data stream, partial writing stream - if not detached or cleartext signature
     */
-    pgp_dest_t   dests[4];
-    size_t       destc = 0;
-    rnp_result_t ret = RNP_ERROR_GENERIC;
+    DestPipeline pipeline;
     pgp_dest_t * wstream = NULL;
     pgp_dest_t * sstream = NULL;
+    rnp_result_t ret = RNP_SUCCESS;
 
-    /* pushing armoring stream, which will write to the output */
-    if (ctx.armor && !ctx.clearsign) {
-        pgp_armored_msg_t msgt = ctx.detached ? PGP_ARMORED_SIGNATURE : PGP_ARMORED_MESSAGE;
-        ret = init_armored_dst(&dests[destc], &dst, msgt);
-        if (ret) {
-            goto finish;
+    try {
+        /* pushing armoring stream, which will write to the output */
+        if (ctx.armor && !ctx.clearsign) {
+            pgp_armored_msg_t msgt =
+              ctx.detached ? PGP_ARMORED_SIGNATURE : PGP_ARMORED_MESSAGE;
+            pipeline.add<rnp::ArmoredDest>(dst, msgt);
         }
-        destc++;
-    }
 
-    /* if compression is enabled then pushing compressing stream */
-    if (!ctx.detached && !ctx.clearsign && (ctx.zlevel > 0)) {
-        if ((ret = init_compressed_dst(ctx, dests[destc], destc ? dests[destc - 1] : dst))) {
-            goto finish;
+        /* if compression is enabled then pushing compressing stream */
+        if (!ctx.detached && !ctx.clearsign && (ctx.zlevel > 0)) {
+            pipeline.add<CompressedDestNode>(ctx, pipeline.downstream(dst));
         }
-        destc++;
-    }
 
-    /* pushing signing stream, which will use handler->ctx to distinguish between
-     * attached/detached/cleartext signature */
-    if ((ret = init_signed_dst(ctx, dests[destc], destc ? dests[destc - 1] : dst))) {
-        goto finish;
-    }
-    if (!ctx.clearsign) {
-        sstream = &dests[destc];
-    }
-    if (!ctx.detached) {
-        wstream = &dests[destc];
-    }
-    destc++;
-
-    /* pushing literal data stream, if not detached/cleartext signature */
-    if (!ctx.no_wrap && !ctx.detached && !ctx.clearsign) {
-        pgp_literal_hdr_t hdr{};
-        bool              v6_output = signing_v6_output(ctx);
-        if (v6_output && (!ctx.filename.empty() || ctx.filemtime)) {
-            RNP_LOG("Warning: filename/mtime is not written for v6 literal packets "
-                    "(RFC 9580)");
+        /* pushing signing stream, which will use handler->ctx to distinguish between
+         * attached/detached/cleartext signature */
+        auto &sign_node = pipeline.add<SignedDestNode>(ctx, pipeline.downstream(dst));
+        if (!ctx.clearsign) {
+            sstream = &sign_node.dst();
         }
-        build_literal_hdr(ctx, hdr, v6_output);
-
-        if ((ret = init_literal_dst(hdr, dests[destc], dests[destc - 1]))) {
-            goto finish;
+        if (!ctx.detached) {
+            wstream = &sign_node.dst();
         }
-        signed_dst_set_literal_hdr(dests[destc - 1], hdr);
-        wstream = &dests[destc];
-        destc++;
-    }
 
-    if (ctx.clearsign) {
-        /* See https://dev.gnupg.org/T6615 for the details */
-        pgp_literal_hdr_t hdr{};
-        hdr.format = 't';
-        hdr.fname_len = 0;
-        hdr.timestamp = 0;
-        signed_dst_set_literal_hdr(dests[destc - 1], hdr);
-    }
+        /* pushing literal data stream, if not detached/cleartext signature */
+        if (!ctx.no_wrap && !ctx.detached && !ctx.clearsign) {
+            pgp_literal_hdr_t hdr{};
+            bool              v6_output = signing_v6_output(ctx);
+            if (v6_output && (!ctx.filename.empty() || ctx.filemtime)) {
+                RNP_LOG("Warning: filename/mtime is not written for v6 literal packets "
+                        "(RFC 9580)");
+            }
+            build_literal_hdr(ctx, hdr, v6_output);
 
-    /* process source with streams stack */
-    ret = process_stream_sequence(src, dests, destc, sstream, wstream);
-finish:
-    for (auto i = destc; i > 0; i--) {
-        dst_close(&dests[i - 1], ret);
+            auto &literal_node = pipeline.add<LiteralDestNode>(hdr, pipeline.downstream(dst));
+            signed_dst_set_literal_hdr(sign_node.dst(), hdr);
+            wstream = &literal_node.dst();
+        }
+
+        if (ctx.clearsign) {
+            /* See https://dev.gnupg.org/T6615 for the details */
+            pgp_literal_hdr_t hdr{};
+            hdr.format = 't';
+            hdr.fname_len = 0;
+            hdr.timestamp = 0;
+            signed_dst_set_literal_hdr(sign_node.dst(), hdr);
+        }
+
+        /* process source with streams stack */
+        ret = process_stream_sequence(src, pipeline, sstream, wstream);
+    } catch (const rnp::rnp_exception &e) {
+        RNP_LOG("%s", e.what());
+        ret = e.code();
+    } catch (const std::exception &e) {
+        RNP_LOG("%s", e.what());
+        ret = RNP_ERROR_GENERIC; // LCOV_EXCL_LINE
     }
+    pipeline.close(ret != RNP_SUCCESS);
     return ret;
 }
 
 rnp_result_t
 rnp_encrypt_sign_src(rnp_ctx_t &ctx, pgp_source_t &src, pgp_dest_t &dst)
 {
-    /* stack of the streams would be as following:
+    /* pipeline order:
        [armoring stream] - if armoring is enabled
        [encrypting stream, partial writing stream]
        [compressing stream, partial writing stream] - compression is enabled
        signing stream
        literal data stream, partial writing stream
     */
-    pgp_dest_t   dests[5];
-    size_t       destc = 0;
-    rnp_result_t ret = RNP_SUCCESS;
+    DestPipeline pipeline;
     pgp_dest_t * sstream = NULL;
+    rnp_result_t ret = RNP_SUCCESS;
 
     /* we may use only attached signatures here */
     if (ctx.clearsign || ctx.detached) {
@@ -2442,64 +2560,54 @@ rnp_encrypt_sign_src(rnp_ctx_t &ctx, pgp_source_t &src, pgp_dest_t &dst)
         return RNP_ERROR_BAD_PARAMETERS;
     }
 
-    /* pushing armoring stream, which will write to the output */
-    if (ctx.armor) {
-        if ((ret = init_armored_dst(&dests[destc], &dst, PGP_ARMORED_MESSAGE))) {
-            goto finish;
-        }
-        destc++;
-    }
-
-    /* pushing encrypting stream, which will write to the output or armoring stream */
-    if ((ret = init_encrypted_dst(ctx, dests[destc], destc ? dests[destc - 1] : dst))) {
-        goto finish;
-    }
-    destc++;
-
-    /* if compression is enabled then pushing compressing stream */
-    if (ctx.zlevel > 0) {
-        if ((ret = init_compressed_dst(ctx, dests[destc], dests[destc - 1]))) {
-            goto finish;
-        }
-        destc++;
-    }
-
-    /* pushing signing stream if we have signers */
-    if (!ctx.signers.empty()) {
-        if ((ret = init_signed_dst(ctx, dests[destc], dests[destc - 1]))) {
-            goto finish;
-        }
-        sstream = &dests[destc];
-        destc++;
-    }
-
-    /* pushing literal data stream */
-    if (!ctx.no_wrap) {
-        pgp_literal_hdr_t hdr{};
-        bool              v6_output = seipdv2_capable(ctx);
-        if (v6_output && (!ctx.filename.empty() || ctx.filemtime)) {
-            RNP_LOG("Warning: filename/mtime is not written for v6 literal packets "
-                    "(RFC 9580)");
-        }
-        build_literal_hdr(ctx, hdr, v6_output);
-
-        if ((ret = init_literal_dst(hdr, dests[destc], dests[destc - 1]))) {
-            goto finish;
+    try {
+        /* pushing armoring stream, which will write to the output */
+        if (ctx.armor) {
+            pipeline.add<rnp::ArmoredDest>(dst, PGP_ARMORED_MESSAGE);
         }
 
-        if (sstream) {
-            signed_dst_set_literal_hdr(*sstream, hdr);
+        /* pushing encrypting stream, which will write to the output or armoring stream */
+        pipeline.add<EncryptedDestNode>(ctx, pipeline.downstream(dst));
+
+        /* if compression is enabled then pushing compressing stream */
+        if (ctx.zlevel > 0) {
+            pipeline.add<CompressedDestNode>(ctx, pipeline.downstream(dst));
         }
 
-        destc++;
-    }
+        /* pushing signing stream if we have signers */
+        if (!ctx.signers.empty()) {
+            auto &sign_node = pipeline.add<SignedDestNode>(ctx, pipeline.downstream(dst));
+            sstream = &sign_node.dst();
+        }
 
-    /* process source with streams stack */
-    ret = process_stream_sequence(src, dests, destc, sstream, &dests[destc - 1]);
-finish:
-    for (size_t i = destc; i > 0; i--) {
-        dst_close(&dests[i - 1], ret);
+        /* pushing literal data stream */
+        if (!ctx.no_wrap) {
+            pgp_literal_hdr_t hdr{};
+            bool              v6_output = seipdv2_capable(ctx);
+            if (v6_output && (!ctx.filename.empty() || ctx.filemtime)) {
+                RNP_LOG("Warning: filename/mtime is not written for v6 literal packets "
+                        "(RFC 9580)");
+            }
+            build_literal_hdr(ctx, hdr, v6_output);
+
+            pipeline.add<LiteralDestNode>(hdr, pipeline.downstream(dst));
+
+            if (sstream) {
+                signed_dst_set_literal_hdr(*sstream, hdr);
+            }
+        }
+
+        /* process source with streams stack */
+        ret = process_stream_sequence(
+          src, pipeline, sstream, &pipeline.dst_at(pipeline.size() - 1));
+    } catch (const rnp::rnp_exception &e) {
+        RNP_LOG("%s", e.what());
+        ret = e.code();
+    } catch (const std::exception &e) {
+        RNP_LOG("%s", e.what());
+        ret = RNP_ERROR_GENERIC; // LCOV_EXCL_LINE
     }
+    pipeline.close(ret != RNP_SUCCESS);
     return ret;
 }
 
@@ -2514,14 +2622,15 @@ rnp_compress_src(pgp_source_t &src, pgp_dest_t &dst, pgp_compression_type_t zalg
     ctx.zalg = zalg;
     ctx.zlevel = zlevel;
 
-    pgp_dest_t   compressed = {};
-    rnp_result_t ret = init_compressed_dst(ctx, compressed, dst);
-    if (ret) {
-        goto done;
+    rnp_result_t ret = RNP_SUCCESS;
+    try {
+        CompressedDestNode node(ctx, rnp::BorrowedDest(dst));
+        ret = dst_write_src(&src, &node.dst());
+        node.set_discard(ret != RNP_SUCCESS);
+    } catch (const rnp::rnp_exception &e) {
+        RNP_LOG("%s", e.what());
+        ret = e.code();
     }
-    ret = dst_write_src(&src, &compressed);
-done:
-    dst_close(&compressed, ret);
     return ret;
 }
 
@@ -2536,18 +2645,18 @@ rnp_wrap_src(pgp_source_t &src, pgp_dest_t &dst, const std::string &filename, ui
     ctx.filename = filename;
     ctx.filemtime = modtime;
 
-    pgp_dest_t        literal{};
     pgp_literal_hdr_t hdr{};
     build_literal_hdr(ctx, hdr, false);
 
-    rnp_result_t ret = init_literal_dst(hdr, literal, dst);
-    if (ret) {
-        goto done;
+    rnp_result_t ret = RNP_SUCCESS;
+    try {
+        LiteralDestNode node(hdr, rnp::BorrowedDest(dst));
+        ret = dst_write_src(&src, &node.dst());
+        node.set_discard(ret != RNP_SUCCESS);
+    } catch (const rnp::rnp_exception &e) {
+        RNP_LOG("%s", e.what());
+        ret = e.code();
     }
-
-    ret = dst_write_src(&src, &literal);
-done:
-    dst_close(&literal, ret);
     return ret;
 }
 
@@ -2562,8 +2671,6 @@ rnp_raw_encrypt_src(pgp_source_t &        src,
     pgp_password_provider_t pass_prov;
     rnp_ctx_t               ctx(sec_ctx, key_prov, pass_prov);
 
-    pgp_dest_t encrypted = {};
-
     rnp_result_t ret = RNP_ERROR_GENERIC;
     try {
         ret =
@@ -2571,20 +2678,20 @@ rnp_raw_encrypt_src(pgp_source_t &        src,
     } catch (const std::exception &e) {
         /* LCOV_EXCL_START */
         RNP_LOG("%s", e.what());
-        goto done;
+        return RNP_ERROR_GENERIC;
         /* LCOV_EXCL_END */
     }
     if (ret) {
-        goto done;
+        return ret;
     }
 
-    ret = init_encrypted_dst(ctx, encrypted, dst);
-    if (ret) {
-        goto done;
+    try {
+        EncryptedDestNode node(ctx, rnp::BorrowedDest(dst));
+        ret = dst_write_src(&src, &node.dst());
+        node.set_discard(ret != RNP_SUCCESS);
+    } catch (const rnp::rnp_exception &e) {
+        RNP_LOG("%s", e.what());
+        ret = e.code();
     }
-
-    ret = dst_write_src(&src, &encrypted);
-done:
-    dst_close(&encrypted, ret);
     return ret;
 }

@@ -95,6 +95,34 @@ UserID::clear_sigs()
     sigs_.clear();
 }
 
+void
+UserID::reset_projections() noexcept
+{
+    valid = false;
+    revoked = false;
+    revocation = {};
+}
+
+void
+UserID::set_valid(bool value) noexcept
+{
+    valid = value;
+}
+
+void
+UserID::set_revocation(const Revocation &rev)
+{
+    revoked = true;
+    revocation = rev;
+}
+
+void
+UserID::clear_revocation() noexcept
+{
+    revoked = false;
+    revocation = {};
+}
+
 /* Decode the variable-length subpacket length prefix used by both signature
  * and User Attribute subpackets (see RFC 4880 §5.2.3.1 / RFC 9580 §5.2.3.1).
  * On success, returns true and advances `pos` past the length field. */

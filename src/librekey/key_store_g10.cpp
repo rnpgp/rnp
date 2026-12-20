@@ -1042,9 +1042,11 @@ KeyStore::load_g10(pgp_source_t &src, const KeyProvider *key_provider)
 
             /* public key packet has some more info then the secret part */
             key = Key(*pubkey, true);
-            if (!copy_secret_fields(key.pkt(), seckey)) {
+            pgp_key_pkt_t pkt = key.pkt();
+            if (!copy_secret_fields(pkt, seckey)) {
                 return false;
             }
+            key.set_pkt(std::move(pkt));
         } else {
             key.set_pkt(std::move(seckey));
         }
