@@ -411,6 +411,12 @@ key_allowed_for_op(const SecurityContext *sec_ctx, pgp_op_t op, const Key *key) 
                                       sec_ctx->time(),
                                       SecurityAction::SignData) >= SecurityLevel::Default;
     }
+    if (op == PGP_OP_CERTIFY) {
+        return sec_ctx->profile.level(FeatureType::PublicKey,
+                                      key->alg(),
+                                      sec_ctx->time(),
+                                      SecurityAction::SignKey) >= SecurityLevel::Default;
+    }
     return true;
 }
 

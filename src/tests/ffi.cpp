@@ -7936,7 +7936,7 @@ TEST_F(rnp_tests, test_ffi_security_rule_enumeration)
           rnp_get_security_rule_at(ffi, i, &type, &name, &level, &from, &flags));
         assert_non_null(type);
         assert_non_null(name);
-        if (strcmp(type, RNP_FEATURE_HASH_ALG) == 0 && strcmp(name, "MD5") == 0) {
+        if (strcmp(type, "hash") == 0 && strcmp(name, "MD5") == 0) {
             /* Match the base insecure rule; under FIPS an extra Disabled
              * rule (from = 0) is enumerated alongside it. */
             if (from == MD5_FROM) {
@@ -7945,14 +7945,14 @@ TEST_F(rnp_tests, test_ffi_security_rule_enumeration)
                 assert_int_equal(flags, 0);
             }
         }
-        if (strcmp(type, RNP_FEATURE_SYMM_ALG) == 0 && strcmp(name, "CAST5") == 0) {
+        if (strcmp(type, "symmetric") == 0 && strcmp(name, "CAST5") == 0) {
             if (from == CAST5_3DES_IDEA_BLOWFISH_FROM) {
                 found_cast5 = true;
                 assert_int_equal(level, RNP_SECURITY_INSECURE);
                 assert_int_equal(flags, RNP_SECURITY_ENCRYPT);
             }
         }
-        if (strcmp(type, RNP_FEATURE_HASH_ALG) == 0 && strcmp(name, "SHA1") == 0) {
+        if (strcmp(type, "hash") == 0 && strcmp(name, "SHA1") == 0) {
             if (flags == RNP_SECURITY_VERIFY_DATA && from == SHA1_DATA_FROM) {
                 found_sha1_data = true;
             }
@@ -8006,7 +8006,7 @@ TEST_F(rnp_tests, test_ffi_security_rule_enumeration)
           rnp_get_security_rule_at(ffi, i, &type, &name, &level, &from, &flags));
         assert_non_null(type);
         assert_non_null(name);
-        if (strcmp(type, RNP_FEATURE_PK_ALG) == 0 && strcmp(name, "EDDSA") == 0 &&
+        if (strcmp(type, "public-key") == 0 && strcmp(name, "EDDSA") == 0 &&
             flags == RNP_SECURITY_OVERRIDE) {
             found_eddsa = true;
             assert_int_equal(level, RNP_SECURITY_PROHIBITED);

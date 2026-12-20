@@ -2201,6 +2201,13 @@ encrypted_try_password(pgp_source_encrypted_param_t *param, const char *password
             continue;
         }
 
+        /* Policy rejection of the recovered session cipher must not be
+         * reported as a wrong password or retried. */
+        pgp_symm_alg_t session_alg = param->use_cfb() ? alg : param->aead_hdr.ealg;
+        if (!cipher_decryption_allowed(param, session_alg)) {
+            RNP_LOG("Symmetric cipher is disallowed for decryption by the security profile");
+            return -2;
+        }
         /* Decrypt header for CFB */
         if (param->use_cfb() &&
             !encrypted_decrypt_cfb_header(param, alg, keybuf.data(), true)) {

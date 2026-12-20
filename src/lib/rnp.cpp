@@ -1602,9 +1602,8 @@ try {
     }
     const auto &rule = rules[idx];
 
-    /* Feature type → string */
-    static const char *type_str[] = {
-      RNP_FEATURE_HASH_ALG, RNP_FEATURE_SYMM_ALG, RNP_FEATURE_PK_ALG};
+    /* Feature type -> documented short string (see rnp_get_security_rule_at). */
+    static const char *type_str[] = {"hash", "symmetric", "public-key"};
     int ti = static_cast<int>(rule.type);
     if (ti < 0 || ti > 2) {
         return RNP_ERROR_BAD_STATE;
@@ -3334,6 +3333,18 @@ rnp_op_add_signatures(rnp_op_sign_signatures_t &opsigs, rnp_ctx_t &ctx)
         if (sinfo.key->external() && !ctx.external_signer.cb) {
             FFI_LOG(sig.ffi, "External signer callback is not set");
             return RNP_ERROR_SIGNING_FAILED;
+        }
+        /* Re-check the signer key algorithm at execute time so rules added
+         * after add_signature cannot bypass the active profile. */
+        if (ctx.sec_ctx.profile.level(rnp::FeatureType::PublicKey,
+                                      sinfo.key->alg(),
+                                      ctx.sec_ctx.time(),
+                                      rnp::SecurityAction::SignData) <
+            rnp::SecurityLevel::Default) {
+            FFI_LOG(sig.ffi,
+                    "Refusing to sign with key algorithm '%s' disallowed by the security profile",
+                    id_str_pair::lookup(pubkey_alg_map, sinfo.key->alg(), "unknown"));
+            return RNP_ERROR_DEPRECATED_ALGORITHM;
         }
         /* Refuse weak hash algorithms unless enabled by the security profile. */
         if (ctx.sec_ctx.profile.hash_level(
