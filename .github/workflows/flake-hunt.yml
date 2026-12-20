@@ -147,6 +147,7 @@ jobs:
                            -A x64                        \
                            $TOOLSET_ARG                  \
                            -DBUILD_SHARED_LIBS=off       \
+                           -DENABLE_SOPV=OFF             \
                            -DCRYPTO_BACKEND=openssl      \
                            -DCMAKE_TOOLCHAIN_FILE="${{ env.VCPKG_DIR }}/scripts/buildsystems/vcpkg.cmake" .
 

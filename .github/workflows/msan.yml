@@ -118,6 +118,7 @@ jobs:
                 -DENABLE_CRYPTO_REFRESH=ON \
                 -DENABLE_PQC=ON \
                 -DBUILD_SHARED_LIBS=OFF \
+                -DENABLE_SOPV=OFF \
                 -DBUILD_TESTING=ON \
                 -DZLIB_ROOT="${MSAN_PREFIX}" \
                 -DZLIB_USE_STATIC_LIBS=ON \

@@ -204,6 +204,7 @@ jobs:
             -DCMAKE_CROSSCOMPILING_EMULATOR="${QEMU_AARCH64}" \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_SHARED_LIBS=OFF \
+            -DENABLE_SOPV=OFF \
             -DBUILD_TESTING=OFF \
             -DENABLE_DOC=OFF \
             -DDOWNLOAD_GTEST=OFF \

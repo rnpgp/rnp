@@ -435,6 +435,9 @@ next_packet(const std::vector<uint8_t> &data, size_t &pos, uint8_t &tag)
         return false;
     }
     uint8_t b = data[pos++];
+    if (!(b & 0x80)) {
+        return false;
+    }
     if (b & 0x40) {
         tag = b & 0x3f;
         if (!tag) {
@@ -536,11 +539,138 @@ validate_signatures_stream(const uint8_t *data, size_t len)
 }
 
 static bool
+validate_cleartext_signed(const uint8_t *data, size_t len)
+{
+    static const char begin_hdr[] = "-----BEGIN PGP SIGNED MESSAGE-----";
+    static const char begin_sig[] = "-----BEGIN PGP SIGNATURE-----";
+    static const char end_sig[] = "-----END PGP SIGNATURE-----";
+    const size_t      hdr_len = sizeof(begin_hdr) - 1;
+    if (!data || (len < hdr_len) || memcmp(data, begin_hdr, hdr_len)) {
+        return false;
+    }
+    size_t pos = hdr_len;
+    /* End the begin-marker line. */
+    while ((pos < len) && ((data[pos] == ' ') || (data[pos] == '\t'))) {
+        pos++;
+    }
+    if ((pos >= len) || ((data[pos] != '\n') && (data[pos] != '\r'))) {
+        return false;
+    }
+    while ((pos < len) && (data[pos] != '\n')) {
+        pos++;
+    }
+    if (pos >= len) {
+        return false;
+    }
+    pos++;
+    /* Header lines end at the first empty line. */
+    bool have_blank = false;
+    while (pos < len) {
+        size_t line_end = pos;
+        while ((line_end < len) && (data[line_end] != '\n')) {
+            line_end++;
+        }
+        size_t content_end = line_end;
+        if (content_end > pos && data[content_end - 1] == '\r') {
+            content_end--;
+        }
+        if (content_end == pos) {
+            have_blank = true;
+            pos = (line_end < len) ? line_end + 1 : len;
+            break;
+        }
+        if ((line_end < len) && (data[pos] == '-')) {
+            return false;
+        }
+        pos = (line_end < len) ? line_end + 1 : len;
+    }
+    if (!have_blank) {
+        return false;
+    }
+    /* Locate the detached signature armor block and require nothing after it. */
+    size_t sig_begin = 0;
+    while (pos < len) {
+        size_t line_start = pos;
+        size_t line_end = pos;
+        while ((line_end < len) && (data[line_end] != '\n')) {
+            line_end++;
+        }
+        size_t content_end = line_end;
+        if (content_end > line_start && data[content_end - 1] == '\r') {
+            content_end--;
+        }
+        size_t line_len = content_end - line_start;
+        if ((line_len == sizeof(begin_sig) - 1) &&
+            !memcmp(data + line_start, begin_sig, sizeof(begin_sig) - 1)) {
+            sig_begin = line_start;
+            break;
+        }
+        pos = (line_end < len) ? line_end + 1 : len;
+    }
+    if (!sig_begin) {
+        return false;
+    }
+    pos = sig_begin;
+    bool have_end = false;
+    size_t sig_end_offset = 0;
+    while (pos < len) {
+        size_t line_start = pos;
+        size_t line_end = pos;
+        while ((line_end < len) && (data[line_end] != '\n')) {
+            line_end++;
+        }
+        size_t content_end = line_end;
+        if (content_end > line_start && data[content_end - 1] == '\r') {
+            content_end--;
+        }
+        size_t line_len = content_end - line_start;
+        if ((line_len == sizeof(end_sig) - 1) &&
+            !memcmp(data + line_start, end_sig, sizeof(end_sig) - 1)) {
+            have_end = true;
+            sig_end_offset = content_end;
+            pos = (line_end < len) ? line_end + 1 : len;
+            break;
+        }
+        if ((line_len >= 5) && !memcmp(data + line_start, "-----", 5) &&
+            !((line_len == sizeof(begin_sig) - 1) &&
+              !memcmp(data + line_start, begin_sig, sizeof(begin_sig) - 1))) {
+            return false;
+        }
+        pos = (line_end < len) ? line_end + 1 : len;
+    }
+    if (!have_end) {
+        return false;
+    }
+    for (size_t i = pos; i < len; i++) {
+        if ((data[i] != ' ') && (data[i] != '\t') && (data[i] != '\r') &&
+            (data[i] != '\n')) {
+            return false;
+        }
+    }
+    /* Validate that the signature armor contains valid signature packets. */
+    std::vector<uint8_t> sig_raw;
+    if (!decode_input(data + sig_begin, sig_end_offset - sig_begin + 1, sig_raw) ||
+        sig_raw.empty()) {
+        return false;
+    }
+    size_t  p = 0;
+    uint8_t tag = 0;
+    size_t  count = 0;
+    while (p < sig_raw.size()) {
+        if (!next_packet(sig_raw, p, tag) || (tag != 2)) {
+            return false;
+        }
+        count++;
+    }
+    return count > 0;
+}
+
+static bool
 validate_inlinesigned_stream(const uint8_t *data, size_t len, bool &is_csf)
 {
     is_csf = is_cleartext_signed(data, len);
     if (is_csf) {
-        return true;
+        return validate_cleartext_signed(data, len);
     }
     std::vector<uint8_t> raw;
     if (!decode_input(data, len, raw) || raw.empty()) {
