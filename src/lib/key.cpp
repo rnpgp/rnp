@@ -114,6 +114,7 @@ void
 Key::invalidate_signature_projections()
 {
     proj_.invalidate_signatures();
+    proj_.validity.reset();
     for (auto &uid : uids_) {
         uid.reset_projections();
     }
