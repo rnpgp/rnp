@@ -1604,7 +1604,7 @@ try {
 
     /* Feature type -> documented short string (see rnp_get_security_rule_at). */
     static const char *type_str[] = {"hash", "symmetric", "public-key"};
-    int ti = static_cast<int>(rule.type);
+    int                ti = static_cast<int>(rule.type);
     if (ti < 0 || ti > 2) {
         return RNP_ERROR_BAD_STATE;
     }
@@ -3341,9 +3341,10 @@ rnp_op_add_signatures(rnp_op_sign_signatures_t &opsigs, rnp_ctx_t &ctx)
                                       ctx.sec_ctx.time(),
                                       rnp::SecurityAction::SignData) <
             rnp::SecurityLevel::Default) {
-            FFI_LOG(sig.ffi,
-                    "Refusing to sign with key algorithm '%s' disallowed by the security profile",
-                    id_str_pair::lookup(pubkey_alg_map, sinfo.key->alg(), "unknown"));
+            FFI_LOG(
+              sig.ffi,
+              "Refusing to sign with key algorithm '%s' disallowed by the security profile",
+              id_str_pair::lookup(pubkey_alg_map, sinfo.key->alg(), "unknown"));
             return RNP_ERROR_DEPRECATED_ALGORITHM;
         }
         /* Refuse weak hash algorithms unless enabled by the security profile. */
