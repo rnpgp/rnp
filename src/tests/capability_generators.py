@@ -156,6 +156,27 @@ def main():
             % (version, backend, doc["backendVersion"], len(doc["algorithms"]))
         )
 
+        # --- 0. registry projection fields --------------------------------
+        valid_caps = {"sign", "encrypt", "wrap", "kdf", "hash", "aead"}
+        for row in doc["algorithms"]:
+            name = row["name"]
+            check(bool(row.get("displayName")), "%s: report has a display name" % name)
+            check(
+                isinstance(row.get("parameters"), dict),
+                "%s: report has a parameters object" % name,
+            )
+            caps = row.get("capabilities")
+            check(isinstance(caps, list), "%s: report has a capabilities list" % name)
+            if isinstance(caps, list):
+                check(
+                    set(caps) <= valid_caps,
+                    "%s: capabilities use the registry names" % name,
+                )
+                if row["type"] == "aead" and name == "None":
+                    check(caps == [], "AEAD 'None' marker has no capabilities")
+                else:
+                    check(bool(caps), "%s: capabilities are populated" % name)
+
         matrix_script = "generate-capability-matrix.py"
         cbom_script = "generate-cbom.py"
 
@@ -289,6 +310,15 @@ def main():
             check(
                 ids == expected_ids,
                 "%s: OpenPGP identifiers and specifications match the registry" % row["name"],
+            )
+            caps = [
+                p["value"]
+                for p in asset["properties"]
+                if p["name"] == "rnp:capability"
+            ]
+            check(
+                caps == row["capabilities"],
+                "%s: role capabilities match the registry" % row["name"],
             )
 
         # librnp component provides the assets

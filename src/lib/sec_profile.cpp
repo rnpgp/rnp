@@ -27,6 +27,7 @@
 #include "sec_profile.hpp"
 #include "types.h"
 #include "defaults.h"
+#include "crypto/alg_registry.h"
 #include <ctime>
 #include <algorithm>
 
@@ -182,38 +183,69 @@ SecurityProfile::rules() const noexcept
     return rules_;
 }
 
+static bool
+profile_feature_type(registry::AlgType type, FeatureType &ftype)
+{
+    switch (type) {
+    case registry::AlgType::Hash:
+        ftype = FeatureType::Hash;
+        return true;
+    case registry::AlgType::SymmetricCipher:
+        ftype = FeatureType::Cipher;
+        return true;
+    case registry::AlgType::PublicKey:
+    case registry::AlgType::Kem:
+        ftype = FeatureType::PublicKey;
+        return true;
+    case registry::AlgType::Aead:
+        return false;
+    }
+    return false;
+}
+
 SecurityContext::SecurityContext() : time_(0), prov_state_(NULL), rng(RNG::Type::DRBG)
 {
-    /* Initialize crypto provider if needed (currently only for OpenSSL 3.0) */
+    /* Initialize crypto provider if needed (currently for OpenSSL 3.0) */
     if (!rnp::backend_init(&prov_state_)) {
         throw rnp::rnp_exception(RNP_ERROR_BAD_STATE);
     }
-    /* Mark SHA-1 data signature insecure since 2019-01-19, as GnuPG does */
-    profile.add_rule({FeatureType::Hash,
-                      PGP_HASH_SHA1,
-                      SecurityLevel::Insecure,
-                      1547856000,
-                      SecurityAction::VerifyData});
-    /* Mark SHA-1 key signature insecure since 2024-01-19 by default */
-    profile.add_rule({FeatureType::Hash,
-                      PGP_HASH_SHA1,
-                      SecurityLevel::Insecure,
-                      1705629600,
-                      SecurityAction::VerifyKey});
-    /* Mark MD5 insecure since 2012-01-01 */
-    profile.add_rule({FeatureType::Hash, PGP_HASH_MD5, SecurityLevel::Insecure, 1325376000});
-    /* Mark CAST5, 3DES, IDEA, BLOWFISH insecure since 2024-10-01*/
-    profile.add_rule({FeatureType::Cipher, PGP_SA_CAST5, SecurityLevel::Insecure, 1727730000});
-    profile.add_rule(
-      {FeatureType::Cipher, PGP_SA_TRIPLEDES, SecurityLevel::Insecure, 1727730000});
-    profile.add_rule({FeatureType::Cipher, PGP_SA_IDEA, SecurityLevel::Insecure, 1727730000});
-    profile.add_rule(
-      {FeatureType::Cipher, PGP_SA_BLOWFISH, SecurityLevel::Insecure, 1727730000});
-#if defined(ENABLE_CRYPTO_REFRESH)
-    /* Mark RIPEMD insecure since 2024-01-19 by default */
-    profile.add_rule(
-      {FeatureType::Hash, PGP_HASH_RIPEMD, SecurityLevel::Insecure, 1705629600});
-#endif
+
+    size_t                   count = 0;
+    const registry::AlgInfo *algs = registry::algorithms(&count);
+    const uint32_t           gates = registry::enabled_gates();
+
+    /* Seed the default Insecure rules from the registry. The time- and
+     * action-aware rules, runtime additions and overrides are handled by the
+     * SecurityProfile itself; this only installs the shipped defaults. */
+    for (size_t i = 0; i < count; i++) {
+        const registry::AlgInfo &info = algs[i];
+        FeatureType              ftype;
+        if (!profile_feature_type(info.type, ftype)) {
+            continue;
+        }
+        if ((info.seeds.gates & ~gates) != 0) {
+            continue;
+        }
+        int id = static_cast<int>(registry::primary_id(info));
+        if (info.seeds.insecure_from) {
+            profile.add_rule({ftype, id, SecurityLevel::Insecure, info.seeds.insecure_from});
+        }
+        if (info.seeds.insecure_data_from) {
+            profile.add_rule({ftype,
+                              id,
+                              SecurityLevel::Insecure,
+                              info.seeds.insecure_data_from,
+                              SecurityAction::VerifyData});
+        }
+        if (info.seeds.insecure_key_from) {
+            profile.add_rule({ftype,
+                              id,
+                              SecurityLevel::Insecure,
+                              info.seeds.insecure_key_from,
+                              SecurityAction::VerifyKey});
+        }
+    }
+
 #if defined(RNP_FIPS_MODE)
     /*
      * FIPS-compliant defaults: mark non-FIPS-approved algorithms as Disabled
@@ -226,24 +258,20 @@ SecurityContext::SecurityContext() : time_(0), prov_state_(NULL), rng(RNG::Type:
      * Note: this enforces rnp's policy on top of OpenSSL's validated module.
      * It does not by itself make rnp a FIPS-validated module.
      */
-    /* Non-FIPS symmetric algorithms */
-    profile.add_rule({FeatureType::Cipher, PGP_SA_TWOFISH, SecurityLevel::Disabled, 0});
-    profile.add_rule({FeatureType::Cipher, PGP_SA_CAST5, SecurityLevel::Disabled, 0});
-    profile.add_rule({FeatureType::Cipher, PGP_SA_IDEA, SecurityLevel::Disabled, 0});
-    profile.add_rule({FeatureType::Cipher, PGP_SA_BLOWFISH, SecurityLevel::Disabled, 0});
-    profile.add_rule({FeatureType::Cipher, PGP_SA_SM4, SecurityLevel::Disabled, 0});
-    /* Non-FIPS hash algorithms */
-    profile.add_rule({FeatureType::Hash, PGP_HASH_MD5, SecurityLevel::Disabled, 0});
-    profile.add_rule({FeatureType::Hash, PGP_HASH_SHA1, SecurityLevel::Disabled, 0});
-    profile.add_rule({FeatureType::Hash, PGP_HASH_RIPEMD, SecurityLevel::Disabled, 0});
-    /* Non-FIPS public-key algorithms. DSA is FIPS-approved but only with
-     * approved key sizes; that size gating is enforced separately during key
-     * generation/use, not via a blanket rule here. */
-    profile.add_rule({FeatureType::PublicKey, PGP_PKA_EDDSA, SecurityLevel::Disabled, 0});
-    profile.add_rule({FeatureType::PublicKey, PGP_PKA_SM2, SecurityLevel::Disabled, 0});
-    profile.add_rule({FeatureType::PublicKey, PGP_PKA_ELGAMAL, SecurityLevel::Disabled, 0});
-    profile.add_rule(
-      {FeatureType::PublicKey, PGP_PKA_ELGAMAL_ENCRYPT_OR_SIGN, SecurityLevel::Disabled, 0});
+    for (size_t i = 0; i < count; i++) {
+        const registry::AlgInfo &info = algs[i];
+        if (!info.seeds.fips_disabled) {
+            continue;
+        }
+        FeatureType ftype;
+        if (!profile_feature_type(info.type, ftype)) {
+            continue;
+        }
+        for (size_t c = 0; c < registry::MAX_CODES && info.codes[c].spec; c++) {
+            profile.add_rule(
+              {ftype, static_cast<int>(info.codes[c].id), SecurityLevel::Disabled, 0});
+        }
+    }
 #endif
 }
 

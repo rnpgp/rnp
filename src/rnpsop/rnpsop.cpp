@@ -101,6 +101,7 @@
 #include <nlohmann/json.hpp>
 
 #include "str-utils.h"
+#include "crypto/alg_registry.h"
 
 /* The feature-indicator macros are emitted into rnp_export.h; accept both the
  * original and the renamed spelling. */
@@ -1483,48 +1484,20 @@ check_output_target(const std::string &arg)
 
 /* ---------- encryption and decryption helpers ---------- */
 
-/* OpenPGP symmetric algorithm identifiers (RFC 9580, section 9.3). */
-struct SymmAlgName {
-    unsigned    id;
-    const char *name;
-    size_t      keylen;
-};
-
-static const SymmAlgName SYMM_ALGS[] = {
-  {1, "IDEA", 16},
-  {2, "TRIPLEDES", 24},
-  {3, "CAST5", 16},
-  {4, "BLOWFISH", 16},
-  {7, "AES128", 16},
-  {8, "AES192", 24},
-  {9, "AES256", 32},
-  {10, "TWOFISH", 32},
-  {11, "CAMELLIA128", 16},
-  {12, "CAMELLIA192", 24},
-  {13, "CAMELLIA256", 32},
-  {105, "SM4", 16},
-};
-
-static const SymmAlgName *
+/* OpenPGP symmetric algorithm identifiers (RFC 9580, section 9.3) are
+ * resolved from the algorithm registry. */
+static const rnp::registry::AlgInfo *
 symm_alg_by_id(unsigned id)
 {
-    for (const auto &alg : SYMM_ALGS) {
-        if (alg.id == id) {
-            return &alg;
-        }
-    }
-    return NULL;
+    const rnp::registry::AlgInfo *info =
+      rnp::registry::find_by_id(rnp::registry::AlgType::SymmetricCipher, id);
+    return (info && (rnp::registry::primary_id(*info) == id)) ? info : NULL;
 }
 
-static const SymmAlgName *
+static const rnp::registry::AlgInfo *
 symm_alg_by_name(const std::string &name)
 {
-    for (const auto &alg : SYMM_ALGS) {
-        if (rnp::str_case_eq(alg.name, name.c_str())) {
-            return &alg;
-        }
-    }
-    return NULL;
+    return rnp::registry::find_by_name(rnp::registry::AlgType::SymmetricCipher, name.c_str());
 }
 
 static int
@@ -1565,12 +1538,12 @@ parse_session_key(const std::string &text, std::string &cipher, std::vector<uint
             return SOP_BAD_DATA;
         }
     }
-    const SymmAlgName *alg = symm_alg_by_id(id);
+    const rnp::registry::AlgInfo *alg = symm_alg_by_id(id);
     if (!alg) {
         return SOP_BAD_DATA;
     }
     std::string hex = value.substr(colon + 1);
-    if (hex.empty() || (hex.size() % 2) || ((hex.size() / 2) != alg->keylen)) {
+    if (hex.empty() || (hex.size() % 2) || ((hex.size() / 2) != alg->params.key_size)) {
         return SOP_BAD_DATA;
     }
     key.clear();
@@ -1592,12 +1565,12 @@ format_session_key(const std::string &cipher,
                    size_t             key_len,
                    std::string &      out)
 {
-    const SymmAlgName *alg = symm_alg_by_name(cipher);
-    if (!alg || (alg->keylen != key_len) || (!key && key_len)) {
+    const rnp::registry::AlgInfo *alg = symm_alg_by_name(cipher);
+    if (!alg || (alg->params.key_size != key_len) || (!key && key_len)) {
         return SOP_UNSPECIFIED_FAILURE;
     }
     char idbuf[16];
-    snprintf(idbuf, sizeof(idbuf), "%u:", alg->id);
+    snprintf(idbuf, sizeof(idbuf), "%u:", alg->codes[0].code);
     out = idbuf;
     static const char hexdigits[] = "0123456789ABCDEF";
     for (size_t i = 0; i < key_len; i++) {

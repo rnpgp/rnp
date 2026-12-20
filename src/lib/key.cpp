@@ -32,6 +32,7 @@
 #include "crypto/signatures.h"
 #include "crypto/hash.hpp"
 #include "keygen.hpp"
+#include "crypto/alg_registry.h"
 
 #include <librepgp/stream-packet.h>
 #include <librepgp/stream-key.h>
@@ -1289,42 +1290,8 @@ Key::has_secret() const noexcept
 bool
 Key::is_pqc_alg(pgp_pubkey_alg_t alg)
 {
-    switch (alg) {
-    case PGP_PKA_KYBER768_X25519:
-#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_KYBER1024_X448:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_KYBER768_P384:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_KYBER1024_P521:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_KYBER768_BP384:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_KYBER1024_BP512:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_DILITHIUM3_ED25519:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_DILITHIUM5_ED448:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_DILITHIUM3_P384:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_DILITHIUM5_P521:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_DILITHIUM3_BP384:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_DILITHIUM5_BP512:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_SPHINCSPLUS_SHAKE_128f:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_SPHINCSPLUS_SHAKE_128s:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_SPHINCSPLUS_SHAKE_256s:
-#endif
-        return true;
-    default:
-        return false;
-    }
+    const registry::AlgInfo *info = registry::find_pk_by_id(static_cast<unsigned>(alg));
+    return info && (info->gates & registry::GatePQC);
 }
 
 bool
@@ -3207,90 +3174,12 @@ Key::merge(const Key &src, Key *primary)
 pgp_key_flags_t
 pgp_pk_alg_capabilities(pgp_pubkey_alg_t alg)
 {
-    switch (alg) {
-    case PGP_PKA_RSA:
-        return pgp_key_flags_t(PGP_KF_SIGN | PGP_KF_CERTIFY | PGP_KF_AUTH | PGP_KF_ENCRYPT);
-
-    case PGP_PKA_RSA_SIGN_ONLY:
-        // deprecated, but still usable
-        return PGP_KF_SIGN;
-
-    case PGP_PKA_RSA_ENCRYPT_ONLY:
-        // deprecated, but still usable
-        return PGP_KF_ENCRYPT;
-
-    case PGP_PKA_ELGAMAL_ENCRYPT_OR_SIGN: /* deprecated */
-        // These are no longer permitted per the RFC
-        return PGP_KF_NONE;
-
-    case PGP_PKA_DSA:
-    case PGP_PKA_ECDSA:
-    case PGP_PKA_EDDSA:
-        return pgp_key_flags_t(PGP_KF_SIGN | PGP_KF_CERTIFY | PGP_KF_AUTH);
-
-#if defined(ENABLE_CRYPTO_REFRESH)
-    case PGP_PKA_ED25519:
-    case PGP_PKA_ED448:
-        return pgp_key_flags_t(PGP_KF_SIGN | PGP_KF_CERTIFY | PGP_KF_AUTH);
-    case PGP_PKA_X25519:
-    case PGP_PKA_X448:
-        return PGP_KF_ENCRYPT;
-#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
-    case PGP_PKA_PERSISTENT_SYMMETRIC:
-        /* draft-ietf-openpgp-persistent-symmetric-keys, section 6.1: a
-         * persistent symmetric key is implicitly allowed for all usages. */
-        return pgp_key_flags_t(PGP_KF_SIGN | PGP_KF_CERTIFY | PGP_KF_ENCRYPT_COMMS |
-                               PGP_KF_ENCRYPT_STORAGE | PGP_KF_AUTH);
-#endif
-#endif
-
-    case PGP_PKA_SM2:
-        return pgp_key_flags_t(PGP_KF_SIGN | PGP_KF_CERTIFY | PGP_KF_AUTH | PGP_KF_ENCRYPT);
-
-    case PGP_PKA_ECDH:
-    case PGP_PKA_ELGAMAL:
-        return PGP_KF_ENCRYPT;
-
-#if defined(ENABLE_PQC)
-    case PGP_PKA_KYBER768_X25519:
-#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_KYBER1024_X448:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_KYBER768_P384:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_KYBER1024_P521:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_KYBER768_BP384:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_KYBER1024_BP512:
-#endif
-        return PGP_KF_ENCRYPT;
-#endif
-
-#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
-    case PGP_PKA_DILITHIUM3_ED25519:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_DILITHIUM5_ED448:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_DILITHIUM3_P384:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_DILITHIUM5_P521:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_DILITHIUM3_BP384:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_DILITHIUM5_BP512:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_SPHINCSPLUS_SHAKE_128f:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_SPHINCSPLUS_SHAKE_128s:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_SPHINCSPLUS_SHAKE_256s:
-        return pgp_key_flags_t(PGP_KF_SIGN | PGP_KF_CERTIFY | PGP_KF_AUTH);
-#endif
-
-    default:
+    const rnp::registry::AlgInfo *info =
+      rnp::registry::find_pk_by_id(static_cast<unsigned>(alg));
+    if (!info) {
         RNP_LOG("unknown pk alg: %d\n", alg);
         return PGP_KF_NONE;
     }
+    return static_cast<pgp_key_flags_t>(
+      rnp::registry::pk_key_flags_by_id(static_cast<unsigned>(alg)));
 }

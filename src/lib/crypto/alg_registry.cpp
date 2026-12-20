@@ -27,7 +27,7 @@
 /** @file
  *  @brief Single-source algorithm registry: the table and its consumers.
  *
- *  @see alg_registry.h for the field semantics and the design rationale.
+ *  @see alg_registry.h for the field semantics.
  */
 
 #include "config.h"
@@ -75,433 +75,883 @@ static const uint32_t B_NO_PQC = BackendBotan | BackendOpenSSL; /* no LibreSSL *
 static const uint32_t B_SM = BackendBotan | BackendOpenSSL;     /* no LibreSSL */
 static const uint32_t B_BOTAN = BackendBotan;
 
+/* Key-usage flag shorthands (PGP_KF_*). */
+static const uint32_t KF_SIGN_CERT = PGP_KF_SIGN | PGP_KF_CERTIFY;
+static const uint32_t KF_SIGN_CERT_AUTH = PGP_KF_SIGN | PGP_KF_CERTIFY | PGP_KF_AUTH;
+static const uint32_t KF_SIGN_CERT_AUTH_ENC =
+  PGP_KF_SIGN | PGP_KF_CERTIFY | PGP_KF_AUTH | PGP_KF_ENCRYPT;
+static const uint32_t KF_ENCRYPT = PGP_KF_ENCRYPT;
+static const uint32_t KF_SIGN = PGP_KF_SIGN;
+static const uint32_t KF_PSK =
+  PGP_KF_SIGN | PGP_KF_CERTIFY | PGP_KF_ENCRYPT_COMMS | PGP_KF_ENCRYPT_STORAGE | PGP_KF_AUTH;
+
+/* Curve ids that are only defined when ENABLE_CRYPTO_REFRESH is on. */
+#if defined(ENABLE_CRYPTO_REFRESH)
+static const int16_t C_ED448 = PGP_CURVE_ED448;
+static const int16_t C_448 = PGP_CURVE_448;
+#else
+static const int16_t C_ED448 = 0;
+static const int16_t C_448 = 0;
+#endif
+
+/* Role capability shorthands. */
+static const uint8_t CAP_CIPHER = CapEncrypt | CapWrap;
+static const uint8_t CAP_HASH = CapHash;
+static const uint8_t CAP_SIGN = CapSign;
+static const uint8_t CAP_SIGN_ENC = CapSign | CapEncrypt;
+static const uint8_t CAP_PSK = CapSign | CapEncrypt | CapWrap;
+static const uint8_t CAP_KEM = CapEncrypt | CapKdf;
+static const uint8_t CAP_KEM_PKE = CapEncrypt;
+static const uint8_t CAP_AEAD = CapAead;
+
 /*
  * The registry table. One row per rnp algorithm name, grouped by type.
  * Names use the RNP_ALGNAME_* spelling; the AEAD row names match the FFI
- * feature names ("None", "EAX", "OCB", "GCM").
+ * feature names ("None", "EAX", "OCB", "GCM"). The display, label and alias
+ * fields are intentionally separate from the canonical name and the wire id.
  */
 static const AlgInfo REGISTRY[] = {
   /* ----------------------- Symmetric ciphers ----------------------- */
   {"IDEA",
+   "IDEA",
+   NULL,
    AlgType::SymmetricCipher,
-   {{1, SPEC_RFC9580_DEPR}, {0, NULL}},
+   {{1, 1, 0, SPEC_RFC9580_DEPR}, {}},
    G_IDEA,
    B_ALL,
    Policy::Insecure,
    true,
-   0},
+   0,
+   CAP_CIPHER,
+   {16, 8},
+   {},
+   {0, 1727730000, 0, 0, true},
+   {}},
   {"TRIPLEDES",
+   "TripleDES",
+   NULL,
    AlgType::SymmetricCipher,
-   {{2, SPEC_RFC9580_DEPR}, {0, NULL}},
+   {{2, 2, 0, SPEC_RFC9580_DEPR}, {}},
    0,
    B_ALL,
    Policy::Insecure,
    true,
-   0},
+   0,
+   CAP_CIPHER,
+   {24, 8},
+   {},
+   {0, 1727730000},
+   {"3DES", "3-DES"}},
   {"CAST5",
+   "CAST5",
+   NULL,
    AlgType::SymmetricCipher,
-   {{3, SPEC_RFC9580_DEPR}, {0, NULL}},
+   {{3, 3, 0, SPEC_RFC9580_DEPR}, {}},
    G_CAST5,
    B_ALL,
    Policy::Insecure,
    true,
-   0},
+   0,
+   CAP_CIPHER,
+   {16, 8},
+   {},
+   {0, 1727730000, 0, 0, true},
+   {"CAST-5"}},
   {"BLOWFISH",
+   "Blowfish",
+   NULL,
    AlgType::SymmetricCipher,
-   {{4, SPEC_RFC9580_DEPR}, {0, NULL}},
+   {{4, 4, 0, SPEC_RFC9580_DEPR}, {}},
    G_BLOWFISH,
    B_ALL,
    Policy::Insecure,
    true,
-   0},
+   0,
+   CAP_CIPHER,
+   {16, 8},
+   {},
+   {0, 1727730000, 0, 0, true},
+   {}},
   {"AES128",
+   "AES-128",
+   NULL,
    AlgType::SymmetricCipher,
-   {{7, SPEC_RFC9580}, {0, NULL}},
+   {{7, 7, 0, SPEC_RFC9580}, {}},
    0,
    B_ALL,
    Policy::Default,
    false,
-   0},
+   0,
+   CAP_CIPHER,
+   {16, 16, 0, 3},
+   {},
+   {},
+   {"AES", "AES-128"}},
   {"AES192",
+   "AES-192",
+   NULL,
    AlgType::SymmetricCipher,
-   {{8, SPEC_RFC9580}, {0, NULL}},
+   {{8, 8, 0, SPEC_RFC9580}, {}},
    0,
    B_ALL,
    Policy::Default,
    false,
-   0},
+   0,
+   CAP_CIPHER,
+   {24, 16, 0, 2},
+   {},
+   {},
+   {"AES-192"}},
   {"AES256",
+   "AES-256",
+   NULL,
    AlgType::SymmetricCipher,
-   {{9, SPEC_RFC9580}, {0, NULL}},
+   {{9, 9, 0, SPEC_RFC9580}, {}},
    0,
    B_ALL,
    Policy::Default,
    false,
-   0},
+   0,
+   CAP_CIPHER,
+   {32, 16, 0, 1},
+   {},
+   {},
+   {"AES-256"}},
   {"TWOFISH",
+   "Twofish",
+   NULL,
    AlgType::SymmetricCipher,
-   {{10, SPEC_RFC9580}, {0, NULL}},
+   {{10, 10, 0, SPEC_RFC9580}, {}},
    G_TWOFISH,
    B_BOTAN,
    Policy::Default,
    true,
-   0},
+   0,
+   CAP_CIPHER,
+   {32, 16},
+   {},
+   {0, 0, 0, 0, true},
+   {}},
   {"CAMELLIA128",
+   "Camellia-128",
+   NULL,
    AlgType::SymmetricCipher,
-   {{11, SPEC_RFC9580}, {0, NULL}},
+   {{11, 11, 0, SPEC_RFC9580}, {}},
    0,
    B_ALL,
    Policy::Default,
    false,
-   0},
+   0,
+   CAP_CIPHER,
+   {16, 16},
+   {},
+   {},
+   {"CAMELLIA-128"}},
   {"CAMELLIA192",
+   "Camellia-192",
+   NULL,
    AlgType::SymmetricCipher,
-   {{12, SPEC_RFC9580}, {0, NULL}},
+   {{12, 12, 0, SPEC_RFC9580}, {}},
    0,
    B_ALL,
    Policy::Default,
    false,
-   0},
+   0,
+   CAP_CIPHER,
+   {24, 16},
+   {},
+   {},
+   {"CAMELLIA-192"}},
   {"CAMELLIA256",
+   "Camellia-256",
+   NULL,
    AlgType::SymmetricCipher,
-   {{13, SPEC_RFC9580}, {0, NULL}},
+   {{13, 13, 0, SPEC_RFC9580}, {}},
    0,
    B_ALL,
    Policy::Default,
    false,
-   0},
+   0,
+   CAP_CIPHER,
+   {32, 16},
+   {},
+   {},
+   {"CAMELLIA-256"}},
   {"SM4",
+   "SM4",
+   NULL,
    AlgType::SymmetricCipher,
-   {{105, SPEC_SM_EXT}, {0, NULL}},
+   {{105, 105, 0, SPEC_SM_EXT}, {}},
    G_SM2,
    B_SM,
    Policy::Default,
    true,
-   0},
+   0,
+   CAP_CIPHER,
+   {16, 16},
+   {},
+   {0, 0, 0, 0, true},
+   {}},
   /* ------------------------------ Hashes ---------------------------- */
   {"MD5",
+   NULL,
+   NULL,
    AlgType::Hash,
-   {{1, SPEC_RFC9580_DEPR}, {0, NULL}},
+   {{1, 1, 0, SPEC_RFC9580_DEPR}, {}},
    0,
    B_ALL,
    Policy::Insecure,
    true,
-   0},
+   0,
+   CAP_HASH,
+   {0, 0, 16},
+   {},
+   {0, 1325376000, 0, 0, true},
+   {}},
   {"SHA1",
+   NULL,
+   NULL,
    AlgType::Hash,
-   {{2, SPEC_RFC9580_DEPR}, {0, NULL}},
+   {{2, 2, 0, SPEC_RFC9580_DEPR}, {}},
    0,
    B_ALL,
    Policy::Insecure,
    true,
-   0},
+   0,
+   CAP_HASH,
+   {0, 0, 20},
+   {},
+   {0, 0, 1547856000, 1705629600, true},
+   {"SHA", "SHA-1"}},
   {"RIPEMD160",
+   NULL,
+   NULL,
    AlgType::Hash,
-   {{3, SPEC_RFC9580_DEPR}, {0, NULL}},
+   {{3, 3, 0, SPEC_RFC9580_DEPR}, {}},
    G_RIPEMD160,
    B_ALL,
    Policy::Insecure,
    true,
-   0},
+   0,
+   CAP_HASH,
+   {0, 0, 20},
+   {},
+   {GateCryptoRefresh, 1705629600, 0, 0, true},
+   {"RIPEMD-160"}},
   {"SHA224",
+   NULL,
+   NULL,
    AlgType::Hash,
-   {{11, SPEC_RFC9580}, {0, NULL}},
+   {{11, 11, 0, SPEC_RFC9580}, {}},
    0,
    B_ALL,
    Policy::Default,
    false,
-   0},
+   0,
+   CAP_HASH,
+   {0, 0, 28, 4},
+   {},
+   {},
+   {"SHA-224"}},
   {"SHA256",
+   NULL,
+   NULL,
    AlgType::Hash,
-   {{8, SPEC_RFC9580}, {0, NULL}},
+   {{8, 8, 0, SPEC_RFC9580}, {}},
    0,
    B_ALL,
    Policy::Default,
    false,
-   0},
+   0,
+   CAP_HASH,
+   {0, 0, 32, 1},
+   {},
+   {},
+   {"SHA-256"}},
   {"SHA384",
+   NULL,
+   NULL,
    AlgType::Hash,
-   {{9, SPEC_RFC9580}, {0, NULL}},
+   {{9, 9, 0, SPEC_RFC9580}, {}},
    0,
    B_ALL,
    Policy::Default,
    false,
-   0},
+   0,
+   CAP_HASH,
+   {0, 0, 48, 2},
+   {},
+   {},
+   {"SHA-384"}},
   {"SHA512",
+   NULL,
+   NULL,
    AlgType::Hash,
-   {{10, SPEC_RFC9580}, {0, NULL}},
+   {{10, 10, 0, SPEC_RFC9580}, {}},
    0,
    B_ALL,
    Policy::Default,
    false,
-   0},
+   0,
+   CAP_HASH,
+   {0, 0, 64, 3},
+   {},
+   {},
+   {"SHA-512"}},
   {"SHA3-256",
+   NULL,
+   NULL,
    AlgType::Hash,
-   {{12, SPEC_RFC9580}, {0, NULL}},
+   {{12, 12, 0, SPEC_RFC9580}, {}},
    0,
    B_ALL,
    Policy::Default,
    false,
-   0},
+   0,
+   CAP_HASH,
+   {0, 0, 32},
+   {},
+   {},
+   {}},
   {"SHA3-512",
+   NULL,
+   NULL,
    AlgType::Hash,
-   {{14, SPEC_RFC9580}, {0, NULL}},
+   {{14, 14, 0, SPEC_RFC9580}, {}},
    0,
    B_ALL,
    Policy::Default,
    false,
-   0},
+   0,
+   CAP_HASH,
+   {0, 0, 64},
+   {},
+   {},
+   {}},
   {"SM3",
+   NULL,
+   NULL,
    AlgType::Hash,
-   {{105, SPEC_SM_EXT}, {0, NULL}},
+   {{105, 105, 0, SPEC_SM_EXT}, {}},
    G_SM2,
    B_SM,
    Policy::Default,
    true,
-   0},
+   0,
+   CAP_HASH,
+   {0, 0, 32},
+   {},
+   {0, 0, 0, 0, true},
+   {}},
   /* ------------------- Public-key (signature-capable) ---------------- */
   {"RSA",
+   "RSA (Encrypt or Sign)",
+   "RSA (Encrypt or Sign)",
    AlgType::PublicKey,
-   {{1, SPEC_RFC9580}, {2, SPEC_RFC9580_LEGACY}, {3, SPEC_RFC9580_LEGACY}, {0, NULL}},
+   {{1, 1, KF_SIGN_CERT_AUTH_ENC, SPEC_RFC9580},
+    {2, 2, KF_ENCRYPT, SPEC_RFC9580_LEGACY, "RSA (Encrypt-Only)", "RSA Encrypt-Only"},
+    {3, 3, KF_SIGN, SPEC_RFC9580_LEGACY, "RSA (Sign-Only)", "RSA Sign-Only"},
+    {}},
    0,
    B_ALL,
    Policy::Default,
    false,
-   0},
+   0,
+   CAP_SIGN_ENC,
+   {0, 0, 0, 1},
+   {3072, 1024, 4096, 0, 0, KF_SIGN_CERT, KF_ENCRYPT},
+   {},
+   {}},
   {"DSA",
+   NULL,
+   NULL,
    AlgType::PublicKey,
-   {{17, SPEC_RFC9580_DEPR}, {0, NULL}},
+   {{17, 17, KF_SIGN_CERT_AUTH, SPEC_RFC9580_DEPR}, {}},
    0,
    B_ALL,
    Policy::Deprecated,
    false,
-   0},
+   0,
+   CAP_SIGN,
+   {},
+   {2048, 1024, 3072, 0, 0, KF_SIGN_CERT, KF_SIGN},
+   {},
+   {}},
   {"ECDSA",
+   NULL,
+   NULL,
    AlgType::PublicKey,
-   {{19, SPEC_RFC9580}, {0, NULL}},
+   {{19, 19, KF_SIGN_CERT_AUTH, SPEC_RFC9580}, {}},
    0,
    B_ALL,
    Policy::Default,
    false,
-   0},
+   0,
+   CAP_SIGN,
+   {},
+   {0, 0, 0, 0, 0, KF_SIGN_CERT, KF_SIGN},
+   {},
+   {}},
   {"EDDSA",
+   "EdDSA",
+   "EdDSA",
    AlgType::PublicKey,
-   {{22, SPEC_RFC9580_LEGACY}, {0, NULL}},
+   {{22, 22, KF_SIGN_CERT_AUTH, SPEC_RFC9580_LEGACY}, {}},
    0,
    B_ALL,
    Policy::Deprecated,
    true,
-   0},
+   0,
+   CAP_SIGN,
+   {},
+   {0, 0, 0, PGP_CURVE_ED25519, 0, KF_SIGN_CERT, KF_SIGN},
+   {0, 0, 0, 0, true},
+   {}},
   {"ED25519",
+   "Ed25519",
+   NULL,
    AlgType::PublicKey,
-   {{27, SPEC_RFC9580}, {0, NULL}},
+   {{27, 27, KF_SIGN_CERT_AUTH, SPEC_RFC9580}, {}},
    G_REFRESH,
    B_ALL,
    Policy::Default,
    false,
-   0},
+   0,
+   CAP_SIGN,
+   {},
+   {0, 0, 0, PGP_CURVE_ED25519, 0, KF_SIGN_CERT, KF_SIGN},
+   {},
+   {}},
   {"ED448",
+   "Ed448",
+   NULL,
    AlgType::PublicKey,
-   {{28, SPEC_RFC9580}, {0, NULL}},
+   {{28, 28, KF_SIGN_CERT_AUTH, SPEC_RFC9580}, {}},
    G_REFRESH,
    B_ALL,
    Policy::Default,
    false,
-   0},
+   0,
+   CAP_SIGN,
+   {},
+   {0, 0, 0, C_ED448, 0, KF_SIGN_CERT, KF_SIGN},
+   {},
+   {}},
   {"SM2",
+   NULL,
+   NULL,
    AlgType::PublicKey,
-   {{99, SPEC_SM_EXT}, {0, NULL}},
+   {{99, 99, KF_SIGN_CERT_AUTH_ENC, SPEC_SM_EXT}, {}},
    G_SM2,
    B_SM,
    Policy::Default,
    true,
-   0},
+   0,
+   CAP_SIGN_ENC,
+   {},
+   {0, 0, 0, PGP_CURVE_SM2_P_256, PGP_HASH_SM3, KF_SIGN_CERT, KF_ENCRYPT},
+   {0, 0, 0, 0, true},
+   {}},
   /* The persistent symmetric algorithm both signs and encrypts; like RSA it
    * is represented by a single PublicKey row. Its OpenPGP algorithm ID is 0,
    * a special placeholder that has no public key representation. */
   {"Persistent Symmetric",
+   "Persistent Symmetric (algorithm ID 0)",
+   NULL,
    AlgType::PublicKey,
-   {{0, SPEC_PSK}, {0, NULL}},
+   {{0, PGP_PKA_PERSISTENT_SYMMETRIC, KF_PSK, SPEC_PSK}, {}},
    G_PSK,
    B_ALL,
    Policy::Default,
    true,
-   0},
+   0,
+   CAP_PSK,
+   {},
+   {256, 0, 0, 0, 0, KF_PSK, KF_PSK},
+   {},
+   {}},
   {"ML-DSA-65+ED25519",
+   "ML-DSA-65 + Ed25519",
+   NULL,
    AlgType::PublicKey,
-   {{30, SPEC_RFC9980_MLDSA}, {0, NULL}},
+   {{30, 30, KF_SIGN_CERT_AUTH, SPEC_RFC9980_MLDSA}, {}},
    G_PQC_REFRESH,
    B_NO_PQC,
    Policy::Default,
    false,
-   3},
+   3,
+   CAP_SIGN,
+   {},
+   {0, 0, 0, 0, 0, KF_SIGN_CERT, KF_SIGN},
+   {},
+   {}},
   {"ML-DSA-87+ED448",
+   "ML-DSA-87 + Ed448",
+   NULL,
    AlgType::PublicKey,
-   {{31, SPEC_RFC9980_MLDSA}, {0, NULL}},
+   {{31, 31, KF_SIGN_CERT_AUTH, SPEC_RFC9980_MLDSA}, {}},
    G_PQC_REFRESH,
    B_NO_PQC,
    Policy::Default,
    false,
-   5},
+   5,
+   CAP_SIGN,
+   {},
+   {0, 0, 0, 0, 0, KF_SIGN_CERT, KF_SIGN},
+   {},
+   {}},
   {"SLH-DSA-SHAKE-128s",
+   NULL,
+   NULL,
    AlgType::PublicKey,
-   {{32, SPEC_RFC9980}, {0, NULL}},
+   {{32, 32, KF_SIGN_CERT_AUTH, SPEC_RFC9980}, {}},
    G_PQC_REFRESH,
    B_NO_PQC,
    Policy::Default,
    false,
-   1},
+   1,
+   CAP_SIGN,
+   {},
+   {0, 0, 0, 0, 0, KF_SIGN_CERT, KF_SIGN},
+   {},
+   {}},
   {"SLH-DSA-SHAKE-128f",
+   NULL,
+   NULL,
    AlgType::PublicKey,
-   {{33, SPEC_RFC9980}, {0, NULL}},
+   {{33, 33, KF_SIGN_CERT_AUTH, SPEC_RFC9980}, {}},
    G_PQC_REFRESH,
    B_NO_PQC,
    Policy::Default,
    false,
-   1},
+   1,
+   CAP_SIGN,
+   {},
+   {0, 0, 0, 0, 0, KF_SIGN_CERT, KF_SIGN},
+   {},
+   {}},
   {"SLH-DSA-SHAKE-256s",
+   NULL,
+   NULL,
    AlgType::PublicKey,
-   {{34, SPEC_RFC9980}, {0, NULL}},
+   {{34, 34, KF_SIGN_CERT_AUTH, SPEC_RFC9980}, {}},
    G_PQC_REFRESH,
    B_NO_PQC,
    Policy::Default,
    false,
-   5},
+   5,
+   CAP_SIGN,
+   {},
+   {0, 0, 0, 0, 0, KF_SIGN_CERT, KF_SIGN},
+   {},
+   {}},
   {"ML-DSA-65+ECDSA-P384",
+   "ML-DSA-65 + NIST P-384",
+   NULL,
    AlgType::PublicKey,
-   {{41, SPEC_ID_BP_COMP}, {0, NULL}},
+   {{41, 41, KF_SIGN_CERT_AUTH, SPEC_ID_BP_COMP}, {}},
    G_PQC_REFRESH,
    B_NO_PQC,
    Policy::Default,
    false,
-   3},
+   3,
+   CAP_SIGN,
+   {},
+   {0, 0, 0, 0, 0, KF_SIGN_CERT, KF_SIGN},
+   {},
+   {}},
   {"ML-DSA-87+ECDSA-P521",
+   "ML-DSA-87 + NIST P-521",
+   NULL,
    AlgType::PublicKey,
-   {{42, SPEC_ID_BP_COMP}, {0, NULL}},
+   {{42, 42, KF_SIGN_CERT_AUTH, SPEC_ID_BP_COMP}, {}},
    G_PQC_REFRESH,
    B_NO_PQC,
    Policy::Default,
    false,
-   5},
+   5,
+   CAP_SIGN,
+   {},
+   {0, 0, 0, 0, 0, KF_SIGN_CERT, KF_SIGN},
+   {},
+   {}},
   {"ML-DSA-65+ECDSA-BP384",
+   "ML-DSA-65 + brainpoolP384r1",
+   NULL,
    AlgType::PublicKey,
-   {{43, SPEC_ID_BP_COMP}, {0, NULL}},
+   {{43, 43, KF_SIGN_CERT_AUTH, SPEC_ID_BP_COMP}, {}},
    G_PQC_REFRESH,
    B_NO_PQC,
    Policy::Default,
    false,
-   3},
+   3,
+   CAP_SIGN,
+   {},
+   {0, 0, 0, 0, 0, KF_SIGN_CERT, KF_SIGN},
+   {},
+   {}},
   {"ML-DSA-87+ECDSA-BP512",
+   "ML-DSA-87 + brainpoolP512r1",
+   NULL,
    AlgType::PublicKey,
-   {{44, SPEC_ID_BP_COMP}, {0, NULL}},
+   {{44, 44, KF_SIGN_CERT_AUTH, SPEC_ID_BP_COMP}, {}},
    G_PQC_REFRESH,
    B_NO_PQC,
    Policy::Default,
    false,
-   5},
+   5,
+   CAP_SIGN,
+   {},
+   {0, 0, 0, 0, 0, KF_SIGN_CERT, KF_SIGN},
+   {},
+   {}},
   /* --------------- Public-key (encryption / key establishment) ------- */
   {"ELGAMAL",
+   "Elgamal (Encrypt-Only)",
+   "Elgamal (Encrypt-Only)",
    AlgType::Kem,
-   {{16, SPEC_RFC9580_DEPR}, {20, SPEC_RFC9580_LEGACY}, {0, NULL}},
+   {{16, 16, KF_ENCRYPT, SPEC_RFC9580_DEPR},
+    {20, 20, 0, SPEC_RFC9580_LEGACY, "Elgamal", "Elgamal"},
+    {}},
    0,
    B_ALL,
    Policy::Deprecated,
    true,
-   0},
-  {"ECDH", AlgType::Kem, {{18, SPEC_RFC9580}, {0, NULL}}, 0, B_ALL, Policy::Default, false, 0},
+   0,
+   CAP_KEM_PKE,
+   {},
+   {2048, 1024, 4096, 0, 0, KF_ENCRYPT, KF_ENCRYPT},
+   {0, 0, 0, 0, true},
+   {}},
+  {"ECDH",
+   NULL,
+   NULL,
+   AlgType::Kem,
+   {{18, 18, KF_ENCRYPT, SPEC_RFC9580}, {}},
+   0,
+   B_ALL,
+   Policy::Default,
+   false,
+   0,
+   CAP_KEM,
+   {},
+   {0, 0, 0, 0, 0, KF_ENCRYPT, KF_ENCRYPT},
+   {},
+   {}},
   {"X25519",
+   NULL,
+   NULL,
    AlgType::Kem,
-   {{25, SPEC_RFC9580}, {0, NULL}},
+   {{25, 25, KF_ENCRYPT, SPEC_RFC9580}, {}},
    G_REFRESH,
    B_ALL,
    Policy::Default,
    false,
-   0},
+   0,
+   CAP_KEM,
+   {},
+   {0, 0, 0, PGP_CURVE_25519, 0, KF_ENCRYPT, KF_ENCRYPT},
+   {},
+   {}},
   {"X448",
+   NULL,
+   NULL,
    AlgType::Kem,
-   {{26, SPEC_RFC9580}, {0, NULL}},
+   {{26, 26, KF_ENCRYPT, SPEC_RFC9580}, {}},
    G_REFRESH,
    B_ALL,
    Policy::Default,
    false,
-   0},
+   0,
+   CAP_KEM,
+   {},
+   {0, 0, 0, C_448, 0, KF_ENCRYPT, KF_ENCRYPT},
+   {},
+   {}},
   {"ML-KEM-768+X25519",
+   "ML-KEM-768 + X25519",
+   NULL,
    AlgType::Kem,
-   {{35, SPEC_RFC9980}, {0, NULL}},
+   {{35, 35, KF_ENCRYPT, SPEC_RFC9980}, {}},
    G_PQC,
    B_NO_PQC,
    Policy::Default,
    false,
-   3},
+   3,
+   CAP_KEM,
+   {},
+   {0, 0, 0, 0, 0, KF_ENCRYPT, KF_ENCRYPT},
+   {},
+   {}},
   {"ML-KEM-1024+X448",
+   "ML-KEM-1024 + X448",
+   NULL,
    AlgType::Kem,
-   {{36, SPEC_RFC9980}, {0, NULL}},
+   {{36, 36, KF_ENCRYPT, SPEC_RFC9980}, {}},
    G_PQC_REFRESH,
    B_NO_PQC,
    Policy::Default,
    false,
-   5},
+   5,
+   CAP_KEM,
+   {},
+   {0, 0, 0, 0, 0, KF_ENCRYPT, KF_ENCRYPT},
+   {},
+   {}},
   {"ML-KEM-768+ECDH-P384",
+   "ML-KEM-768 + NIST P-384",
+   NULL,
    AlgType::Kem,
-   {{37, SPEC_ID_BP_COMP}, {0, NULL}},
+   {{37, 37, KF_ENCRYPT, SPEC_ID_BP_COMP}, {}},
    G_PQC_REFRESH,
    B_NO_PQC,
    Policy::Default,
    false,
-   3},
+   3,
+   CAP_KEM,
+   {},
+   {0, 0, 0, 0, 0, KF_ENCRYPT, KF_ENCRYPT},
+   {},
+   {}},
   {"ML-KEM-1024+ECDH-P521",
+   "ML-KEM-1024 + NIST P-521",
+   NULL,
    AlgType::Kem,
-   {{38, SPEC_ID_BP_COMP}, {0, NULL}},
+   {{38, 38, KF_ENCRYPT, SPEC_ID_BP_COMP}, {}},
    G_PQC_REFRESH,
    B_NO_PQC,
    Policy::Default,
    false,
-   5},
+   5,
+   CAP_KEM,
+   {},
+   {0, 0, 0, 0, 0, KF_ENCRYPT, KF_ENCRYPT},
+   {},
+   {}},
   {"ML-KEM-768+ECDH-BP384",
+   "ML-KEM-768 + brainpoolP384r1",
+   NULL,
    AlgType::Kem,
-   {{39, SPEC_ID_BP_COMP}, {0, NULL}},
+   {{39, 39, KF_ENCRYPT, SPEC_ID_BP_COMP}, {}},
    G_PQC_REFRESH,
    B_NO_PQC,
    Policy::Default,
    false,
-   3},
+   3,
+   CAP_KEM,
+   {},
+   {0, 0, 0, 0, 0, KF_ENCRYPT, KF_ENCRYPT},
+   {},
+   {}},
   {"ML-KEM-1024+ECDH-BP512",
+   "ML-KEM-1024 + brainpoolP512r1",
+   NULL,
    AlgType::Kem,
-   {{40, SPEC_ID_BP_COMP}, {0, NULL}},
+   {{40, 40, KF_ENCRYPT, SPEC_ID_BP_COMP}, {}},
    G_PQC_REFRESH,
    B_NO_PQC,
    Policy::Default,
    false,
-   5},
+   5,
+   CAP_KEM,
+   {},
+   {0, 0, 0, 0, 0, KF_ENCRYPT, KF_ENCRYPT},
+   {},
+   {}},
   /* ------------------------------- AEAD ------------------------------ */
-  {"None", AlgType::Aead, {{0, SPEC_RFC9580}, {0, NULL}}, 0, B_ALL, Policy::Default, false, 0},
-  {"EAX",
+  {"None",
+   NULL,
+   NULL,
    AlgType::Aead,
-   {{1, SPEC_RFC9580}, {0, NULL}},
+   {{0, 0, 0, SPEC_RFC9580}, {}},
+   0,
+   B_ALL,
+   Policy::Default,
+   false,
+   0,
+   0,
+   {},
+   {},
+   {},
+   {}},
+  {"EAX",
+   NULL,
+   NULL,
+   AlgType::Aead,
+   {{1, 1, 0, SPEC_RFC9580}, {}},
    G_AEAD_EAX,
    B_BOTAN,
    Policy::Default,
    false,
-   0},
+   0,
+   CAP_AEAD,
+   {0, 0, 0, 0, 3},
+   {},
+   {},
+   {}},
   {"OCB",
+   NULL,
+   NULL,
    AlgType::Aead,
-   {{2, SPEC_RFC9580}, {0, NULL}},
+   {{2, 2, 0, SPEC_RFC9580}, {}},
    G_AEAD_OCB,
    B_NO_PQC,
    Policy::Default,
    false,
-   0},
+   0,
+   CAP_AEAD,
+   {0, 0, 0, 1, 1},
+   {},
+   {},
+   {}},
   {"GCM",
+   NULL,
+   NULL,
    AlgType::Aead,
-   {{3, SPEC_RFC9580}, {0, NULL}},
+   {{3, 3, 0, SPEC_RFC9580}, {}},
    G_AEAD_GCM,
    B_ALL,
    Policy::Default,
    false,
-   0},
+   0,
+   CAP_AEAD,
+   {0, 0, 0, 0, 2},
+   {},
+   {},
+   {}},
 };
 
 static const size_t REGISTRY_SIZE = sizeof(REGISTRY) / sizeof(REGISTRY[0]);
+
+static bool
+name_eq(const char *a, const char *b)
+{
+    if (!a || !b) {
+        return false;
+    }
+    while (*a && *b) {
+        char ca = *a;
+        char cb = *b;
+        if ((ca >= 'A') && (ca <= 'Z')) {
+            ca = (char) (ca - 'A' + 'a');
+        }
+        if ((cb >= 'A') && (cb <= 'Z')) {
+            cb = (char) (cb - 'A' + 'a');
+        }
+        if (ca != cb) {
+            return false;
+        }
+        a++;
+        b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+bool
+is_public_key(AlgType type)
+{
+    return (type == AlgType::PublicKey) || (type == AlgType::Kem);
+}
 
 Backend
 current_backend(void)
@@ -604,6 +1054,327 @@ find(const char *name)
     return NULL;
 }
 
+const AlgInfo *
+find_by_name(AlgType type, const char *name)
+{
+    if (!name) {
+        return NULL;
+    }
+    for (size_t i = 0; i < REGISTRY_SIZE; i++) {
+        if ((REGISTRY[i].type == type) && name_eq(REGISTRY[i].name, name)) {
+            return &REGISTRY[i];
+        }
+    }
+    return NULL;
+}
+
+const AlgInfo *
+find_pk_by_name(const char *name)
+{
+    if (!name) {
+        return NULL;
+    }
+    for (size_t i = 0; i < REGISTRY_SIZE; i++) {
+        if (is_public_key(REGISTRY[i].type) && name_eq(REGISTRY[i].name, name)) {
+            return &REGISTRY[i];
+        }
+    }
+    return NULL;
+}
+
+const SpecCode *
+find_code(const AlgInfo &info, unsigned id)
+{
+    for (size_t c = 0; c < MAX_CODES && info.codes[c].spec; c++) {
+        if (info.codes[c].id == id) {
+            return &info.codes[c];
+        }
+    }
+    return NULL;
+}
+
+const AlgInfo *
+find_by_id(AlgType type, unsigned id)
+{
+    for (size_t i = 0; i < REGISTRY_SIZE; i++) {
+        if ((REGISTRY[i].type == type) && find_code(REGISTRY[i], id)) {
+            return &REGISTRY[i];
+        }
+    }
+    return NULL;
+}
+
+const AlgInfo *
+find_pk_by_id(unsigned id)
+{
+    for (size_t i = 0; i < REGISTRY_SIZE; i++) {
+        if (is_public_key(REGISTRY[i].type) && find_code(REGISTRY[i], id)) {
+            return &REGISTRY[i];
+        }
+    }
+    return NULL;
+}
+
+unsigned
+primary_id(const AlgInfo &info)
+{
+    return info.codes[0].id;
+}
+
+const char *
+name_by_id(AlgType type, unsigned id)
+{
+    const AlgInfo *info = find_by_id(type, id);
+    return info ? info->name : NULL;
+}
+
+const char *
+pk_name_by_id(unsigned id)
+{
+    const AlgInfo *info = find_pk_by_id(id);
+    return info ? info->name : NULL;
+}
+
+const char *
+display_name(AlgType type, unsigned id)
+{
+    const AlgInfo *info = find_by_id(type, id);
+    if (!info) {
+        return NULL;
+    }
+    const SpecCode *code = find_code(*info, id);
+    if (code && code->display) {
+        return code->display;
+    }
+    return info->display ? info->display : info->name;
+}
+
+const char *
+pk_display_name(unsigned id)
+{
+    const AlgInfo *info = find_pk_by_id(id);
+    if (!info) {
+        return NULL;
+    }
+    const SpecCode *code = find_code(*info, id);
+    if (code && code->display) {
+        return code->display;
+    }
+    return info->display ? info->display : info->name;
+}
+
+const char *
+keygen_label(AlgType type, unsigned id)
+{
+    const AlgInfo *info = find_by_id(type, id);
+    if (!info) {
+        return NULL;
+    }
+    const SpecCode *code = find_code(*info, id);
+    if (code && code->label) {
+        return code->label;
+    }
+    return info->label ? info->label : info->name;
+}
+
+const char *
+pk_keygen_label(unsigned id)
+{
+    const AlgInfo *info = find_pk_by_id(id);
+    if (!info) {
+        return NULL;
+    }
+    const SpecCode *code = find_code(*info, id);
+    if (code && code->label) {
+        return code->label;
+    }
+    return info->label ? info->label : info->name;
+}
+
+uint32_t
+key_flags_by_id(AlgType type, unsigned id)
+{
+    const AlgInfo *info = find_by_id(type, id);
+    if (!info) {
+        return 0;
+    }
+    const SpecCode *code = find_code(*info, id);
+    return code ? code->key_flags : 0;
+}
+
+uint32_t
+pk_key_flags_by_id(unsigned id)
+{
+    const AlgInfo *info = find_pk_by_id(id);
+    if (!info) {
+        return 0;
+    }
+    const SpecCode *code = find_code(*info, id);
+    return code ? code->key_flags : 0;
+}
+
+bool
+is_available_id(AlgType type, unsigned id)
+{
+    const AlgInfo *info = find_by_id(type, id);
+    return info && is_available(*info);
+}
+
+const char *
+canonical_alias(const char *alias)
+{
+    if (!alias) {
+        return NULL;
+    }
+    for (size_t i = 0; i < REGISTRY_SIZE; i++) {
+        for (size_t a = 0; a < MAX_ALIASES && REGISTRY[i].aliases[a]; a++) {
+            if (name_eq(REGISTRY[i].aliases[a], alias)) {
+                return REGISTRY[i].name;
+            }
+        }
+    }
+    return NULL;
+}
+
+unsigned
+default_algorithm_id(AlgType type)
+{
+    for (size_t i = 0; i < REGISTRY_SIZE; i++) {
+        if ((REGISTRY[i].type == type) && (REGISTRY[i].params.default_rank == 1)) {
+            return primary_id(REGISTRY[i]);
+        }
+    }
+    return 0;
+}
+
+size_t
+default_algorithm_ids(AlgType type, unsigned *ids, size_t max_ids)
+{
+    if (!ids || !max_ids) {
+        return 0;
+    }
+    size_t   count = 0;
+    unsigned last_rank = 0;
+    while (count < max_ids) {
+        unsigned best_rank = 0xffffffffu;
+        unsigned best_id = 0;
+        for (size_t i = 0; i < REGISTRY_SIZE; i++) {
+            if (REGISTRY[i].type != type) {
+                continue;
+            }
+            unsigned rank = REGISTRY[i].params.default_rank;
+            if (rank && (rank > last_rank) && (rank < best_rank)) {
+                best_rank = rank;
+                best_id = primary_id(REGISTRY[i]);
+            }
+        }
+        if (best_rank == 0xffffffffu) {
+            break;
+        }
+        ids[count++] = best_id;
+        last_rank = best_rank;
+    }
+    return count;
+}
+
+unsigned
+fallback_algorithm_id(AlgType type, unsigned fallback)
+{
+    unsigned best_rank = 0xffffffffu;
+    unsigned best_id = fallback;
+    for (size_t i = 0; i < REGISTRY_SIZE; i++) {
+        if (REGISTRY[i].type != type) {
+            continue;
+        }
+        unsigned rank = REGISTRY[i].params.fallback_rank;
+        if (rank && (rank < best_rank) && is_available(REGISTRY[i])) {
+            best_rank = rank;
+            best_id = primary_id(REGISTRY[i]);
+        }
+    }
+    return best_id;
+}
+
+static const KeygenDefaults *
+pk_keygen_defaults(unsigned pk_id)
+{
+    const AlgInfo *info = find_pk_by_id(pk_id);
+    return info ? &info->keygen : NULL;
+}
+
+int
+keygen_default_bits(unsigned pk_id)
+{
+    const KeygenDefaults *k = pk_keygen_defaults(pk_id);
+    return k ? (int) k->default_bits : 0;
+}
+
+int
+keygen_min_bits(unsigned pk_id)
+{
+    const KeygenDefaults *k = pk_keygen_defaults(pk_id);
+    return k ? (int) k->min_bits : 0;
+}
+
+int
+keygen_max_bits(unsigned pk_id)
+{
+    const KeygenDefaults *k = pk_keygen_defaults(pk_id);
+    return k ? (int) k->max_bits : 0;
+}
+
+int
+keygen_default_curve(unsigned pk_id)
+{
+    const KeygenDefaults *k = pk_keygen_defaults(pk_id);
+    return k ? (int) k->default_curve : 0;
+}
+
+int
+keygen_default_hash(unsigned pk_id)
+{
+    const KeygenDefaults *k = pk_keygen_defaults(pk_id);
+    return k ? (int) k->default_hash : 0;
+}
+
+int
+keygen_primary_flags(unsigned pk_id)
+{
+    const KeygenDefaults *k = pk_keygen_defaults(pk_id);
+    return k ? (int) k->primary_flags : 0;
+}
+
+int
+keygen_subkey_flags(unsigned pk_id)
+{
+    const KeygenDefaults *k = pk_keygen_defaults(pk_id);
+    return k ? (int) k->subkey_flags : 0;
+}
+
+pgp_hash_alg_t
+default_hash_alg(void)
+{
+    return static_cast<pgp_hash_alg_t>(default_algorithm_id(AlgType::Hash));
+}
+
+pgp_symm_alg_t
+default_symm_alg(void)
+{
+    return static_cast<pgp_symm_alg_t>(default_algorithm_id(AlgType::SymmetricCipher));
+}
+
+pgp_aead_alg_t
+default_aead_alg(void)
+{
+    return static_cast<pgp_aead_alg_t>(default_algorithm_id(AlgType::Aead));
+}
+
+pgp_pubkey_alg_t
+default_pubkey_alg(void)
+{
+    return static_cast<pgp_pubkey_alg_t>(default_algorithm_id(AlgType::PublicKey));
+}
+
 static const char *
 type_str(AlgType type)
 {
@@ -686,6 +1457,56 @@ gate_str(uint32_t gate)
     return "unknown";
 }
 
+static const struct {
+    uint8_t     bit;
+    const char *name;
+} CAPABILITY_NAMES[] = {
+  {CapSign, "sign"},
+  {CapEncrypt, "encrypt"},
+  {CapWrap, "wrap"},
+  {CapKdf, "kdf"},
+  {CapHash, "hash"},
+  {CapAead, "aead"},
+};
+
+static nlohmann::ordered_json
+params_json(const AlgInfo &info)
+{
+    nlohmann::ordered_json params = nlohmann::ordered_json::object();
+    if (info.params.key_size) {
+        params["keySize"] = info.params.key_size;
+    }
+    if (info.params.block_size) {
+        params["blockSize"] = info.params.block_size;
+    }
+    if (info.params.hash_size) {
+        params["hashSize"] = info.params.hash_size;
+    }
+    if (info.params.default_rank) {
+        params["defaultRank"] = info.params.default_rank;
+    }
+    if (info.params.fallback_rank) {
+        params["fallbackRank"] = info.params.fallback_rank;
+    }
+    if (info.keygen.default_bits) {
+        params["defaultBits"] = info.keygen.default_bits;
+    }
+    if (info.keygen.min_bits) {
+        params["minBits"] = info.keygen.min_bits;
+    }
+    if (info.keygen.max_bits) {
+        params["maxBits"] = info.keygen.max_bits;
+    }
+    if (info.keygen.default_curve) {
+        params["defaultCurve"] = info.keygen.default_curve;
+    }
+    if (info.keygen.default_hash) {
+        const char *name = name_by_id(AlgType::Hash, info.keygen.default_hash);
+        params["defaultHash"] = name ? name : "";
+    }
+    return params;
+}
+
 std::string
 dump_json(void)
 {
@@ -698,6 +1519,8 @@ dump_json(void)
         const AlgInfo &        info = REGISTRY[i];
         nlohmann::ordered_json row;
         row["name"] = info.name;
+        const char *display = display_name(info.type, primary_id(info));
+        row["displayName"] = display ? display : info.name;
         row["type"] = type_str(info.type);
         nlohmann::ordered_json codes = nlohmann::ordered_json::array();
         for (size_t c = 0; c < MAX_CODES && info.codes[c].spec; c++) {
@@ -725,6 +1548,14 @@ dump_json(void)
         row["policy"] = policy_str(info.policy);
         row["fipsProhibited"] = info.fips_prohibited;
         row["nistQuantumSecurityLevel"] = info.quantum_level;
+        nlohmann::ordered_json capabilities = nlohmann::ordered_json::array();
+        for (const auto &cap : CAPABILITY_NAMES) {
+            if (info.capabilities & cap.bit) {
+                capabilities.push_back(cap.name);
+            }
+        }
+        row["capabilities"] = capabilities;
+        row["parameters"] = params_json(info);
         algs.push_back(row);
     }
     doc["algorithms"] = algs;

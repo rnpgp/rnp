@@ -43,7 +43,7 @@
 #include "stream-packet.h"
 #include "stream-parse.h"
 #include "types.h"
-#include "alg_names.h"
+#include "crypto/alg_registry.h"
 #include "ctype.h"
 #include "crypto/symmetric.h"
 #include "crypto/s2k.h"
@@ -145,65 +145,40 @@ static const id_str_pair key_type_map[] = {
   {0x00, NULL},
 };
 
-static const id_str_pair pubkey_alg_map[] = {
-#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
-  {PGP_PKA_SPHINCSPLUS_SHAKE_256s, "SLH-DSA-SHAKE-256s"},
-  {PGP_PKA_SPHINCSPLUS_SHAKE_128s, "SLH-DSA-SHAKE-128s"},
-  {PGP_PKA_SPHINCSPLUS_SHAKE_128f, "SLH-DSA-SHAKE-128f"},
-  {PGP_PKA_DILITHIUM5_BP512, "ML-DSA-87 + brainpoolP512r1"},
-  {PGP_PKA_DILITHIUM3_BP384, "ML-DSA-65 + brainpoolP384r1"},
-  {PGP_PKA_DILITHIUM5_P521, "ML-DSA-87 + NIST P-521"},
-  {PGP_PKA_DILITHIUM3_P384, "ML-DSA-65 + NIST P-384"},
-  {PGP_PKA_DILITHIUM5_ED448, "ML-DSA-87 + Ed448"},
-  {PGP_PKA_DILITHIUM3_ED25519, "ML-DSA-65 + Ed25519"},
-  {PGP_PKA_KYBER1024_BP512, "ML-KEM-1024 + brainpoolP512r1"},
-  {PGP_PKA_KYBER768_BP384, "ML-KEM-768 + brainpoolP384r1"},
-  {PGP_PKA_KYBER1024_P521, "ML-KEM-1024 + NIST P-521"},
-  {PGP_PKA_KYBER768_P384, "ML-KEM-768 + NIST P-384"},
-  {PGP_PKA_KYBER1024_X448, "ML-KEM-1024 + X448"},
-#endif
-#if defined(ENABLE_PQC)
-  {PGP_PKA_KYBER768_X25519, "ML-KEM-768 + X25519"},
-#endif
-#if defined(ENABLE_CRYPTO_REFRESH)
-  {PGP_PKA_X448, "X448"},
-  {PGP_PKA_ED448, "Ed448"},
-  {PGP_PKA_X25519, "X25519"},
-  {PGP_PKA_ED25519, "Ed25519"},
-#endif
-#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
-  {PGP_PKA_PERSISTENT_SYMMETRIC, "Persistent Symmetric (algorithm ID 0)"},
-#endif
-  {PGP_PKA_SM2, "SM2"},
-  {PGP_PKA_EDDSA, "EdDSA"},
-  {PGP_PKA_RESERVED_DH, "Reserved for DH (X9.42)"},
-  {PGP_PKA_ELGAMAL_ENCRYPT_OR_SIGN, "Elgamal"},
-  {PGP_PKA_ECDSA, "ECDSA"},
-  {PGP_PKA_ECDH, "ECDH"},
-  {PGP_PKA_DSA, "DSA"},
-  {PGP_PKA_ELGAMAL, "Elgamal (Encrypt-Only)"},
-  {PGP_PKA_RSA_SIGN_ONLY, "RSA (Sign-Only)"},
-  {PGP_PKA_RSA_ENCRYPT_ONLY, "RSA (Encrypt-Only)"},
-  {PGP_PKA_RSA, "RSA (Encrypt or Sign)"},
-  {0x00, NULL},
-};
+static const char *
+dump_name_pubkey(unsigned id)
+{
+    if (id == PGP_PKA_RESERVED_DH) {
+        return "Reserved for DH (X9.42)";
+    }
+    const char *name = rnp::registry::pk_display_name(id);
+    return name ? name : "Unknown";
+}
 
-static const id_str_pair symm_alg_map[] = {
-  {PGP_SA_SM4, "SM4"},
-  {PGP_SA_CAMELLIA_256, "Camellia-256"},
-  {PGP_SA_CAMELLIA_192, "Camellia-192"},
-  {PGP_SA_CAMELLIA_128, "Camellia-128"},
-  {PGP_SA_TWOFISH, "Twofish"},
-  {PGP_SA_AES_256, "AES-256"},
-  {PGP_SA_AES_192, "AES-192"},
-  {PGP_SA_AES_128, "AES-128"},
-  {PGP_SA_BLOWFISH, "Blowfish"},
-  {PGP_SA_CAST5, "CAST5"},
-  {PGP_SA_TRIPLEDES, "TripleDES"},
-  {PGP_SA_IDEA, "IDEA"},
-  {PGP_SA_PLAINTEXT, "Plaintext"},
-  {0x00, NULL},
-};
+static const char *
+dump_name_hash(unsigned id)
+{
+    const char *name = rnp::registry::display_name(rnp::registry::AlgType::Hash, id);
+    return name ? name : "Unknown";
+}
+
+static const char *
+dump_name_symm(unsigned id)
+{
+    if (id == PGP_SA_PLAINTEXT) {
+        return "Plaintext";
+    }
+    const char *name =
+      rnp::registry::display_name(rnp::registry::AlgType::SymmetricCipher, id);
+    return name ? name : "Unknown";
+}
+
+static const char *
+dump_name_aead(unsigned id)
+{
+    const char *name = rnp::registry::display_name(rnp::registry::AlgType::Aead, id);
+    return name ? name : "Unknown";
+}
 
 static const id_str_pair z_alg_map[] = {
   {PGP_C_BZIP2, "BZip2"},
@@ -212,6 +187,12 @@ static const id_str_pair z_alg_map[] = {
   {PGP_C_NONE, "Uncompressed"},
   {0x00, NULL},
 };
+
+static const char *
+dump_name_z(unsigned id)
+{
+    return id_str_pair::lookup(z_alg_map, (int) id, "Unknown");
+}
 
 static const id_str_pair revoc_reason_map[] = {
   {PGP_REVOCATION_NO_REASON, "No reason"},
@@ -349,7 +330,7 @@ dst_print_vec(pgp_dest_t &                dst,
 static void
 dst_print_palg(pgp_dest_t &dst, const char *name, pgp_pubkey_alg_t palg)
 {
-    const char *palg_name = id_str_pair::lookup(pubkey_alg_map, palg, "Unknown");
+    const char *palg_name = dump_name_pubkey((unsigned) palg);
     if (!name) {
         name = "public key algorithm";
     }
@@ -360,7 +341,7 @@ dst_print_palg(pgp_dest_t &dst, const char *name, pgp_pubkey_alg_t palg)
 static void
 dst_print_halg(pgp_dest_t &dst, const char *name, pgp_hash_alg_t halg)
 {
-    const char *halg_name = id_str_pair::lookup(hash_alg_map, halg, "Unknown");
+    const char *halg_name = dump_name_hash((unsigned) halg);
     if (!name) {
         name = "hash algorithm";
     }
@@ -371,7 +352,7 @@ dst_print_halg(pgp_dest_t &dst, const char *name, pgp_hash_alg_t halg)
 static void
 dst_print_salg(pgp_dest_t &dst, const char *name, pgp_symm_alg_t salg)
 {
-    const char *salg_name = id_str_pair::lookup(symm_alg_map, salg, "Unknown");
+    const char *salg_name = dump_name_symm((unsigned) salg);
     if (!name) {
         name = "symmetric algorithm";
     }
@@ -382,7 +363,7 @@ dst_print_salg(pgp_dest_t &dst, const char *name, pgp_symm_alg_t salg)
 static void
 dst_print_aalg(pgp_dest_t &dst, const char *name, pgp_aead_alg_t aalg)
 {
-    const char *aalg_name = id_str_pair::lookup(aead_alg_map, aalg, "Unknown");
+    const char *aalg_name = dump_name_aead((unsigned) aalg);
     if (!name) {
         name = "aead algorithm";
     }
@@ -413,12 +394,12 @@ static void
 dst_print_algs(pgp_dest_t &                dst,
                const std::string &         name,
                const std::vector<uint8_t> &algs,
-               const id_str_pair           map[])
+               const char *(*lookup)(unsigned) )
 {
     dst_printf(dst, "%s: ", name.c_str());
     for (size_t i = 0; i < algs.size(); i++) {
         auto comma = i + 1 < algs.size() ? ", " : "";
-        dst_printf(dst, "%s%s", id_str_pair::lookup(map, algs[i], "Unknown"), comma);
+        dst_printf(dst, "%s%s", lookup(algs[i]), comma);
     }
     dst_printf(dst, " (");
     for (size_t i = 0; i < algs.size(); i++) {
@@ -977,7 +958,7 @@ DumpContextDst::dump_signature_subpacket(const pkt::sigsub::Raw &subpkt)
     }
     case pkt::sigsub::Type::PreferredSymmetric: {
         auto &sub = dynamic_cast<const pkt::sigsub::PreferredSymmetric &>(subpkt);
-        dst_print_algs(dst, "preferred symmetric algorithms", sub.algs(), symm_alg_map);
+        dst_print_algs(dst, "preferred symmetric algorithms", sub.algs(), dump_name_symm);
         break;
     }
     case pkt::sigsub::Type::RevocationKey: {
@@ -1009,12 +990,12 @@ DumpContextDst::dump_signature_subpacket(const pkt::sigsub::Raw &subpkt)
     }
     case pkt::sigsub::Type::PreferredHash: {
         auto &sub = dynamic_cast<const pkt::sigsub::PreferredHash &>(subpkt);
-        dst_print_algs(dst, "preferred hash algorithms", sub.algs(), hash_alg_map);
+        dst_print_algs(dst, "preferred hash algorithms", sub.algs(), dump_name_hash);
         break;
     }
     case pkt::sigsub::Type::PreferredCompress: {
         auto &sub = dynamic_cast<const pkt::sigsub::PreferredCompress &>(subpkt);
-        dst_print_algs(dst, "preferred compression algorithms", sub.algs(), z_alg_map);
+        dst_print_algs(dst, "preferred compression algorithms", sub.algs(), dump_name_z);
         break;
     }
     case pkt::sigsub::Type::KeyserverPrefs: {
@@ -1098,7 +1079,7 @@ DumpContextDst::dump_signature_subpacket(const pkt::sigsub::Raw &subpkt)
 #endif
     case pkt::sigsub::Type::PreferredAEAD: {
         auto &sub = dynamic_cast<const pkt::sigsub::PreferredAEAD &>(subpkt);
-        dst_print_algs(dst, "preferred aead algorithms", sub.algs(), aead_alg_map);
+        dst_print_algs(dst, "preferred aead algorithms", sub.algs(), dump_name_aead);
         break;
     }
     case pkt::sigsub::Type::Private_100: {
@@ -2179,6 +2160,21 @@ obj_add_intstr_json(nlohmann::ordered_json &obj,
 }
 
 static bool
+obj_add_alg_intstr_json(nlohmann::ordered_json &obj,
+                        const char *            name,
+                        int                     val,
+                        const char *(*lookup)(unsigned) )
+{
+    if (!rnp::json::add(obj, name, val)) {
+        return false; // LCOV_EXCL_LINE
+    }
+    char        namestr[64] = {0};
+    const char *str = lookup((unsigned) val);
+    snprintf(namestr, sizeof(namestr), "%s.str", name);
+    return rnp::json::add(obj, namestr, str);
+}
+
+static bool
 obj_add_mpi_json(nlohmann::ordered_json &obj, const char *name, const mpi &mpi, bool contents)
 {
     char strname[64] = {0};
@@ -2217,13 +2213,13 @@ static bool
 subpacket_obj_add_algs(nlohmann::ordered_json &    obj,
                        const char *                name,
                        const std::vector<uint8_t> &algs,
-                       const id_str_pair           map[])
+                       const char *(*lookup)(unsigned) )
 {
     auto &jso_algs = obj[name] = nlohmann::ordered_json::array();
     for (auto &alg : algs) {
         jso_algs.push_back((int) alg);
     }
-    if (!map) {
+    if (!lookup) {
         return true;
     }
 
@@ -2232,7 +2228,7 @@ subpacket_obj_add_algs(nlohmann::ordered_json &    obj,
 
     auto &jso_str = obj[strname] = nlohmann::ordered_json::array();
     for (auto &alg : algs) {
-        if (!rnp::json::array_add(jso_str, id_str_pair::lookup(map, alg, "Unknown"))) {
+        if (!rnp::json::array_add(jso_str, lookup(alg))) {
             return false; // LCOV_EXCL_LINE
         }
     }
@@ -2260,7 +2256,7 @@ obj_add_s2k_json(nlohmann::ordered_json &obj, pgp_s2k_t *s2k)
     if (s2k->specifier == PGP_S2KS_EXPERIMENTAL) {
         return rnp::json::add_hex(s2k_obj, "unknown experimental", s2k->experimental);
     }
-    if (!obj_add_intstr_json(s2k_obj, "hash algorithm", s2k->hash_alg, hash_alg_map)) {
+    if (!obj_add_alg_intstr_json(s2k_obj, "hash algorithm", s2k->hash_alg, dump_name_hash)) {
         return false; // LCOV_EXCL_LINE
     }
     if (((s2k->specifier == PGP_S2KS_SALTED) ||
@@ -2358,19 +2354,19 @@ DumpContextJson::dump_signature_subpacket(const pkt::sigsub::Raw &subpkt,
     }
     case pkt::sigsub::Type::PreferredSymmetric: {
         auto &sub = dynamic_cast<const pkt::sigsub::PreferredSymmetric &>(subpkt);
-        return subpacket_obj_add_algs(obj, "algorithms", sub.algs(), symm_alg_map);
+        return subpacket_obj_add_algs(obj, "algorithms", sub.algs(), dump_name_symm);
     }
     case pkt::sigsub::Type::PreferredHash: {
         auto &sub = dynamic_cast<const pkt::sigsub::PreferredHash &>(subpkt);
-        return subpacket_obj_add_algs(obj, "algorithms", sub.algs(), hash_alg_map);
+        return subpacket_obj_add_algs(obj, "algorithms", sub.algs(), dump_name_hash);
     }
     case pkt::sigsub::Type::PreferredCompress: {
         auto &sub = dynamic_cast<const pkt::sigsub::PreferredCompress &>(subpkt);
-        return subpacket_obj_add_algs(obj, "algorithms", sub.algs(), z_alg_map);
+        return subpacket_obj_add_algs(obj, "algorithms", sub.algs(), dump_name_z);
     }
     case pkt::sigsub::Type::PreferredAEAD: {
         auto &sub = dynamic_cast<const pkt::sigsub::PreferredAEAD &>(subpkt);
-        return subpacket_obj_add_algs(obj, "algorithms", sub.algs(), aead_alg_map);
+        return subpacket_obj_add_algs(obj, "algorithms", sub.algs(), dump_name_aead);
     }
     case pkt::sigsub::Type::RevocationKey: {
         auto &sub = dynamic_cast<const pkt::sigsub::RevocationKey &>(subpkt);
@@ -2590,10 +2586,10 @@ DumpContextJson::dump_signature_pkt(const pkt::Signature &sig, nlohmann::ordered
             return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
         }
     }
-    if (!obj_add_intstr_json(pkt, "algorithm", sig.palg, pubkey_alg_map)) {
+    if (!obj_add_alg_intstr_json(pkt, "algorithm", sig.palg, dump_name_pubkey)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
-    if (!obj_add_intstr_json(pkt, "hash algorithm", sig.halg, hash_alg_map)) {
+    if (!obj_add_alg_intstr_json(pkt, "hash algorithm", sig.halg, dump_name_hash)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
 
@@ -2774,11 +2770,12 @@ DumpContextJson::dump_key_material(const KeyMaterial *material, nlohmann::ordere
         }
         /* ECDH-only fields */
         auto &ecdh = dynamic_cast<const ECDHKeyMaterial &>(*material);
-        if (!obj_add_intstr_json(jso, "hash algorithm", ecdh.kdf_hash_alg(), hash_alg_map)) {
+        if (!obj_add_alg_intstr_json(
+              jso, "hash algorithm", ecdh.kdf_hash_alg(), dump_name_hash)) {
             return false; // LCOV_EXCL_LINE
         }
-        if (!obj_add_intstr_json(
-              jso, "key wrap algorithm", ecdh.key_wrap_alg(), symm_alg_map)) {
+        if (!obj_add_alg_intstr_json(
+              jso, "key wrap algorithm", ecdh.key_wrap_alg(), dump_name_symm)) {
             return false; // LCOV_EXCL_LINE
         }
         return true;
@@ -2867,7 +2864,7 @@ DumpContextJson::dump_key(nlohmann::ordered_json &pkt)
     if ((key.version < PGP_V4) && !rnp::json::add(pkt, "v3 days", (int) key.v3_days)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
-    if (!obj_add_intstr_json(pkt, "algorithm", key.alg, pubkey_alg_map)) {
+    if (!obj_add_alg_intstr_json(pkt, "algorithm", key.alg, dump_name_pubkey)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
     if ((key.version == PGP_V5) &&
@@ -2892,8 +2889,8 @@ DumpContextJson::dump_key(nlohmann::ordered_json &pkt)
             return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
         }
         if (key.sec_protection.s2k.usage &&
-            !obj_add_intstr_json(
-              material, "symmetric algorithm", key.sec_protection.symm_alg, symm_alg_map)) {
+            !obj_add_alg_intstr_json(
+              material, "symmetric algorithm", key.sec_protection.symm_alg, dump_name_symm)) {
             return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
         }
         if ((key.version == PGP_V5) &&
@@ -2968,7 +2965,7 @@ DumpContextJson::dump_pk_session_key(nlohmann::ordered_json &pkt)
 
     if (!rnp::json::add(pkt, "version", (int) pkey.version) ||
         !add_keyid(pkt, "keyid", pkey.key_id) ||
-        !obj_add_intstr_json(pkt, "algorithm", pkey.alg, pubkey_alg_map)) {
+        !obj_add_alg_intstr_json(pkt, "algorithm", pkey.alg, dump_name_pubkey)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
 
@@ -3052,11 +3049,11 @@ DumpContextJson::dump_sk_session_key(nlohmann::ordered_json &pkt)
     }
 
     if (!rnp::json::add(pkt, "version", (int) skey.version) ||
-        !obj_add_intstr_json(pkt, "algorithm", skey.alg, symm_alg_map)) {
+        !obj_add_alg_intstr_json(pkt, "algorithm", skey.alg, dump_name_symm)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
     if ((skey.version == PGP_SKSK_V5) &&
-        !obj_add_intstr_json(pkt, "aead algorithm", skey.aalg, aead_alg_map)) {
+        !obj_add_alg_intstr_json(pkt, "aead algorithm", skey.aalg, dump_name_aead)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
     if (!obj_add_s2k_json(pkt, &skey.s2k)) {
@@ -3076,8 +3073,8 @@ static bool
 obj_add_aead_hdr_json(nlohmann::ordered_json &jso, const pgp_aead_hdr_t &aead)
 {
     return rnp::json::add(jso, "version", (int) aead.version) &&
-           obj_add_intstr_json(jso, "algorithm", aead.ealg, symm_alg_map) &&
-           obj_add_intstr_json(jso, "aead algorithm", aead.aalg, aead_alg_map) &&
+           obj_add_alg_intstr_json(jso, "algorithm", aead.ealg, dump_name_symm) &&
+           obj_add_alg_intstr_json(jso, "aead algorithm", aead.aalg, dump_name_aead) &&
            rnp::json::add(jso, "chunk size", (int) aead.csize) &&
            rnp::json::add_hex(jso, "aead iv", aead.iv, aead.ivlen);
 }
@@ -3178,10 +3175,11 @@ DumpContextJson::dump_one_pass(nlohmann::ordered_json &pkt)
     if (!obj_add_intstr_json(pkt, "type", onepass.type, sig_type_map)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
-    if (!obj_add_intstr_json(pkt, "hash algorithm", onepass.halg, hash_alg_map)) {
+    if (!obj_add_alg_intstr_json(pkt, "hash algorithm", onepass.halg, dump_name_hash)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
-    if (!obj_add_intstr_json(pkt, "public key algorithm", onepass.palg, pubkey_alg_map)) {
+    if (!obj_add_alg_intstr_json(
+          pkt, "public key algorithm", onepass.palg, dump_name_pubkey)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
 #if defined(ENABLE_CRYPTO_REFRESH)

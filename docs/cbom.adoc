@@ -70,8 +70,8 @@ ECMA-424 specification):
 - Specification references - RFC 9580 (crypto refresh), RFC 9980 (ML-KEM and
   composites), RFC 9881 / ML-DSA key formats, the draft-ietf-openpgp-nist-bp-comp
   Internet-Draft code points - ride along as `rnp:openpgp-identifier`
-  component properties, together with the per-algorithm policy status,
-  FIPS prohibition and feature-flag gates.
+  component properties, together with the per-algorithm role capabilities
+  (`rnp:capability`), policy status, FIPS prohibition and feature-flag gates.
 - The dependency graph records that librnp *provides* every listed asset, so
   the CBOM composes cleanly with an SBOM.
 

@@ -36,6 +36,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include "rnpkeys.h"
+#include "defaults.h"
 #include "str-utils.h"
 #include <set>
 

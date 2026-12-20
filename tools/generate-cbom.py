@@ -192,6 +192,8 @@ def asset_component(row):
     ]
 
     properties = [{"name": "rnp:algorithm-family", "value": algorithm_family(name)}]
+    for capability in row.get("capabilities", []):
+        properties.append({"name": "rnp:capability", "value": capability})
     for code in row["openpgp"]:
         properties.append(
             {

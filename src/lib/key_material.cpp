@@ -142,24 +142,32 @@ KeyParams::create(pgp_pubkey_alg_t alg)
     case PGP_PKA_ECDH:
         return std::unique_ptr<KeyParams>(new ECCKeyParams());
     case PGP_PKA_EDDSA:
-        return std::unique_ptr<KeyParams>(new ECCKeyParams(PGP_CURVE_ED25519));
+        return std::unique_ptr<KeyParams>(new ECCKeyParams(static_cast<pgp_curve_t>(
+          rnp::registry::keygen_default_curve(static_cast<unsigned>(PGP_PKA_EDDSA)))));
     case PGP_PKA_SM2:
-        return std::unique_ptr<KeyParams>(new ECCKeyParams(PGP_CURVE_SM2_P_256));
+        return std::unique_ptr<KeyParams>(new ECCKeyParams(static_cast<pgp_curve_t>(
+          rnp::registry::keygen_default_curve(static_cast<unsigned>(PGP_PKA_SM2)))));
 #if defined(ENABLE_CRYPTO_REFRESH)
     case PGP_PKA_ED25519:
-        return std::unique_ptr<KeyParams>(new ECCKeyParams(PGP_CURVE_ED25519));
+        return std::unique_ptr<KeyParams>(new ECCKeyParams(static_cast<pgp_curve_t>(
+          rnp::registry::keygen_default_curve(static_cast<unsigned>(PGP_PKA_ED25519)))));
     case PGP_PKA_X25519:
-        return std::unique_ptr<KeyParams>(new ECCKeyParams(PGP_CURVE_25519));
+        return std::unique_ptr<KeyParams>(new ECCKeyParams(static_cast<pgp_curve_t>(
+          rnp::registry::keygen_default_curve(static_cast<unsigned>(PGP_PKA_X25519)))));
     case PGP_PKA_ED448:
-        return std::unique_ptr<KeyParams>(new ECCKeyParams(PGP_CURVE_ED448));
+        return std::unique_ptr<KeyParams>(new ECCKeyParams(static_cast<pgp_curve_t>(
+          rnp::registry::keygen_default_curve(static_cast<unsigned>(PGP_PKA_ED448)))));
     case PGP_PKA_X448:
-        return std::unique_ptr<KeyParams>(new ECCKeyParams(PGP_CURVE_448));
+        return std::unique_ptr<KeyParams>(new ECCKeyParams(static_cast<pgp_curve_t>(
+          rnp::registry::keygen_default_curve(static_cast<unsigned>(PGP_PKA_X448)))));
 #endif
 #if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
     case PGP_PKA_PERSISTENT_SYMMETRIC:
         /* The key size selects the AES variant: 128, 192 or 256 bits
          * (draft-ietf-openpgp-persistent-symmetric-keys, section 7.1). */
-        return std::unique_ptr<KeyParams>(new BitsKeyParams(256));
+        return std::unique_ptr<KeyParams>(
+          new BitsKeyParams(static_cast<size_t>(rnp::registry::keygen_default_bits(
+            static_cast<unsigned>(PGP_PKA_PERSISTENT_SYMMETRIC)))));
 #endif
     case PGP_PKA_DSA:
         return std::unique_ptr<KeyParams>(new DSAKeyParams());

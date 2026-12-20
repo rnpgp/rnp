@@ -94,7 +94,9 @@ check_attempts(int &attempts)
 static bool
 is_rsa_keysize_supported(uint32_t keysize)
 {
-    return ((keysize >= 1024) && (keysize <= 4096) && !(keysize % 8));
+    int min = rnp::registry::keygen_min_bits(PGP_PKA_RSA);
+    int max = rnp::registry::keygen_max_bits(PGP_PKA_RSA);
+    return ((int) keysize >= min) && ((int) keysize <= max) && !(keysize % 8);
 }
 
 static const char *
@@ -161,7 +163,9 @@ ask_rsa_bitlen(FILE *input_fp)
         if (!check_attempts(attempts)) {
             return -1;
         }
-        printf("Please provide bit length of the key (between 1024 and 4096):\n(default %d)> ",
+        printf("Please provide bit length of the key (between %d and %d):\n(default %d)> ",
+               rnp::registry::keygen_min_bits(PGP_PKA_RSA),
+               rnp::registry::keygen_max_bits(PGP_PKA_RSA),
                DEFAULT_RSA_NUMBITS);
     } while (!rnp_secure_get_long_from_fd(input_fp, result) ||
              !is_rsa_keysize_supported(result));
@@ -600,11 +604,8 @@ rnpkeys_ask_generate_params_subkey(rnp_cfg &cfg, FILE *input_fp)
 static bool
 key_alg_uses_bits(const std::string &alg)
 {
-    return (alg == RNP_ALGNAME_RSA) || (alg == RNP_ALGNAME_DSA) || (alg == RNP_ALGNAME_ELGAMAL)
-#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
-           || (alg == RNP_ALGNAME_PERSISTENT_SYMMETRIC)
-#endif
-      ;
+    const auto *info = rnp::registry::find_pk_by_name(alg.c_str());
+    return info && info->keygen.default_bits && !info->keygen.default_curve;
 }
 
 static bool

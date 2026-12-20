@@ -29,6 +29,7 @@
 
 #include "types.h"
 #include "defaults.h"
+#include "crypto/alg_registry.h"
 #include "enc_material.hpp"
 #include "sig_material.hpp"
 #include "fingerprint.hpp"
@@ -77,7 +78,9 @@ class BitsKeyParams : public KeyParams {
 
 class RSAKeyParams : public BitsKeyParams {
   public:
-    RSAKeyParams() : BitsKeyParams(DEFAULT_RSA_NUMBITS){};
+    RSAKeyParams()
+        : BitsKeyParams(
+            rnp::registry::keygen_default_bits(static_cast<unsigned>(PGP_PKA_RSA))){};
 };
 
 class DSAKeyParams : public BitsKeyParams {
@@ -85,7 +88,10 @@ class DSAKeyParams : public BitsKeyParams {
     size_t qbits_;
 
   public:
-    DSAKeyParams() : BitsKeyParams(DSA_DEFAULT_P_BITLEN), qbits_(0){};
+    DSAKeyParams()
+        : BitsKeyParams(
+            rnp::registry::keygen_default_bits(static_cast<unsigned>(PGP_PKA_DSA))),
+          qbits_(0){};
 
     size_t
     qbits() const noexcept
@@ -106,7 +112,9 @@ class DSAKeyParams : public BitsKeyParams {
 
 class EGKeyParams : public BitsKeyParams {
   public:
-    EGKeyParams() : BitsKeyParams(DEFAULT_ELGAMAL_NUMBITS){};
+    EGKeyParams()
+        : BitsKeyParams(
+            rnp::registry::keygen_default_bits(static_cast<unsigned>(PGP_PKA_ELGAMAL))){};
 };
 
 class ECCKeyParams : public KeyParams {
