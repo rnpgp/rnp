@@ -121,7 +121,7 @@ By default, the first secret key you own will be selected for signing. Apply thi
 By default, the signature is stored together with signed data. This option detaches the data signature to a separate file (_file.ext.sig_).
 
 *--text*:::
-Create a canonical text document signature (OpenPGP signature type 0x01) instead of a binary document signature.
+Create a canonical text document signature (OpenPGP signature type 0x01) instead of a binary document signature. LF and CRLF line endings are converted to CRLF for hashing; any other bytes, including extra CRs before LF and a trailing CR at end of file, are signed as-is.
 
 *--hash*:::
 You may want to use *--hash* option to override default hash algorithm settings. As with encryption, output may be converted to ascii via the *--armor* option. +

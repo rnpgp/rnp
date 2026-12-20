@@ -3769,7 +3769,9 @@ RNP_API rnp_result_t rnp_op_sign_set_compression(rnp_op_sign_t op,
 RNP_API rnp_result_t rnp_op_sign_set_armor(rnp_op_sign_t op, bool armored);
 
 /** @brief Create canonical text document signatures (type 0x01).
- *         Input data is canonicalized to CRLF line endings for hashing.
+ *         LF and CRLF line endings are converted to CRLF for hashing; any
+ *         other bytes, including extra CRs before LF and a trailing CR at end
+ *         of file, are hashed as-is.
  *  @param op opaque signing context. Must be initialized with rnp_op_sign_create or
  *         rnp_op_sign_detached_create function.
  *  @param text true to create canonical text document signatures (type 0x01)
@@ -4700,6 +4702,8 @@ RNP_API rnp_result_t rnp_op_encrypt_set_file_mtime(rnp_op_encrypt_t op, uint32_t
  *
  *  When text is true, the literal data packet format is 'u' (text) and signatures
  *  added via rnp_op_encrypt_add_signature() are canonical text signatures (type 0x01).
+ *  LF and CRLF line endings are converted to CRLF for hashing; any other bytes,
+ *  including extra CRs before LF and a trailing CR at end of file, are hashed as-is.
  *
  * @param op opaque encrypting context.
  * @param text whether to use text format.

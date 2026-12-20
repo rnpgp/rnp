@@ -1548,8 +1548,11 @@ signed_text_hash_line(pgp_dest_signed_param_t *param,
                       bool                     eol)
 {
     size_t end = len;
-    while (end && ((line[end - 1] == CH_CR) || (line[end - 1] == CH_LF))) {
+    if (eol && end && (line[end - 1] == CH_LF)) {
         end--;
+        if (end && (line[end - 1] == CH_CR)) {
+            end--;
+        }
     }
     try {
         if (end) {

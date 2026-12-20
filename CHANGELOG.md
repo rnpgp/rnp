@@ -88,6 +88,14 @@
 
 #### General
 
+* Canonical text signatures (type 0x01) now convert only LF and CRLF line
+  endings to CRLF for hashing. Extra CRs before LF, lone CRs and a trailing CR
+  at end of file are hashed as content, so texts differing only in CR runs are
+  no longer treated as the same signed document. This matches other OpenPGP
+  implementations using the `\r?\n` -> `\r\n` canonicalization. Signatures
+  over such text created by older implementations that collapsed repeated CRs
+  are no longer verified; no compatibility fallback is provided because it
+  would restore the document ambiguity. (#2771)
 * Compute the AEAD chunk size with an unsigned `size_t` shift in the writer, as the
   reader already does, so the computation is well-defined on 32-bit platforms (#1627).
 * Do not print the notice about the empty keyring directory when `rnpkeys` runs

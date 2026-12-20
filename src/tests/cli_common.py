@@ -88,6 +88,23 @@ def random_text(path, size):
     with open(path, 'w+') as f:
         f.write(st)
 
+def random_text_canonical(path, size):
+    '''Generate random text containing only LF and CRLF line endings, so
+    canonical text signatures hash identically across implementations.'''
+    chars = string.ascii_letters + string.digits + "-.,"
+    data = bytearray()
+    while len(data) < size:
+        remaining = size - len(data)
+        line_len = random.randint(0, 20)
+        eol = random.choice((b'\n', b'\r\n'))
+        if line_len + len(eol) > remaining:
+            break
+        data += ''.join(random.choice(chars) for _ in range(line_len)).encode()
+        data += eol
+    data += b'a' * (size - len(data))
+    with open(path, 'wb') as f:
+        f.write(data)
+
 def file_text(path, encoding = CONSOLE_ENCODING):
     with open(path, 'rb') as f:
         return f.read().decode(encoding).replace('\r\r', '\r')
