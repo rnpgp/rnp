@@ -702,14 +702,14 @@ TEST_F(rnp_tests, test_algorithm_registry_policy_seeds)
     assert_int_equal(rules.size(), expected);
     /* Pin the shipped rule count independently of the seed traversal:
      * 2 SHA-1 rules + MD5 + 4 legacy ciphers + optional RIPEMD-160, plus the
-     * 12 FIPS-mode Disabled rules when that mode is compiled in. */
+     * 15 FIPS-mode Disabled rules when that mode is compiled in. */
 #if defined(ENABLE_CRYPTO_REFRESH)
     const size_t ripemd_rules = 1;
 #else
     const size_t ripemd_rules = 0;
 #endif
 #if defined(RNP_FIPS_MODE)
-    const size_t fips_rules = 12;
+    const size_t fips_rules = 15;
 #else
     const size_t fips_rules = 0;
 #endif

@@ -2242,54 +2242,54 @@ apply_profile_rules(rnp_ffi_t ffi, const rnp::BuiltinProfileSpec &profile)
     for (size_t level = chain_len; level > 0; level--) {
         const rnp::BuiltinProfileSpec &spec = *chain[level - 1];
         for (size_t i = 0; i < count; i++) {
-        const rnp::BuiltinProfileRule &rule = rules[i];
-        if ((rule.profile != spec.id) || !rnp::builtin_profile_rule_enabled(rule)) {
-            continue;
-        }
-        const char *type = NULL;
-        switch (rule.feature) {
-        case rnp::FeatureType::Hash:
-            type = RNP_FEATURE_HASH_ALG;
-            break;
-        case rnp::FeatureType::Cipher:
-            type = RNP_FEATURE_SYMM_ALG;
-            break;
-        case rnp::FeatureType::PublicKey:
-            type = RNP_FEATURE_PK_ALG;
-            break;
-        }
-        if (!type) {
-            continue;
-        }
-        uint32_t flags = 0;
-        if (rule.override) {
-            flags |= RNP_SECURITY_OVERRIDE;
-        }
-        switch (rule.action) {
-        case rnp::SecurityAction::VerifyKey:
-            flags |= RNP_SECURITY_VERIFY_KEY;
-            break;
-        case rnp::SecurityAction::VerifyData:
-            flags |= RNP_SECURITY_VERIFY_DATA;
-            break;
-        case rnp::SecurityAction::Any:
-            break;
-        }
-        uint32_t level = RNP_SECURITY_DEFAULT;
-        switch (rule.level) {
-        case rnp::SecurityLevel::Disabled:
-            level = RNP_SECURITY_PROHIBITED;
-            break;
-        case rnp::SecurityLevel::Insecure:
-            level = RNP_SECURITY_INSECURE;
-            break;
-        case rnp::SecurityLevel::Default:
-            level = RNP_SECURITY_DEFAULT;
-            break;
-        }
-        if (rnp_add_security_rule(ffi, type, rule.algorithm, flags, rule.from, level)) {
-            return SOP_UNSPECIFIED_FAILURE;
-        }
+            const rnp::BuiltinProfileRule &rule = rules[i];
+            if ((rule.profile != spec.id) || !rnp::builtin_profile_rule_enabled(rule)) {
+                continue;
+            }
+            const char *type = NULL;
+            switch (rule.feature) {
+            case rnp::FeatureType::Hash:
+                type = RNP_FEATURE_HASH_ALG;
+                break;
+            case rnp::FeatureType::Cipher:
+                type = RNP_FEATURE_SYMM_ALG;
+                break;
+            case rnp::FeatureType::PublicKey:
+                type = RNP_FEATURE_PK_ALG;
+                break;
+            }
+            if (!type) {
+                continue;
+            }
+            uint32_t flags = 0;
+            if (rule.override) {
+                flags |= RNP_SECURITY_OVERRIDE;
+            }
+            switch (rule.action) {
+            case rnp::SecurityAction::VerifyKey:
+                flags |= RNP_SECURITY_VERIFY_KEY;
+                break;
+            case rnp::SecurityAction::VerifyData:
+                flags |= RNP_SECURITY_VERIFY_DATA;
+                break;
+            case rnp::SecurityAction::Any:
+                break;
+            }
+            uint32_t level = RNP_SECURITY_DEFAULT;
+            switch (rule.level) {
+            case rnp::SecurityLevel::Disabled:
+                level = RNP_SECURITY_PROHIBITED;
+                break;
+            case rnp::SecurityLevel::Insecure:
+                level = RNP_SECURITY_INSECURE;
+                break;
+            case rnp::SecurityLevel::Default:
+                level = RNP_SECURITY_DEFAULT;
+                break;
+            }
+            if (rnp_add_security_rule(ffi, type, rule.algorithm, flags, rule.from, level)) {
+                return SOP_UNSPECIFIED_FAILURE;
+            }
         }
     }
     return SOP_OK;
