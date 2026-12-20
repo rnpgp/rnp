@@ -148,14 +148,34 @@ sop_bits(std::initializer_list<SopCommandBit> commands)
 }
 
 std::vector<OptionSpec>
-build_options()
+build_rnp_options()
 {
     std::vector<OptionSpec> t;
     const char *            commands = "Commands";
     const char *            options = "Other options";
-    const char *            sop = "Options";
 
-    /* ---------- rnp ---------- */
+    /*
+     * rnp option rows.
+     *
+     * Rows are emitted in help-group order: commands first, then the options
+     * accepted by each command.  The table is also the single definition used
+     * to build typed RnpOptions, render --help, and generate the man page
+     * option fragment, so names, aliases, arity, value rules, defaults, and
+     * help text must live here only.
+     *
+     * OPTION_COMMAND marks command selectors; OPTION_REPEATABLE allows a
+     * literal option to be supplied more than once while preserving order.
+     * OPTION_HIDDEN keeps compatibility aliases out of visible help while the
+     * parser still accepts them.  Conditional flags reflect compile-time
+     * features so help never advertises unsupported switches.  The same rows
+     * also drive the per-command synopsis and the checked-in option fragment
+     * used by the generated man pages, so a new option must be added here
+     * rather than in a tool-specific parser.
+     *
+     * Preserve the declaration order: option conflicts are detected in parse
+     * order, repeatable lists keep command-line ordering, and help groups are
+     * emitted exactly in the order they first appear in this table.
+     */
     t.push_back(make_option(App::Rnp,
                             RNP_CMD_HELP,
                             "help",
@@ -826,7 +846,33 @@ build_options()
                             "Deprecated; accepted and ignored.",
                             OPTION_HIDDEN));
 
-    /* ---------- rnpkeys ---------- */
+    return t;
+}
+
+std::vector<OptionSpec>
+build_rnpkeys_options()
+{
+    std::vector<OptionSpec> t;
+    const char *            commands = "Commands";
+    const char *            options = "Other options";
+
+    /*
+     * rnpkeys option rows.
+     *
+     * Follows the same row conventions as the rnp table above: command
+     * selectors and options are declared once with their short/long names,
+     * aliases, arity, value validation, defaults, and help text.  The
+     * generator uses this table for both rnpkeys --help and the rnpkeys man
+     * page fragment, while handle_keys_option maps each identifier to the
+     * typed RnpkeysOptions structure.
+     *
+     * Keep rows in help-group order and keep command selectors before regular
+     * options.  Where an option is an older spelling of another switch, use
+     * with_alias or with_aliases so both forms share one parser entry.  Rows
+     * that exist only for command-line compatibility are flagged OPTION_HIDDEN
+     * instead of being removed, preserving existing scripts and scripted
+     * error messages.
+     */
     t.push_back(make_option(App::Rnpkeys,
                             RNPKEYS_CMD_HELP,
                             "help",
@@ -1380,8 +1426,32 @@ build_options()
                             "Deprecated; accepted and ignored.",
                             OPTION_HIDDEN));
 
-    /* ---------- rnpsop ---------- */
-    const uint64_t all_sop = SOP_CMD_ALL;
+    return t;
+}
+
+std::vector<OptionSpec>
+build_rnpsop_options()
+{
+    std::vector<OptionSpec> t;
+    const char *            sop = "Options";
+    const uint64_t          all_sop = SOP_CMD_ALL;
+
+    /*
+     * rnpsop option rows.
+     *
+     * Every row carries the stateless OpenPGP subcommand mask it belongs to;
+     * render_help uses that mask to emit the per-subcommand synopsis while the
+     * shared parser rejects rows used with the wrong subcommand.  all_sop is
+     * the all-subcommands mask used by general options, and the OPTION_*
+     * flags are applied after rows are created where a row needs to refine
+     * its availability.
+     *
+     * The rows deliberately stay in the order shared by the SOPv man page
+     * fragments.  Options implemented by the SOPv C API use the same names and
+     * value rules as the shared parser, while compatibility-only options are
+     * committed to the same table so validation never diverges between the
+     * native CLIs and the SOP front end.
+     */
     t.push_back(make_option(App::Rnpsop,
                             SOP_OPT_EXTENDED,
                             "extended",
@@ -1829,6 +1899,17 @@ build_options()
     return t;
 }
 
+std::vector<OptionSpec>
+build_options()
+{
+    std::vector<OptionSpec> t = build_rnp_options();
+    std::vector<OptionSpec> keys = build_rnpkeys_options();
+    std::vector<OptionSpec> sop = build_rnpsop_options();
+    t.insert(t.end(), keys.begin(), keys.end());
+    t.insert(t.end(), sop.begin(), sop.end());
+    return t;
+}
+
 std::vector<CommandSpec>
 build_sop_commands()
 {
@@ -1944,76 +2025,6 @@ row_matches_app(const OptionSpec &spec, App app, uint64_t subcommands)
         return false;
     }
     return true;
-}
-
-bool
-name_matches(const std::string &token, const std::string &candidate, bool *exact)
-{
-    if (token == candidate) {
-        *exact = true;
-        return true;
-    }
-    *exact = false;
-    return (token.size() <= candidate.size()) &&
-           (candidate.compare(0, token.size(), token) == 0);
-}
-
-struct LongMatch {
-    const OptionSpec *spec = nullptr;
-    bool              ambiguous = false;
-};
-
-LongMatch
-find_long(const std::vector<OptionSpec> &table,
-          App                            app,
-          uint64_t                       subcommands,
-          const std::string &            name,
-          bool                           allow_abbreviations)
-{
-    LongMatch                       result;
-    std::vector<const OptionSpec *> prefix_matches;
-    for (const auto &spec : table) {
-        if (!row_matches_app(spec, app, subcommands)) {
-            continue;
-        }
-        std::vector<std::string> names;
-        names.push_back(spec.long_name);
-        names.insert(names.end(), spec.aliases.begin(), spec.aliases.end());
-        for (const auto &candidate : names) {
-            bool exact = false;
-            if (!name_matches(name, candidate, &exact)) {
-                continue;
-            }
-            if (exact) {
-                result.spec = &spec;
-                result.ambiguous = false;
-                return result;
-            }
-            if (allow_abbreviations) {
-                if (std::find(prefix_matches.begin(), prefix_matches.end(), &spec) ==
-                    prefix_matches.end()) {
-                    prefix_matches.push_back(&spec);
-                }
-            }
-        }
-    }
-    if (prefix_matches.size() == 1) {
-        result.spec = prefix_matches[0];
-    } else if (prefix_matches.size() > 1) {
-        result.ambiguous = true;
-    }
-    return result;
-}
-
-const OptionSpec *
-find_short(const std::vector<OptionSpec> &table, App app, uint64_t subcommands, char name)
-{
-    for (const auto &spec : table) {
-        if (spec.short_name == name && row_matches_app(spec, app, subcommands)) {
-            return &spec;
-        }
-    }
-    return nullptr;
 }
 
 std::string
@@ -2148,6 +2159,79 @@ format_man_term(const OptionSpec &spec)
 
 } // namespace
 
+bool
+option_name_matches(const std::string &token, const std::string &candidate, bool *exact)
+{
+    if (token == candidate) {
+        *exact = true;
+        return true;
+    }
+    *exact = false;
+    return (token.size() <= candidate.size()) &&
+           (candidate.compare(0, token.size(), token) == 0);
+}
+
+struct LongOptionMatch {
+    const OptionSpec *spec = nullptr;
+    bool              ambiguous = false;
+};
+
+LongOptionMatch
+find_long_option(const std::vector<OptionSpec> &table,
+                 App                            app,
+                 uint64_t                       subcommands,
+                 const std::string &            name,
+                 bool                           allow_abbreviations)
+{
+    LongOptionMatch                 result;
+    std::vector<const OptionSpec *> prefix_matches;
+    for (const auto &spec : table) {
+        if (!row_matches_app(spec, app, subcommands)) {
+            continue;
+        }
+        std::vector<std::string> names;
+        names.push_back(spec.long_name);
+        names.insert(names.end(), spec.aliases.begin(), spec.aliases.end());
+        for (const auto &candidate : names) {
+            bool exact = false;
+            if (!option_name_matches(name, candidate, &exact)) {
+                continue;
+            }
+            if (exact) {
+                result.spec = &spec;
+                result.ambiguous = false;
+                return result;
+            }
+            if (allow_abbreviations) {
+                if (std::find(prefix_matches.begin(), prefix_matches.end(), &spec) ==
+                    prefix_matches.end()) {
+                    prefix_matches.push_back(&spec);
+                }
+            }
+        }
+    }
+    if (prefix_matches.size() == 1) {
+        result.spec = prefix_matches[0];
+    } else if (prefix_matches.size() > 1) {
+        result.ambiguous = true;
+    }
+    return result;
+}
+
+const OptionSpec *
+find_short_option(const std::vector<OptionSpec> &table,
+                  App                            app,
+                  uint64_t                       subcommands,
+                  char                           name)
+{
+    for (const auto &spec : table) {
+        if (spec.short_name == name && row_matches_app(spec, app, subcommands)) {
+            return &spec;
+        }
+    }
+    return nullptr;
+}
+
 const std::vector<OptionSpec> &
 options()
 {
@@ -2189,6 +2273,24 @@ option_available(const OptionSpec &spec)
     return true;
 }
 
+static bool
+int_value_allowed(const ValueRule &rule, int parsed)
+{
+    switch (rule.kind) {
+    case ValueKind::PositiveInteger:
+        return parsed > 0;
+    case ValueKind::FileDescriptor:
+        return parsed >= 0;
+    case ValueKind::KeyBits:
+        return ((parsed >= 1024) && (parsed <= 16384)) || (parsed == 128) || (parsed == 192) ||
+               (parsed == 256);
+    case ValueKind::Integer:
+        return !rule.has_range || ((parsed >= rule.min_value) && (parsed <= rule.max_value));
+    default:
+        return true;
+    }
+}
+
 ValueValidation
 validate_option_value(const OptionSpec &spec, const std::string &value, bool has_value)
 {
@@ -2203,9 +2305,14 @@ validate_option_value(const OptionSpec &spec, const std::string &value, bool has
         return res;
     }
 
+    /*
+     * Each row's ValueKind selects the parser and validator, while
+     * error_format supplies the user-visible message template.  Numeric kinds
+     * share one parse path and differ only in the range accepted by
+     * int_value_allowed.
+     */
     switch (rule.kind) {
     case ValueKind::Flag:
-        return res;
     case ValueKind::String:
         return res;
     case ValueKind::Integer:
@@ -2213,34 +2320,8 @@ validate_option_value(const OptionSpec &spec, const std::string &value, bool has
     case ValueKind::KeyBits:
     case ValueKind::FileDescriptor: {
         int parsed = 0;
-        if (value.empty() || !rnp::str_to_int(value, parsed)) {
-            res.ok = false;
-            res.message = replace_value(rule.error_format, value);
-            return res;
-        }
-        if ((rule.kind == ValueKind::PositiveInteger) && (parsed <= 0)) {
-            res.ok = false;
-            res.message = replace_value(rule.error_format, value);
-            return res;
-        }
-        if (rule.kind == ValueKind::FileDescriptor) {
-            if (parsed < 0) {
-                res.ok = false;
-                res.message = replace_value(rule.error_format, value);
-                return res;
-            }
-        }
-        if (rule.kind == ValueKind::KeyBits) {
-            bool bits_ok = ((parsed >= 1024) && (parsed <= 16384)) || (parsed == 128) ||
-                           (parsed == 192) || (parsed == 256);
-            if (!bits_ok) {
-                res.ok = false;
-                res.message = replace_value(rule.error_format, value);
-                return res;
-            }
-        }
-        if (rule.kind == ValueKind::Integer && rule.has_range &&
-            ((parsed < rule.min_value) || (parsed > rule.max_value))) {
+        if (value.empty() || !rnp::str_to_int(value, parsed) ||
+            !int_value_allowed(rule, parsed)) {
             res.ok = false;
             res.message = replace_value(rule.error_format, value);
             return res;
@@ -2281,12 +2362,7 @@ validate_option_value(const OptionSpec &spec, const std::string &value, bool has
         }
         bool found = false;
         for (const auto &choice : rule.choices) {
-            if (rule.case_insensitive) {
-                if (rnp::str_case_eq(choice, value)) {
-                    found = true;
-                    break;
-                }
-            } else if (choice == value) {
+            if (rule.case_insensitive ? rnp::str_case_eq(choice, value) : choice == value) {
                 found = true;
                 break;
             }
@@ -2294,7 +2370,6 @@ validate_option_value(const OptionSpec &spec, const std::string &value, bool has
         if (!found && !(value.empty() && rule.allow_empty)) {
             res.ok = false;
             res.message = replace_value(rule.error_format, value);
-            return res;
         }
         return res;
     }
@@ -2368,8 +2443,8 @@ parse_args(
                 std::string name = attached ? body.substr(0, eq) : body;
                 std::string value = attached ? body.substr(eq + 1) : std::string();
 
-                LongMatch match =
-                  find_long(table, app, config.subcommands, name, config.allow_abbreviations);
+                LongOptionMatch match = find_long_option(
+                  table, app, config.subcommands, name, config.allow_abbreviations);
                 if (match.ambiguous) {
                     result.error = ParseErrorKind::AmbiguousOption;
                     result.bad_token = arg;
@@ -2431,7 +2506,8 @@ parse_args(
                 size_t pos = 1;
                 while (pos < arg.size()) {
                     char              ch = arg[pos++];
-                    const OptionSpec *spec = find_short(table, app, config.subcommands, ch);
+                    const OptionSpec *spec =
+                      find_short_option(table, app, config.subcommands, ch);
                     if (!spec) {
                         std::string token = "-";
                         token += ch;
@@ -2567,6 +2643,10 @@ render_help(App app)
     const auto &table = options();
     std::string out;
 
+    /*
+     * The SOP front end has its own per-subcommand synopsis layout, while
+     * rnp and rnpkeys share the aligned command/option columns below.
+     */
     if (app == App::Rnpsop) {
         out += "Usage: rnpsop <subcommand> [options]\n";
         out += "\n";
@@ -2611,6 +2691,7 @@ render_help(App app)
     }
     out += std::string(intro) + "\n";
 
+    /* Measure the widest visible option syntax so descriptions align. */
     size_t width = 0;
     for (const auto &spec : table) {
         if ((spec.app != app) || !spec.visible_in_help() || !option_available(spec)) {
@@ -2624,6 +2705,7 @@ render_help(App app)
     }
     width += 2;
 
+    /* Emit rows grouped by help group and wrap multi-line descriptions. */
     std::string current_group;
     for (const auto &spec : table) {
         if ((spec.app != app) || !spec.visible_in_help() || !option_available(spec)) {
@@ -2675,7 +2757,7 @@ render_man_options(App app)
 {
     const auto &table = options();
     std::string out = "// This section is generated from the shared CLI option definitions.\n"
-                      "// Regenerate with: rnp-cli-docgen <rnp|rnpkeys|rnpsop> <output>\n\n";
+                      "// Regenerate with: rnp-cli-docgen <rnp|rnpkeys|rnpsop> > <output>\n\n";
 
     std::vector<std::string> emitted;
     for (const auto &spec : table) {
@@ -2699,6 +2781,10 @@ render_man_options(App app)
             out += "\n";
         }
         out += "\n";
+    }
+    while ((out.size() > 1) && (out[out.size() - 1] == '\n') &&
+           (out[out.size() - 2] == '\n')) {
+        out.pop_back();
     }
     return out;
 }

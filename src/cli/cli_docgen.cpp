@@ -33,8 +33,8 @@
 int
 main(int argc, char **argv)
 {
-    if ((argc < 2) || (argc > 3)) {
-        fprintf(stderr, "Usage: rnp-cli-docgen <rnp|rnpkeys|rnpsop> [output]\n");
+    if (argc != 2) {
+        fprintf(stderr, "Usage: rnp-cli-docgen <rnp|rnpkeys|rnpsop>\n");
         return 1;
     }
     cli::App app;
@@ -49,17 +49,6 @@ main(int argc, char **argv)
         return 1;
     }
     std::string text = cli::render_man_options(app);
-    FILE *      fp = stdout;
-    if (argc == 3) {
-        fp = fopen(argv[2], "wb");
-        if (!fp) {
-            fprintf(stderr, "Cannot open '%s' for writing\n", argv[2]);
-            return 1;
-        }
-    }
-    bool ok = fwrite(text.data(), 1, text.size(), fp) == text.size();
-    if ((argc == 3) && (fclose(fp) != 0)) {
-        ok = false;
-    }
+    bool        ok = fwrite(text.data(), 1, text.size(), stdout) == text.size();
     return ok ? 0 : 1;
 }
