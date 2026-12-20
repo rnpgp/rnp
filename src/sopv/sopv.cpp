@@ -231,7 +231,7 @@ format_iso8601(uint32_t stamp)
     const uint32_t days = stamp / 86400;
     const uint32_t secs = stamp % 86400;
     int64_t        z = (int64_t) days + 719468;
-    const int64_t  era = (z >= 0 ? z : z - 146096) / 146097;
+    const int64_t  era = z / 146097;
     const uint32_t doe = (uint32_t)(z - era * 146097);
     const uint32_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
     int64_t        year = (int64_t) yoe + era * 400;
@@ -316,12 +316,17 @@ json_escape(const std::string &s)
                 cp = (cp << 6) | (b & 0x3F);
             }
         }
-        if (valid) {
-            if (((need == 1) && (cp < 0x80)) || ((need == 2) && (cp < 0x800)) ||
-                ((need == 3) && (cp < 0x10000)) || ((need == 3) && (cp > 0x10FFFF)) ||
-                ((cp >= 0xD800) && (cp <= 0xDFFF))) {
-                valid = false;
-            }
+        if (valid && (need == 1) && (cp < 0x80)) {
+            valid = false;
+        }
+        if (valid && (need == 2) && (cp < 0x800)) {
+            valid = false;
+        }
+        if (valid && (need == 3) && ((cp < 0x10000) || (cp > 0x10FFFF))) {
+            valid = false;
+        }
+        if (valid && (cp >= 0xD800) && (cp <= 0xDFFF)) {
+            valid = false;
         }
         if (valid) {
             res.append(s, i, need + 1);
@@ -1250,23 +1255,19 @@ sop_verifications_get_signer(const sop_verifications *verifs,
 sop_err
 sop_op_verify_new(sop_ctx *sop, sop_op_verify **out)
 {
-    try {
-        if (!sop || !out) {
-            return SOP_INVALID_ARG;
-        }
-        *out = NULL;
-        sop_op_verify *verify = new (std::nothrow) sop_op_verify();
-        if (!verify) {
-            return SOP_INTERNAL_ERROR;
-        }
-        verify->ctx = sop;
-        verify->not_before = sop_time_none;
-        verify->not_after = sop_time_now;
-        *out = verify;
-        return SOP_OK;
-    } catch (...) {
+    if (!sop || !out) {
+        return SOP_INVALID_ARG;
+    }
+    *out = NULL;
+    sop_op_verify *verify = new (std::nothrow) sop_op_verify();
+    if (!verify) {
         return SOP_INTERNAL_ERROR;
     }
+    verify->ctx = sop;
+    verify->not_before = sop_time_none;
+    verify->not_after = sop_time_now;
+    *out = verify;
+    return SOP_OK;
 }
 
 void
@@ -1464,6 +1465,9 @@ sop_op_verify_inline_execute(sop_op_verify *         verify,
                              sop_verifications **    verifications_out,
                              sop_buf **              msg_out)
 {
+    /* Verify the inline-signed message and expose both the extracted body
+     * and the signature verification record. State is validated before the
+     * operation is marked executed, so a second call is rejected. */
     try {
         if (!verify || !msg || !verifications_out || !msg_out) {
             return SOP_INVALID_ARG;
