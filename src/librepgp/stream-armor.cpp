@@ -1426,7 +1426,7 @@ ArmoredSource::restart()
     if (!armored_ || readsrc_->eof() || readsrc_->error()) {
         return;
     }
-    src_.close();
+    close();
     auto res = init_armored_src(&src_, &readsrc_.get());
     if (res) {
         throw rnp::rnp_exception(res);

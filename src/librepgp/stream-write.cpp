@@ -2360,6 +2360,9 @@ class DestPipeline {
     Node &
     add(Args &&...args)
     {
+        /* Reserve before constructing the node so a vector allocation failure
+         * cannot run the new node's destructor and finalize a partial chain. */
+        nodes_.reserve(nodes_.size() + 1);
         std::unique_ptr<Node> node(new Node(std::forward<Args>(args)...));
         Node &                ref = *node;
         nodes_.push_back(std::move(node));

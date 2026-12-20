@@ -1428,6 +1428,8 @@ TEST_F(rnp_tests, test_key_projections_re_sign_and_replace)
      * while the key identity and status stay coherent. */
     const uint32_t new_expiry = 0xFFFFFF00u;
     assert_rnp_success(pgp_key_set_expiration(key, key, new_expiry, pprov, global_ctx));
+    assert_false(key->validated());
+    key->revalidate(secring);
     assert_int_equal(key->expiration(), new_expiry);
     assert_int_equal(key->flags(), flags_before);
     assert_true(key->fp() == fp_before);
@@ -1441,6 +1443,8 @@ TEST_F(rnp_tests, test_key_projections_re_sign_and_replace)
     const uint32_t sub_expiry = 0xFFFF0000u;
     assert_rnp_success(
       pgp_subkey_set_expiration(sub, key, sub, sub_expiry, pprov, global_ctx));
+    assert_false(sub->validated());
+    sub->revalidate(secring);
     assert_int_equal(sub->expiration(), sub_expiry);
     assert_int_equal(sub->flags(), sub_flags_before);
     assert_true(sub->fp() == sub_fp_before);
@@ -1457,8 +1461,11 @@ TEST_F(rnp_tests, test_key_projections_re_sign_and_replace)
     copy.replace_sig(sigid, oldsig);
     assert_int_equal(copy.flags(), 0);
     assert_int_equal(copy.expiration(), 0);
+    assert_false(copy.validated());
+    assert_false(copy.valid());
     assert_false(copy.get_uid(0).valid);
     assert_true(copy.refresh_data(global_ctx));
+    assert_false(copy.validated());
     assert_int_equal(copy.expiration(), new_expiry);
     assert_int_equal(copy.flags(), flags_before);
     assert_true(copy.get_uid(0).valid);
@@ -1469,6 +1476,8 @@ TEST_F(rnp_tests, test_key_projections_re_sign_and_replace)
     assert_true(copy2.del_sig(del_id));
     assert_int_equal(copy2.flags(), 0);
     assert_int_equal(copy2.expiration(), 0);
+    assert_false(copy2.validated());
+    assert_false(copy2.valid());
     assert_false(copy2.get_uid(0).valid);
 }
 

@@ -86,7 +86,6 @@ class Key {
 
     void refresh_packet_projections();
     void invalidate_signature_projections();
-    void reset_revocation_projections();
 
     Signature *latest_uid_selfcert(uint32_t uid);
     void       add_uid_pkt_cert(pgp_userid_pkt_t &uid,
