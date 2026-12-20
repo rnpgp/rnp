@@ -1390,10 +1390,10 @@ ArmoredSource::ArmoredSource(pgp_source_t &readsrc, uint32_t flags)
     : Source(), readsrc_(readsrc), multiple_(false)
 {
     /* Do not dearmor already armored stream */
-    bool already = readsrc_.type == PGP_STREAM_ARMORED;
+    bool already = readsrc_->type == PGP_STREAM_ARMORED;
     /* Check for base64 source: no multiple streams allowed */
     if (!already && (flags & AllowBase64) && (readsrc.is_base64())) {
-        auto res = init_armored_src(&src_, &readsrc_, true);
+        auto res = init_armored_src(&src_, &readsrc_.get(), true);
         if (res) {
             RNP_LOG("Failed to parse base64 data.");
             throw rnp::rnp_exception(res);
@@ -1403,7 +1403,7 @@ ArmoredSource::ArmoredSource(pgp_source_t &readsrc, uint32_t flags)
     }
     /* Check for armored source */
     if (!already && readsrc.is_armored()) {
-        auto res = init_armored_src(&src_, &readsrc_);
+        auto res = init_armored_src(&src_, &readsrc_.get());
         if (res) {
             RNP_LOG("Failed to parse armored data.");
             throw rnp::rnp_exception(res);
@@ -1423,19 +1423,20 @@ ArmoredSource::ArmoredSource(pgp_source_t &readsrc, uint32_t flags)
 void
 ArmoredSource::restart()
 {
-    if (!armored_ || readsrc_.eof() || readsrc_.error()) {
+    if (!armored_ || readsrc_->eof() || readsrc_->error()) {
         return;
     }
     src_.close();
-    auto res = init_armored_src(&src_, &readsrc_);
+    auto res = init_armored_src(&src_, &readsrc_.get());
     if (res) {
         throw rnp::rnp_exception(res);
     }
+    closed_ = false;
 }
 
 pgp_source_t &
 ArmoredSource::src()
 {
-    return armored_ ? src_ : readsrc_;
+    return armored_ ? src_ : readsrc_.get();
 }
 } // namespace rnp

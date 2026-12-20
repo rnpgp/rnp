@@ -42,12 +42,22 @@ class UserID {
     pgp_userid_pkt_t pkt;    /* User ID or User Attribute packet as it was loaded */
     RawPacket        rawpkt; /* Raw packet contents */
     std::string      str;    /* Human-readable representation of the userid */
-    bool             valid;  /* User ID is valid, i.e. has valid, non-expired self-signature */
-    bool             revoked;
-    Revocation       revocation;
+    /* Projections derived from the key's signatures. They are updated through
+     * the helpers below by Key::refresh_data()/refresh_revocations(), which
+     * invalidates them whenever the key's signature set changes. */
+    bool       valid; /* User ID is valid, i.e. has valid, non-expired self-signature */
+    bool       revoked;
+    Revocation revocation;
 
     UserID() : valid(false), revoked(false){};
     UserID(const pgp_userid_pkt_t &pkt);
+
+    /** Reset all derived projections (validity and revocation state). */
+    void reset_projections() noexcept;
+    void set_valid(bool value) noexcept;
+    /** Record a userid revocation and clear it again. */
+    void set_revocation(const Revocation &rev);
+    void clear_revocation() noexcept;
 
     size_t            sig_count() const;
     const pgp::SigID &get_sig(size_t idx) const;

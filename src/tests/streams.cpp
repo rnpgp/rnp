@@ -2325,3 +2325,101 @@ TEST_F(rnp_tests, test_stream_signature_deterministic)
     assert_int_equal(m1.size(), m2.size());
     assert_true(memcmp(m1.data(), m2.data(), m1.size()) == 0);
 }
+
+typedef struct test_stream_dest_state_t {
+    size_t writes;
+    size_t closes;
+    bool   discard;
+    size_t fail_after;
+} test_stream_dest_state_t;
+
+static rnp_result_t
+test_stream_dest_write(pgp_dest_t *dst, const void *buf, size_t len)
+{
+    auto *state = static_cast<test_stream_dest_state_t *>(dst->param);
+    state->writes++;
+    if (state->writes > state->fail_after) {
+        return RNP_ERROR_WRITE;
+    }
+    return RNP_SUCCESS;
+}
+
+static void
+test_stream_dest_close(pgp_dest_t *dst, bool discard)
+{
+    auto *state = static_cast<test_stream_dest_state_t *>(dst->param);
+    state->closes++;
+    state->discard = discard;
+}
+
+TEST_F(rnp_tests, test_stream_write_pipeline_close)
+{
+    rnp::KeyStore secring("data/test_key_validity/alice-sign-sub-sec.pgp", global_ctx);
+    assert_true(secring.load());
+    rnp::Key *key = nullptr;
+    for (auto &k : secring.keys) {
+        if (k.is_primary() && k.is_secret()) {
+            key = &k;
+            break;
+        }
+    }
+    assert_non_null(key);
+    pgp_password_provider_t prov(string_copy_password_callback, (void *) "password");
+    assert_true(key->unlock(prov));
+    rnp::KeyProvider key_prov;
+
+    const char *msg = "stream pipeline close and failure test message";
+
+    for (int pass = 0; pass < 2; pass++) {
+        bool                     fail = pass == 1;
+        test_stream_dest_state_t state = {0, 0, false, fail ? 0 : SIZE_MAX};
+        pgp_dest_t               dst = {};
+        dst.write = test_stream_dest_write;
+        dst.close = test_stream_dest_close;
+        dst.param = &state;
+        dst.no_cache = true;
+        dst.type = PGP_STREAM_NULL;
+
+        rnp_ctx_t ctx(global_ctx, key_prov, prov);
+        ctx.armor = true;
+        ctx.zalg = PGP_C_ZLIB;
+        ctx.zlevel = 6;
+        rnp_signer_info_t signer{};
+        signer.key = key;
+        signer.halg = PGP_HASH_SHA256;
+        ctx.signers.push_back(signer);
+
+        pgp_source_t src = {};
+        assert_rnp_success(init_mem_src(&src, msg, strlen(msg), false));
+        rnp_result_t ret = rnp_sign_src(ctx, src, dst);
+        src.close();
+        /* the externally owned output handle must never be closed by the pipeline */
+        assert_int_equal(state.closes, 0);
+        assert_true(state.writes > 0);
+        if (fail) {
+            assert_rnp_failure(ret);
+        } else {
+            assert_rnp_success(ret);
+        }
+    }
+}
+
+TEST_F(rnp_tests, test_stream_partial_init_failure_cleanup)
+{
+    /* Partial-length literal and compressed packet headers with no body: the
+     * partial reader is allocated and then the init fails and must release it. */
+    const uint8_t headers[][2] = {{0xCB, 0x89}, {0xC8, 0x89}};
+    for (size_t idx = 0; idx < sizeof(headers) / sizeof(headers[0]); idx++) {
+        pgp_source_t readsrc = {};
+        assert_rnp_success(init_mem_src(&readsrc, headers[idx], sizeof(headers[idx]), false));
+        pgp_source_t src = {};
+        if (idx == 0) {
+            assert_rnp_failure(init_literal_src(&src, &readsrc));
+        } else {
+            assert_rnp_failure(init_compressed_src(&src, &readsrc, nullptr));
+        }
+        /* Closing an already-closed handle is a no-op and must not double free. */
+        src.close();
+        readsrc.close();
+    }
+}

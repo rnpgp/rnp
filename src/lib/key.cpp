@@ -67,6 +67,58 @@ pgp_validity_t::reset()
 
 namespace rnp {
 
+void
+Key::Projections::invalidate_revocations()
+{
+    revoked = false;
+    revocation = {};
+}
+
+void
+Key::Projections::invalidate_signatures()
+{
+    flags = 0;
+    expiration = 0;
+    uid0 = 0;
+    uid0_set = false;
+    invalidate_revocations();
+    revokers.clear();
+    valid_till = 0;
+}
+
+void
+Key::refresh_packet_projections()
+{
+    pgp::Fingerprint fp;
+    pgp::KeyGrip     grip{};
+    if (pkt_.material && pkt_.alg) {
+        try {
+            fp = pgp::Fingerprint(pkt_);
+            grip = pkt_.material->grip();
+        } catch (const std::exception &e) {
+            RNP_LOG("%s", e.what());
+            fp = pgp::Fingerprint();
+            grip = {};
+        }
+    }
+    bool identity_changed = fp != proj_.fingerprint;
+    proj_.fingerprint = std::move(fp);
+    proj_.grip = grip;
+    if (identity_changed) {
+        invalidate_signature_projections();
+        proj_.validity.reset();
+    }
+}
+
+void
+Key::invalidate_signature_projections()
+{
+    proj_.invalidate_signatures();
+    for (auto &uid : uids_) {
+        uid.reset_projections();
+    }
+}
+
 pgp_key_pkt_t *
 pgp_decrypt_seckey_pgp(const RawPacket &raw, const pgp_key_pkt_t &pubkey, const char *password)
 {
@@ -140,6 +192,12 @@ Key::write_sec_pgp(pgp_dest_t &       dst,
 done:
     seckey.tag = oldtag;
     return res;
+}
+
+bool
+Key::write_sec_rawpkt(const std::string &password, SecurityContext &ctx)
+{
+    return write_sec_rawpkt(pkt_, password, ctx);
 }
 
 bool
@@ -521,8 +579,8 @@ Key::Key(const pgp_key_pkt_t &keypkt) : pkt_(keypkt)
     if (!is_key_pkt(pkt_.tag) || !pkt_.material->alg()) {
         throw rnp_exception(RNP_ERROR_BAD_PARAMETERS);
     }
-    fingerprint_ = pgp::Fingerprint(pkt_);
-    grip_ = pkt_.material->grip();
+    proj_.fingerprint = pgp::Fingerprint(pkt_);
+    proj_.grip = pkt_.material->grip();
 
     /* parse secret key if not encrypted */
     if (is_secret_key_pkt(pkt_.tag)) {
@@ -579,18 +637,8 @@ Key::Key(const Key &src, bool pubonly)
     subkey_fps_ = src.subkey_fps_;
     primary_fp_set_ = src.primary_fp_set_;
     primary_fp_ = src.primary_fp_;
-    expiration_ = src.expiration_;
-    flags_ = src.flags_;
-    fingerprint_ = src.fingerprint_;
-    grip_ = src.grip_;
-    uid0_ = src.uid0_;
-    uid0_set_ = src.uid0_set_;
-    revoked_ = src.revoked_;
-    revocation_ = src.revocation_;
-    revokers_ = src.revokers_;
+    proj_ = src.proj_;
     format = src.format;
-    validity_ = src.validity_;
-    valid_till_ = src.valid_till_;
     external_ = src.external_;
 }
 
@@ -686,6 +734,7 @@ Key::replace_sig(const pgp::SigID &id, const pgp::pkt::Signature &newsig)
     } else {
         uids_[uid].replace_sig(oldid, res.sigid);
     }
+    invalidate_signature_projections();
     return res;
 }
 
@@ -701,6 +750,7 @@ Key::add_sig(const pgp::pkt::Signature &sig, size_t uid, bool begin)
         size_t idx = begin ? 0 : keysigs_.size();
         sigs_.insert(sigs_.begin() + idx, sigid);
         keysigs_.insert(keysigs_.begin() + idx, sigid);
+        invalidate_signature_projections();
         return res;
     }
 
@@ -714,6 +764,7 @@ Key::add_sig(const pgp::pkt::Signature &sig, size_t uid, bool begin)
     }
     sigs_.insert(sigs_.begin() + idx, sigid);
     uids_[uid].add_sig(sigid, begin);
+    invalidate_signature_projections();
     return res;
 }
 
@@ -738,7 +789,11 @@ Key::del_sig(const pgp::SigID &sigid)
     if (it != sigs_.end()) {
         sigs_.erase(it);
     }
-    return sigs_map_.erase(sigid);
+    bool removed = sigs_map_.erase(sigid);
+    if (removed) {
+        invalidate_signature_projections();
+    }
+    return removed;
 }
 
 size_t
@@ -769,6 +824,9 @@ Key::del_sigs(const pgp::SigIDs &sigs)
         }
     }
     sigs_ = std::move(newsigs);
+    if (res) {
+        invalidate_signature_projections();
+    }
     return res;
 }
 
@@ -847,30 +905,30 @@ Key::del_uid(size_t idx)
     sigs_ = std::move(newsigs);
     uids_.erase(uids_.begin() + idx);
     /* update uids */
-    if (idx == uids_.size()) {
-        return;
-    }
-    for (auto &sig : sigs_map_) {
-        if ((sig.second.uid == UserID::None) || (sig.second.uid <= idx)) {
-            continue;
+    if (idx != uids_.size()) {
+        for (auto &sig : sigs_map_) {
+            if ((sig.second.uid == UserID::None) || (sig.second.uid <= idx)) {
+                continue;
+            }
+            sig.second.uid--;
         }
-        sig.second.uid--;
     }
+    invalidate_signature_projections();
 }
 
 bool
 Key::has_primary_uid() const
 {
-    return uid0_set_;
+    return proj_.uid0_set;
 }
 
 uint32_t
 Key::get_primary_uid() const
 {
-    if (!uid0_set_) {
+    if (!proj_.uid0_set) {
         throw rnp_exception(RNP_ERROR_BAD_PARAMETERS);
     }
-    return uid0_;
+    return proj_.uid0;
 }
 
 UserID &
@@ -882,59 +940,60 @@ Key::add_uid(const pgp_transferable_userid_t &uid)
     for (auto &sig : uid.signatures) {
         add_sig(sig, uid_count() - 1);
     }
+    invalidate_signature_projections();
     return uids_.back();
 }
 
 bool
 Key::revoked() const
 {
-    return revoked_;
+    return proj_.revoked;
 }
 
 const Revocation &
 Key::revocation() const
 {
-    if (!revoked_) {
+    if (!proj_.revoked) {
         throw rnp_exception(RNP_ERROR_BAD_PARAMETERS);
     }
-    return revocation_;
+    return proj_.revocation;
 }
 
 void
 Key::clear_revokes()
 {
-    revoked_ = false;
-    revocation_ = {};
+    proj_.invalidate_revocations();
     for (auto &uid : uids_) {
-        uid.revoked = false;
-        uid.revocation = {};
+        uid.clear_revocation();
     }
 }
 
 void
 Key::add_revoker(const pgp::Fingerprint &revoker)
 {
-    if (std::find(revokers_.begin(), revokers_.end(), revoker) == revokers_.end()) {
-        revokers_.push_back(revoker);
+    if (std::find(proj_.revokers.begin(), proj_.revokers.end(), revoker) ==
+        proj_.revokers.end()) {
+        proj_.revokers.push_back(revoker);
     }
 }
 
 bool
 Key::has_revoker(const pgp::Fingerprint &revoker) const
 {
-    return std::find(revokers_.begin(), revokers_.end(), revoker) != revokers_.end();
+    return std::find(proj_.revokers.begin(), proj_.revokers.end(), revoker) !=
+           proj_.revokers.end();
 }
 
 size_t
 Key::revoker_count() const
 {
-    return revokers_.size();
+    return proj_.revokers.size();
 }
 
 const pgp::Fingerprint &
 Key::get_revoker(size_t idx) const
 {
-    return revokers_.at(idx);
+    return proj_.revokers.at(idx);
 }
 
 /* Replacement key signature subpacket support
@@ -993,7 +1052,7 @@ Key::current_replacement_key_sig() const
      * by section 5.1. */
     bool revocation = false;
     if (revoked()) {
-        if (revocation_.code != PGP_REVOCATION_SUPERSEDED) {
+        if (proj_.revocation.code != PGP_REVOCATION_SUPERSEDED) {
             return nullptr;
         }
         revocation = true;
@@ -1121,8 +1180,8 @@ Key::replacement_key_bound(const Key &other, uint64_t now) const
     /* Section 5.1: "The equivalence binding is invalidated ... if either
      * primary key is revoked with a Reason for Revocation other than 'Key is
      * superseded'." */
-    if ((revoked() && (revocation_.code != PGP_REVOCATION_SUPERSEDED)) ||
-        (other.revoked() && (other.revocation_.code != PGP_REVOCATION_SUPERSEDED))) {
+    if ((revoked() && (proj_.revocation.code != PGP_REVOCATION_SUPERSEDED)) ||
+        (other.revoked() && (other.proj_.revocation.code != PGP_REVOCATION_SUPERSEDED))) {
         return false;
     }
     auto *sig = current_replacement_key_sig();
@@ -1210,6 +1269,14 @@ void
 Key::set_pkt(const pgp_key_pkt_t &pkt)
 {
     pkt_ = pkt;
+    refresh_packet_projections();
+}
+
+void
+Key::set_pkt(pgp_key_pkt_t &&pkt)
+{
+    pkt_ = std::move(pkt);
+    refresh_packet_projections();
 }
 
 const pgp::KeyMaterial *
@@ -1257,25 +1324,25 @@ Key::encrypted() const noexcept
 uint8_t
 Key::flags() const noexcept
 {
-    return flags_;
+    return proj_.flags;
 }
 
 bool
 Key::can_sign() const noexcept
 {
-    return flags_ & PGP_KF_SIGN;
+    return proj_.flags & PGP_KF_SIGN;
 }
 
 bool
 Key::can_certify() const noexcept
 {
-    return flags_ & PGP_KF_CERTIFY;
+    return proj_.flags & PGP_KF_CERTIFY;
 }
 
 bool
 Key::can_encrypt() const noexcept
 {
-    return flags_ & PGP_KF_ENCRYPT;
+    return proj_.flags & PGP_KF_ENCRYPT;
 }
 
 bool
@@ -1376,7 +1443,7 @@ uint32_t
 Key::expiration() const noexcept
 {
     if (pkt_.version >= 4) {
-        return expiration_;
+        return proj_.expiration;
     }
     /* too large value for pkt.v3_days may overflow uint32_t */
     if (pkt_.v3_days > (0xffffffffu / 86400)) {
@@ -1388,7 +1455,7 @@ Key::expiration() const noexcept
 bool
 Key::expired() const noexcept
 {
-    return validity_.expired;
+    return proj_.validity.expired;
 }
 
 uint32_t
@@ -1444,13 +1511,13 @@ Key::is_protected() const noexcept
 bool
 Key::valid() const noexcept
 {
-    return validity_.validated && validity_.valid && !validity_.expired;
+    return proj_.validity.validated && proj_.validity.valid && !proj_.validity.expired;
 }
 
 bool
 Key::validated() const noexcept
 {
-    return validity_.validated;
+    return proj_.validity.validated;
 }
 
 uint64_t
@@ -1465,10 +1532,10 @@ Key::valid_till_common(bool expiry) const
     }
     if (revoked()) {
         /* we should not believe to the compromised key at all */
-        if (revocation_.code == PGP_REVOCATION_COMPROMISED) {
+        if (proj_.revocation.code == PGP_REVOCATION_COMPROMISED) {
             return 0;
         }
-        auto &revsig = get_sig(revocation_.sigid);
+        auto &revsig = get_sig(proj_.revocation.sigid);
         if (revsig.sig.creation() > creation()) {
             /* pick less time from revocation time and expiration time */
             return std::min((uint64_t) revsig.sig.creation(), till);
@@ -1482,7 +1549,7 @@ Key::valid_till_common(bool expiry) const
 uint64_t
 Key::valid_till() const noexcept
 {
-    return valid_till_;
+    return proj_.valid_till;
 }
 
 bool
@@ -1496,19 +1563,19 @@ Key::valid_at(uint64_t timestamp) const noexcept
 const pgp::KeyID &
 Key::keyid() const noexcept
 {
-    return fingerprint_.keyid();
+    return proj_.fingerprint.keyid();
 }
 
 const pgp::Fingerprint &
 Key::fp() const noexcept
 {
-    return fingerprint_;
+    return proj_.fingerprint;
 }
 
 const pgp::KeyGrip &
 Key::grip() const noexcept
 {
-    return grip_;
+    return proj_.grip;
 }
 
 const pgp::Fingerprint &
@@ -1664,6 +1731,14 @@ Key::protect(const rnp_key_protection_params_t &protection,
         return false;
     }
     return protect(pkt_, protection, password.data(), sctx);
+}
+
+bool
+Key::protect(const rnp_key_protection_params_t &protection,
+             const std::string &                new_password,
+             SecurityContext &                  ctx)
+{
+    return protect(pkt_, protection, new_password, ctx);
 }
 
 bool
@@ -2398,7 +2473,7 @@ Key::validate_self_signatures(Key &primary, const SecurityContext &ctx)
 bool
 Key::validate_desig_revokes(KeyStore &keyring)
 {
-    if (revokers_.empty()) {
+    if (proj_.revokers.empty()) {
         return false;
     }
     bool refresh = false;
@@ -2441,14 +2516,14 @@ Key::validate_primary(KeyStore &keyring)
 
     /* consider public key as valid on this level if it is not expired and has at least one
      * valid self-signature, and is not revoked */
-    validity_.reset();
-    validity_.validated = true;
+    proj_.validity.reset();
+    proj_.validity.validated = true;
 #if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
     /* draft-ietf-openpgp-persistent-symmetric-keys, section 6.1: a persistent
      * symmetric key has no self-signature, cannot expire and cannot be
      * revoked, so it is valid as long as its material is. */
     if (pkt_.alg == PGP_PKA_PERSISTENT_SYMMETRIC) {
-        validity_.valid = true;
+        proj_.validity.valid = true;
         return;
     }
 #endif
@@ -2486,12 +2561,12 @@ Key::validate_primary(KeyStore &keyring)
 
     /* we have at least one non-expiring key self-signature */
     if (has_cert) {
-        validity_.valid = true;
+        proj_.validity.valid = true;
         return;
     }
     /* we have valid self-signature which expires key */
     if (has_expired) {
-        validity_.expired = true;
+        proj_.validity.expired = true;
         return;
     }
 
@@ -2522,7 +2597,7 @@ Key::validate_primary(KeyStore &keyring)
         /* Subkey expiration affects only the subkey itself, not the primary key: a
          * stripped key (no userids/certifications) must not become invalid just because
          * its subkeys expired (issue #1829). */
-        validity_.valid = true;
+        proj_.validity.valid = true;
         return;
     }
 }
@@ -2532,8 +2607,8 @@ Key::validate_subkey(Key *primary, const SecurityContext &ctx)
 {
     /* consider subkey as valid on this level if it has valid primary key, its latest binding
      * signature is not expired, and it is not revoked. */
-    validity_.reset();
-    validity_.validated = true;
+    proj_.validity.reset();
+    proj_.validity.validated = true;
     if (!primary || (!primary->valid() && !primary->expired())) {
         return;
     }
@@ -2552,16 +2627,16 @@ Key::validate_subkey(Key *primary, const SecurityContext &ctx)
         return;
     }
     if (expired_with(*binding, ctx.time())) {
-        validity_.expired = true;
+        proj_.validity.expired = true;
         return;
     }
-    validity_.valid = primary->valid();
+    proj_.validity.valid = primary->valid();
 }
 
 void
 Key::validate(KeyStore &keyring)
 {
-    validity_.reset();
+    proj_.validity.reset();
     if (!is_subkey()) {
         validate_primary(keyring);
         return;
@@ -2606,7 +2681,7 @@ Key::revalidate(KeyStore &keyring)
 void
 Key::mark_valid()
 {
-    validity_.mark_valid();
+    proj_.validity.mark_valid();
     for (auto &sigid : sigs_) {
         get_sig(sigid).validity.reset(true);
     }
@@ -2906,23 +2981,23 @@ void
 Key::update_revocation(Signature &sig)
 {
     /* use the revocation which limits key validity most: compromised one, or the earliest */
-    if (revoked_) {
-        if (revocation_.code == PGP_REVOCATION_COMPROMISED) {
+    if (proj_.revoked) {
+        if (proj_.revocation.code == PGP_REVOCATION_COMPROMISED) {
             return;
         }
         if ((sig.sig.revocation_code() != PGP_REVOCATION_COMPROMISED) &&
-            (get_sig(revocation_.sigid).sig.creation() <= sig.sig.creation())) {
+            (get_sig(proj_.revocation.sigid).sig.creation() <= sig.sig.creation())) {
             return;
         }
     }
-    revoked_ = true;
-    revocation_ = Revocation(sig);
+    proj_.revoked = true;
+    proj_.revocation = Revocation(sig);
 }
 
 void
 Key::refresh_revokers()
 {
-    revokers_.clear();
+    proj_.revokers.clear();
     for (auto &sigid : sigs_) {
         auto &sig = get_sig(sigid);
         /* pick designated revokers only from direct-key signatures */
@@ -3000,8 +3075,7 @@ Key::refresh_revocations(const SecurityContext &ctx)
             if (is_uid_recertified(sig, ctx)) {
                 continue;
             }
-            uid.revoked = true;
-            uid.revocation = Revocation(sig);
+            uid.set_revocation(Revocation(sig));
         }
     }
 }
@@ -3016,42 +3090,42 @@ Key::refresh_data(const SecurityContext &ctx)
     /* validate self-signatures if not done yet */
     validate_self_signatures(ctx);
     /* key expiration */
-    expiration_ = 0;
+    proj_.expiration = 0;
     /* if we have direct-key signature, then it has higher priority */
     auto dirsig = latest_selfsig(UserID::None);
     if (dirsig) {
-        expiration_ = dirsig->sig.key_expiration();
+        proj_.expiration = dirsig->sig.key_expiration();
     }
     /* if we have primary uid and it is more restrictive, then use it as well */
     auto prisig = latest_selfsig(UserID::Primary);
     if (prisig && prisig->sig.key_expiration() &&
-        (!expiration_ || (prisig->sig.key_expiration() < expiration_))) {
-        expiration_ = prisig->sig.key_expiration();
+        (!proj_.expiration || (prisig->sig.key_expiration() < proj_.expiration))) {
+        proj_.expiration = prisig->sig.key_expiration();
     }
     /* if we don't have direct-key sig and primary uid, use the latest self-cert */
     auto latest = latest_selfsig(UserID::Any);
     if (!dirsig && !prisig && latest) {
-        expiration_ = latest->sig.key_expiration();
+        proj_.expiration = latest->sig.key_expiration();
     }
     /* key flags: check in direct-key sig first, then primary uid, and then latest */
     if (dirsig && dirsig->sig.has_subpkt(PGP_SIG_SUBPKT_KEY_FLAGS)) {
-        flags_ = dirsig->sig.key_flags();
+        proj_.flags = dirsig->sig.key_flags();
     } else if (prisig && prisig->sig.has_subpkt(PGP_SIG_SUBPKT_KEY_FLAGS)) {
-        flags_ = prisig->sig.key_flags();
+        proj_.flags = prisig->sig.key_flags();
     } else if (latest && latest->sig.has_subpkt(PGP_SIG_SUBPKT_KEY_FLAGS)) {
-        flags_ = latest->sig.key_flags();
+        proj_.flags = latest->sig.key_flags();
     } else {
-        flags_ = pgp_pk_alg_capabilities(alg());
+        proj_.flags = pgp_pk_alg_capabilities(alg());
     }
     /* designated revokers */
     refresh_revokers();
     /* revocation(s) */
     refresh_revocations(ctx);
     /* valid till */
-    valid_till_ = valid_till_common(expired());
+    proj_.valid_till = valid_till_common(expired());
     /* userid validities */
     for (auto &uid : uids_) {
-        uid.valid = false;
+        uid.set_valid(false);
     }
     for (auto &sigid : sigs_) {
         auto &sig = get_sig(sigid);
@@ -3063,19 +3137,19 @@ Key::refresh_data(const SecurityContext &ctx)
         if (sig.uid >= uid_count()) {
             continue;
         }
-        get_uid(sig.uid).valid = true;
+        get_uid(sig.uid).set_valid(true);
     }
     /* check whether uid is revoked */
     for (auto &uid : uids_) {
         if (uid.revoked) {
-            uid.valid = false;
+            uid.set_valid(false);
         }
     }
     /* primary userid: use latest one which is not overridden by later non-primary selfsig */
-    uid0_set_ = false;
+    proj_.uid0_set = false;
     if (prisig && get_uid(prisig->uid).valid) {
-        uid0_ = prisig->uid;
-        uid0_set_ = true;
+        proj_.uid0 = prisig->uid;
+        proj_.uid0_set = true;
     }
     return true;
 }
@@ -3089,12 +3163,12 @@ Key::refresh_data(Key *primary, const SecurityContext &ctx)
     }
     auto sig = latest_binding(primary);
     /* subkey expiration */
-    expiration_ = sig ? sig->sig.key_expiration() : 0;
+    proj_.expiration = sig ? sig->sig.key_expiration() : 0;
     /* subkey flags */
     if (sig && sig->sig.has_subpkt(PGP_SIG_SUBPKT_KEY_FLAGS)) {
-        flags_ = sig->sig.key_flags();
+        proj_.flags = sig->sig.key_flags();
     } else {
-        flags_ = pgp_pk_alg_capabilities(alg());
+        proj_.flags = pgp_pk_alg_capabilities(alg());
     }
     /* revocation */
     clear_revokes();
@@ -3112,10 +3186,10 @@ Key::refresh_data(Key *primary, const SecurityContext &ctx)
     }
     /* valid till */
     if (primary) {
-        valid_till_ =
+        proj_.valid_till =
           std::min(primary->valid_till(), valid_till_common(expired() || primary->expired()));
     } else {
-        valid_till_ = valid_till_common(expired());
+        proj_.valid_till = valid_till_common(expired());
     }
     return true;
 }
@@ -3123,13 +3197,14 @@ Key::refresh_data(Key *primary, const SecurityContext &ctx)
 void
 Key::merge_validity(const pgp_validity_t &src)
 {
-    validity_.valid = validity_.valid && src.valid;
+    proj_.validity.valid = proj_.validity.valid && src.valid;
     /* We may safely leave validated status only if both merged keys are valid && validated.
      * Otherwise we'll need to revalidate. For instance, one validated but invalid key may add
      * revocation signature, or valid key may add certification to the invalid one. */
-    validity_.validated = validity_.valid && validity_.validated && src.validated;
+    proj_.validity.validated =
+      proj_.validity.valid && proj_.validity.validated && src.validated;
     /* if expired is true at least in one case then valid and validated are false */
-    validity_.expired = false;
+    proj_.validity.expired = false;
 }
 
 bool
@@ -3146,8 +3221,9 @@ Key::merge(const Key &src)
      * format home directory. */
     if ((src.format == format) && src.is_secret() &&
         (!is_secret() || (!has_secret() && src.has_secret()))) {
-        pkt_ = src.pkt();
-        rawpkt_ = src.rawpkt();
+        pkt_ = src.pkt_;
+        rawpkt_ = src.rawpkt_;
+        refresh_packet_projections();
         /* no subkey processing here - they are separated from the main key */
     }
 
@@ -3184,10 +3260,11 @@ Key::merge(const Key &src)
 
     /* check whether key was unlocked and assign secret key data */
     if (src.is_secret() && !src.is_locked() && (!is_secret() || is_locked())) {
-        pkt().material = src.pkt().material->clone();
+        pkt_.material = src.pkt_.material->clone();
+        refresh_packet_projections();
     }
     /* copy validity status */
-    merge_validity(src.validity_);
+    merge_validity(src.proj_.validity);
     return true;
 }
 
@@ -3204,8 +3281,9 @@ Key::merge(const Key &src, Key *primary)
      * format. */
     if ((src.format == format) && src.is_secret() &&
         (!is_secret() || (!has_secret() && src.has_secret()))) {
-        pkt_ = src.pkt();
-        rawpkt_ = src.rawpkt();
+        pkt_ = src.pkt_;
+        rawpkt_ = src.rawpkt_;
+        refresh_packet_projections();
     }
 
     /* add subkey binding signatures */
@@ -3218,10 +3296,11 @@ Key::merge(const Key &src, Key *primary)
 
     /* check whether key was unlocked and assign secret key data */
     if (src.is_secret() && !src.is_locked() && (!is_secret() || is_locked())) {
-        pkt().material = src.pkt().material->clone();
+        pkt_.material = src.pkt_.material->clone();
+        refresh_packet_projections();
     }
     /* copy validity status */
-    merge_validity(src.validity_);
+    merge_validity(src.proj_.validity);
     /* link subkey fps */
     if (primary) {
         primary->link_subkey_fp(*this);

@@ -1395,3 +1395,133 @@ TEST_F(rnp_tests, test_stripped_key_expired_subkey_validity)
     test_negative(2);
     global_ctx.set_time(0);
 }
+
+TEST_F(rnp_tests, test_key_projections_re_sign_and_replace)
+{
+    rnp::KeyStore secring("data/test_key_validity/alice-sign-sub-sec.pgp", global_ctx);
+    assert_true(secring.load());
+    rnp::Key *key = nullptr;
+    for (auto &k : secring.keys) {
+        if (k.is_primary() && k.is_secret()) {
+            key = &k;
+            break;
+        }
+    }
+    assert_non_null(key);
+    rnp::Key *sub = secring.get_subkey(*key, 0);
+    assert_non_null(sub);
+    assert_true(key->valid());
+    assert_true(sub->valid());
+
+    pgp_password_provider_t pprov(string_copy_password_callback, (void *) "password");
+    assert_true(key->unlock(pprov));
+
+    const auto fp_before = key->fp();
+    const auto grip_before = key->grip();
+    const auto keyid_before = key->keyid();
+    const auto flags_before = key->flags();
+    const auto sub_fp_before = sub->fp();
+    const auto sub_grip_before = sub->grip();
+    const auto sub_flags_before = sub->flags();
+
+    /* Re-sign the primary key's self-signatures: derived projections are rebuilt
+     * while the key identity and status stay coherent. */
+    const uint32_t new_expiry = 0xFFFFFF00u;
+    assert_rnp_success(pgp_key_set_expiration(key, key, new_expiry, pprov, global_ctx));
+    assert_int_equal(key->expiration(), new_expiry);
+    assert_int_equal(key->flags(), flags_before);
+    assert_true(key->fp() == fp_before);
+    assert_true(key->grip() == grip_before);
+    assert_true(key->keyid() == keyid_before);
+    assert_true(key->valid());
+    assert_true(key->get_uid(0).valid);
+    assert_int_equal(key->valid_till(), (uint64_t) key->creation() + new_expiry);
+
+    /* Re-sign the subkey binding. */
+    const uint32_t sub_expiry = 0xFFFF0000u;
+    assert_rnp_success(
+      pgp_subkey_set_expiration(sub, key, sub, sub_expiry, pprov, global_ctx));
+    assert_int_equal(sub->expiration(), sub_expiry);
+    assert_int_equal(sub->flags(), sub_flags_before);
+    assert_true(sub->fp() == sub_fp_before);
+    assert_true(sub->grip() == sub_grip_before);
+    assert_true(sub->valid());
+    const uint64_t sub_bound = (uint64_t) sub->creation() + sub_expiry;
+    assert_int_equal(sub->valid_till(),
+                     key->valid_till() < sub_bound ? key->valid_till() : sub_bound);
+
+    /* Replacing a signature invalidates the cached projections until refreshed. */
+    rnp::Key   copy(*key);
+    const auto sigid = copy.get_sig(0).sigid;
+    const auto oldsig = copy.get_sig(0).sig;
+    copy.replace_sig(sigid, oldsig);
+    assert_int_equal(copy.flags(), 0);
+    assert_int_equal(copy.expiration(), 0);
+    assert_false(copy.get_uid(0).valid);
+    assert_true(copy.refresh_data(global_ctx));
+    assert_int_equal(copy.expiration(), new_expiry);
+    assert_int_equal(copy.flags(), flags_before);
+    assert_true(copy.get_uid(0).valid);
+
+    /* Deleting a signature also invalidates derived projections. */
+    rnp::Key   copy2(*key);
+    const auto del_id = copy2.get_sig(0).sigid;
+    assert_true(copy2.del_sig(del_id));
+    assert_int_equal(copy2.flags(), 0);
+    assert_int_equal(copy2.expiration(), 0);
+    assert_false(copy2.get_uid(0).valid);
+}
+
+TEST_F(rnp_tests, test_key_projections_packet_change)
+{
+    rnp::KeyStore alice("data/test_key_validity/alice-pub.asc", global_ctx);
+    assert_true(alice.load());
+    rnp::KeyStore basil("data/test_key_validity/basil-pub.asc", global_ctx);
+    assert_true(basil.load());
+    rnp::Key *alice_key = nullptr;
+    rnp::Key *basil_key = nullptr;
+    for (auto &k : alice.keys) {
+        if (k.is_primary()) {
+            alice_key = &k;
+        }
+    }
+    for (auto &k : basil.keys) {
+        if (k.is_primary()) {
+            basil_key = &k;
+        }
+    }
+    assert_non_null(alice_key);
+    assert_non_null(basil_key);
+    assert_true(alice_key->valid());
+    assert_true(alice_key->get_uid(0).valid);
+
+    /* Replacing the key packet with another key updates fingerprint/grip and
+     * invalidates signature-derived projections. */
+    rnp::Key   copy(*alice_key);
+    const auto old_fp = copy.fp();
+    copy.set_pkt(basil_key->pkt());
+    assert_true(copy.fp() == basil_key->fp());
+    assert_true(copy.fp() != old_fp);
+    assert_true(copy.grip() == basil_key->grip());
+    assert_true(copy.keyid() == basil_key->keyid());
+    assert_false(copy.valid());
+    assert_false(copy.validated());
+    assert_false(copy.revoked());
+    assert_int_equal(copy.flags(), 0);
+    assert_int_equal(copy.expiration(), 0);
+    assert_false(copy.get_uid(0).valid);
+    assert_false(copy.has_primary_uid());
+
+    /* A packet update which keeps the key identity (e.g. secret protection
+     * metadata) must not discard the derived projections. */
+    rnp::Key      same(*alice_key);
+    pgp_key_pkt_t pkt = same.pkt();
+    pkt.sec_protection.s2k.usage = PGP_S2KU_ENCRYPTED_AND_HASHED;
+    same.set_pkt(pkt);
+    assert_true(same.fp() == alice_key->fp());
+    assert_true(same.grip() == alice_key->grip());
+    assert_true(same.valid());
+    assert_true(same.get_uid(0).valid);
+    assert_int_equal(same.flags(), alice_key->flags());
+    assert_int_equal(same.expiration(), alice_key->expiration());
+}

@@ -52,27 +52,41 @@ enum class KeyFormat : int { Unknown, GPG, KBX, G10 };
 /* describes a user's key */
 class Key {
   private:
-    SignatureMap        sigs_map_;     /* map with subsigs stored by their id */
-    pgp::SigIDs         sigs_;         /* subsig ids to lookup actual sig in map */
-    pgp::SigIDs         keysigs_;      /* direct-key signature ids in the original order */
-    std::vector<UserID> uids_{};       /* array of user ids */
-    pgp_key_pkt_t       pkt_{};        /* pubkey/seckey data packet */
-    uint8_t             flags_{};      /* key flags */
-    uint32_t            expiration_{}; /* key expiration time, if available */
-    pgp::Fingerprint    fingerprint_;
-    pgp::KeyGrip        grip_{};
-    pgp::Fingerprint    primary_fp_; /* fingerprint of the primary key (for subkeys) */
-    bool                primary_fp_set_{};
-    pgp::Fingerprints   subkey_fps_; /* array of subkey fingerprints (for primary keys) */
-    RawPacket           rawpkt_;     /* key raw packet */
-    uint32_t            uid0_{};     /* primary uid index in uids array */
-    bool                uid0_set_{}; /* flag for the above */
-    bool                revoked_{};  /* key has been revoked */
-    Revocation          revocation_; /* revocation reason */
-    pgp::Fingerprints   revokers_;
-    pgp_validity_t      validity_{};   /* key's validity */
-    uint64_t            valid_till_{}; /* date till which key is/was valid */
-    bool                external_{};   /* private-key operations are delegated externally */
+    SignatureMap        sigs_map_; /* map with subsigs stored by their id */
+    pgp::SigIDs         sigs_;     /* subsig ids to lookup actual sig in map */
+    pgp::SigIDs         keysigs_;  /* direct-key signature ids in the original order */
+    std::vector<UserID> uids_{};   /* array of user ids */
+    pgp_key_pkt_t       pkt_{};    /* pubkey/seckey data packet */
+    RawPacket           rawpkt_{}; /* key raw packet */
+
+    /* Projections derived from the key packet and signatures. They are rebuilt
+     * from the source data by refresh_data()/validate() and explicitly
+     * invalidated whenever the source data changes. */
+    struct Projections {
+        uint8_t           flags{};      /* key flags */
+        uint32_t          expiration{}; /* key expiration time, if available */
+        pgp::Fingerprint  fingerprint;
+        pgp::KeyGrip      grip{};
+        uint32_t          uid0{};     /* primary uid index in uids array */
+        bool              uid0_set{}; /* flag for the above */
+        bool              revoked{};  /* key has been revoked */
+        Revocation        revocation; /* revocation reason */
+        pgp::Fingerprints revokers;
+        pgp_validity_t    validity{};   /* key's validity */
+        uint64_t          valid_till{}; /* date till which key is/was valid */
+
+        void invalidate_signatures();
+        void invalidate_revocations();
+    };
+    Projections       proj_{};
+    pgp::Fingerprint  primary_fp_; /* fingerprint of the primary key (for subkeys) */
+    bool              primary_fp_set_{};
+    pgp::Fingerprints subkey_fps_; /* array of subkey fingerprints (for primary keys) */
+    bool              external_{}; /* private-key operations are delegated externally */
+
+    void refresh_packet_projections();
+    void invalidate_signature_projections();
+    void reset_revocation_projections();
 
     Signature *latest_uid_selfcert(uint32_t uid);
     void       add_uid_pkt_cert(pgp_userid_pkt_t &uid,
@@ -215,6 +229,7 @@ class Key {
     const pgp_key_pkt_t &   pkt() const noexcept;
     pgp_key_pkt_t &         pkt() noexcept;
     void                    set_pkt(const pgp_key_pkt_t &pkt);
+    void                    set_pkt(pgp_key_pkt_t &&pkt);
     const pgp::KeyMaterial *material() const noexcept;
     pgp::KeyMaterial *      material() noexcept;
 
@@ -313,6 +328,8 @@ class Key {
     bool write_sec_rawpkt(pgp_key_pkt_t &    seckey,
                           const std::string &password,
                           SecurityContext &  ctx);
+    /** @brief rewrite the key's own secret packet and rawpkt with the given password */
+    bool write_sec_rawpkt(const std::string &password, SecurityContext &ctx);
 
     /** @brief Unlock a key, i.e. decrypt its secret data so it can be used for
      *         signing/decryption.
@@ -334,6 +351,9 @@ class Key {
      *         parameters. */
     bool protect(const rnp_key_protection_params_t &protection,
                  const pgp_password_provider_t &    password_provider,
+                 SecurityContext &                  ctx);
+    bool protect(const rnp_key_protection_params_t &protection,
+                 const std::string &                new_password,
                  SecurityContext &                  ctx);
     /** @brief Add/change protection of a key */
     bool protect(pgp_key_pkt_t &                    decrypted,
