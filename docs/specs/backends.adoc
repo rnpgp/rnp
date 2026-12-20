@@ -15,7 +15,7 @@ internally.
 | Backend | Tier | Dep source | Notes
 
 | `botan`   | 1 | source tarball (Linux/macOS), vcpkg (Windows) | Default. Supports PQC via Botan 3 PQ modules.
-| `openssl` | 1 | source tarball (Linux/macOS), vcpkg (Windows) | PQC gated off (`openssl_nope(ENABLE_PQC, ...)`).
+| `openssl` | 1 | source tarball (Linux/macOS), vcpkg (Windows) | Covers OpenSSL 1.1.x/3.x and LibreSSL; BoringSSL is unsupported. PQC (`ENABLE_PQC`, default `Auto`) is enabled with OpenSSL 3.5+ (ML-KEM, ML-DSA and SLH-DSA) and unavailable on OpenSSL 1.1.x, LibreSSL, and OpenSSL 3.0-3.4 (see xref:../crypto-backends.adoc[Crypto backends]).
 |===
 
 == Backend requirements

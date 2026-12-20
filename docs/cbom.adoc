@@ -7,10 +7,9 @@ classical and quantum security levels, and the policy under which the build
 ships them. rnp generates a CycloneDX CBOM for every build from its single
 algorithm registry (`src/lib/crypto/alg_registry.{h,cpp}`) - the same source
 that powers `rnp --capabilities` (the machine-readable capability report in
-xref:crypto-backends.adoc[Crypto backends]) and the human-readable
-xref:algorithm-capability-matrix.md[algorithm capability matrix] - so the
-machine inventory, the capability report and the documentation matrix can
-never disagree.
+xref:crypto-backends.adoc[Crypto backends]) and the per-backend algorithm
+support documented in the same guide - so the machine inventory, the
+capability report, and the documentation cannot disagree.
 
 == Why: compliance drivers
 
@@ -101,5 +100,5 @@ when an algorithm appears or disappears.
   of the cryptographic surface.
 
 The human-readable counterpart - which algorithms exist per backend and
-feature flag, independent of any single build - is the
-xref:algorithm-capability-matrix.md[algorithm capability matrix].
+feature flag, independent of any single build - is
+xref:crypto-backends.adoc[Crypto backends].
