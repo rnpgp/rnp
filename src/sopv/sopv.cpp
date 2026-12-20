@@ -33,6 +33,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -181,6 +183,21 @@ struct RnpSigHandle {
     }
 };
 
+struct RnpBuffer {
+    char *buf = nullptr;
+    ~RnpBuffer()
+    {
+        if (buf) {
+            rnp_buffer_destroy(buf);
+        }
+    }
+    char **
+    out()
+    {
+        return &buf;
+    }
+};
+
 static void
 certs_retain(const sop_certs *certs)
 {
@@ -240,42 +257,425 @@ static std::string
 json_escape(const std::string &s)
 {
     std::string res = "\"";
-    for (char c : s) {
-        switch (c) {
-        case '"':
-            res += "\\\"";
-            break;
-        case '\\':
-            res += "\\\\";
-            break;
-        case '\b':
-            res += "\\b";
-            break;
-        case '\f':
-            res += "\\f";
-            break;
-        case '\n':
-            res += "\\n";
-            break;
-        case '\r':
-            res += "\\r";
-            break;
-        case '\t':
-            res += "\\t";
-            break;
-        default:
-            if ((unsigned char) c < 0x20) {
-                char buf[8];
-                snprintf(buf, sizeof(buf), "\\u%04x", (unsigned char) c);
-                res += buf;
-            } else {
-                res += c;
+    for (size_t i = 0; i < s.size();) {
+        unsigned char c = (unsigned char) s[i];
+        if (c < 0x80) {
+            switch (c) {
+            case '"':
+                res += "\\\"";
+                break;
+            case '\\':
+                res += "\\\\";
+                break;
+            case '\b':
+                res += "\\b";
+                break;
+            case '\f':
+                res += "\\f";
+                break;
+            case '\n':
+                res += "\\n";
+                break;
+            case '\r':
+                res += "\\r";
+                break;
+            case '\t':
+                res += "\\t";
+                break;
+            default:
+                if (c < 0x20) {
+                    char buf[8];
+                    snprintf(buf, sizeof(buf), "\\u%04x", c);
+                    res += buf;
+                } else {
+                    res += (char) c;
+                }
+                break;
             }
-            break;
+            i++;
+            continue;
+        }
+        size_t   need = 0;
+        uint32_t cp = 0;
+        if ((c & 0xE0) == 0xC0) {
+            need = 1;
+            cp = c & 0x1F;
+        } else if ((c & 0xF0) == 0xE0) {
+            need = 2;
+            cp = c & 0x0F;
+        } else if ((c & 0xF8) == 0xF0) {
+            need = 3;
+            cp = c & 0x07;
+        }
+        bool valid = need && (i + need < s.size());
+        for (size_t j = 1; valid && j <= need; j++) {
+            unsigned char b = (unsigned char) s[i + j];
+            if ((b & 0xC0) != 0x80) {
+                valid = false;
+            } else {
+                cp = (cp << 6) | (b & 0x3F);
+            }
+        }
+        if (valid) {
+            if (((need == 1) && (cp < 0x80)) || ((need == 2) && (cp < 0x800)) ||
+                ((need == 3) && (cp < 0x10000)) || ((need == 3) && (cp > 0x10FFFF)) ||
+                ((cp >= 0xD800) && (cp <= 0xDFFF))) {
+                valid = false;
+            }
+        }
+        if (valid) {
+            res.append(s, i, need + 1);
+            i += need + 1;
+        } else {
+            res += "\\ufffd";
+            i++;
         }
     }
     res += "\"";
     return res;
+}
+
+static bool
+current_sop_time(uint64_t &out)
+{
+    auto secs = std::chrono::duration_cast<std::chrono::seconds>(
+                  std::chrono::system_clock::now().time_since_epoch())
+                  .count();
+    if (secs < 0) {
+        return false;
+    }
+    out = (uint64_t) secs;
+    return true;
+}
+
+static bool
+ci_equal(const char *a, const char *b)
+{
+    if (!a || !b) {
+        return false;
+    }
+    while (*a && *b) {
+        if (std::tolower((unsigned char) *a) != std::tolower((unsigned char) *b)) {
+            return false;
+        }
+        a++;
+        b++;
+    }
+    return *a == *b;
+}
+
+static bool
+armor_trailing_clean(const uint8_t *data, size_t len)
+{
+    const char *text = (const char *) data;
+    const char *end = text + len;
+    auto        find = [&](const char *needle, const char *from) -> const char * {
+        const char *p = std::search(from, end, needle, needle + strlen(needle));
+        return p == end ? nullptr : p;
+    };
+    const char *begin = find("-----BEGIN PGP ", text);
+    if (begin != text) {
+        return false;
+    }
+    const char *tail = find("-----END PGP ", begin);
+    if (!tail) {
+        return false;
+    }
+    const char *eol = find("\n", tail);
+    const char *rest = eol ? eol + 1 : end;
+    for (; rest < end; rest++) {
+        if ((*rest != ' ') && (*rest != '\t') && (*rest != '\r') && (*rest != '\n')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool
+decode_input(const uint8_t *data, size_t len, std::vector<uint8_t> &out)
+{
+    if (!data || !len) {
+        return false;
+    }
+    if (data[0] != '-') {
+        out.assign(data, data + len);
+        return true;
+    }
+    if (!armor_trailing_clean(data, len)) {
+        return false;
+    }
+    RnpInput  in;
+    RnpOutput dst;
+    if (rnp_input_from_memory(&in.in, data, len, true) || rnp_output_to_memory(&dst.out, 0) ||
+        rnp_dearmor(in.in, dst.out)) {
+        return false;
+    }
+    uint8_t *buf = NULL;
+    size_t   blen = 0;
+    if (rnp_output_memory_get_buf(dst.out, &buf, &blen, false)) {
+        return false;
+    }
+    out.clear();
+    if (blen && buf) {
+        out.assign(buf, buf + blen);
+    }
+    return true;
+}
+
+static bool
+next_packet(const std::vector<uint8_t> &data, size_t &pos, uint8_t &tag)
+{
+    const size_t size = data.size();
+    if (pos >= size) {
+        return false;
+    }
+    uint8_t b = data[pos++];
+    if (b & 0x40) {
+        tag = b & 0x3f;
+        if (!tag) {
+            return false;
+        }
+        for (;;) {
+            if (pos >= size) {
+                return false;
+            }
+            uint8_t  l = data[pos++];
+            uint64_t plen = 0;
+            bool     partial = false;
+            if (l < 192) {
+                plen = l;
+            } else if (l < 224) {
+                if (pos >= size) {
+                    return false;
+                }
+                plen = ((uint64_t)(l - 192) << 8) + data[pos++] + 192;
+            } else if (l == 255) {
+                if (pos + 4 > size) {
+                    return false;
+                }
+                plen = ((uint64_t) data[pos] << 24) | ((uint64_t) data[pos + 1] << 16) |
+                       ((uint64_t) data[pos + 2] << 8) | data[pos + 3];
+                pos += 4;
+            } else {
+                plen = (uint64_t) 1 << (l & 0x1f);
+                partial = true;
+            }
+            if (plen > size - pos) {
+                return false;
+            }
+            pos += (size_t) plen;
+            if (!partial) {
+                break;
+            }
+        }
+        return true;
+    }
+    tag = (b >> 2) & 0x0f;
+    if (!tag) {
+        return false;
+    }
+    uint8_t  lt = b & 0x03;
+    uint64_t plen = 0;
+    if (lt == 0) {
+        if (pos >= size) {
+            return false;
+        }
+        plen = data[pos++];
+    } else if (lt == 1) {
+        if (pos + 2 > size) {
+            return false;
+        }
+        plen = ((uint64_t) data[pos] << 8) | data[pos + 1];
+        pos += 2;
+    } else if (lt == 2) {
+        if (pos + 4 > size) {
+            return false;
+        }
+        plen = ((uint64_t) data[pos] << 24) | ((uint64_t) data[pos + 1] << 16) |
+               ((uint64_t) data[pos + 2] << 8) | data[pos + 3];
+        pos += 4;
+    } else {
+        plen = size - pos;
+    }
+    if (plen > size - pos) {
+        return false;
+    }
+    pos += (size_t) plen;
+    return true;
+}
+
+static bool
+is_cleartext_signed(const uint8_t *data, size_t len)
+{
+    static const char hdr[] = "-----BEGIN PGP SIGNED MESSAGE-----";
+    return data && (len >= sizeof(hdr) - 1) && !memcmp(data, hdr, sizeof(hdr) - 1);
+}
+
+static bool
+validate_signatures_stream(const uint8_t *data, size_t len)
+{
+    std::vector<uint8_t> raw;
+    if (!decode_input(data, len, raw) || raw.empty()) {
+        return false;
+    }
+    size_t  pos = 0;
+    size_t  count = 0;
+    uint8_t tag = 0;
+    while (pos < raw.size()) {
+        if (!next_packet(raw, pos, tag) || (tag != 2)) {
+            return false;
+        }
+        count++;
+    }
+    return count > 0;
+}
+
+static bool
+validate_inlinesigned_stream(const uint8_t *data, size_t len, bool &is_csf)
+{
+    is_csf = is_cleartext_signed(data, len);
+    if (is_csf) {
+        return true;
+    }
+    std::vector<uint8_t> raw;
+    if (!decode_input(data, len, raw) || raw.empty()) {
+        return false;
+    }
+    size_t  pos = 0;
+    uint8_t tag = 0;
+    if (!next_packet(raw, pos, tag)) {
+        return false;
+    }
+    if (tag == 2) {
+        size_t sigcount = 1;
+        while (pos < raw.size()) {
+            if (!next_packet(raw, pos, tag)) {
+                return false;
+            }
+            if (tag == 2) {
+                sigcount++;
+                continue;
+            }
+            if (tag == 11) {
+                break;
+            }
+            return false;
+        }
+        return (tag == 11) && (sigcount > 0) && (pos == raw.size());
+    }
+    if (tag == 4) {
+        size_t ops = 1;
+        while (pos < raw.size()) {
+            if (!next_packet(raw, pos, tag)) {
+                return false;
+            }
+            if (tag == 4) {
+                ops++;
+                continue;
+            }
+            if (tag == 11) {
+                break;
+            }
+            return false;
+        }
+        if (tag != 11) {
+            return false;
+        }
+        for (size_t i = 0; i < ops; i++) {
+            if ((pos >= raw.size()) || !next_packet(raw, pos, tag) || (tag != 2)) {
+                return false;
+            }
+        }
+        return pos == raw.size();
+    }
+    if (tag == 8) {
+        /* Compressed inline-signed messages are accepted as a single packet;
+         * RNP validates the contents after decompression. */
+        return pos == raw.size();
+    }
+    return false;
+}
+
+static bool
+configure_verification_policy(rnp_ffi_t ffi)
+{
+    static const char *const weak_hashes[] = {"MD5", "SHA1", "RIPEMD160"};
+    for (auto hash : weak_hashes) {
+        if (rnp_add_security_rule(ffi,
+                                  RNP_FEATURE_HASH_ALG,
+                                  hash,
+                                  RNP_SECURITY_OVERRIDE | RNP_SECURITY_VERIFY_KEY |
+                                    RNP_SECURITY_VERIFY_DATA,
+                                  0,
+                                  RNP_SECURITY_PROHIBITED)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool
+key_algorithm_strong(rnp_key_handle_t key)
+{
+    RnpBuffer alg;
+    if (rnp_key_get_alg(key, alg.out()) || !alg.buf) {
+        return false;
+    }
+    if (!ci_equal(alg.buf, "RSA") && !ci_equal(alg.buf, "DSA") &&
+        !ci_equal(alg.buf, "ELGAMAL")) {
+        return true;
+    }
+    uint32_t bits = 0;
+    if (rnp_key_get_bits(key, &bits)) {
+        return false;
+    }
+    return bits == 0 || bits >= 2048;
+}
+
+static bool
+check_key_revocation(rnp_key_handle_t key, uint32_t create)
+{
+    bool revoked = false;
+    if (rnp_key_is_revoked(key, &revoked) || !revoked) {
+        return true;
+    }
+    bool superseded = false;
+    bool retired = false;
+    if (rnp_key_is_superseded(key, &superseded) || rnp_key_is_retired(key, &retired)) {
+        return false;
+    }
+    if (!superseded && !retired) {
+        return false; /* hard revocation (including "no reason specified") */
+    }
+    rnp_signature_handle_t rsig = NULL;
+    if (rnp_key_get_revocation_signature(key, &rsig) || !rsig) {
+        return false;
+    }
+    uint32_t rtime = 0;
+    bool     ok = !rnp_signature_get_creation(rsig, &rtime);
+    rnp_signature_handle_destroy(rsig);
+    return ok && (create < rtime);
+}
+
+static bool
+key_chain_allowed(rnp_ffi_t ffi, rnp_key_handle_t key, uint32_t create)
+{
+    if (!check_key_revocation(key, create) || !key_algorithm_strong(key)) {
+        return false;
+    }
+    bool is_sub = false;
+    if (rnp_key_is_sub(key, &is_sub) || !is_sub) {
+        return true;
+    }
+    RnpBuffer pfpr;
+    if (rnp_key_get_primary_fprint(key, pfpr.out()) || !pfpr.buf) {
+        return false;
+    }
+    RnpKey primary;
+    if (rnp_locate_key(ffi, "fingerprint", pfpr.buf, &primary.key) || !primary.key) {
+        return false;
+    }
+    return check_key_revocation(primary.key, create) && key_algorithm_strong(primary.key);
 }
 
 static sop_err
@@ -329,10 +729,12 @@ certs_could_sign(const sop_certs *certs, const std::string &key_fpr)
 
 static void
 collect_verifications(rnp_op_verify_t               op,
+                      rnp_ffi_t                     ffi,
                       uint64_t                      not_before,
                       bool                          has_not_before,
                       uint64_t                      not_after,
                       bool                          has_not_after,
+                      bool                          require_text,
                       std::vector<sop_verify_item> &out)
 {
     size_t count = 0;
@@ -361,48 +763,60 @@ collect_verifications(rnp_op_verify_t               op,
         if (rnp_op_verify_signature_get_handle(sig, &handle.sig)) {
             continue;
         }
-        char *type = NULL;
-        if (rnp_signature_get_type(handle.sig, &type) || !type) {
+        RnpBuffer type;
+        if (rnp_signature_get_type(handle.sig, type.out()) || !type.buf) {
             continue;
         }
         bool is_text = false;
         bool known = true;
-        if (strcmp(type, "binary") == 0) {
+        if (strcmp(type.buf, "binary") == 0) {
             is_text = false;
-        } else if (strcmp(type, "text") == 0) {
+        } else if (strcmp(type.buf, "text") == 0) {
             is_text = true;
         } else {
             known = false;
         }
-        rnp_buffer_destroy(type);
-        if (!known) {
+        if (!known || (require_text && !is_text)) {
+            continue;
+        }
+        RnpBuffer halg;
+        if (rnp_signature_get_hash_alg(handle.sig, halg.out()) || !halg.buf) {
+            continue;
+        }
+        if (ci_equal(halg.buf, "MD5") || ci_equal(halg.buf, "SHA1") ||
+            ci_equal(halg.buf, "RIPEMD160")) {
             continue;
         }
         RnpKey key;
-        if (rnp_op_verify_signature_get_key(sig, &key.key)) {
+        if (rnp_op_verify_signature_get_key(sig, &key.key) || !key.key) {
             continue;
         }
-        char *fpr = NULL;
-        if (!key.key || rnp_key_get_fprint(key.key, &fpr) || !fpr) {
+        if (!key_chain_allowed(ffi, key.key, create)) {
             continue;
         }
-        std::string key_fpr(fpr);
-        rnp_buffer_destroy(fpr);
+        RnpBuffer fpr;
+        if (rnp_key_get_fprint(key.key, fpr.out()) || !fpr.buf) {
+            continue;
+        }
+        std::string key_fpr = fpr.buf;
         bool        is_sub = false;
+        if (rnp_key_is_sub(key.key, &is_sub)) {
+            continue;
+        }
         std::string primary_fpr = key_fpr;
-        if (!rnp_key_is_sub(key.key, &is_sub) && is_sub) {
-            char *pfpr = NULL;
-            if (!rnp_key_get_primary_fprint(key.key, &pfpr) && pfpr) {
-                primary_fpr = pfpr;
-                rnp_buffer_destroy(pfpr);
+        if (is_sub) {
+            RnpBuffer pfpr;
+            if (rnp_key_get_primary_fprint(key.key, pfpr.out()) || !pfpr.buf) {
+                continue;
             }
+            primary_fpr = pfpr.buf;
         }
         sop_verify_item item;
         item.create = create;
         item.is_text = is_text;
         item.key_fpr = key_fpr;
         item.primary_fpr = primary_fpr;
-        out.push_back(item);
+        out.push_back(std::move(item));
     }
 }
 
@@ -414,9 +828,8 @@ resolve_sop_time(sop_time t, uint64_t &out, bool &has)
         return true;
     }
     if (t == sop_time_now) {
-        out = (uint64_t)::time(NULL);
-        has = true;
-        return true;
+        has = current_sop_time(out);
+        return has;
     }
     if (t < 0) {
         return false;
@@ -427,6 +840,26 @@ resolve_sop_time(sop_time t, uint64_t &out, bool &has)
 }
 
 static bool
+resolve_verification_window(sop_op_verify_st *verify,
+                            uint64_t &        not_before,
+                            bool &            has_not_before,
+                            uint64_t &        not_after,
+                            bool &            has_not_after)
+{
+    return resolve_sop_time(verify->not_before, not_before, has_not_before) &&
+           resolve_sop_time(verify->not_after, not_after, has_not_after);
+}
+
+static uint64_t
+verification_reference_time(bool has_not_after, uint64_t not_after)
+{
+    if (!has_not_after) {
+        return UINT32_MAX;
+    }
+    return not_after > UINT32_MAX ? UINT32_MAX : not_after;
+}
+
+static bool
 valid_sop_time(sop_time t)
 {
     return (t == sop_time_none) || (t == sop_time_now) || (t >= 0);
@@ -434,20 +867,23 @@ valid_sop_time(sop_time t)
 
 static sop_err
 make_verifications(sop_op_verify_st *  verify,
+                   rnp_ffi_t           ffi,
                    rnp_op_verify_t     op,
                    rnp_result_t        ret,
+                   uint64_t            not_before,
+                   bool                has_not_before,
+                   uint64_t            not_after,
+                   bool                has_not_after,
+                   bool                require_text,
                    sop_verifications **out)
 {
     *out = NULL;
-    uint64_t not_before = 0, not_after = 0;
-    bool     has_not_before = false, has_not_after = false;
-    if (!resolve_sop_time(verify->not_before, not_before, has_not_before) ||
-        !resolve_sop_time(verify->not_after, not_after, has_not_after)) {
-        log_msg(verify->ctx, SOP_LOG_ERROR, "invalid verification time window");
-        return SOP_INVALID_ARG;
+    if ((ret == RNP_ERROR_OUT_OF_MEMORY) || (ret == RNP_ERROR_BAD_STATE)) {
+        return SOP_INTERNAL_ERROR;
     }
     std::vector<sop_verify_item> items;
-    collect_verifications(op, not_before, has_not_before, not_after, has_not_after, items);
+    collect_verifications(
+      op, ffi, not_before, has_not_before, not_after, has_not_after, require_text, items);
     if (items.empty()) {
         log_msg(verify->ctx, SOP_LOG_WARNING, "No valid signatures found");
         if ((ret != RNP_SUCCESS) && (ret != RNP_ERROR_SIGNATURE_INVALID)) {
@@ -461,6 +897,10 @@ make_verifications(sop_op_verify_st *  verify,
     }
     for (auto &item : items) {
         for (const sop_certs *certs : verify->signers) {
+            if (std::find(item.signers.begin(), item.signers.end(), certs) !=
+                item.signers.end()) {
+                continue;
+            }
             if (certs_could_sign(certs, item.key_fpr)) {
                 item.signers.push_back(certs);
             }
@@ -668,6 +1108,9 @@ sop_sigs_from_bytes(sop_ctx *sop, const uint8_t *data, size_t len, sop_sigs **ou
         if (!data || !len) {
             return SOP_BAD_DATA;
         }
+        if (!validate_signatures_stream(data, len)) {
+            return SOP_BAD_DATA;
+        }
         std::unique_ptr<sop_sigs> sigs(new (std::nothrow) sop_sigs());
         if (!sigs) {
             return SOP_INTERNAL_ERROR;
@@ -807,19 +1250,23 @@ sop_verifications_get_signer(const sop_verifications *verifs,
 sop_err
 sop_op_verify_new(sop_ctx *sop, sop_op_verify **out)
 {
-    if (!sop || !out) {
-        return SOP_INVALID_ARG;
-    }
-    *out = NULL;
-    sop_op_verify *verify = new (std::nothrow) sop_op_verify();
-    if (!verify) {
+    try {
+        if (!sop || !out) {
+            return SOP_INVALID_ARG;
+        }
+        *out = NULL;
+        sop_op_verify *verify = new (std::nothrow) sop_op_verify();
+        if (!verify) {
+            return SOP_INTERNAL_ERROR;
+        }
+        verify->ctx = sop;
+        verify->not_before = sop_time_none;
+        verify->not_after = sop_time_now;
+        *out = verify;
+        return SOP_OK;
+    } catch (...) {
         return SOP_INTERNAL_ERROR;
     }
-    verify->ctx = sop;
-    verify->not_before = sop_time_none;
-    verify->not_after = sop_time_now;
-    *out = verify;
-    return SOP_OK;
 }
 
 void
@@ -914,8 +1361,26 @@ sop_op_verify_detached_execute(sop_op_verify *     verify,
             log_msg(verify->ctx, SOP_LOG_WARNING, "No signers supplied for verification");
             return SOP_MISSING_ARG;
         }
+        if (!validate_signatures_stream(sigs->bytes.data(), sigs->bytes.size())) {
+            log_msg(verify->ctx, SOP_LOG_ERROR, "invalid detached signature input");
+            return SOP_BAD_DATA;
+        }
+        uint64_t not_before = 0, not_after = 0;
+        bool     has_not_before = false, has_not_after = false;
+        if (!resolve_verification_window(
+              verify, not_before, has_not_before, not_after, has_not_after)) {
+            log_msg(verify->ctx, SOP_LOG_ERROR, "invalid verification time window");
+            return SOP_INVALID_ARG;
+        }
         RnpFfi ffi;
         if (!ffi.ok()) {
+            return SOP_INTERNAL_ERROR;
+        }
+        if (!configure_verification_policy(ffi.get())) {
+            return SOP_INTERNAL_ERROR;
+        }
+        if (rnp_set_timestamp(ffi.get(),
+                              verification_reference_time(has_not_after, not_after))) {
             return SOP_INTERNAL_ERROR;
         }
         sop_err err = import_verify_signers(verify, ffi.get());
@@ -937,7 +1402,16 @@ sop_op_verify_detached_execute(sop_op_verify *     verify,
             return SOP_BAD_DATA;
         }
         rnp_result_t ret = rnp_op_verify_execute(op.op);
-        err = make_verifications(verify, op.op, ret, out);
+        err = make_verifications(verify,
+                                 ffi.get(),
+                                 op.op,
+                                 ret,
+                                 not_before,
+                                 has_not_before,
+                                 not_after,
+                                 has_not_after,
+                                 false,
+                                 out);
         return err;
     } catch (...) {
         return SOP_INTERNAL_ERROR;
@@ -959,6 +1433,10 @@ sop_inlinesigned_from_bytes(sop_ctx *          sop,
             return SOP_INVALID_ARG;
         }
         if (!data || !len) {
+            return SOP_BAD_DATA;
+        }
+        bool is_csf = false;
+        if (!validate_inlinesigned_stream(data, len, is_csf)) {
             return SOP_BAD_DATA;
         }
         std::unique_ptr<sop_inlinesigned> msg(new (std::nothrow) sop_inlinesigned());
@@ -1005,8 +1483,27 @@ sop_op_verify_inline_execute(sop_op_verify *         verify,
             log_msg(verify->ctx, SOP_LOG_WARNING, "No signers supplied for verification");
             return SOP_MISSING_ARG;
         }
+        bool is_csf = false;
+        if (!validate_inlinesigned_stream(msg->bytes.data(), msg->bytes.size(), is_csf)) {
+            log_msg(verify->ctx, SOP_LOG_ERROR, "invalid inline-signed message input");
+            return SOP_BAD_DATA;
+        }
+        uint64_t not_before = 0, not_after = 0;
+        bool     has_not_before = false, has_not_after = false;
+        if (!resolve_verification_window(
+              verify, not_before, has_not_before, not_after, has_not_after)) {
+            log_msg(verify->ctx, SOP_LOG_ERROR, "invalid verification time window");
+            return SOP_INVALID_ARG;
+        }
         RnpFfi ffi;
         if (!ffi.ok()) {
+            return SOP_INTERNAL_ERROR;
+        }
+        if (!configure_verification_policy(ffi.get())) {
+            return SOP_INTERNAL_ERROR;
+        }
+        if (rnp_set_timestamp(ffi.get(),
+                              verification_reference_time(has_not_after, not_after))) {
             return SOP_INTERNAL_ERROR;
         }
         sop_err err = import_verify_signers(verify, ffi.get());
@@ -1029,7 +1526,16 @@ sop_op_verify_inline_execute(sop_op_verify *         verify,
         }
         rnp_result_t       ret = rnp_op_verify_execute(op.op);
         sop_verifications *verifs = NULL;
-        err = make_verifications(verify, op.op, ret, &verifs);
+        err = make_verifications(verify,
+                                 ffi.get(),
+                                 op.op,
+                                 ret,
+                                 not_before,
+                                 has_not_before,
+                                 not_after,
+                                 has_not_after,
+                                 is_csf,
+                                 &verifs);
         if (err != SOP_OK) {
             return err;
         }

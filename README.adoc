@@ -48,6 +48,12 @@ for developers to build against, different from GPGME.
   LibreSSL support for compatible feature sets; machine-readable capability
   reporting via `rnp --capabilities`.
 
+The build also provides `libsopv` (`ENABLE_SOPV`, on by default), a
+verification-only Stateless OpenPGP C API shared library implementing
+`include/sopv.h` (interface 1.0 plus the 1.1 accessors). See
+`docs/packaging.adoc` for installation and linking details.
+
+
 == Supported Platforms
 
 Currently supported platforms:

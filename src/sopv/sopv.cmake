@@ -71,7 +71,7 @@ endif()
 set_target_properties(sopv PROPERTIES
   OUTPUT_NAME sopv
   VERSION 0.0.0
-  SOVERSION 0
+  SOVERSION ${SOPV_SOVERSION}
   POSITION_INDEPENDENT_CODE ON
   CXX_VISIBILITY_PRESET default
 )
@@ -87,9 +87,9 @@ foreach (prop LINK_LIBRARIES INTERFACE_LINK_LIBRARIES INCLUDE_DIRECTORIES INTERF
   endif()
 endforeach()
 
-if (OpenSSL::applink)
+if (TARGET OpenSSL::applink)
   target_link_libraries(sopv PRIVATE OpenSSL::applink)
-endif(OpenSSL::applink)
+endif()
 
 target_include_directories(sopv
   PUBLIC
@@ -113,16 +113,17 @@ install(TARGETS sopv
   LIBRARY
     DESTINATION "${CMAKE_INSTALL_LIBDIR}"
     COMPONENT sopv
+    NAMELINK_COMPONENT sopv_development
   ARCHIVE
     DESTINATION "${CMAKE_INSTALL_LIBDIR}"
-    COMPONENT sopv
+    COMPONENT sopv_development
   RUNTIME
     DESTINATION "${CMAKE_INSTALL_BINDIR}"
     COMPONENT sopv
 )
 install(FILES "${PROJECT_SOURCE_DIR}/include/sopv.h"
   DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
-  COMPONENT sopv
+  COMPONENT sopv_development
 )
 
 if (BUILD_TESTING)

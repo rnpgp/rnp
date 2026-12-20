@@ -213,7 +213,7 @@ packagers.
 
 | `ENABLE_SOPV`
 | `On` \| `Off`
-| `On`. Builds the verification-only `libsopv` shared library implementing `sopv.h`; installed in the separate `sopv` install component.
+| `On`. Builds the verification-only `libsopv` shared library implementing `sopv.h` (as a shared library independently of `BUILD_SHARED_LIBS`; set to `Off` for static-only builds); installed in the `sopv` runtime component and the `sopv_development` header/development component.
 |===
 
 See `docs/installation.adoc` for build instructions and full option
