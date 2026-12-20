@@ -2082,6 +2082,13 @@ certificate_has_encryption_usage(rnp_key_handle_t key)
 static int
 handle_sop_option(cli::SopOptions &opts, uint64_t subcommand, const cli::ParsedOption &parsed)
 {
+    /*
+     * Map each shared rnpsop option identifier onto SopOptions.  The
+     * subcommand mask and range checks run in the shared parser before this
+     * handler, so cases only translate parsed values and report SOP error
+     * codes.  Timestamp options use the shared SOP date parser, and state that
+     * spans commands is stored on the caller-owned SopOptions structure.
+     */
     const cli::OptionSpec &spec = *parsed.spec;
     switch (spec.id) {
     case cli::SOP_OPT_EXTENDED:

@@ -1,5 +1,5 @@
 // This section is generated from the shared CLI option definitions.
-// Regenerate with: rnp-cli-docgen <rnp|rnpkeys|rnpsop> <output>
+// Regenerate with: rnp-cli-docgen <rnp|rnpkeys|rnpsop> > <output>
 
 *-h*, *--help*:::
 This help message.
@@ -183,4 +183,3 @@ Allow hidden recipient support.
 
 *--coredumps*:::
 Allow core dumps instead of disabling them.
-

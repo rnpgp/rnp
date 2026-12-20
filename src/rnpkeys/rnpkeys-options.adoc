@@ -1,5 +1,5 @@
 // This section is generated from the shared CLI option definitions.
-// Regenerate with: rnp-cli-docgen <rnp|rnpkeys|rnpsop> <output>
+// Regenerate with: rnp-cli-docgen <rnp|rnpkeys|rnpsop> > <output>
 
 *-h*, *--help*:::
 This help message.
@@ -150,4 +150,3 @@ Calculate S2K iterations based on a provided time in milliseconds.
 
 *--coredumps*:::
 Allow core dumps instead of disabling them.
-

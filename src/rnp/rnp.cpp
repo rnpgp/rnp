@@ -223,6 +223,14 @@ set_rnp_command(cli::RnpOptions &opts, cli::RnpUserCommand cmd, const std::strin
 static int
 handle_rnp_option(cli::RnpOptions &opts, const cli::ParsedOption &parsed)
 {
+    /*
+     * Map each shared option identifier onto the typed RnpOptions structure.
+     * Command selectors go through set_rnp_command so conflicting or repeated
+     * commands are detected; value-carrying options have already been parsed
+     * and range-checked by the shared parser.  Cases for compile-time-gated
+     * features are only present when the corresponding backend supports them,
+     * matching the conditional rows in the shared option table.
+     */
     const cli::OptionSpec &spec = *parsed.spec;
     switch (spec.id) {
     case cli::RNP_CMD_HELP:
@@ -453,6 +461,14 @@ handle_rnp_option(cli::RnpOptions &opts, const cli::ParsedOption &parsed)
 static void
 rnp_options_to_cfg(const cli::RnpOptions &opts, rnp_cfg &cfg)
 {
+    /*
+     * Adapter from the typed RnpOptions view to the existing rnp_cfg string
+     * map.  Command selection and scalar flags map one-to-one, lists are
+     * appended in order, and optional fields are only written when present so
+     * load_defaults() values remain intact.  Keeping the translation in this
+     * one boundary lets the parser and consumers evolve independently without
+     * changing the observable CLI behavior.
+     */
     cfg.load_defaults();
 
     switch (opts.command) {

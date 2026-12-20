@@ -1,5 +1,5 @@
 // This section is generated from the shared CLI option definitions.
-// Regenerate with: rnp-cli-docgen <rnp|rnpkeys|rnpsop> <output>
+// Regenerate with: rnp-cli-docgen <rnp|rnpkeys|rnpsop> > <output>
 
 *--extended*:::
 Report extended version information.
@@ -96,4 +96,3 @@ Do not add newly available capabilities.
 
 *--merge-certs* CERTS:::
 Merge certificates from CERTS.
-

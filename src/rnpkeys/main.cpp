@@ -58,6 +58,12 @@ set_keys_command(cli::RnpkeysOptions &opts, cli::RnpkeysCommand cmd)
 static int
 handle_keys_option(cli::RnpkeysOptions &opts, const cli::ParsedOption &parsed)
 {
+    /*
+     * Map each shared rnpkeys option identifier onto RnpkeysOptions.  Command
+     * selectors use set_keys_command to record conflicts, while option cases
+     * only copy values already validated by the shared parser.  Conditional
+     * cases mirror feature-gated rows in the shared option table.
+     */
     const cli::OptionSpec &spec = *parsed.spec;
     switch (spec.id) {
     case cli::RNPKEYS_CMD_HELP:
@@ -238,6 +244,11 @@ handle_keys_option(cli::RnpkeysOptions &opts, const cli::ParsedOption &parsed)
 static void
 rnpkeys_options_to_cfg(const cli::RnpkeysOptions &opts, rnp_cfg &cfg)
 {
+    /*
+     * Adapter from the typed RnpkeysOptions view to the existing rnp_cfg
+     * string map; optional fields are only written when present so defaults
+     * loaded above remain in effect.
+     */
     cfg.load_defaults();
 
     if (opts.command == cli::RnpkeysCommand::GenerateKey) {

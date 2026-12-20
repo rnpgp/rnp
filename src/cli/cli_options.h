@@ -118,7 +118,7 @@ struct CommandSpec {
 /* Shared identifiers used by the per-tool option handlers. */
 enum OptionId : int {
     /* rnp commands */
-    RNP_CMD_HELP = 100,
+    RNP_CMD_HELP,
     RNP_CMD_VERSION,
     RNP_CMD_CAPABILITIES,
     RNP_CMD_ENCRYPT,
@@ -133,7 +133,7 @@ enum OptionId : int {
     RNP_CMD_LIST_PACKETS,
 
     /* rnp options */
-    RNP_OPT_DEBUG = 200,
+    RNP_OPT_DEBUG,
     RNP_OPT_COREDUMPS,
     RNP_OPT_KEYSTORE_FORMAT,
     RNP_OPT_USERID,
@@ -184,7 +184,7 @@ enum OptionId : int {
     RNP_OPT_PERMISSIVE,
 
     /* rnpkeys commands */
-    RNPKEYS_CMD_LIST_KEYS = 300,
+    RNPKEYS_CMD_LIST_KEYS,
     RNPKEYS_CMD_EXPORT_KEY,
     RNPKEYS_CMD_EXPORT_AUTOCRYPT_KEY,
     RNPKEYS_CMD_IMPORT,
@@ -200,7 +200,7 @@ enum OptionId : int {
     RNPKEYS_CMD_VERSION,
 
     /* rnpkeys options */
-    RNPKEYS_OPT_DEBUG = 400,
+    RNPKEYS_OPT_DEBUG,
     RNPKEYS_OPT_COREDUMPS,
     RNPKEYS_OPT_KEYSTORE_FORMAT,
     RNPKEYS_OPT_USERID,
@@ -239,7 +239,7 @@ enum OptionId : int {
     RNPKEYS_OPT_VERBOSE,
 
     /* rnpsop options */
-    SOP_OPT_DEBUG = 500,
+    SOP_OPT_DEBUG,
     SOP_OPT_EXTENDED,
     SOP_OPT_BACKEND,
     SOP_OPT_SOP_SPEC,
