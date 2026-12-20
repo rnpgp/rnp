@@ -128,8 +128,9 @@ rnp_ctx_t::pkeskv6_capable(rnp::KeyProvider *key_provider)
 static std::tuple<bool, size_t, int>
 symm_alg_rank(pgp_symm_alg_t alg)
 {
-    bool deprecated = (alg == PGP_SA_IDEA) || (alg == PGP_SA_TRIPLEDES) ||
-                      (alg == PGP_SA_CAST5) || (alg == PGP_SA_BLOWFISH);
+    const auto *info = rnp::registry::find_by_id(rnp::registry::AlgType::SymmetricCipher,
+                                                 static_cast<unsigned>(alg));
+    bool        deprecated = info && (info->policy != rnp::registry::Policy::Default);
     return std::make_tuple(!deprecated, pgp_key_size(alg), PGP_SA_UNKNOWN - (int) alg);
 }
 

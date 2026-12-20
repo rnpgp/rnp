@@ -10,8 +10,6 @@
 #include "../rnp/fficli.h"
 #include "logging.h"
 
-#define DEFAULT_RSA_NUMBITS 3072
-
 typedef enum {
     /* commands */
     CMD_NONE = 0,

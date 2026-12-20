@@ -28,8 +28,7 @@
 
 #include "types.h"
 
-/* Algorithm name maps shared between the library and the packet dumper. */
-extern const id_str_pair aead_alg_map[];
-extern const id_str_pair hash_alg_map[];
+/* Algorithm name lookups are provided by the algorithm registry. */
+#include "crypto/alg_registry.h"
 
 #endif

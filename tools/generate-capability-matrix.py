@@ -63,6 +63,8 @@ Column semantics:
   the algorithm to be compiled in (`ENABLE_*`, auto-disabled at configure
   time when the selected backend cannot provide it). An empty cell means the
   algorithm is always compiled in, given a shipping backend.
+- **Capabilities**: the role capabilities recorded in the registry - `sign`,
+  `encrypt`, `wrap`, `kdf`, `hash`, `aead`.
 - **Policy**: the shipped default stance - `default` (recommended),
   `deprecated` (superseded; do not use for new data), `insecure` (broken or
   legacy-only; off by default). Runtime rules and FIPS mode may further
@@ -73,12 +75,12 @@ Column semantics:
 """
 
 TABLE_HEADER = (
-    "| Algorithm | Type | OpenPGP identifier(s) | Specification | "
+    "| Algorithm | Type | Capabilities | OpenPGP identifier(s) | Specification | "
     + " | ".join(BACKEND_COLUMNS)
     + " | Feature-flag gates | Policy | Quantum level |"
 )
 TABLE_RULE = (
-    "|---|---|---|---|---|---|---|---|---|---|"
+    "|---|---|---|---|---|---|---|---|---|---|---|"
 )
 
 
@@ -103,6 +105,7 @@ def render_matrix(doc):
         cells = [
             row["name"],
             row["type"],
+            ", ".join(row.get("capabilities", [])) or MARK_NO,
             ", ".join(str(c["code"]) for c in row["openpgp"]) or MARK_NO,
             spec_cell(row["openpgp"]) or MARK_NO,
         ]

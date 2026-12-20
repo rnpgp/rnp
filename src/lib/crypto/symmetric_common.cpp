@@ -29,6 +29,7 @@
 #include "config.h"
 #include "defaults.h"
 #include "symmetric.h"
+#include "crypto/alg_registry.h"
 
 #include <algorithm>
 #include <cstring>
@@ -104,24 +105,9 @@ pgp_cipher_cfb_decrypt(pgp_crypt_t *crypt, uint8_t *output, const uint8_t *input
 size_t
 pgp_block_size(pgp_symm_alg_t alg)
 {
-    switch (alg) {
-    case PGP_SA_IDEA:
-    case PGP_SA_TRIPLEDES:
-    case PGP_SA_CAST5:
-    case PGP_SA_BLOWFISH:
-        return 8;
-    case PGP_SA_AES_128:
-    case PGP_SA_AES_192:
-    case PGP_SA_AES_256:
-    case PGP_SA_TWOFISH:
-    case PGP_SA_CAMELLIA_128:
-    case PGP_SA_CAMELLIA_192:
-    case PGP_SA_CAMELLIA_256:
-    case PGP_SA_SM4:
-        return 16;
-    default:
-        return 0;
-    }
+    const rnp::registry::AlgInfo *info = rnp::registry::find_by_id(
+      rnp::registry::AlgType::SymmetricCipher, static_cast<unsigned>(alg));
+    return info ? info->params.block_size : 0;
 }
 
 size_t
@@ -129,25 +115,9 @@ pgp_key_size(pgp_symm_alg_t alg)
 {
     static_assert(MAX_SYMM_KEY_SIZE == 32, "MAX_SYMM_KEY_SIZE must match the largest key");
 
-    switch (alg) {
-    case PGP_SA_IDEA:
-    case PGP_SA_CAST5:
-    case PGP_SA_BLOWFISH:
-    case PGP_SA_AES_128:
-    case PGP_SA_CAMELLIA_128:
-    case PGP_SA_SM4:
-        return 16;
-    case PGP_SA_TRIPLEDES:
-    case PGP_SA_AES_192:
-    case PGP_SA_CAMELLIA_192:
-        return 24;
-    case PGP_SA_TWOFISH:
-    case PGP_SA_AES_256:
-    case PGP_SA_CAMELLIA_256:
-        return 32;
-    default:
-        return 0;
-    }
+    const rnp::registry::AlgInfo *info = rnp::registry::find_by_id(
+      rnp::registry::AlgType::SymmetricCipher, static_cast<unsigned>(alg));
+    return info ? info->params.key_size : 0;
 }
 
 bool
@@ -212,15 +182,8 @@ pgp_cipher_aead_tag_len(pgp_aead_alg_t aalg)
 pgp_aead_alg_t
 pgp_cipher_aead_default(void)
 {
-#if defined(ENABLE_AEAD_OCB)
-    return PGP_AEAD_OCB;
-#elif defined(ENABLE_AEAD_GCM)
-    return PGP_AEAD_GCM;
-#elif defined(ENABLE_AEAD_EAX)
-    return PGP_AEAD_EAX;
-#else
-    return PGP_AEAD_NONE;
-#endif
+    return static_cast<pgp_aead_alg_t>(rnp::registry::fallback_algorithm_id(
+      rnp::registry::AlgType::Aead, static_cast<unsigned>(PGP_AEAD_NONE)));
 }
 
 #if defined(ENABLE_AEAD)

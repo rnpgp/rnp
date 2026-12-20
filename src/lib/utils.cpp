@@ -25,30 +25,7 @@
  */
 
 #include "types.h"
-#include "alg_names.h"
 #include "str-utils.h"
-
-const id_str_pair aead_alg_map[] = {
-  {PGP_AEAD_NONE, "None"},
-  {PGP_AEAD_EAX, "EAX"},
-  {PGP_AEAD_OCB, "OCB"},
-  {PGP_AEAD_GCM, "GCM"},
-  {0, NULL},
-};
-
-const id_str_pair hash_alg_map[] = {
-  {PGP_HASH_MD5, "MD5"},
-  {PGP_HASH_SHA1, "SHA1"},
-  {PGP_HASH_RIPEMD, "RIPEMD160"},
-  {PGP_HASH_SHA256, "SHA256"},
-  {PGP_HASH_SHA384, "SHA384"},
-  {PGP_HASH_SHA512, "SHA512"},
-  {PGP_HASH_SHA224, "SHA224"},
-  {PGP_HASH_SHA3_256, "SHA3-256"},
-  {PGP_HASH_SHA3_512, "SHA3-512"},
-  {PGP_HASH_SM3, "SM3"},
-  {0, NULL},
-};
 
 const char *
 id_str_pair::lookup(const id_str_pair pair[], int id, const char *notfound)

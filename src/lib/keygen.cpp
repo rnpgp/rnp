@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <rnp/rnp.h> // RNP_ALGNAME_* (and their RNP_* feature guards)
 #include "librekey/key_store_g10.h"
+#include "crypto/alg_registry.h"
 
 namespace rnp {
 KeygenParams::KeygenParams(pgp_pubkey_alg_t alg, SecurityContext &ctx)
@@ -52,7 +53,8 @@ void
 KeygenParams::check_defaults() noexcept
 {
     if (hash_ == PGP_HASH_UNKNOWN) {
-        hash_ = alg_ == PGP_PKA_SM2 ? PGP_HASH_SM3 : DEFAULT_PGP_HASH_ALG;
+        int def = registry::keygen_default_hash(static_cast<unsigned>(alg_));
+        hash_ = def ? static_cast<pgp_hash_alg_t>(def) : DEFAULT_PGP_HASH_ALG;
     }
 
     pgp_hash_alg_t min_hash = key_params_->min_hash();
@@ -129,45 +131,6 @@ KeygenParams::validate(const BindingParams &binding) const noexcept
     }
     return validate();
 }
-
-static const id_str_pair pubkey_alg_map[] = {
-#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
-    {PGP_PKA_SPHINCSPLUS_SHAKE_256s, RNP_ALGNAME_SPHINCSPLUS_SHAKE_256s},
-    {PGP_PKA_SPHINCSPLUS_SHAKE_128s, RNP_ALGNAME_SPHINCSPLUS_SHAKE_128s},
-    {PGP_PKA_SPHINCSPLUS_SHAKE_128f, RNP_ALGNAME_SPHINCSPLUS_SHAKE_128f},
-    {PGP_PKA_DILITHIUM5_BP512, RNP_ALGNAME_DILITHIUM5_BP512},
-    {PGP_PKA_DILITHIUM3_BP384, RNP_ALGNAME_DILITHIUM3_BP384},
-    {PGP_PKA_DILITHIUM5_P521, RNP_ALGNAME_DILITHIUM5_P521},
-    {PGP_PKA_DILITHIUM3_P384, RNP_ALGNAME_DILITHIUM3_P384},
-    {PGP_PKA_DILITHIUM5_ED448, RNP_ALGNAME_DILITHIUM5_ED448},
-    {PGP_PKA_DILITHIUM3_ED25519, RNP_ALGNAME_DILITHIUM3_ED25519},
-    {PGP_PKA_KYBER1024_BP512, RNP_ALGNAME_KYBER1024_BP512},
-    {PGP_PKA_KYBER768_BP384, RNP_ALGNAME_KYBER768_BP384},
-    {PGP_PKA_KYBER1024_P521, RNP_ALGNAME_KYBER1024_P521},
-    {PGP_PKA_KYBER768_P384, RNP_ALGNAME_KYBER768_P384},
-    {PGP_PKA_KYBER1024_X448, RNP_ALGNAME_KYBER1024_X448},
-#endif
-#if defined(ENABLE_PQC)
-    {PGP_PKA_KYBER768_X25519, RNP_ALGNAME_KYBER768_X25519},
-#endif
-#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
-    {PGP_PKA_PERSISTENT_SYMMETRIC, RNP_ALGNAME_PERSISTENT_SYMMETRIC},
-#endif
-#if defined(ENABLE_CRYPTO_REFRESH)
-    {PGP_PKA_X25519, "X25519"},
-    {PGP_PKA_ED25519, "ED25519"},
-#endif
-    {PGP_PKA_SM2, "SM2"},
-    {PGP_PKA_EDDSA, "EdDSA"},
-    {PGP_PKA_ECDSA, "ECDSA"},
-    {PGP_PKA_ECDH, "ECDH"},
-    {PGP_PKA_DSA, "DSA"},
-    {PGP_PKA_ELGAMAL, "Elgamal (Encrypt-Only)"},
-    {PGP_PKA_RSA_SIGN_ONLY, "RSA Sign-Only"},
-    {PGP_PKA_RSA_ENCRYPT_ONLY, "RSA Encrypt-Only"},
-    {PGP_PKA_RSA, "RSA (Encrypt or Sign)"},
-    {0, NULL}
-};
 
 bool
 KeygenParams::generate(pgp_key_pkt_t &seckey, bool primary)
@@ -464,7 +427,12 @@ void
 UserPrefs::check_defaults(pgp_version_t version, pgp_pubkey_alg_t pk_alg)
 {
     if (symm_algs.empty()) {
-        symm_algs = {PGP_SA_AES_256, PGP_SA_AES_192, PGP_SA_AES_128};
+        unsigned ids[8];
+        size_t   count = registry::default_algorithm_ids(
+          registry::AlgType::SymmetricCipher, ids, sizeof(ids) / sizeof(ids[0]));
+        for (size_t i = 0; i < count; i++) {
+            symm_algs.push_back(static_cast<uint8_t>(ids[i]));
+        }
     }
     if (hash_algs.empty()) {
 #if defined(ENABLE_PQC)
@@ -477,7 +445,12 @@ UserPrefs::check_defaults(pgp_version_t version, pgp_pubkey_alg_t pk_alg)
         } else
 #endif
         {
-            hash_algs = {PGP_HASH_SHA256, PGP_HASH_SHA384, PGP_HASH_SHA512, PGP_HASH_SHA224};
+            unsigned ids[8];
+            size_t   count = registry::default_algorithm_ids(
+              registry::AlgType::Hash, ids, sizeof(ids) / sizeof(ids[0]));
+            for (size_t i = 0; i < count; i++) {
+                hash_algs.push_back(static_cast<uint8_t>(ids[i]));
+            }
         }
     }
     if (z_algs.empty()) {
@@ -497,9 +470,10 @@ UserPrefs::check_defaults(pgp_version_t version, pgp_pubkey_alg_t pk_alg)
          * include the pair AES-256 with OCB in the Preferred AEAD Ciphersuites
          * subpacket. v6 keys get the full matrix; v4 PQ keys (only
          * ML-KEM-768+X25519 is valid for v4) get at minimum AES-256+OCB. */
+        unsigned aead = registry::default_algorithm_id(registry::AlgType::Aead);
         for (auto sym_alg : symm_algs) {
             aead_prefs.push_back(sym_alg);
-            aead_prefs.push_back(PGP_AEAD_OCB);
+            aead_prefs.push_back(static_cast<uint8_t>(aead));
         }
     }
 #endif
@@ -519,7 +493,8 @@ CertParams::check_defaults(const KeygenParams &params)
 #else
     if (userid.empty()) {
 #endif
-        std::string alg = id_str_pair::lookup(pubkey_alg_map, params.alg());
+        const char *label = registry::pk_keygen_label(static_cast<unsigned>(params.alg()));
+        std::string alg = label ? label : "unknown";
         std::string bits = std::to_string(params.key_params().bits());
         std::string name = getenv_logname();
         /* Awkward but better then sprintf */

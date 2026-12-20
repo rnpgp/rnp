@@ -59,7 +59,7 @@
 #include <stdexcept>
 #include "utils.h"
 #include "types.h"
-#include "alg_names.h"
+#include "crypto/alg_registry.h"
 #include "str-utils.h"
 #include "json-utils.h"
 #include "version.h"
@@ -153,63 +153,6 @@ static const id_str_pair cert_type_map[] = {{PGP_CERT_GENERIC, RNP_CERTIFICATION
                                             {PGP_CERT_POSITIVE, RNP_CERTIFICATION_POSITIVE},
                                             {0, NULL}};
 
-static const id_str_pair pubkey_alg_map[] = {
-  {PGP_PKA_RSA, RNP_ALGNAME_RSA},
-  {PGP_PKA_RSA_ENCRYPT_ONLY, RNP_ALGNAME_RSA},
-  {PGP_PKA_RSA_SIGN_ONLY, RNP_ALGNAME_RSA},
-  {PGP_PKA_ELGAMAL, RNP_ALGNAME_ELGAMAL},
-  {PGP_PKA_ELGAMAL_ENCRYPT_OR_SIGN, RNP_ALGNAME_ELGAMAL},
-  {PGP_PKA_DSA, RNP_ALGNAME_DSA},
-  {PGP_PKA_ECDH, RNP_ALGNAME_ECDH},
-  {PGP_PKA_ECDSA, RNP_ALGNAME_ECDSA},
-  {PGP_PKA_EDDSA, RNP_ALGNAME_EDDSA},
-  {PGP_PKA_SM2, RNP_ALGNAME_SM2},
-#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
-  /* internal-only value for wire algorithm ID 0,
-   * draft-ietf-openpgp-persistent-symmetric-keys */
-  {PGP_PKA_PERSISTENT_SYMMETRIC, RNP_ALGNAME_PERSISTENT_SYMMETRIC},
-#endif
-#if defined(ENABLE_CRYPTO_REFRESH)
-  {PGP_PKA_ED25519, RNP_ALGNAME_ED25519},
-  {PGP_PKA_X25519, RNP_ALGNAME_X25519},
-  {PGP_PKA_ED448, RNP_ALGNAME_ED448},
-  {PGP_PKA_X448, RNP_ALGNAME_X448},
-#endif
-#if defined(ENABLE_PQC)
-  {PGP_PKA_KYBER768_X25519, RNP_ALGNAME_KYBER768_X25519},
-#endif
-#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
-  {PGP_PKA_KYBER1024_X448, RNP_ALGNAME_KYBER1024_X448},
-  {PGP_PKA_KYBER768_P384, RNP_ALGNAME_KYBER768_P384},
-  {PGP_PKA_KYBER1024_P521, RNP_ALGNAME_KYBER1024_P521},
-  {PGP_PKA_KYBER768_BP384, RNP_ALGNAME_KYBER768_BP384},
-  {PGP_PKA_KYBER1024_BP512, RNP_ALGNAME_KYBER1024_BP512},
-  {PGP_PKA_DILITHIUM3_ED25519, RNP_ALGNAME_DILITHIUM3_ED25519},
-  {PGP_PKA_DILITHIUM5_ED448, RNP_ALGNAME_DILITHIUM5_ED448},
-  {PGP_PKA_DILITHIUM3_P384, RNP_ALGNAME_DILITHIUM3_P384},
-  {PGP_PKA_DILITHIUM5_P521, RNP_ALGNAME_DILITHIUM5_P521},
-  {PGP_PKA_DILITHIUM3_BP384, RNP_ALGNAME_DILITHIUM3_BP384},
-  {PGP_PKA_DILITHIUM5_BP512, RNP_ALGNAME_DILITHIUM5_BP512},
-  {PGP_PKA_SPHINCSPLUS_SHAKE_128f, RNP_ALGNAME_SPHINCSPLUS_SHAKE_128f},
-  {PGP_PKA_SPHINCSPLUS_SHAKE_128s, RNP_ALGNAME_SPHINCSPLUS_SHAKE_128s},
-  {PGP_PKA_SPHINCSPLUS_SHAKE_256s, RNP_ALGNAME_SPHINCSPLUS_SHAKE_256s},
-#endif
-  {0, NULL}};
-
-static const id_str_pair symm_alg_map[] = {{PGP_SA_IDEA, RNP_ALGNAME_IDEA},
-                                           {PGP_SA_TRIPLEDES, RNP_ALGNAME_TRIPLEDES},
-                                           {PGP_SA_CAST5, RNP_ALGNAME_CAST5},
-                                           {PGP_SA_BLOWFISH, RNP_ALGNAME_BLOWFISH},
-                                           {PGP_SA_AES_128, RNP_ALGNAME_AES_128},
-                                           {PGP_SA_AES_192, RNP_ALGNAME_AES_192},
-                                           {PGP_SA_AES_256, RNP_ALGNAME_AES_256},
-                                           {PGP_SA_TWOFISH, RNP_ALGNAME_TWOFISH},
-                                           {PGP_SA_CAMELLIA_128, RNP_ALGNAME_CAMELLIA_128},
-                                           {PGP_SA_CAMELLIA_192, RNP_ALGNAME_CAMELLIA_192},
-                                           {PGP_SA_CAMELLIA_256, RNP_ALGNAME_CAMELLIA_256},
-                                           {PGP_SA_SM4, RNP_ALGNAME_SM4},
-                                           {0, NULL}};
-
 static const id_str_pair cipher_mode_map[] = {{PGP_CIPHER_MODE_CFB, "CFB"},
                                               {PGP_CIPHER_MODE_CBC, "CBC"},
                                               {PGP_CIPHER_MODE_OCB, "OCB"},
@@ -276,101 +219,60 @@ static const id_str_pair revocation_code_map[] = {
   {PGP_REVOCATION_NO_LONGER_VALID, "no longer valid"},
   {0, NULL}};
 
+static const char *
+alg_name_by_id(rnp::registry::AlgType type, int id)
+{
+    return rnp::registry::name_by_id(type, static_cast<unsigned>(id));
+}
+
+static const char *
+pk_alg_name_by_id(int id)
+{
+    return rnp::registry::pk_name_by_id(static_cast<unsigned>(id));
+}
+
+static int
+alg_id_by_name(rnp::registry::AlgType type, const char *name)
+{
+    const rnp::registry::AlgInfo *info = rnp::registry::find_by_name(type, name);
+    return info ? static_cast<int>(rnp::registry::primary_id(*info)) : -1;
+}
+
+static int
+pk_alg_id_by_name(const char *name)
+{
+    const rnp::registry::AlgInfo *info = rnp::registry::find_pk_by_name(name);
+    return info ? static_cast<int>(rnp::registry::primary_id(*info)) : -1;
+}
+
 static bool
 symm_alg_supported(int alg)
 {
-    return pgp_is_sa_supported(alg, true);
+    return rnp::registry::is_available_id(rnp::registry::AlgType::SymmetricCipher,
+                                          static_cast<unsigned>(alg)) &&
+           pgp_is_sa_supported(alg, true);
 }
 
 static bool
 hash_alg_supported(int alg)
 {
-    switch (alg) {
-    case PGP_HASH_MD5:
-    case PGP_HASH_SHA1:
-#if defined(ENABLE_RIPEMD160)
-    case PGP_HASH_RIPEMD:
-#endif
-    case PGP_HASH_SHA256:
-    case PGP_HASH_SHA384:
-    case PGP_HASH_SHA512:
-    case PGP_HASH_SHA224:
-    case PGP_HASH_SHA3_256:
-    case PGP_HASH_SHA3_512:
-#if defined(ENABLE_SM2)
-    case PGP_HASH_SM3:
-#endif
-        return true;
-    default:
-        return false;
-    }
+    return rnp::registry::is_available_id(rnp::registry::AlgType::Hash,
+                                          static_cast<unsigned>(alg));
 }
 
 static bool
 aead_alg_supported(int alg)
 {
-    switch (alg) {
-    case PGP_AEAD_NONE:
-#if defined(ENABLE_AEAD_EAX)
-    case PGP_AEAD_EAX:
-#endif
-#if defined(ENABLE_AEAD_OCB)
-    case PGP_AEAD_OCB:
-#endif
-#if defined(ENABLE_AEAD_GCM)
-    case PGP_AEAD_GCM:
-#endif
-        return true;
-    default:
-        return false;
-    }
+    return rnp::registry::is_available_id(rnp::registry::AlgType::Aead,
+                                          static_cast<unsigned>(alg));
 }
 
 static bool
 pub_alg_supported(int alg)
 {
-    switch (alg) {
-    case PGP_PKA_RSA:
-    case PGP_PKA_ELGAMAL:
-    case PGP_PKA_DSA:
-    case PGP_PKA_ECDH:
-    case PGP_PKA_ECDSA:
-    case PGP_PKA_EDDSA:
-#if defined(ENABLE_SM2)
-    case PGP_PKA_SM2:
-#endif
-#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
-    case PGP_PKA_PERSISTENT_SYMMETRIC:
-#endif
-#if defined(ENABLE_CRYPTO_REFRESH)
-    case PGP_PKA_X25519:
-    case PGP_PKA_X448:
-    case PGP_PKA_ED25519:
-    case PGP_PKA_ED448:
-#endif
-#if defined(ENABLE_PQC)
-    case PGP_PKA_KYBER768_X25519:
-#endif
-#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
-    case PGP_PKA_KYBER1024_X448:
-    case PGP_PKA_KYBER768_P384:
-    case PGP_PKA_KYBER1024_P521:
-    case PGP_PKA_KYBER768_BP384:
-    case PGP_PKA_KYBER1024_BP512:
-    case PGP_PKA_DILITHIUM3_ED25519:
-    case PGP_PKA_DILITHIUM5_ED448:
-    case PGP_PKA_DILITHIUM3_P384:
-    case PGP_PKA_DILITHIUM5_P521:
-    case PGP_PKA_DILITHIUM3_BP384:
-    case PGP_PKA_DILITHIUM5_BP512:
-    case PGP_PKA_SPHINCSPLUS_SHAKE_128f:
-    case PGP_PKA_SPHINCSPLUS_SHAKE_128s:
-    case PGP_PKA_SPHINCSPLUS_SHAKE_256s:
-#endif
-        return true;
-    default:
-        return false;
-    }
+    const rnp::registry::AlgInfo *info =
+      rnp::registry::find_pk_by_id(static_cast<unsigned>(alg));
+    return info && rnp::registry::is_available(*info);
 }
 
 static bool
@@ -411,8 +313,8 @@ curve_type_to_str(pgp_curve_t type, const char **str)
 static bool
 str_to_cipher(const char *str, pgp_symm_alg_t *cipher)
 {
-    auto alg = id_str_pair::lookup(symm_alg_map, str, PGP_SA_UNKNOWN);
-    if (!symm_alg_supported(alg)) {
+    int alg = alg_id_by_name(rnp::registry::AlgType::SymmetricCipher, str);
+    if ((alg < 0) || !symm_alg_supported(alg)) {
         return false;
     }
     *cipher = static_cast<pgp_symm_alg_t>(alg);
@@ -422,8 +324,8 @@ str_to_cipher(const char *str, pgp_symm_alg_t *cipher)
 static bool
 str_to_hash_alg(const char *str, pgp_hash_alg_t *hash_alg)
 {
-    auto alg = id_str_pair::lookup(hash_alg_map, str, PGP_HASH_UNKNOWN);
-    if (!hash_alg_supported(alg)) {
+    int alg = alg_id_by_name(rnp::registry::AlgType::Hash, str);
+    if ((alg < 0) || !hash_alg_supported(alg)) {
         return false;
     }
     *hash_alg = static_cast<pgp_hash_alg_t>(alg);
@@ -433,8 +335,8 @@ str_to_hash_alg(const char *str, pgp_hash_alg_t *hash_alg)
 static bool
 str_to_aead_alg(const char *str, pgp_aead_alg_t *aead_alg)
 {
-    auto alg = id_str_pair::lookup(aead_alg_map, str, PGP_AEAD_UNKNOWN);
-    if (!aead_alg_supported(alg)) {
+    int alg = alg_id_by_name(rnp::registry::AlgType::Aead, str);
+    if ((alg < 0) || !aead_alg_supported(alg)) {
         return false;
     }
     *aead_alg = static_cast<pgp_aead_alg_t>(alg);
@@ -480,8 +382,8 @@ str_to_cipher_mode(const char *str, pgp_cipher_mode_t *mode)
 static bool
 str_to_pubkey_alg(const char *str, pgp_pubkey_alg_t *pub_alg)
 {
-    auto alg = id_str_pair::lookup(pubkey_alg_map, str, PGP_PKA_NOTHING);
-    if (!pub_alg_supported(alg)) {
+    int alg = pk_alg_id_by_name(str);
+    if ((alg < 0) || !pub_alg_supported(alg)) {
         return false;
     }
     *pub_alg = static_cast<pgp_pubkey_alg_t>(alg);
@@ -590,6 +492,18 @@ static rnp_result_t
 get_map_value(const id_str_pair *map, int val, char **res)
 {
     return ret_str_value(id_str_pair::lookup(map, val, NULL), res);
+}
+
+static rnp_result_t
+get_alg_value(rnp::registry::AlgType type, int val, char **res)
+{
+    return ret_str_value(alg_name_by_id(type, val), res);
+}
+
+static rnp_result_t
+get_pk_alg_value(int val, char **res)
+{
+    return ret_str_value(pk_alg_name_by_id(val), res);
 }
 
 static rnp_result_t
@@ -1232,6 +1146,29 @@ json_array_add_id_str(nlohmann::ordered_json &arr, const id_str_pair *map, bool 
     return RNP_SUCCESS;
 }
 
+static rnp_result_t
+json_array_add_alg_names(nlohmann::ordered_json &arr,
+                         rnp::registry::AlgType  type,
+                         bool (*check)(int),
+                         bool include_kem = false)
+{
+    size_t                        count = 0;
+    const rnp::registry::AlgInfo *algs = rnp::registry::algorithms(&count);
+    for (size_t i = 0; i < count; i++) {
+        if ((algs[i].type != type) &&
+            !(include_kem && algs[i].type == rnp::registry::AlgType::Kem)) {
+            continue;
+        }
+        if (!check(static_cast<int>(rnp::registry::primary_id(algs[i])))) {
+            continue;
+        }
+        if (!rnp::json::array_add(arr, algs[i].name)) {
+            return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+        }
+    }
+    return RNP_SUCCESS;
+}
+
 rnp_result_t
 rnp_supported_features(const char *type, char **result)
 try {
@@ -1243,16 +1180,20 @@ try {
     rnp_result_t           ret = RNP_ERROR_BAD_PARAMETERS;
 
     if (rnp::str_case_eq(type, RNP_FEATURE_SYMM_ALG)) {
-        ret = json_array_add_id_str(features, symm_alg_map, symm_alg_supported);
+        ret = json_array_add_alg_names(
+          features, rnp::registry::AlgType::SymmetricCipher, symm_alg_supported);
     } else if (rnp::str_case_eq(type, RNP_FEATURE_AEAD_ALG)) {
-        ret = json_array_add_id_str(features, aead_alg_map, aead_alg_supported);
+        ret =
+          json_array_add_alg_names(features, rnp::registry::AlgType::Aead, aead_alg_supported);
     } else if (rnp::str_case_eq(type, RNP_FEATURE_PROT_MODE)) {
         ret = json_array_add_id_str(
           features, cipher_mode_map, [](int alg) { return alg == PGP_CIPHER_MODE_CFB; });
     } else if (rnp::str_case_eq(type, RNP_FEATURE_PK_ALG)) {
-        ret = json_array_add_id_str(features, pubkey_alg_map, pub_alg_supported);
+        ret = json_array_add_alg_names(
+          features, rnp::registry::AlgType::PublicKey, pub_alg_supported, true);
     } else if (rnp::str_case_eq(type, RNP_FEATURE_HASH_ALG)) {
-        ret = json_array_add_id_str(features, hash_alg_map, hash_alg_supported);
+        ret =
+          json_array_add_alg_names(features, rnp::registry::AlgType::Hash, hash_alg_supported);
     } else if (rnp::str_case_eq(type, RNP_FEATURE_COMP_ALG)) {
         ret = json_array_add_id_str(features, compress_alg_map, z_alg_supported);
     } else if (rnp::str_case_eq(type, RNP_FEATURE_CURVE)) {
@@ -1293,10 +1234,12 @@ get_feature_sec_value(
     /* check type */
     if (rnp::str_case_eq(stype, RNP_FEATURE_HASH_ALG)) {
         type = rnp::FeatureType::Hash;
-        /* check feature name */
-        pgp_hash_alg_t alg = PGP_HASH_UNKNOWN;
-        if (sname && (alg = static_cast<pgp_hash_alg_t>(id_str_pair::lookup(
-                        hash_alg_map, sname, PGP_HASH_UNKNOWN))) == PGP_HASH_UNKNOWN) {
+        if (!sname) {
+            value = PGP_HASH_UNKNOWN;
+            return true;
+        }
+        int alg = alg_id_by_name(rnp::registry::AlgType::Hash, sname);
+        if (alg < 0) {
             FFI_LOG(ffi, "Unknown hash algorithm: %s", sname);
             return false;
         }
@@ -1306,10 +1249,12 @@ get_feature_sec_value(
 
     if (rnp::str_case_eq(stype, RNP_FEATURE_SYMM_ALG)) {
         type = rnp::FeatureType::Cipher;
-        /* check feature name */
-        pgp_symm_alg_t alg = PGP_SA_UNKNOWN;
-        if (sname && (alg = static_cast<pgp_symm_alg_t>(id_str_pair::lookup(
-                        symm_alg_map, sname, PGP_SA_UNKNOWN))) == PGP_SA_UNKNOWN) {
+        if (!sname) {
+            value = PGP_SA_UNKNOWN;
+            return true;
+        }
+        int alg = alg_id_by_name(rnp::registry::AlgType::SymmetricCipher, sname);
+        if (alg < 0) {
             FFI_LOG(ffi, "Unknown cipher: %s", sname);
             return false;
         }
@@ -1319,10 +1264,12 @@ get_feature_sec_value(
 
     if (rnp::str_case_eq(stype, RNP_FEATURE_PK_ALG)) {
         type = rnp::FeatureType::PublicKey;
-        /* check feature name */
-        pgp_pubkey_alg_t alg = PGP_PKA_NOTHING;
-        if (sname && (alg = static_cast<pgp_pubkey_alg_t>(id_str_pair::lookup(
-                        pubkey_alg_map, sname, PGP_PKA_NOTHING))) == PGP_PKA_NOTHING) {
+        if (!sname) {
+            value = PGP_PKA_NOTHING;
+            return true;
+        }
+        int alg = pk_alg_id_by_name(sname);
+        if (alg < 0) {
             FFI_LOG(ffi, "Unknown public key algorithm: %s", sname);
             return false;
         }
@@ -1584,21 +1531,20 @@ try {
     }
 
     /* Feature int → name string */
-    const id_str_pair *map = nullptr;
+    const char *alg_name = NULL;
     switch (rule.type) {
     case rnp::FeatureType::Hash:
-        map = hash_alg_map;
+        alg_name = alg_name_by_id(rnp::registry::AlgType::Hash, rule.feature);
         break;
     case rnp::FeatureType::Cipher:
-        map = symm_alg_map;
+        alg_name = alg_name_by_id(rnp::registry::AlgType::SymmetricCipher, rule.feature);
         break;
     case rnp::FeatureType::PublicKey:
-        map = pubkey_alg_map;
+        alg_name = pk_alg_name_by_id(rule.feature);
         break;
     }
     if (name) {
-        const char * n = map ? id_str_pair::lookup(map, rule.feature, "unknown") : "unknown";
-        rnp_result_t ret = ret_str_value(n, name);
+        rnp_result_t ret = ret_str_value(alg_name ? alg_name : "unknown", name);
         if (ret) {
             return ret;
         }
@@ -3289,7 +3235,9 @@ rnp_op_add_signatures(rnp_op_sign_signatures_t &opsigs, rnp_ctx_t &ctx)
             rnp::SecurityLevel::Default) {
             FFI_LOG(sig.ffi,
                     "Refusing to sign with weak hash algorithm '%s'",
-                    id_str_pair::lookup(hash_alg_map, sinfo.halg, "unknown"));
+                    alg_name_by_id(rnp::registry::AlgType::Hash, sinfo.halg) ?
+                      alg_name_by_id(rnp::registry::AlgType::Hash, sinfo.halg) :
+                      "unknown");
             return RNP_ERROR_SIG_WEAK_HASH;
         }
         signers.push_back(sinfo);
@@ -3362,7 +3310,7 @@ get_session_key(pgp_symm_alg_t           alg,
     if (key.empty() || (alg == PGP_SA_UNKNOWN)) {
         return RNP_ERROR_NOT_FOUND;
     }
-    rnp_result_t ret = get_map_value(symm_alg_map, alg, cipher);
+    rnp_result_t ret = get_alg_value(rnp::registry::AlgType::SymmetricCipher, alg, cipher);
     if (ret) {
         return ret;
     }
@@ -4084,7 +4032,8 @@ get_protection_cipher(rnp_op_verify_t op)
     if (!op->encrypted) {
         return "none";
     }
-    return id_str_pair::lookup(symm_alg_map, op->salg);
+    const char *name = alg_name_by_id(rnp::registry::AlgType::SymmetricCipher, op->salg);
+    return name ? name : "unknown";
 }
 
 rnp_result_t
@@ -4167,7 +4116,7 @@ try {
     if (!recipient || !alg) {
         return RNP_ERROR_NULL_POINTER;
     }
-    return get_map_value(pubkey_alg_map, recipient->palg, alg);
+    return get_pk_alg_value(recipient->palg, alg);
 }
 FFI_GUARD
 
@@ -4213,7 +4162,7 @@ try {
     if (!symenc || !cipher) {
         return RNP_ERROR_NULL_POINTER;
     }
-    return get_map_value(symm_alg_map, symenc->alg, cipher);
+    return get_alg_value(rnp::registry::AlgType::SymmetricCipher, symenc->alg, cipher);
 }
 FFI_GUARD
 
@@ -4223,7 +4172,7 @@ try {
     if (!symenc || !alg) {
         return RNP_ERROR_NULL_POINTER;
     }
-    return get_map_value(aead_alg_map, symenc->aalg, alg);
+    return get_alg_value(rnp::registry::AlgType::Aead, symenc->aalg, alg);
 }
 FFI_GUARD
 
@@ -4233,7 +4182,7 @@ try {
     if (!symenc || !alg) {
         return RNP_ERROR_NULL_POINTER;
     }
-    return get_map_value(hash_alg_map, symenc->halg, alg);
+    return get_alg_value(rnp::registry::AlgType::Hash, symenc->halg, alg);
 }
 FFI_GUARD
 
@@ -4305,7 +4254,7 @@ try {
     if (!sig || !hash) {
         return RNP_ERROR_NULL_POINTER;
     }
-    return get_map_value(hash_alg_map, sig->sig_pkt.halg, hash);
+    return get_alg_value(rnp::registry::AlgType::Hash, sig->sig_pkt.halg, hash);
 }
 FFI_GUARD
 
@@ -5829,69 +5778,10 @@ FFI_GUARD
 pgp_key_flags_t
 rnp_op_generate_st::default_key_flags(pgp_pubkey_alg_t alg, bool subkey)
 {
-    switch (alg) {
-    case PGP_PKA_RSA:
-        return subkey ? PGP_KF_ENCRYPT : pgp_key_flags_t(PGP_KF_SIGN | PGP_KF_CERTIFY);
-    case PGP_PKA_DSA:
-    case PGP_PKA_ECDSA:
-    case PGP_PKA_EDDSA:
-        return subkey ? PGP_KF_SIGN : pgp_key_flags_t(PGP_KF_SIGN | PGP_KF_CERTIFY);
-    case PGP_PKA_SM2:
-        return subkey ? PGP_KF_ENCRYPT : pgp_key_flags_t(PGP_KF_SIGN | PGP_KF_CERTIFY);
-#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
-    case PGP_PKA_PERSISTENT_SYMMETRIC:
-        return pgp_pk_alg_capabilities(alg);
-#endif
-    case PGP_PKA_ECDH:
-    case PGP_PKA_ELGAMAL:
-        return PGP_KF_ENCRYPT;
-#if defined(ENABLE_CRYPTO_REFRESH)
-    case PGP_PKA_ED25519:
-    case PGP_PKA_ED448:
-        return subkey ? PGP_KF_SIGN : pgp_key_flags_t(PGP_KF_SIGN | PGP_KF_CERTIFY);
-    case PGP_PKA_X25519:
-    case PGP_PKA_X448:
-        return PGP_KF_ENCRYPT;
-#endif
-#if defined(ENABLE_PQC)
-    case PGP_PKA_KYBER768_X25519:
-#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_KYBER1024_X448:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_KYBER768_P384:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_KYBER1024_P521:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_KYBER768_BP384:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_KYBER1024_BP512:
-#endif
-        return PGP_KF_ENCRYPT;
-#endif
-#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
-    case PGP_PKA_DILITHIUM3_ED25519:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_DILITHIUM5_ED448:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_DILITHIUM3_P384:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_DILITHIUM5_P521:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_DILITHIUM3_BP384:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_DILITHIUM5_BP512:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_SPHINCSPLUS_SHAKE_128f:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_SPHINCSPLUS_SHAKE_128s:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_SPHINCSPLUS_SHAKE_256s:
-        return subkey ? PGP_KF_SIGN : pgp_key_flags_t(PGP_KF_SIGN | PGP_KF_CERTIFY);
-#endif
-    default:
-        return PGP_KF_NONE;
-    }
+    unsigned id = static_cast<unsigned>(alg);
+    int      flags = subkey ? rnp::registry::keygen_subkey_flags(id) :
+                              rnp::registry::keygen_primary_flags(id);
+    return static_cast<pgp_key_flags_t>(flags);
 }
 
 rnp_result_t
@@ -7107,13 +6997,13 @@ try {
     if (!sig->new_sig) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    auto symm_alg = id_str_pair::lookup(symm_alg_map, alg, PGP_SA_UNKNOWN);
-    if (symm_alg == PGP_SA_UNKNOWN) {
+    int symm_alg = alg_id_by_name(rnp::registry::AlgType::SymmetricCipher, alg);
+    if (symm_alg < 0) {
         FFI_LOG(sig->ffi, "Unknown symmetric algorithm: %s", alg);
         return RNP_ERROR_BAD_PARAMETERS;
     }
     auto algs = sig->sig->sig.preferred_symm_algs();
-    algs.push_back(symm_alg);
+    algs.push_back(static_cast<uint8_t>(symm_alg));
     sig->sig->sig.set_preferred_symm_algs(algs);
     return RNP_SUCCESS;
 }
@@ -7128,13 +7018,13 @@ try {
     if (!sig->new_sig) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    auto hash_alg = id_str_pair::lookup(hash_alg_map, hash, PGP_HASH_UNKNOWN);
-    if (hash_alg == PGP_HASH_UNKNOWN) {
+    int hash_alg = alg_id_by_name(rnp::registry::AlgType::Hash, hash);
+    if (hash_alg < 0) {
         FFI_LOG(sig->ffi, "Unknown hash algorithm: %s", hash);
         return RNP_ERROR_BAD_PARAMETERS;
     }
     auto algs = sig->sig->sig.preferred_hash_algs();
-    algs.push_back(hash_alg);
+    algs.push_back(static_cast<uint8_t>(hash_alg));
     sig->sig->sig.set_preferred_hash_algs(algs);
     return RNP_SUCCESS;
 }
@@ -7542,7 +7432,7 @@ try {
     if (!handle->sig) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    return get_map_value(pubkey_alg_map, handle->sig->sig.palg, alg);
+    return get_pk_alg_value(handle->sig->sig.palg, alg);
 }
 FFI_GUARD
 
@@ -7555,7 +7445,7 @@ try {
     if (!handle->sig) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    return get_map_value(hash_alg_map, handle->sig->sig.halg, alg);
+    return get_alg_value(rnp::registry::AlgType::Hash, handle->sig->sig.halg, alg);
 }
 FFI_GUARD
 
@@ -7723,7 +7613,7 @@ try {
     if (idx >= algs.size()) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    return get_map_value(symm_alg_map, algs[idx], alg);
+    return get_alg_value(rnp::registry::AlgType::SymmetricCipher, algs[idx], alg);
 }
 FFI_GUARD
 
@@ -7754,7 +7644,7 @@ try {
     if (idx >= algs.size()) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    return get_map_value(hash_alg_map, algs[idx], alg);
+    return get_alg_value(rnp::registry::AlgType::Hash, algs[idx], alg);
 }
 FFI_GUARD
 
@@ -8361,7 +8251,7 @@ try {
         return RNP_ERROR_NULL_POINTER;
     }
     auto *key = get_key_prefer_public(handle);
-    return get_map_value(pubkey_alg_map, key->alg(), alg);
+    return get_pk_alg_value(key->alg(), alg);
 }
 FFI_GUARD
 
@@ -8853,7 +8743,9 @@ try {
         return RNP_ERROR_BAD_PARAMETERS;
     }
 
-    return get_map_value(symm_alg_map, key->sec->pkt().sec_protection.symm_alg, cipher);
+    return get_alg_value(rnp::registry::AlgType::SymmetricCipher,
+                         key->sec->pkt().sec_protection.symm_alg,
+                         cipher);
 }
 FFI_GUARD
 
@@ -8870,7 +8762,8 @@ try {
         return RNP_ERROR_BAD_PARAMETERS;
     }
 
-    return get_map_value(hash_alg_map, key->sec->pkt().sec_protection.s2k.hash_alg, hash);
+    return get_alg_value(
+      rnp::registry::AlgType::Hash, key->sec->pkt().sec_protection.s2k.hash_alg, hash);
 }
 FFI_GUARD
 
@@ -9636,14 +9529,35 @@ add_json_array_lookup(nlohmann::ordered_json &jso,
 }
 
 static bool
+add_json_alg_array_lookup(nlohmann::ordered_json &jso,
+                          std::vector<uint8_t>    vals,
+                          const char *            name,
+                          rnp::registry::AlgType  type)
+{
+    if (vals.empty()) {
+        return true;
+    }
+    auto &arr = jso[name] = nlohmann::ordered_json::array();
+    for (auto val : vals) {
+        const char *vname = alg_name_by_id(type, val);
+        if (!rnp::json::array_add(arr, vname ? vname : "Unknown")) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool
 add_json_user_prefs(nlohmann::ordered_json &jso, const rnp::UserPrefs &prefs)
 {
     // TODO: instead of using a string "Unknown" as a fallback for these,
     // we could add a string of hex/dec (or even an int)
-    if (!add_json_array_lookup(jso, prefs.symm_algs, "ciphers", symm_alg_map)) {
+    if (!add_json_alg_array_lookup(
+          jso, prefs.symm_algs, "ciphers", rnp::registry::AlgType::SymmetricCipher)) {
         return false;
     }
-    if (!add_json_array_lookup(jso, prefs.hash_algs, "hashes", hash_alg_map)) {
+    if (!add_json_alg_array_lookup(
+          jso, prefs.hash_algs, "hashes", rnp::registry::AlgType::Hash)) {
         return false;
     }
     if (!add_json_array_lookup(jso, prefs.z_algs, "compression", compress_alg_map)) {
@@ -9706,13 +9620,13 @@ add_json_subsig(nlohmann::ordered_json &jso,
         return RNP_ERROR_OUT_OF_MEMORY;
     }
     // signer key type
-    const char *key_type = id_str_pair::lookup(pubkey_alg_map, sig->palg);
-    if (!rnp::json::add(jso, "key type", key_type)) {
+    const char *key_type = pk_alg_name_by_id(sig->palg);
+    if (!rnp::json::add(jso, "key type", key_type ? key_type : "unknown")) {
         return RNP_ERROR_OUT_OF_MEMORY;
     }
     // hash
-    const char *hash = id_str_pair::lookup(hash_alg_map, sig->halg);
-    if (!rnp::json::add(jso, "hash", hash)) {
+    const char *hash = alg_name_by_id(rnp::registry::AlgType::Hash, sig->halg);
+    if (!rnp::json::add(jso, "hash", hash ? hash : "unknown")) {
         return RNP_ERROR_OUT_OF_MEMORY;
     }
     // creation time
@@ -9757,7 +9671,7 @@ key_to_json(nlohmann::ordered_json &jso, rnp_key_handle_t handle, uint32_t flags
     rnp::Key *key = get_key_prefer_public(handle);
 
     // type
-    const char *str = id_str_pair::lookup(pubkey_alg_map, key->alg(), NULL);
+    const char *str = pk_alg_name_by_id(key->alg());
     if (!str) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
@@ -9779,12 +9693,13 @@ key_to_json(nlohmann::ordered_json &jso, rnp_key_handle_t handle, uint32_t flags
         if (!ecdh) {
             return RNP_ERROR_BAD_PARAMETERS;
         }
-        const char *hash_name = id_str_pair::lookup(hash_alg_map, ecdh->kdf_hash_alg(), NULL);
+        const char *hash_name =
+          alg_name_by_id(rnp::registry::AlgType::Hash, ecdh->kdf_hash_alg());
         if (!hash_name) {
             return RNP_ERROR_BAD_PARAMETERS;
         }
         const char *cipher_name =
-          id_str_pair::lookup(symm_alg_map, ecdh->key_wrap_alg(), NULL);
+          alg_name_by_id(rnp::registry::AlgType::SymmetricCipher, ecdh->key_wrap_alg());
         if (!cipher_name) {
             return RNP_ERROR_BAD_PARAMETERS;
         }

@@ -27,11 +27,13 @@
 #ifndef DEFAULTS_H_
 #define DEFAULTS_H_
 
+#include "crypto/alg_registry.h"
+
 /* Default hash algorithm as PGP constant */
-#define DEFAULT_PGP_HASH_ALG PGP_HASH_SHA256
+#define DEFAULT_PGP_HASH_ALG (rnp::registry::default_hash_alg())
 
 /* Default symmetric algorithm as PGP constant */
-#define DEFAULT_PGP_SYMM_ALG PGP_SA_AES_256
+#define DEFAULT_PGP_SYMM_ALG (rnp::registry::default_symm_alg())
 
 /* Default number of msec to run S2K derivation */
 #define DEFAULT_S2K_MSEC 150
@@ -44,7 +46,7 @@
 #define DEFAULT_Z_LEVEL 6
 
 /* Default AEAD algorithm */
-#define DEFAULT_AEAD_ALG PGP_AEAD_OCB
+#define DEFAULT_AEAD_ALG (rnp::registry::default_aead_alg())
 
 /* Default AEAD chunk bits, equals to 256K chunks */
 #define DEFAULT_AEAD_CHUNK_BITS 12
@@ -56,20 +58,20 @@
 #define DEFAULT_PGP_CIPHER_MODE PGP_CIPHER_MODE_CFB
 
 /* Default public key algorithm for new key generation */
-#define DEFAULT_PK_ALG PGP_PKA_RSA
+#define DEFAULT_PK_ALG (rnp::registry::default_pubkey_alg())
 
 /* Default RSA key length */
-#define DEFAULT_RSA_NUMBITS 3072
+#define DEFAULT_RSA_NUMBITS (rnp::registry::keygen_default_bits(PGP_PKA_RSA))
 
 /* Default ElGamal key length */
-#define DEFAULT_ELGAMAL_NUMBITS 2048
-#define ELGAMAL_MIN_P_BITLEN 1024
-#define ELGAMAL_MAX_P_BITLEN 4096
+#define DEFAULT_ELGAMAL_NUMBITS (rnp::registry::keygen_default_bits(PGP_PKA_ELGAMAL))
+#define ELGAMAL_MIN_P_BITLEN (rnp::registry::keygen_min_bits(PGP_PKA_ELGAMAL))
+#define ELGAMAL_MAX_P_BITLEN (rnp::registry::keygen_max_bits(PGP_PKA_ELGAMAL))
 
 /* Default, min and max DSA key length */
-#define DSA_MIN_P_BITLEN 1024
-#define DSA_MAX_P_BITLEN 3072
-#define DSA_DEFAULT_P_BITLEN 2048
+#define DSA_MIN_P_BITLEN (rnp::registry::keygen_min_bits(PGP_PKA_DSA))
+#define DSA_MAX_P_BITLEN (rnp::registry::keygen_max_bits(PGP_PKA_DSA))
+#define DSA_DEFAULT_P_BITLEN (rnp::registry::keygen_default_bits(PGP_PKA_DSA))
 
 /* Default EC curve */
 #define DEFAULT_CURVE "NIST P-256"

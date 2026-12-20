@@ -57,7 +57,7 @@ add_executable(rnpkeys
 )
 
 if(BUILD_SHARED_LIBS)
-  target_sources(rnpkeys PRIVATE ../lib/logging.cpp $<TARGET_OBJECTS:rnp-common>)
+  target_sources(rnpkeys PRIVATE ../lib/logging.cpp ../lib/crypto/alg_registry.cpp $<TARGET_OBJECTS:rnp-common>)
 
   if(APPLE)
     # Since cmd line tools version 2397 dyld doesn't look in ../lib
