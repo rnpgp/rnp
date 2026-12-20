@@ -723,18 +723,23 @@ cli_rnp_t::init(const rnp_cfg &cfg)
     }
 
     if (cfg_.has(CFG_ALLOW_LEGACY_ENCRYPTION)) {
+        size_t fips_enabled = 0;
+        rnp_is_fips_mode_enabled(ffi, &fips_enabled);
         rnp_add_security_rule(ffi,
                               RNP_FEATURE_PK_ALG,
                               "RSA",
                               RNP_SECURITY_OVERRIDE | RNP_SECURITY_ENCRYPT,
                               0,
                               RNP_SECURITY_DEFAULT);
-        rnp_add_security_rule(ffi,
-                              RNP_FEATURE_PK_ALG,
-                              "ELGAMAL",
-                              RNP_SECURITY_OVERRIDE | RNP_SECURITY_ENCRYPT,
-                              0,
-                              RNP_SECURITY_DEFAULT);
+        /* ElGamal remains disabled in FIPS builds. */
+        if (!fips_enabled) {
+            rnp_add_security_rule(ffi,
+                                  RNP_FEATURE_PK_ALG,
+                                  "ELGAMAL",
+                                  RNP_SECURITY_OVERRIDE | RNP_SECURITY_ENCRYPT,
+                                  0,
+                                  RNP_SECURITY_DEFAULT);
+        }
     }
 
     // by default use stdin password provider

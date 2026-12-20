@@ -1749,6 +1749,19 @@ cipher_decryption_allowed(pgp_source_encrypted_param_t *param, pgp_symm_alg_t al
 }
 
 static bool
+s2k_hash_decryption_allowed(pgp_source_encrypted_param_t *param, pgp_hash_alg_t halg)
+{
+    if (!param || !param->handler || !param->handler->ctx) {
+        return true;
+    }
+    auto &sec_ctx = param->handler->ctx->sec_ctx;
+    /* Deprecated (Insecure) S2K hashes remain decryptable for historical
+     * messages; only Disabled algorithms are rejected. */
+    return sec_ctx.profile.hash_level(halg, sec_ctx.time(), rnp::SecurityAction::Decrypt) !=
+           rnp::SecurityLevel::Disabled;
+}
+
+static bool
 encrypted_decrypt_cfb_header(pgp_source_encrypted_param_t *param,
                              pgp_symm_alg_t                alg,
                              uint8_t *                     key,
@@ -2069,6 +2082,10 @@ encrypted_try_password(pgp_source_encrypted_param_t *param, const char *password
     for (auto &skey : param->symencs) {
         if (!cipher_decryption_allowed(param, skey.alg)) {
             RNP_LOG("Symmetric cipher is disallowed for decryption by the security profile");
+            continue;
+        }
+        if (!s2k_hash_decryption_allowed(param, skey.s2k.hash_alg)) {
+            RNP_LOG("S2K hash is disallowed for decryption by the security profile");
             continue;
         }
         if (param->handler->ctx->s2k_tries >= MAX_S2K_TRIES) {

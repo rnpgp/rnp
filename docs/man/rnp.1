@@ -2,12 +2,12 @@
 .\"     Title: rnp
 .\"    Author: RNP
 .\" Generator: Asciidoctor 2.0.26
-.\"      Date: 2026-12-18
+.\"      Date: 2026-12-19
 .\"    Manual: RNP Manual
 .\"    Source: RNP 0.18.1
 .\"  Language: English
 .\"
-.TH "RNP" "1" "2026-12-18" "RNP 0.18.1" "RNP Manual"
+.TH "RNP" "1" "2026-12-19" "RNP 0.18.1" "RNP Manual"
 .ie \n(.g .ds Aq \(aq
 .el       .ds Aq '
 .ss \n[.ss] 0
@@ -146,6 +146,13 @@ Specify one or more recipients.
 \fB\-\-cipher\fP
 .RS 4
 Select a specific cipher.
+.RE
+.sp
+\fB\-\-allow\-legacy\-encryption\fP
+.RS 4
+Allow encryption to legacy RSA and ElGamal recipient keys using PKCS#1 v1.5
+padding. Such encryption is disabled by the default security profile;
+decryption of existing messages remains available.
 .RE
 .sp
 \fB\-z 0..9\fP, \fB\-\-zlib\fP, \fB\-\-zip\fP, \fB\-\-bzip\fP

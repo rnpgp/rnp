@@ -80,14 +80,10 @@ TEST_F(rnp_tests, test_key_add_userid)
     // delete new uid and add one in the future
     key->del_uid(uidc);
     global_ctx.set_time(SHA1_KEY_FROM + 2);
-    key->add_uid_cert(selfsig0, PGP_HASH_SHA1, global_ctx);
-    assert_int_equal(0, key->expiration());
-    assert_int_equal(0x3, key->flags());
-    assert_false(key->get_uid(uidc).valid);
-    global_ctx.set_time(0);
-    key->del_uid(uidc);
+    assert_throw(key->add_uid_cert(selfsig0, PGP_HASH_SHA1, global_ctx));
     assert_int_equal(uidc, key->uid_count());
     assert_int_equal(subsigc, key->sig_count());
+    global_ctx.set_time(0);
     key->add_uid_cert(selfsig0, PGP_HASH_SHA256, global_ctx);
     // make sure this userid has not been marked as primary
     assert_false(key->has_primary_uid());

@@ -38,20 +38,22 @@ OpenPGP algorithm identifiers of that family.
 
 Default behavior relevant to interoperability and migration:
 
-* Legacy PKCS#1 v1.5 public-key encryption (RSA and ElGamal PKESK) is disabled
-  for new encryption. Decryption of existing messages and RSA
-  signing/verification remain available. Applications that need to create
-  legacy messages can opt in explicitly with `rnp --allow-legacy-encryption`,
-  by adding a `RNP_SECURITY_ENCRYPT` override rule with
-  `rnp_add_security_rule()`, or with `rnpsop encrypt --profile=compatibility`
-  (alias `rfc4880`). When a certificate has both legacy and modern encryption
-  subkeys, the modern subkey is selected automatically.
+* Legacy PKCS#1 v1.5 public-key encryption (RSA and ElGamal PKESK) is
+  marked `Insecure` and rejected for new encryption. Decryption of existing
+  messages and RSA signing/verification remain available. Applications that
+  need to create legacy messages can opt in explicitly with
+  `rnp --allow-legacy-encryption`, by adding a `RNP_SECURITY_ENCRYPT`
+  override rule with `rnp_add_security_rule()`, or with
+  `rnpsop encrypt --profile=compatibility` (alias `rfc4880`). When a
+  certificate has both legacy and modern encryption subkeys, the modern
+  subkey is selected automatically.
 * Deprecated 64-bit symmetric ciphers (`CAST5`, `3DES`, `IDEA`, `BLOWFISH`)
-  are disabled for new encryption by default but may still be used for
-  decryption. In FIPS builds the non-approved algorithms listed below remain
-  `Disabled` for decryption as well.
-* Creating new signatures with SHA-1 is disabled by default; historical
-  verification follows the timestamped rules below.
+  are marked `Insecure` for new encryption by default but may still be used
+  for decryption. In FIPS builds the non-approved algorithms listed below
+  remain `Disabled` for decryption as well.
+* Creating new signatures with SHA-1 is rejected by default; SHA-1
+  signatures created before 2019-01-19 (data) or 2024-01-19 (key) remain
+  accepted for historical verification at the default level.
 
 Named `rnpsop` profiles select operation defaults and policy presets
 (`rfc4880`/`compatibility`, `rfc9580`/`performance`, `rfc9980`/`security`).
@@ -59,6 +61,12 @@ Use `rnpsop list-profiles <subcommand>` to see the currently available
 profiles. Callers can query the effective policy with
 `rnp_get_security_rule()`, `rnp_get_security_rule_at()` and
 `rnp_get_security_rule_count()`.
+
+When several rules match, an `RNP_SECURITY_OVERRIDE` rule takes precedence:
+an exact-action rule beats a wildcard rule, then the later `from` applies, and
+finally the most recently added rule. Without an override, a `Disabled` rule
+wins over rules at other levels; otherwise the latest `from` applies and the
+stricter level breaks ties.
 
 == FIPS-compliant mode
 
@@ -113,7 +121,8 @@ of object creation time:
 
 * Symmetric: TWOFISH, CAST5, IDEA, BLOWFISH, SM4
 * Hash: MD5, SHA1, RIPEMD160
-* Public key: EdDSA, SM2, ElGamal, ElGamal-Encrypt-Or-Sign
+* Public key: EdDSA, SM2, ElGamal (including the ElGamal-Encrypt-Or-Sign
+  identifier)
 
 `Disabled` is stricter than `Insecure`: disabled algorithms cannot be
 used at all unless an explicit per-rule override is added via

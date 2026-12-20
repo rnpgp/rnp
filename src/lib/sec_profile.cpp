@@ -104,7 +104,7 @@ SecurityProfile::add_rule(SecurityRule &&rule)
 bool
 SecurityProfile::del_rule(const SecurityRule &rule)
 {
-    auto same_rule = [&rule](const SecurityRule &item) {
+    auto same_rule = [rule](const SecurityRule &item) {
         if ((item.type != rule.type) || (item.from != rule.from) ||
             (item.level != rule.level) || (item.override != rule.override) ||
             (item.action != rule.action)) {
@@ -173,23 +173,20 @@ static int
 action_specificity(SecurityAction rule_action, SecurityAction query_action) noexcept
 {
     if (query_action == SecurityAction::Any) {
-        /* For a generic lookup a wildcard override is the exact match; a
-         * single-action override is narrower than the query. */
-        return (rule_action == SecurityAction::Any) ? 1 : 0;
+        return rule_action != SecurityAction::Any;
     }
     return (rule_action == query_action) ? 2 : 1;
 }
 
-/* Select the rule matching the given feature, time and action.
+/* Select the matching rule for the given evaluation time and action.
  *
  * Ranking, from highest to lowest:
- *  - override rules before regular rules; among overrides, an exact action
- *    beats a wildcard action, then the later `from` wins, then the most
- *    recently added rule;
- *  - regular `Disabled` rules before other regular rules (a disabled
- *    algorithm cannot be re-enabled without an explicit override);
- *  - other regular rules by later `from`, with the stricter level winning
- *    ties.
+ *  - override rules before regular rules; among overrides, exact action over
+ *    wildcard action, later `from` first, then the most recently added rule;
+ *  - `Disabled` regular rules before any other regular rule (an algorithm
+ *    disabled by the profile cannot be re-enabled without an override);
+ *  - other regular rules by later `from`, then stricter level, then the most
+ *    recently added rule.
  */
 static const SecurityRule *
 select_rule(const std::vector<SecurityRule> &rules,

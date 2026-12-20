@@ -1269,7 +1269,8 @@ RNP_API rnp_result_t rnp_generate_key_sm2(rnp_ffi_t         ffi,
  *                 If NULL then key will be stored in cleartext (unencrypted).
  * @param key if non-NULL, then handle of the primary key will be stored here on success.
  *            Caller must destroy it with rnp_key_handle_destroy() call.
- * @return RNP_SUCCESS or error code instead.
+ * @return RNP_SUCCESS, RNP_ERROR_DEPRECATED_ALGORITHM if the algorithm is
+ *         rejected by the active security profile, or another error code.
  */
 RNP_API rnp_result_t rnp_generate_key_ex(rnp_ffi_t         ffi,
                                          const char *      key_alg,
@@ -2135,7 +2136,10 @@ RNP_API rnp_result_t rnp_key_signature_set_trust_level(rnp_signature_handle_t si
  *        rnp_key_*_signature_create functions, and add it to the corresponding key.
  *
  * @param sig signature handle.
- * @return RNP_SUCCESS or error code if failed.
+ * @return RNP_SUCCESS or error code if failed. RNP_ERROR_SIG_WEAK_HASH if the
+ *         hash algorithm is rejected by the active security profile for key
+ *         signatures, and RNP_ERROR_DEPRECATED_ALGORITHM if the signing key
+ *         algorithm is rejected.
  */
 RNP_API rnp_result_t rnp_key_signature_sign(rnp_signature_handle_t sig);
 
@@ -2912,8 +2916,9 @@ RNP_API rnp_result_t rnp_key_get_subkey_at(rnp_key_handle_t  key,
  *  @param default_key on success resulting key handle will be stored here, otherwise it
  *                     will contain NULL value. You must free this handle after use with
  *                     rnp_key_handle_destroy().
- *  @return RNP_SUCCESS on success, RNP_ERROR_KEY_NOT_FOUND if no key with desired usage
- *          was found or any other error code.
+ *  @return RNP_SUCCESS on success, RNP_ERROR_NO_SUITABLE_KEY if no usable key was found
+ *          (including when the only suitable key is rejected by the active security
+ *          profile for the requested usage), or any other error code.
  */
 RNP_API rnp_result_t rnp_key_get_default_key(rnp_key_handle_t  primary_key,
                                              const char *      usage,
@@ -2966,7 +2971,9 @@ RNP_API rnp_result_t rnp_key_get_curve(rnp_key_handle_t key, char **curve);
  *  @param key_flags usage flags, see section 5.2.3.21 of RFC 4880
  *         or just provide zero to indicate no special handling.
  *  @param primary indicates if this is the primary UID
- *  @return RNP_SUCCESS or error code if failed.
+ *  @return RNP_SUCCESS or error code if failed. RNP_ERROR_SIG_WEAK_HASH if the hash
+ *          algorithm is rejected by the active security profile for key signatures,
+ *          and RNP_ERROR_DEPRECATED_ALGORITHM if the signing key algorithm is rejected.
  */
 RNP_API rnp_result_t rnp_key_add_uid(rnp_key_handle_t key,
                                      const char *     uid,
@@ -3010,7 +3017,10 @@ RNP_API rnp_result_t rnp_key_add_uid(rnp_key_handle_t key,
  *          if the secret key is locked and cannot be unlocked.
  *          RNP_ERROR_BAD_STATE if the key is stored in G10 format, is a
  *          version 2/3 key, or already has a primary User ID when primary is
- *          true.
+ *          true. RNP_ERROR_SIG_WEAK_HASH if the hash algorithm is rejected by
+ *          the active security profile for key signatures, and
+ *          RNP_ERROR_DEPRECATED_ALGORITHM if the signing key algorithm is
+ *          rejected.
  */
 RNP_API rnp_result_t rnp_key_add_photo(rnp_key_handle_t key,
                                        const void *     photo,
@@ -4459,13 +4469,16 @@ RNP_API rnp_result_t rnp_op_encrypt_create(rnp_op_encrypt_t *op,
  * @brief Add recipient's public key to encrypting context.
  *
  * @param op opaque encrypting context. Must be allocated and initialized.
- * @param key public key, used for encryption. Key is not checked for
- *        validity or expiration.
- * @return RNP_SUCCESS if operation succeeds, RNP_ERROR_NO_SUITABLE_KEY if no
- *         encryption-capable key is available, or RNP_ERROR_DEPRECATED_ALGORITHM
- *         if the only available encryption key is disabled by the security profile
- *         (for legacy PKCS#1 v1.5 RSA/ElGamal encryption, opt in with
- *         RNP_SECURITY_OVERRIDE | RNP_SECURITY_ENCRYPT).
+ * @param key public key, used for encryption. The key and its subkeys are
+ *        checked for validity and expiration, and for the active security
+ *        profile.
+ * @return RNP_SUCCESS if operation succeeds, RNP_ERROR_NULL_POINTER if op or
+ *         key is NULL, RNP_ERROR_NO_SUITABLE_KEY if no encryption-capable key
+ *         is available, RNP_ERROR_DEPRECATED_ALGORITHM if the only available
+ *         encryption key is disabled by the security profile (for legacy
+ *         PKCS#1 v1.5 RSA/ElGamal encryption, opt in with
+ *         RNP_SECURITY_OVERRIDE | RNP_SECURITY_ENCRYPT), or another error
+ *         code otherwise.
  */
 RNP_API rnp_result_t rnp_op_encrypt_add_recipient(rnp_op_encrypt_t op, rnp_key_handle_t key);
 

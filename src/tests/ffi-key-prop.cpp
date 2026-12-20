@@ -921,7 +921,8 @@ TEST_F(rnp_tests, test_ffi_key_upgrade_hash_on_set_expiry)
     rnp_add_security_rule(ffi,
                           RNP_FEATURE_HASH_ALG,
                           "SHA1",
-                          RNP_SECURITY_OVERRIDE | RNP_SECURITY_VERIFY_KEY,
+                          RNP_SECURITY_OVERRIDE | RNP_SECURITY_VERIFY_KEY |
+                            RNP_SECURITY_SIGN_KEY,
                           from,
                           RNP_SECURITY_DEFAULT);
 

@@ -1445,6 +1445,17 @@ try {
     }
     /* init default rule */
     rnp::SecurityRule rule(ftype, fvalue, ffi->profile().def_level());
+    /* Only a single action may be requested for lookup */
+    if (flags) {
+        uint32_t action_flags =
+          *flags & (RNP_SECURITY_VERIFY_KEY | RNP_SECURITY_VERIFY_DATA |
+                    RNP_SECURITY_SIGN_KEY | RNP_SECURITY_SIGN_DATA | RNP_SECURITY_ENCRYPT |
+                    RNP_SECURITY_DECRYPT | RNP_SECURITY_GENERATE_KEY);
+        if (action_flags && (action_flags & (action_flags - 1))) {
+            FFI_LOG(ffi, "Only one action flag may be specified");
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+    }
     /* Check whether limited usage is requested */
     auto action = get_security_action(flags ? *flags : 0);
     /* check whether rule exists */
@@ -1492,13 +1503,30 @@ try {
         return RNP_ERROR_NULL_POINTER;
     }
     /* check flags */
-    bool                remove_all = extract_flag(flags, RNP_SECURITY_REMOVE_ALL);
-    bool                rule_override = extract_flag(flags, RNP_SECURITY_OVERRIDE);
-    rnp::SecurityAction action = get_security_action(flags);
-    extract_flag(flags,
-                 RNP_SECURITY_VERIFY_DATA | RNP_SECURITY_VERIFY_KEY | RNP_SECURITY_SIGN_KEY |
-                   RNP_SECURITY_SIGN_DATA | RNP_SECURITY_ENCRYPT | RNP_SECURITY_DECRYPT |
-                   RNP_SECURITY_GENERATE_KEY);
+    bool remove_all = extract_flag(flags, RNP_SECURITY_REMOVE_ALL);
+    bool rule_override = extract_flag(flags, RNP_SECURITY_OVERRIDE);
+    std::vector<rnp::SecurityAction> actions;
+    if (extract_flag(flags, RNP_SECURITY_VERIFY_KEY)) {
+        actions.push_back(rnp::SecurityAction::VerifyKey);
+    }
+    if (extract_flag(flags, RNP_SECURITY_VERIFY_DATA)) {
+        actions.push_back(rnp::SecurityAction::VerifyData);
+    }
+    if (extract_flag(flags, RNP_SECURITY_SIGN_KEY)) {
+        actions.push_back(rnp::SecurityAction::SignKey);
+    }
+    if (extract_flag(flags, RNP_SECURITY_SIGN_DATA)) {
+        actions.push_back(rnp::SecurityAction::SignData);
+    }
+    if (extract_flag(flags, RNP_SECURITY_ENCRYPT)) {
+        actions.push_back(rnp::SecurityAction::Encrypt);
+    }
+    if (extract_flag(flags, RNP_SECURITY_DECRYPT)) {
+        actions.push_back(rnp::SecurityAction::Decrypt);
+    }
+    if (extract_flag(flags, RNP_SECURITY_GENERATE_KEY)) {
+        actions.push_back(rnp::SecurityAction::GenerateKey);
+    }
     if (flags) {
         FFI_LOG(ffi, "Unknown flags: %" PRIu32, flags);
         return RNP_ERROR_BAD_PARAMETERS;
@@ -1524,11 +1552,18 @@ try {
     if (remove_all) {
         /* remove all rules for the specified type and name */
         ffi->profile().clear_rules(ftype, fvalue);
-    } else {
-        /* remove specific rule */
-        rnp::SecurityRule rule(ftype, fvalue, flevel, from, action);
+    } else if (actions.empty()) {
+        /* remove specific rule for any action */
+        rnp::SecurityRule rule(ftype, fvalue, flevel, from, rnp::SecurityAction::Any);
         rule.override = rule_override;
         ffi->profile().del_rule(rule);
+    } else {
+        /* remove specific rule for each requested action */
+        for (auto action : actions) {
+            rnp::SecurityRule rule(ftype, fvalue, flevel, from, action);
+            rule.override = rule_override;
+            ffi->profile().del_rule(rule);
+        }
     }
 success:
     if (removed) {
@@ -1568,8 +1603,9 @@ try {
     const auto &rule = rules[idx];
 
     /* Feature type → string */
-    static const char *type_str[] = {"hash", "symmetric", "public-key"};
-    int                ti = static_cast<int>(rule.type);
+    static const char *type_str[] = {
+      RNP_FEATURE_HASH_ALG, RNP_FEATURE_SYMM_ALG, RNP_FEATURE_PK_ALG};
+    int ti = static_cast<int>(rule.type);
     if (ti < 0 || ti > 2) {
         return RNP_ERROR_BAD_STATE;
     }
@@ -2802,7 +2838,7 @@ rnp_op_add_signature(rnp_ffi_t                 ffi,
         }
     }
     auto *signkey = find_suitable_key(
-      PGP_OP_SIGN, extkey, &key->ffi->key_provider, false, pref_pqc_sign, true);
+      PGP_OP_SIGN, extkey, &key->ffi->key_provider, false, pref_pqc_sign, true, &ctx.sec_ctx);
     if (!signkey) {
         return RNP_ERROR_NO_SUITABLE_KEY;
     }
@@ -3095,6 +3131,12 @@ try {
         FFI_LOG(op->ffi, "Refusing to encrypt SKESK with deprecated/disallowed cipher");
         return RNP_ERROR_BAD_PARAMETERS;
     }
+    if (op->ffi->context.profile.hash_level(
+          hash_alg, op->ffi->context.time(), rnp::SecurityAction::Encrypt) <
+        rnp::SecurityLevel::Default) {
+        FFI_LOG(op->ffi, "Refusing to encrypt SKESK with deprecated/disallowed hash");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
     rnp::secure_vector<char> ask_pass(MAX_PASSWORD_LENGTH, '\0');
     if (!password) {
         pgp_password_ctx_t pswdctx(PGP_OP_ENCRYPT_SYM);
@@ -3346,6 +3388,23 @@ try {
             rnp::SecurityLevel::Default) {
             FFI_LOG(op->ffi, "Refusing to encrypt SKESK with deprecated/disallowed cipher");
             return RNP_ERROR_BAD_PARAMETERS;
+        }
+        if (op->ffi->context.profile.hash_level(
+              pass.s2k.hash_alg, op->ffi->context.time(), rnp::SecurityAction::Encrypt) <
+            rnp::SecurityLevel::Default) {
+            FFI_LOG(op->ffi, "Refusing to encrypt SKESK with deprecated/disallowed hash");
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+    }
+    /* Validate all recipients before any output is produced */
+    for (auto *recipient : op->rnpctx.recipients) {
+        if (op->ffi->context.profile.level(rnp::FeatureType::PublicKey,
+                                           recipient->alg(),
+                                           op->ffi->context.time(),
+                                           rnp::SecurityAction::Encrypt) <
+            rnp::SecurityLevel::Default) {
+            FFI_LOG(op->ffi, "Refusing to encrypt to deprecated/disallowed recipient key");
+            return RNP_ERROR_DEPRECATED_ALGORITHM;
         }
     }
 
@@ -4728,6 +4787,9 @@ rnp_key_get_revocation(rnp_ffi_t            ffi,
     }
     try {
         revoker->gen_revocation(revinfo, halg, key->pkt(), sig, ffi->context);
+    } catch (const rnp::rnp_exception &e) {
+        FFI_LOG(ffi, "Failed to generate revocation signature: %s", e.what());
+        return e.code();
     } catch (const std::exception &e) {
         FFI_LOG(ffi, "Failed to generate revocation signature: %s", e.what());
         return RNP_ERROR_BAD_STATE;
@@ -5153,6 +5215,20 @@ parse_preferences(nlohmann::ordered_json &jso, rnp::UserPrefs &prefs)
     return jso.empty();
 }
 
+static rnp_result_t
+check_generate_key_policy(rnp_ffi_t ffi, pgp_pubkey_alg_t alg)
+{
+    if (ffi->context.profile.level(rnp::FeatureType::PublicKey,
+                                   alg,
+                                   ffi->context.time(),
+                                   rnp::SecurityAction::GenerateKey) <
+        rnp::SecurityLevel::Default) {
+        FFI_LOG(ffi, "Refusing to generate key with deprecated/disallowed algorithm");
+        return RNP_ERROR_DEPRECATED_ALGORITHM;
+    }
+    return RNP_SUCCESS;
+}
+
 static std::unique_ptr<rnp::KeygenParams>
 parse_keygen_params(rnp_ffi_t ffi, nlohmann::ordered_json &jso)
 {
@@ -5531,6 +5607,9 @@ try {
             if (!params) {
                 return RNP_ERROR_BAD_PARAMETERS;
             }
+            if (rnp_result_t ret = check_generate_key_policy(ffi, params->alg())) {
+                return ret;
+            }
             pgp_key_pkt_t secpkt;
             if (!params->generate(secpkt, true)) {
                 return RNP_ERROR_KEY_GENERATION;
@@ -5617,6 +5696,17 @@ try {
     } else if (sub_keygen) {
         /* RFC 9580 §10.1.1/10.1.3: subkeys must match their primary key's version. */
         sub_keygen->set_version(prim_pub->version());
+    }
+
+    if (prim_keygen) {
+        if (rnp_result_t policy_ret = check_generate_key_policy(ffi, prim_keygen->alg())) {
+            return policy_ret;
+        }
+    }
+    if (sub_keygen) {
+        if (rnp_result_t policy_ret = check_generate_key_policy(ffi, sub_keygen->alg())) {
+            return policy_ret;
+        }
     }
 
     // generate primary key

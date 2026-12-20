@@ -915,18 +915,31 @@ load_keys_kbx_g10(rnp_ffi_t ffi, const std::string &pub, const std::string &sec)
 bool
 allow_legacy_encryption(rnp_ffi_t ffi)
 {
-    return !rnp_add_security_rule(ffi,
-                                  RNP_FEATURE_PK_ALG,
-                                  "RSA",
-                                  RNP_SECURITY_OVERRIDE | RNP_SECURITY_ENCRYPT,
-                                  0,
-                                  RNP_SECURITY_DEFAULT) &&
-           !rnp_add_security_rule(ffi,
-                                  RNP_FEATURE_PK_ALG,
-                                  "ELGAMAL",
-                                  RNP_SECURITY_OVERRIDE | RNP_SECURITY_ENCRYPT,
-                                  0,
-                                  RNP_SECURITY_DEFAULT);
+    size_t fips_enabled = 0;
+    if (rnp_is_fips_mode_enabled(ffi, &fips_enabled)) {
+        return false;
+    }
+    auto allow = [&](const char *name) {
+        uint32_t flags = RNP_SECURITY_ENCRYPT;
+        uint32_t level = 0;
+        if (!rnp_get_security_rule(
+              ffi, RNP_FEATURE_PK_ALG, name, (uint64_t) time(NULL), &flags, NULL, &level) &&
+            (flags & RNP_SECURITY_OVERRIDE) && (flags & RNP_SECURITY_ENCRYPT) &&
+            (level == RNP_SECURITY_DEFAULT)) {
+            return true;
+        }
+        return !rnp_add_security_rule(ffi,
+                                      RNP_FEATURE_PK_ALG,
+                                      name,
+                                      RNP_SECURITY_OVERRIDE | RNP_SECURITY_ENCRYPT,
+                                      0,
+                                      RNP_SECURITY_DEFAULT);
+    };
+    if (!allow("RSA")) {
+        return false;
+    }
+    /* ElGamal remains disabled in FIPS builds. */
+    return fips_enabled ? true : allow("ELGAMAL");
 }
 
 static bool
