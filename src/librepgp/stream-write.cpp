@@ -1357,8 +1357,6 @@ cleartext_dst_writeline(pgp_dest_signed_param_t *param,
                         size_t                   len,
                         bool                     eol)
 {
-    const uint8_t *ptr;
-
     /* dash-escaping line if needed */
     if (param->clr_start && len &&
         ((buf[0] == CH_DASH) || ((len >= 4) && !strncmp((const char *) buf, ST_FROM, 4)))) {
@@ -1370,20 +1368,24 @@ cleartext_dst_writeline(pgp_dest_signed_param_t *param,
 
     try {
         if (eol) {
-            bool hashcrlf = false;
-            ptr = buf + len - 1;
+            bool   hashcrlf = false;
+            size_t end = len;
 
-            /* skipping trailing characters - space, tab, carriage return, line feed */
-            while ((ptr >= buf) && ((*ptr == CH_SPACE) || (*ptr == CH_TAB) ||
-                                    (*ptr == CH_CR) || (*ptr == CH_LF))) {
-                if (*ptr == CH_LF) {
-                    hashcrlf = true;
+            /* Remove exactly the line ending (LF or CRLF); extra CRs are content. */
+            if ((end > 0) && (buf[end - 1] == CH_LF)) {
+                hashcrlf = true;
+                end--;
+                if ((end > 0) && (buf[end - 1] == CH_CR)) {
+                    end--;
                 }
-                ptr--;
+            }
+            /* Trailing spaces and tabs are ignored in cleartext signatures. */
+            while ((end > 0) && ((buf[end - 1] == CH_SPACE) || (buf[end - 1] == CH_TAB))) {
+                end--;
             }
 
             /* hashing line body and \r\n */
-            param->hashes.add(buf, ptr + 1 - buf);
+            param->hashes.add(buf, end);
             if (hashcrlf) {
                 param->hashes.add(ST_CRLF, 2);
             }
