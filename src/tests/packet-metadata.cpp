@@ -260,7 +260,7 @@ TEST_F(rnp_tests, subpacket_metadata_table_consistency)
 #if defined(ENABLE_CRYPTO_REFRESH)
         ASSERT_TRUE(spec.version_allowed(PGP_V6));
 #else
-        ASSERT_FALSE(spec.version_allowed(PGP_V6));
+        ASSERT_FALSE(spec.version_allowed((pgp_version_t) 6));
 #endif
         ASSERT_FALSE(spec.version_allowed(PGP_V3));
         ASSERT_FALSE(spec.version_allowed(PGP_V2));
@@ -557,7 +557,7 @@ TEST_F(rnp_tests, packet_metadata_table_and_classification)
 #if defined(ENABLE_CRYPTO_REFRESH)
     ASSERT_TRUE(sig.supports_version(PGP_V6));
 #else
-    ASSERT_FALSE(sig.supports_version(PGP_V6));
+    ASSERT_FALSE(sig.supports_version(6));
 #endif
     ASSERT_FALSE(sig.supports_version(1));
 
