@@ -27,6 +27,7 @@
 #define RNP_SEC_PROFILE_H_
 
 #include <cstdint>
+#include <cstring>
 #include <vector>
 #include <unordered_map>
 #include "repgp/repgp_def.h"
@@ -99,13 +100,71 @@ enum class ShippedPolicyStatus : uint8_t { Default, Deprecated, Insecure };
 /** Compile a built-in profile definition into a SecurityProfile. */
 SecurityProfile compile_security_profile(BuiltinProfile profile);
 
+inline bool
+builtin_profile_chain_contains(BuiltinProfile profile, BuiltinProfile ancestor) noexcept
+{
+    for (BuiltinProfile id = profile; id != BuiltinProfile::None;) {
+        if (id == ancestor) {
+            return true;
+        }
+        const BuiltinProfileSpec *spec = builtin_profile_by_id(id);
+        if (!spec) {
+            return false;
+        }
+        id = spec->base;
+    }
+    return false;
+}
+
 /** Policy status of an algorithm registry name under the built-in default
  *  profile definition (independent of build gates and runtime rules). */
-ShippedPolicyStatus builtin_policy_status(const char *algorithm) noexcept;
+inline ShippedPolicyStatus
+builtin_policy_status(const char *algorithm) noexcept
+{
+    if (!algorithm) {
+        return ShippedPolicyStatus::Default;
+    }
+    size_t                    rule_count = 0;
+    const BuiltinProfileRule *rows = builtin_profile_rules(&rule_count);
+    for (size_t i = 0; i < rule_count; i++) {
+        const BuiltinProfileRule &row = rows[i];
+        if (!builtin_profile_chain_contains(BuiltinProfile::Default, row.profile)) {
+            continue;
+        }
+        if ((strcmp(row.algorithm, algorithm) == 0) &&
+            ((row.level == SecurityLevel::Disabled) ||
+             (row.level == SecurityLevel::Insecure))) {
+            return ShippedPolicyStatus::Insecure;
+        }
+    }
+    if (builtin_algorithm_deprecated(algorithm)) {
+        return ShippedPolicyStatus::Deprecated;
+    }
+    return ShippedPolicyStatus::Default;
+}
 
 /** Whether the built-in FIPS profile disables the registry algorithm name
  *  (independent of build gates and runtime rules). */
-bool builtin_fips_prohibited(const char *algorithm) noexcept;
+inline bool
+builtin_fips_prohibited(const char *algorithm) noexcept
+{
+    if (!algorithm) {
+        return false;
+    }
+    size_t                    rule_count = 0;
+    const BuiltinProfileRule *rows = builtin_profile_rules(&rule_count);
+    for (size_t i = 0; i < rule_count; i++) {
+        const BuiltinProfileRule &row = rows[i];
+        if (!builtin_profile_chain_contains(BuiltinProfile::Fips, row.profile)) {
+            continue;
+        }
+        if ((strcmp(row.algorithm, algorithm) == 0) &&
+            (row.level == SecurityLevel::Disabled)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 class SecurityContext {
     std::unordered_map<int, size_t> s2k_iterations_;
