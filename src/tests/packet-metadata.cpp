@@ -257,11 +257,7 @@ TEST_F(rnp_tests, subpacket_metadata_table_consistency)
         ASSERT_EQ(spec.versions, pgp::SUBPKT_SIG_V4_UP);
         ASSERT_TRUE(spec.version_allowed(PGP_V4));
         ASSERT_TRUE(spec.version_allowed(PGP_V5));
-#if defined(ENABLE_CRYPTO_REFRESH)
-        ASSERT_TRUE(spec.version_allowed(PGP_V6));
-#else
-        ASSERT_FALSE(spec.version_allowed((pgp_version_t) 6));
-#endif
+        ASSERT_TRUE(spec.version_allowed((pgp_version_t) 6));
         ASSERT_FALSE(spec.version_allowed(PGP_V3));
         ASSERT_FALSE(spec.version_allowed(PGP_V2));
         ASSERT_NE(spec.areas, 0);
