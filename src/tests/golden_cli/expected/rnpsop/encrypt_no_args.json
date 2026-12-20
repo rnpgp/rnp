@@ -1,0 +1,8 @@
+{
+  "exit": 19,
+  "stdout": [],
+  "stderr": [
+    "rnpsop: encrypt requires CERTS or --with-password",
+    ""
+  ]
+}

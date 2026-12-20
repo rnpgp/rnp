@@ -1,0 +1,9 @@
+{
+  "exit": 1,
+  "stdout": [],
+  "stderr": [
+    "wrong bits value: abc",
+    "Failed to process argument --numbits",
+    ""
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "exit": 19,
+  "stdout": [],
+  "stderr": [
+    "rnpsop: --verify-out is deprecated, use --verifications-out",
+    "rnpsop: decrypt requires KEYS, --with-password or --with-session-key",
+    ""
+  ]
+}

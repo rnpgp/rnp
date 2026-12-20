@@ -1,0 +1,10 @@
+{
+  "exit": 1,
+  "stdout": [],
+  "stderr": [
+    "Keyring directory '<HOME>' is empty.",
+    "Use \"rnpkeys\" command to generate a new key or import existing keys from the file or GnuPG keyrings.",
+    "You need to specify key or subkey to revoke.",
+    ""
+  ]
+}

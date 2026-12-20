@@ -1,0 +1,8 @@
+{
+  "exit": 0,
+  "stdout": [
+    "default: SEIPDv2 when all recipient certificates support it, otherwise SEIPDv1; passwords use iterated-and-salted S2K with maximum iterations (aliases: compatibility, performance, security)",
+    ""
+  ],
+  "stderr": []
+}

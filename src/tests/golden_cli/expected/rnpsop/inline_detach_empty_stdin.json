@@ -1,0 +1,8 @@
+{
+  "exit": 41,
+  "stdout": [],
+  "stderr": [
+    "rnpsop: input is not an inline-signed message",
+    ""
+  ]
+}

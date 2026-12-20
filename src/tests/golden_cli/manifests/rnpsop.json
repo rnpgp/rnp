@@ -1,0 +1,385 @@
+[
+  {
+    "name": "no_args",
+    "description": "No arguments prints usage to stderr and exits 19 (missing argument)",
+    "argv": []
+  },
+  {
+    "name": "help_word",
+    "description": "help subcommand prints usage to stdout and exits 0",
+    "argv": ["help"]
+  },
+  {
+    "name": "help_long",
+    "description": "--help prints usage to stdout and exits 0",
+    "argv": ["--help"]
+  },
+  {
+    "name": "help_short",
+    "description": "-h prints usage to stdout and exits 0",
+    "argv": ["-h"]
+  },
+  {
+    "name": "version",
+    "description": "version prints the RNP version",
+    "argv": ["version"]
+  },
+  {
+    "name": "version_extended",
+    "description": "version --extended prints version, backend, sopv and target details",
+    "argv": ["version", "--extended"]
+  },
+  {
+    "name": "version_backend",
+    "description": "version --backend prints backend name and version",
+    "argv": ["version", "--backend"]
+  },
+  {
+    "name": "version_sop_spec",
+    "description": "version --sop-spec prints the targeted SOP draft version",
+    "argv": ["version", "--sop-spec"]
+  },
+  {
+    "name": "version_sopv",
+    "description": "version --sopv prints the supported sopv interface version",
+    "argv": ["version", "--sopv"]
+  },
+  {
+    "name": "version_unknown_option",
+    "description": "Unknown version option exits 37 (unsupported option)",
+    "argv": ["version", "--bogus"]
+  },
+  {
+    "name": "version_incompatible_options",
+    "description": "Mutually exclusive version options exit 83 (incompatible options)",
+    "argv": ["version", "--extended", "--backend"]
+  },
+  {
+    "name": "version_repeated_debug",
+    "description": "Repeated global --debug option is accepted",
+    "argv": ["version", "--debug", "--debug"]
+  },
+  {
+    "name": "list_profiles_no_arg",
+    "description": "list-profiles without a subcommand exits 19",
+    "argv": ["list-profiles"]
+  },
+  {
+    "name": "list_profiles_encrypt",
+    "description": "list-profiles encrypt prints the encrypt profiles line",
+    "argv": ["list-profiles", "encrypt"]
+  },
+  {
+    "name": "list_profiles_generate_key",
+    "description": "list-profiles generate-key prints the generate-key profiles (feature-gated lines normalized)",
+    "argv": ["list-profiles", "generate-key"]
+  },
+  {
+    "name": "list_profiles_unsupported_profile",
+    "description": "list-profiles for a subcommand without profiles exits 89",
+    "argv": ["list-profiles", "sign"]
+  },
+  {
+    "name": "list_profiles_unknown_subcommand",
+    "description": "list-profiles with an unknown subcommand exits 69",
+    "argv": ["list-profiles", "bogus"]
+  },
+  {
+    "name": "list_profiles_extra_arg",
+    "description": "list-profiles rejects an extra argument with exit 37",
+    "argv": ["list-profiles", "encrypt", "extra"]
+  },
+  {
+    "name": "list_profiles_debug_encrypt",
+    "description": "list-profiles accepts the global --debug option before the subcommand",
+    "argv": ["list-profiles", "--debug", "encrypt"]
+  },
+  {
+    "name": "unknown_subcommand",
+    "description": "Unknown subcommand prints a diagnostic and usage to stderr and exits 69",
+    "argv": ["bogus"]
+  },
+  {
+    "name": "armor_invalid_stdin",
+    "description": "armor rejects invalid OpenPGP data with exit 41 (bad data)",
+    "argv": ["armor"],
+    "stdin": "not openpgp\n"
+  },
+  {
+    "name": "armor_unsupported_option",
+    "description": "armor rejects an unsupported option with exit 37",
+    "argv": ["armor", "--bogus"]
+  },
+  {
+    "name": "armor_unexpected_argument",
+    "description": "armor rejects a positional argument with exit 37",
+    "argv": ["armor", "extra"]
+  },
+  {
+    "name": "armor_repeated_debug",
+    "description": "armor accepts repeated --debug options",
+    "argv": ["armor", "--debug", "--debug"],
+    "stdin": "not openpgp\n"
+  },
+  {
+    "name": "dearmor_invalid_stdin",
+    "description": "dearmor rejects invalid OpenPGP data with exit 41",
+    "argv": ["dearmor"],
+    "stdin": "not openpgp\n"
+  },
+  {
+    "name": "dearmor_unsupported_option",
+    "description": "dearmor rejects an unsupported option with exit 37",
+    "argv": ["dearmor", "--bogus"]
+  },
+  {
+    "name": "verify_no_args",
+    "description": "verify without SIGNATURES exits 19 (missing argument)",
+    "argv": ["verify"]
+  },
+  {
+    "name": "verify_missing_certs",
+    "description": "verify with SIGNATURES but no CERTS exits 19",
+    "argv": ["verify", "sig"]
+  },
+  {
+    "name": "verify_double_dash_only",
+    "description": "verify with only -- still lacks positional arguments",
+    "argv": ["verify", "--"]
+  },
+  {
+    "name": "verify_invalid_date",
+    "description": "verify rejects an invalid --not-before value with exit 41",
+    "argv": ["verify", "--not-before=bogus", "sig", "cert"]
+  },
+  {
+    "name": "verify_repeated_not_before_invalid",
+    "description": "Repeated date options are processed in order; the later invalid value is rejected",
+    "argv": ["verify", "--not-before=2000-01-01T00:00:00Z", "--not-before=bogus", "sig", "cert"]
+  },
+  {
+    "name": "verify_missing_option_value",
+    "description": "verify rejects an option missing its value with exit 19",
+    "argv": ["verify", "--not-before"]
+  },
+  {
+    "name": "inline_verify_no_args",
+    "description": "inline-verify without CERTS exits 19",
+    "argv": ["inline-verify"]
+  },
+  {
+    "name": "inline_verify_unsupported_option",
+    "description": "inline-verify rejects an unsupported option with exit 37",
+    "argv": ["inline-verify", "--bogus"]
+  },
+  {
+    "name": "validate_userid_no_args",
+    "description": "validate-userid without USERID exits 19",
+    "argv": ["validate-userid"]
+  },
+  {
+    "name": "validate_userid_invalid_date",
+    "description": "validate-userid rejects an invalid --validate-at value with exit 41",
+    "argv": ["validate-userid", "--validate-at=bogus", "uid", "cert"]
+  },
+  {
+    "name": "extract_cert_empty_stdin",
+    "description": "extract-cert with empty input exits 41 (bad data)",
+    "argv": ["extract-cert"]
+  },
+  {
+    "name": "extract_cert_missing_file",
+    "description": "extract-cert reports a missing input file with exit 61",
+    "argv": ["extract-cert", "missing.asc"]
+  },
+  {
+    "name": "extract_cert_unsupported_option",
+    "description": "extract-cert rejects an unsupported option with exit 37",
+    "argv": ["extract-cert", "--bogus"]
+  },
+  {
+    "name": "extract_cert_no_armor",
+    "description": "extract-cert accepts --no-armor before failing on empty input",
+    "argv": ["extract-cert", "--no-armor"]
+  },
+  {
+    "name": "inline_detach_no_args",
+    "description": "inline-detach without --signatures-out exits 19",
+    "argv": ["inline-detach"]
+  },
+  {
+    "name": "inline_detach_empty_stdin",
+    "description": "inline-detach rejects empty input with exit 41",
+    "argv": ["inline-detach", "--signatures-out=out.sig"]
+  },
+  {
+    "name": "inline_detach_missing_option_value",
+    "description": "inline-detach with --signatures-out missing its value exits 19",
+    "argv": ["inline-detach", "--signatures-out"]
+  },
+  {
+    "name": "sign_no_args",
+    "description": "sign without KEYS exits 19",
+    "argv": ["sign"]
+  },
+  {
+    "name": "sign_invalid_as",
+    "description": "sign rejects an invalid --as value with exit 41",
+    "argv": ["sign", "--as=bogus"]
+  },
+  {
+    "name": "sign_repeated_as_invalid",
+    "description": "sign processes repeated --as options in order and rejects the invalid one",
+    "argv": ["sign", "--as=text", "--as=bogus"]
+  },
+  {
+    "name": "sign_missing_option_value",
+    "description": "sign rejects an option missing its value with exit 19",
+    "argv": ["sign", "--with-key-password"]
+  },
+  {
+    "name": "inline_sign_no_args",
+    "description": "inline-sign without KEYS exits 19",
+    "argv": ["inline-sign"]
+  },
+  {
+    "name": "inline_sign_invalid_as",
+    "description": "inline-sign rejects an invalid --as value with exit 41",
+    "argv": ["inline-sign", "--as=bogus"]
+  },
+  {
+    "name": "encrypt_no_args",
+    "description": "encrypt without certificates or passwords exits 19",
+    "argv": ["encrypt"]
+  },
+  {
+    "name": "encrypt_invalid_profile",
+    "description": "encrypt rejects an unknown --profile with exit 89",
+    "argv": ["encrypt", "--profile=bogus"]
+  },
+  {
+    "name": "encrypt_repeated_profile_invalid",
+    "description": "encrypt accepts repeated --profile options and rejects the invalid value",
+    "argv": ["encrypt", "--profile=bogus", "--profile=bogus"]
+  },
+  {
+    "name": "encrypt_invalid_as",
+    "description": "encrypt rejects an invalid --as value with exit 41",
+    "argv": ["encrypt", "--as=bogus"]
+  },
+  {
+    "name": "encrypt_invalid_for",
+    "description": "encrypt rejects an invalid --for value with exit 41",
+    "argv": ["encrypt", "--for=bogus"]
+  },
+  {
+    "name": "encrypt_missing_option_value",
+    "description": "encrypt rejects an option missing its value with exit 19",
+    "argv": ["encrypt", "--profile"]
+  },
+  {
+    "name": "encrypt_unsupported_option",
+    "description": "encrypt rejects an unsupported option with exit 37",
+    "argv": ["encrypt", "--bogus"]
+  },
+  {
+    "name": "encrypt_missing_password_input",
+    "description": "encrypt reports a missing indirect password input with exit 61",
+    "argv": ["encrypt", "--with-password=missing-password"]
+  },
+  {
+    "name": "encrypt_repeated_password_order",
+    "description": "Repeated --with-password options are processed in argv order",
+    "argv": ["encrypt", "--with-password=missing-first", "--with-password=missing-second"]
+  },
+  {
+    "name": "decrypt_no_args",
+    "description": "decrypt without keys or passwords exits 19",
+    "argv": ["decrypt"]
+  },
+  {
+    "name": "decrypt_missing_password_input",
+    "description": "decrypt reports a missing indirect password input with exit 61",
+    "argv": ["decrypt", "--with-password=missing-password"]
+  },
+  {
+    "name": "decrypt_repeated_password_order",
+    "description": "Repeated --with-password options are processed in argv order",
+    "argv": ["decrypt", "--with-password=missing-first", "--with-password=missing-second"]
+  },
+  {
+    "name": "decrypt_verify_out_deprecated",
+    "description": "Deprecated --verify-out alias warns and maps to --verifications-out",
+    "argv": ["decrypt", "--verify-out=verifications"]
+  },
+  {
+    "name": "decrypt_verify_out_with_verify_with",
+    "description": "Deprecated --verify-out alias warns before the remaining argument check",
+    "argv": ["decrypt", "--verify-out=verifications", "--verify-with=cert"]
+  },
+  {
+    "name": "generate_key_invalid_profile",
+    "description": "generate-key rejects an unknown --profile with exit 89",
+    "argv": ["generate-key", "--profile=bogus"]
+  },
+  {
+    "name": "generate_key_missing_option_value",
+    "description": "generate-key rejects an option missing its value with exit 19",
+    "argv": ["generate-key", "--profile"]
+  },
+  {
+    "name": "revoke_key_empty_stdin",
+    "description": "revoke-key rejects empty input with exit 41",
+    "argv": ["revoke-key"]
+  },
+  {
+    "name": "revoke_key_unexpected_argument",
+    "description": "revoke-key rejects a positional argument with exit 37",
+    "argv": ["revoke-key", "missing.asc"]
+  },
+  {
+    "name": "certify_userid_no_args",
+    "description": "certify-userid without --userid exits 19",
+    "argv": ["certify-userid"]
+  },
+  {
+    "name": "certify_userid_repeated_userid_no_keys",
+    "description": "certify-userid accepts repeated --userid options and then requires KEYS",
+    "argv": ["certify-userid", "--userid=a", "--userid=b"]
+  },
+  {
+    "name": "merge_certs_empty_stdin",
+    "description": "merge-certs rejects empty input with exit 41",
+    "argv": ["merge-certs"]
+  },
+  {
+    "name": "merge_certs_unsupported_option",
+    "description": "merge-certs rejects an unsupported option with exit 37",
+    "argv": ["merge-certs", "--bogus"]
+  },
+  {
+    "name": "change_key_password_empty_stdin",
+    "description": "change-key-password rejects empty input with exit 41",
+    "argv": ["change-key-password"]
+  },
+  {
+    "name": "change_key_password_unexpected_argument",
+    "description": "change-key-password rejects a positional argument with exit 37",
+    "argv": ["change-key-password", "missing.asc"]
+  },
+  {
+    "name": "update_key_empty_stdin",
+    "description": "update-key rejects empty input with exit 41",
+    "argv": ["update-key"]
+  },
+  {
+    "name": "update_key_unexpected_argument",
+    "description": "update-key rejects a positional argument with exit 37",
+    "argv": ["update-key", "missing.asc"]
+  },
+  {
+    "name": "update_key_repeated_password_order",
+    "description": "Repeated --with-key-password options are processed in argv order",
+    "argv": ["update-key", "--with-key-password=missing-first", "--with-key-password=missing-second"]
+  }
+]
