@@ -42,6 +42,7 @@
 #include "stream-sig.h"
 #include "stream-packet.h"
 #include "stream-armor.h"
+#include "packet_metadata.hpp"
 #include "key.hpp"
 #include "crypto/signatures.h"
 #include <cassert>
@@ -115,18 +116,12 @@ signature_hash_userid(const pgp_userid_pkt_t &uid, rnp::Hash &hash, pgp_version_
         return;
     }
 
-    uint8_t hdr[5] = {0};
-    switch (uid.tag) {
-    case PGP_PKT_USER_ID:
-        hdr[0] = 0xB4;
-        break;
-    case PGP_PKT_USER_ATTR:
-        hdr[0] = 0xD1;
-        break;
-    default:
+    const auto &spec = pgp::packet_spec(uid.tag);
+    if (!spec.has_flag(pgp::PACKET_USER_ID) && !spec.has_flag(pgp::PACKET_USER_ATTR)) {
         RNP_LOG("wrong uid");
         throw rnp::rnp_exception(RNP_ERROR_BAD_PARAMETERS);
     }
+    uint8_t hdr[5] = {spec.uid_hash_prefix, 0, 0, 0, 0};
     write_uint32(hdr + 1, uid.uid.size());
     hash.add(hdr, 5);
     hash.add(uid.uid.data(), uid.uid.size());
@@ -280,7 +275,17 @@ Signature::has_unknown_critical() const
     for (const auto &sub : subpkts.items) {
         /* unhashed area is not covered by the signature, so anyone may add a subpacket
          * there: do not let it change the signature's validity */
-        if (sub->hashed() && (sub->type() == sigsub::Type::Unknown) && sub->critical()) {
+        if (!sub->hashed() || !sub->critical()) {
+            continue;
+        }
+        const auto &spec = pgp::subpacket_spec(sub->raw_type());
+        if (spec.criticality == pgp::SubpacketCriticality::RejectCriticalHashed) {
+            return true;
+        }
+        /* A raw subpacket object which was not produced by the typed factory is
+         * still unknown for validation purposes. */
+        if ((spec.status == pgp::SubpacketStatus::Typed) &&
+            (sub->type() == sigsub::Type::Unknown)) {
             return true;
         }
     }
@@ -838,14 +843,7 @@ Signature::matches_onepass(const pgp_one_pass_sig_t &onepass) const
 bool
 Signature::version_supported(pgp_version_t version)
 {
-    if ((version >= PGP_V2) && (version <= PGP_V5)) {
-        return true;
-    }
-#if defined(ENABLE_CRYPTO_REFRESH)
-    return version == PGP_V6;
-#else
-    return false;
-#endif
+    return pgp::packet_spec(PGP_PKT_SIGNATURE).supports_version(static_cast<uint8_t>(version));
 }
 
 rnp_result_t

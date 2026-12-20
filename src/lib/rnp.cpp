@@ -62,6 +62,7 @@
 #include "crypto/alg_registry.h"
 #include "str-utils.h"
 #include "json-utils.h"
+#include "packet_metadata.hpp"
 #include "version.h"
 #include "ffi-priv-types.h"
 #include "file-utils.h"
@@ -6861,16 +6862,16 @@ try {
     if (!id) {
         return RNP_ERROR_NULL_POINTER;
     }
-    switch (id->pkt.tag) {
-    case PGP_PKT_USER_ID:
+    const auto &spec = pgp::packet_spec(id->pkt.tag);
+    if (spec.has_flag(pgp::PACKET_USER_ID)) {
         *type = RNP_USER_ID;
         return RNP_SUCCESS;
-    case PGP_PKT_USER_ATTR:
+    }
+    if (spec.has_flag(pgp::PACKET_USER_ATTR)) {
         *type = RNP_USER_ATTR;
         return RNP_SUCCESS;
-    default:
-        return RNP_ERROR_BAD_STATE;
     }
+    return RNP_ERROR_BAD_STATE;
 }
 FFI_GUARD
 

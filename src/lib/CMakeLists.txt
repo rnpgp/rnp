@@ -646,6 +646,7 @@ add_library(librnp-obj OBJECT
   entropy_encoding.cpp
   pass-provider.cpp
   rawpacket.cpp
+  packet_metadata.cpp
   sig_subpacket.cpp
   key_material.cpp
   enc_material.cpp

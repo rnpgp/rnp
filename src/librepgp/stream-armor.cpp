@@ -38,6 +38,7 @@
 #include "stream-def.h"
 #include "stream-armor.h"
 #include "stream-packet.h"
+#include "packet_metadata.hpp"
 #include "str-utils.h"
 #include "crypto/hash.hpp"
 #include "utils.h"
@@ -750,27 +751,11 @@ rnp_armor_guess_type(pgp_source_t *src)
         return PGP_ARMORED_UNKNOWN;
     }
 
-    switch (get_packet_type(ptag)) {
-    case PGP_PKT_PK_SESSION_KEY:
-    case PGP_PKT_SK_SESSION_KEY:
-    case PGP_PKT_ONE_PASS_SIG:
-    case PGP_PKT_SE_DATA:
-    case PGP_PKT_SE_IP_DATA:
-    case PGP_PKT_COMPRESSED:
-    case PGP_PKT_LITDATA:
-    case PGP_PKT_MARKER:
-        return PGP_ARMORED_MESSAGE;
-    case PGP_PKT_PUBLIC_KEY:
-    case PGP_PKT_PUBLIC_SUBKEY:
-        return PGP_ARMORED_PUBLIC_KEY;
-    case PGP_PKT_SECRET_KEY:
-    case PGP_PKT_SECRET_SUBKEY:
-        return PGP_ARMORED_SECRET_KEY;
-    case PGP_PKT_SIGNATURE:
-        return PGP_ARMORED_SIGNATURE;
-    default:
+    int type = get_packet_type(ptag);
+    if (type < 0) {
         return PGP_ARMORED_UNKNOWN;
     }
+    return pgp::packet_spec(static_cast<pgp_pkt_type_t>(type)).armor;
 }
 
 static pgp_armored_msg_t
