@@ -2473,6 +2473,7 @@ Key::validate_self_signatures(Key &primary, const SecurityContext &ctx)
 bool
 Key::validate_desig_revokes(KeyStore &keyring)
 {
+    refresh_revokers();
     if (proj_.revokers.empty()) {
         return false;
     }
