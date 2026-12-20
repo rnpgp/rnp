@@ -140,7 +140,7 @@ def normalize_getopt_line(line):
 
 
 def normalize_output(text, paths):
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = re.sub(r"\r+\n", "\n", text).replace("\r", "\n")
     text = replace_paths(text, paths)
 
     lines = []
