@@ -4801,6 +4801,33 @@ class Misc(unittest.TestCase):
         if GPG_BRAINPOOL:
             gpg_verify_cleartext(sig2, KEY_ALICE)
 
+    def test_clearsign_extra_cr(self):
+        # Extra CRs are signed content in cleartext signatures, not part of
+        # the line ending. A signature over "a\r\r\n" must not verify once
+        # the extra CR is removed from the message body.
+        src, sig, alt = reg_workfiles('cleartext-extra-cr', '.txt', '.sig', '.alt')
+        pubkey = data_path(KEY_ALICE_SUB_PUB)
+        seckey = data_path(KEY_ALICE_SUB_SEC)
+        with open(src, 'wb') as f:
+            f.write(b'a\r\r\na')
+        ret, _, err = run_proc(
+            RNP, ['--homedir', RNPDIR, '--keyfile', seckey, '--password', PASSWORD,
+                  '--clearsign', src, '--output', sig])
+        self.assertEqual(ret, 0, err)
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--keyfile', pubkey, '-v', sig])
+        self.assertEqual(ret, 0, err)
+        self.assertIn('Good signature made', err)
+        with open(sig, 'rb') as f:
+            raw = f.read()
+        marker = b'a\r\r\na\n-----BEGIN PGP SIGNATURE-----'
+        replacement = b'a\r\na\n-----BEGIN PGP SIGNATURE-----'
+        self.assertIn(marker, raw)
+        with open(alt, 'wb') as f:
+            f.write(raw.replace(marker, replacement, 1))
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--keyfile', pubkey, '-v', alt])
+        self.assertNotEqual(ret, 0)
+        self.assertNotIn('Good signature made', err)
+
     def test_eddsa_sig_lead_zero(self):
         # Cover case with lead zeroes in EdDSA signature
         srcs = data_path('test_messages/eddsa-zero-s.txt.sig')
