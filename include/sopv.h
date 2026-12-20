@@ -1,9 +1,10 @@
 /* -*- mode: c; fill-column: 60; -*- */
 /* SPDX-License-Identifier: CC0-1.0 */
-/* Vendored from draft-dkg-openpgp-stateless-cli-16 Appendix B; local edits:
- * reworded a FIXME note, normalized the sop_ctx_new prototype, added
- * extern "C" guards for C++ consumers, and omitted the unshipped sopv 1.2
- * validate-userid declarations (this library implements interface 1.1). */
+/* Vendored from the draft-dkg-openpgp-stateless-cli-16 sopv.h (equivalent to
+ * Appendix B); local edits: reworded a FIXME note, normalized the sop_ctx_new
+ * prototype, added extern "C" guards for C++ consumers, and omitted the
+ * unshipped sopv 1.2 validate-userid declarations (this library implements
+ * interface 1.1). */
 #ifndef __SOPV_H__
 #define __SOPV_H__
 

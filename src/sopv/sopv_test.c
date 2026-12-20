@@ -115,10 +115,15 @@ main(void)
     const char *       data_dir = SOPV_TEST_DATA_DIR;
     uint8_t *          cert_data = NULL, *sig_data = NULL, *msg_data = NULL;
     uint8_t *          inline_data = NULL, *tampered = NULL;
+    uint8_t *          cert2_data = NULL, *revoked_soft_data = NULL, *revoked_hard_data = NULL;
     size_t             cert_len = 0, sig_len = 0, msg_len = 0, inline_len = 0;
+    size_t             cert2_len = 0, revoked_soft_len = 0, revoked_hard_len = 0;
     sop_ctx *          ctx = NULL;
     sop_ctx *          ctx2 = NULL;
     sop_certs *        certs = NULL;
+    sop_certs *        certs2 = NULL;
+    sop_certs *        revoked_soft_certs = NULL;
+    sop_certs *        revoked_hard_certs = NULL;
     sop_certs *        nolabel = NULL;
     sop_certs *        other_certs = NULL;
     sop_sigs *         sigs = NULL;
@@ -134,10 +139,21 @@ main(void)
     const sop_certs *  signer = NULL;
     char *             text_str = NULL;
 
-    CHECK(read_file(data_dir, "keyrings/1/pubring.gpg", &cert_data, &cert_len));
-    CHECK(read_file(data_dir, "test_messages/message.txt.sig", &sig_data, &sig_len));
-    CHECK(read_file(data_dir, "test_messages/message.txt", &msg_data, &msg_len));
-    CHECK(read_file(data_dir, "test_messages/message.txt.signed", &inline_data, &inline_len));
+    CHECK(read_file(data_dir, "test_key_validity/alice-pub.asc", &cert_data, &cert_len));
+    CHECK(read_file(data_dir, "test_key_validity/alice-source.txt.sig", &sig_data, &sig_len));
+    CHECK(read_file(data_dir, "test_stream_signatures/source.txt", &msg_data, &msg_len));
+    CHECK(
+      read_file(data_dir, "RFC9580/A.3.transferable-pubkey-v6.asc", &cert2_data, &cert2_len));
+    CHECK(read_file(
+      data_dir, "RFC9580/A.7.-sample-inline-signed-message.asc", &inline_data, &inline_len));
+    CHECK(read_file(data_dir,
+                    "test_key_validity/alice-superseded-cert.pgp",
+                    &revoked_soft_data,
+                    &revoked_soft_len));
+    CHECK(read_file(data_dir,
+                    "test_key_edge_cases/alice-rev-no-reason.pgp",
+                    &revoked_hard_data,
+                    &revoked_hard_len));
 
     ctx = sop_ctx_new();
     CHECK(ctx != NULL);
@@ -145,6 +161,7 @@ main(void)
     CHECK(strstr(sop_version(ctx), "RNP") != NULL);
     CHECK(sop_version_backend(ctx) != NULL);
     CHECK(sop_version_extended(ctx) != NULL);
+    CHECK(strstr(sop_version_extended(ctx), "sopv interface version: 1.1") != NULL);
     CHECK(sop_set_log_function(ctx, capture_log, NULL) == SOP_OK);
     CHECK(sop_set_log_level(ctx, SOP_LOG_DEBUG) == SOP_OK);
 
@@ -154,9 +171,9 @@ main(void)
           SOP_BAD_DATA);
     CHECK(certs == NULL);
 
-    CHECK(sop_certs_from_bytes(ctx, cert_data, cert_len, "keyring.gpg", &certs) == SOP_OK);
+    CHECK(sop_certs_from_bytes(ctx, cert_data, cert_len, "alice.asc", &certs) == SOP_OK);
     CHECK(sop_certs_get_label(certs, &label) == SOP_OK);
-    CHECK(label != NULL && strcmp(label, "keyring.gpg") == 0);
+    CHECK(label != NULL && strcmp(label, "alice.asc") == 0);
     CHECK(sop_sigs_from_bytes(ctx, sig_data, sig_len, &sigs) == SOP_OK);
     CHECK(sop_sigs_from_bytes(ctx, NULL, 0, &badsigs) == SOP_BAD_DATA);
     CHECK(badsigs == NULL);
@@ -172,14 +189,15 @@ main(void)
     CHECK(sop_op_verify_add_signers(op, certs) == SOP_OK);
     CHECK(sop_op_verify_detached_execute(op, sigs, msg_data, msg_len, &verifs) == SOP_OK);
     CHECK(verifs != NULL);
-    CHECK(sop_verifications_count(verifs, &count) == SOP_OK && count >= 1);
-    CHECK(sop_verifications_get_time(verifs, 0, &stamp) == SOP_OK && stamp > 0);
+    CHECK(sop_verifications_count(verifs, &count) == SOP_OK && count == 1);
+    CHECK(sop_verifications_get_time(verifs, 0, &stamp) == SOP_OK &&
+          stamp == (sop_time) 1577664000);
     CHECK(sop_verifications_get_time(verifs, count, &stamp) == SOP_INTERNAL_ERROR);
     CHECK(sop_verifications_get_mode(verifs, 0, &mode) == SOP_OK &&
           mode == SOP_SIGN_AS_BINARY);
     CHECK(sop_verifications_get_mode(verifs, count, &mode) == SOP_INTERNAL_ERROR);
     CHECK(sop_verifications_get_signer_count(verifs, 0, &signer_count) == SOP_OK &&
-          signer_count >= 1);
+          signer_count == 1);
     CHECK(sop_verifications_get_signer_count(verifs, count, &signer_count) ==
           SOP_INTERNAL_ERROR);
     CHECK(sop_verifications_get_signer(verifs, 0, 0, &signer) == SOP_OK && signer == certs);
@@ -189,8 +207,9 @@ main(void)
     CHECK(sop_buf_size(text) > 0);
     text_str = to_cstring(text);
     CHECK(text_str != NULL);
+    CHECK(strstr(text_str, "2019-12-30T00:00:00Z ") != NULL);
     CHECK(strstr(text_str, "mode:binary ") != NULL);
-    CHECK(strstr(text_str, "\"signers\": [\"keyring.gpg\"]") != NULL);
+    CHECK(strstr(text_str, "\"signers\": [\"alice.asc\"]") != NULL);
     free(text_str);
     text_str = NULL;
 
@@ -263,20 +282,217 @@ main(void)
     CHECK(verifs == NULL);
     sop_op_verify_free(op);
     op = NULL;
+    /* end-of-time upper bound */
+    CHECK(sop_op_verify_new(ctx, &op) == SOP_OK);
+    CHECK(sop_op_verify_not_after(op, sop_time_none) == SOP_OK);
+    CHECK(sop_op_verify_add_signers(op, certs) == SOP_OK);
+    CHECK(sop_op_verify_detached_execute(op, sigs, msg_data, msg_len, &verifs) == SOP_OK);
+    CHECK(verifs != NULL);
+    sop_verifications_free(verifs);
+    verifs = NULL;
+    sop_op_verify_free(op);
+    op = NULL;
+    /* future upper bound */
+    CHECK(sop_op_verify_new(ctx, &op) == SOP_OK);
+    CHECK(sop_op_verify_not_after(op, (sop_time) 2000000000) == SOP_OK);
+    CHECK(sop_op_verify_add_signers(op, certs) == SOP_OK);
+    CHECK(sop_op_verify_detached_execute(op, sigs, msg_data, msg_len, &verifs) == SOP_OK);
+    CHECK(verifs != NULL);
+    sop_verifications_free(verifs);
+    verifs = NULL;
+    sop_op_verify_free(op);
+    op = NULL;
+    /* historical window around the signature */
+    CHECK(sop_op_verify_new(ctx, &op) == SOP_OK);
+    CHECK(sop_op_verify_not_before(op, stamp - 100) == SOP_OK);
+    CHECK(sop_op_verify_not_after(op, stamp + 100) == SOP_OK);
+    CHECK(sop_op_verify_add_signers(op, certs) == SOP_OK);
+    CHECK(sop_op_verify_detached_execute(op, sigs, msg_data, msg_len, &verifs) == SOP_OK);
+    CHECK(verifs != NULL);
+    sop_verifications_free(verifs);
+    verifs = NULL;
+    sop_op_verify_free(op);
+    op = NULL;
+    /* negative times are invalid */
+    CHECK(sop_op_verify_new(ctx, &op) == SOP_OK);
+    CHECK(sop_op_verify_not_before(op, -5) == SOP_INVALID_ARG);
+    CHECK(sop_op_verify_not_after(op, -5) == SOP_INVALID_ARG);
+    /* no signers supplied */
+    verifs = (sop_verifications *) (uintptr_t) 1;
+    CHECK(sop_op_verify_detached_execute(op, sigs, msg_data, msg_len, &verifs) ==
+          SOP_MISSING_ARG);
+    CHECK(verifs == NULL);
+    sop_op_verify_free(op);
+    op = NULL;
 
     /* inline verification returns the message body */
+    static const char expected_body[] =
+      "What we need from the grocery store:\n\n- tofu\n- vegetables\n- noodles\n";
+    CHECK(sop_certs_from_bytes(ctx, cert2_data, cert2_len, "a3.asc", &certs2) == SOP_OK);
     CHECK(sop_inlinesigned_from_bytes(ctx, inline_data, inline_len, &inlinesigned) == SOP_OK);
     verifs = NULL;
     body = NULL;
     CHECK(sop_op_verify_new(ctx, &op) == SOP_OK);
-    CHECK(sop_op_verify_add_signers(op, certs) == SOP_OK);
+    CHECK(sop_op_verify_add_signers(op, certs2) == SOP_OK);
     CHECK(sop_op_verify_inline_execute(op, inlinesigned, &verifs, &body) == SOP_OK);
     CHECK(verifs != NULL && body != NULL);
-    CHECK(sop_buf_size(body) == msg_len);
-    CHECK(memcmp(sop_buf_data(body), msg_data, msg_len) == 0);
+    CHECK(sop_buf_size(body) == sizeof(expected_body) - 1);
+    CHECK(memcmp(sop_buf_data(body), expected_body, sizeof(expected_body) - 1) == 0);
     CHECK(sop_verifications_count(verifs, &count) == SOP_OK && count >= 1);
     CHECK(sop_op_verify_inline_execute(op, inlinesigned, &verifs, &body) ==
           SOP_OPERATION_ALREADY_EXECUTED);
+
+    /* trailing garbage is rejected for signatures and inline-signed messages */
+    {
+        uint8_t *         bad = NULL;
+        sop_sigs *        badsigs2 = NULL;
+        sop_inlinesigned *badinline = NULL;
+        bad = (uint8_t *) malloc(sig_len + 1);
+        CHECK(bad != NULL);
+        memcpy(bad, sig_data, sig_len);
+        bad[sig_len] = 0x01;
+        CHECK(sop_sigs_from_bytes(ctx, bad, sig_len + 1, &badsigs2) == SOP_BAD_DATA);
+        CHECK(badsigs2 == NULL);
+        free(bad);
+        bad = (uint8_t *) malloc(inline_len + 1);
+        CHECK(bad != NULL);
+        memcpy(bad, inline_data, inline_len);
+        bad[inline_len] = 'X';
+        CHECK(sop_inlinesigned_from_bytes(ctx, bad, inline_len + 1, &badinline) ==
+              SOP_BAD_DATA);
+        CHECK(badinline == NULL);
+        free(bad);
+    }
+
+    /* adding the same certificate twice does not duplicate signers */
+    {
+        sop_verifications *dup_verifs = NULL;
+        sop_buf *          dup_text = NULL;
+        char *             dup_str = NULL;
+        CHECK(sop_op_verify_new(ctx, &op) == SOP_OK);
+        CHECK(sop_op_verify_add_signers(op, certs) == SOP_OK);
+        CHECK(sop_op_verify_add_signers(op, certs) == SOP_OK);
+        CHECK(sop_op_verify_detached_execute(op, sigs, msg_data, msg_len, &dup_verifs) ==
+              SOP_OK);
+        CHECK(dup_verifs != NULL);
+        CHECK(sop_verifications_get_signer_count(dup_verifs, 0, &signer_count) == SOP_OK &&
+              signer_count == 1);
+        CHECK(sop_verifications_to_text(dup_verifs, &dup_text) == SOP_OK);
+        dup_str = to_cstring(dup_text);
+        CHECK(dup_str != NULL);
+        CHECK(strstr(dup_str, "\"signers\": [\"alice.asc\"]") != NULL);
+        {
+            const char *label_pos = strstr(dup_str, "alice.asc");
+            CHECK(label_pos != NULL && strstr(label_pos + 1, "alice.asc") == NULL);
+        }
+        free(dup_str);
+        sop_buf_free(dup_text);
+        sop_verifications_free(dup_verifs);
+        sop_op_verify_free(op);
+        op = NULL;
+    }
+
+    /* soft revocation (superseded) accepts signatures made before revocation */
+    CHECK(
+      sop_certs_from_bytes(
+        ctx, revoked_soft_data, revoked_soft_len, "alice-superseded", &revoked_soft_certs) ==
+      SOP_OK);
+    CHECK(sop_op_verify_new(ctx, &op) == SOP_OK);
+    CHECK(sop_op_verify_add_signers(op, revoked_soft_certs) == SOP_OK);
+    CHECK(sop_op_verify_detached_execute(op, sigs, msg_data, msg_len, &verifs) == SOP_OK);
+    CHECK(verifs != NULL);
+    sop_verifications_free(verifs);
+    verifs = NULL;
+    sop_op_verify_free(op);
+    op = NULL;
+
+    /* hard revocation without a reason code rejects all signatures */
+    CHECK(sop_certs_from_bytes(
+            ctx, revoked_hard_data, revoked_hard_len, "alice-revoked", &revoked_hard_certs) ==
+          SOP_OK);
+    CHECK(sop_op_verify_new(ctx, &op) == SOP_OK);
+    CHECK(sop_op_verify_add_signers(op, revoked_hard_certs) == SOP_OK);
+    CHECK(sop_op_verify_detached_execute(op, sigs, msg_data, msg_len, &verifs) ==
+          SOP_NO_SIGNATURE);
+    CHECK(verifs == NULL);
+    sop_op_verify_free(op);
+    op = NULL;
+
+    /* verifications keep their certificate references alive */
+    {
+        sop_certs *        tmpcerts = NULL;
+        sop_verifications *tmpverifs = NULL;
+        sop_buf *          tmp_text = NULL;
+        CHECK(sop_certs_from_bytes(ctx, cert_data, cert_len, "tmp", &tmpcerts) == SOP_OK);
+        CHECK(sop_op_verify_new(ctx, &op) == SOP_OK);
+        CHECK(sop_op_verify_add_signers(op, tmpcerts) == SOP_OK);
+        CHECK(sop_op_verify_detached_execute(op, sigs, msg_data, msg_len, &tmpverifs) ==
+              SOP_OK);
+        sop_certs_free(tmpcerts);
+        tmpcerts = NULL;
+        CHECK(tmpverifs != NULL);
+        CHECK(sop_verifications_get_signer_count(tmpverifs, 0, &signer_count) == SOP_OK &&
+              signer_count == 1);
+        CHECK(sop_verifications_to_text(tmpverifs, &tmp_text) == SOP_OK);
+        sop_buf_free(tmp_text);
+        sop_verifications_free(tmpverifs);
+        sop_op_verify_free(op);
+        op = NULL;
+    }
+
+    /* operation keeps signers alive after add_signers() */
+    {
+        sop_certs *        tmpcerts = NULL;
+        sop_verifications *tmpverifs = NULL;
+        CHECK(sop_certs_from_bytes(ctx, cert_data, cert_len, "tmp2", &tmpcerts) == SOP_OK);
+        CHECK(sop_op_verify_new(ctx, &op) == SOP_OK);
+        CHECK(sop_op_verify_add_signers(op, tmpcerts) == SOP_OK);
+        sop_certs_free(tmpcerts);
+        tmpcerts = NULL;
+        CHECK(sop_op_verify_detached_execute(op, sigs, msg_data, msg_len, &tmpverifs) ==
+              SOP_OK);
+        CHECK(tmpverifs != NULL);
+        sop_verifications_free(tmpverifs);
+        sop_op_verify_free(op);
+        op = NULL;
+    }
+
+    /* weak legacy keys and hashes are rejected by the verification policy */
+    {
+        uint8_t *  weak_cert = NULL, *weak_sig = NULL, *weak_msg = NULL;
+        size_t     weak_cert_len = 0, weak_sig_len = 0, weak_msg_len = 0;
+        sop_certs *weak_certs = NULL;
+        sop_sigs * weak_sigs = NULL;
+        CHECK(read_file(data_dir, "keyrings/1/pubring.gpg", &weak_cert, &weak_cert_len));
+        CHECK(read_file(data_dir, "test_messages/message.txt.sig", &weak_sig, &weak_sig_len));
+        CHECK(read_file(data_dir, "test_messages/message.txt", &weak_msg, &weak_msg_len));
+        CHECK(sop_certs_from_bytes(ctx, weak_cert, weak_cert_len, NULL, &weak_certs) ==
+              SOP_OK);
+        CHECK(sop_sigs_from_bytes(ctx, weak_sig, weak_sig_len, &weak_sigs) == SOP_OK);
+        CHECK(sop_op_verify_new(ctx, &op) == SOP_OK);
+        CHECK(sop_op_verify_add_signers(op, weak_certs) == SOP_OK);
+        CHECK(sop_op_verify_detached_execute(op, weak_sigs, weak_msg, weak_msg_len, &verifs) ==
+              SOP_NO_SIGNATURE);
+        CHECK(verifs == NULL);
+        sop_op_verify_free(op);
+        op = NULL;
+        sop_sigs_free(weak_sigs);
+        sop_certs_free(weak_certs);
+        free(weak_cert);
+        free(weak_sig);
+        free(weak_msg);
+    }
+
+    /* secret key material is not accepted as a certificate */
+    {
+        uint8_t *  seckey = NULL;
+        size_t     seckey_len = 0;
+        sop_certs *sec_certs = NULL;
+        CHECK(read_file(data_dir, "keyrings/1/secring.gpg", &seckey, &seckey_len));
+        CHECK(sop_certs_from_bytes(ctx, seckey, seckey_len, NULL, &sec_certs) == SOP_BAD_DATA);
+        CHECK(sec_certs == NULL);
+        free(seckey);
+    }
 
     sop_buf_free(body);
     body = NULL;
@@ -290,10 +506,19 @@ main(void)
     sigs = NULL;
     sop_certs_free(certs);
     certs = NULL;
+    sop_certs_free(certs2);
+    certs2 = NULL;
+    sop_certs_free(revoked_soft_certs);
+    revoked_soft_certs = NULL;
+    sop_certs_free(revoked_hard_certs);
+    revoked_hard_certs = NULL;
     sop_ctx_free(ctx);
     ctx = NULL;
     free(tampered);
     free(inline_data);
+    free(cert2_data);
+    free(revoked_soft_data);
+    free(revoked_hard_data);
     free(msg_data);
     free(sig_data);
     free(cert_data);

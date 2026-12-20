@@ -30,8 +30,9 @@
 * Add `libsopv` (`ENABLE_SOPV`, on by default): a shared library implementing
   the verification-only Stateless OpenPGP C API (`sopv.h`, version 1.0 plus the
   1.1 accessors) built from the librnp objects without depending on `librnp.so`,
-  installed with ELF SONAME `libsopv.so.0` and the CC0 `sopv.h` header in the
-  separate `sopv` install component.
+  installed with ELF SONAME `libsopv.so.0`; the library is in the `sopv`
+  runtime install component and the CC0 `sopv.h` header in the
+  `sopv_development` component (RPM packages `libsopv0` and `libsopv0-devel`).
 * Add `rnp_log_set_fd()` and `rnp_log_set_callback()` to direct the library's diagnostic
   log output to a file descriptor or a callback with user context instead of `stderr`.
   Installing a sink enables logging; passing `-1`/`NULL` restores the default.

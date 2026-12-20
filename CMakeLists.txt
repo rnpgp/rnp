@@ -99,6 +99,7 @@ option(SYSTEM_LIBSEXPP "Use system sexpp library" OFF)
 # dependency, so the libsexpp submodule is not needed at all, see issue #2252.
 option(ENABLE_G10 "Enable the G10 (GnuPG-style s-expression) key store support." ON)
 option(ENABLE_SOPV "Build the libsopv verification-only C API shared library." ON)
+set(SOPV_SOVERSION 0)
 # nlohmann/json is vendored as a single-header under src/lib/nlohmann/ — see
 # JSON_VENDORED below. This option is kept for documentation only; if set to
 # ON it would let a downstream consumer override the vendored copy via
