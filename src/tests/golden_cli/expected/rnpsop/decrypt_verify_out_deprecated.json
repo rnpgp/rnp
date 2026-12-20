@@ -1,0 +1,9 @@
+{
+  "exit": 23,
+  "stdout": [],
+  "stderr": [
+    "rnpsop: --verify-out is deprecated, use --verifications-out",
+    "rnpsop: signature verification requires both --verifications-out and --verify-with",
+    ""
+  ]
+}

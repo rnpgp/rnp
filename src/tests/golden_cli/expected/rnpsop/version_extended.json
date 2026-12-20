@@ -1,0 +1,14 @@
+{
+  "exit": 0,
+  "stdout": [
+    "RNP <VERSION>",
+    "librnp <VERSION>",
+    "Backend: <BACKEND>",
+    "Backend version: <BACKEND_VERSION>",
+    "librnp commit timestamp: <TIMESTAMP>",
+    "sopv interface version: 1.2",
+    "Targets: ~draft-dkg-openpgp-stateless-cli-16",
+    ""
+  ],
+  "stderr": []
+}

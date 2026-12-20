@@ -1,0 +1,9 @@
+{
+  "exit": 1,
+  "stdout": [],
+  "stderr": [
+    "failed to open key from missing.asc",
+    "fatal: failed to load key(s) from the file",
+    ""
+  ]
+}

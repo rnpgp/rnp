@@ -1,0 +1,207 @@
+[
+  {
+    "name": "help_long",
+    "description": "Long help prints the version banner and usage and exits 0",
+    "argv": ["--help"]
+  },
+  {
+    "name": "help_short",
+    "description": "Short help alias matches --help",
+    "argv": ["-h"]
+  },
+  {
+    "name": "version_long",
+    "description": "Long version prints the version banner and supported algorithms",
+    "argv": ["--version"]
+  },
+  {
+    "name": "version_short",
+    "description": "Short version alias matches --version",
+    "argv": ["-V"]
+  },
+  {
+    "name": "no_args",
+    "description": "No arguments prints the usage and exits 1",
+    "argv": []
+  },
+  {
+    "name": "unknown_option_long",
+    "description": "Unknown long option reports a getopt diagnostic and usage, exit 1",
+    "argv": ["--bogus"]
+  },
+  {
+    "name": "unknown_option_short",
+    "description": "Unknown short option reports a getopt diagnostic and usage, exit 1",
+    "argv": ["-Q"]
+  },
+  {
+    "name": "missing_value_output",
+    "description": "Option without its required argument is rejected by getopt",
+    "argv": ["--output"]
+  },
+  {
+    "name": "missing_value_userid",
+    "description": "Option without its required argument is rejected by getopt",
+    "argv": ["--userid"]
+  },
+  {
+    "name": "conflicting_commands",
+    "description": "Conflicting commands fail with exit 1",
+    "argv": ["-l", "-g"]
+  },
+  {
+    "name": "generate_alias_gen",
+    "description": "Short generate command alias accepts generation options (validation fails before key generation)",
+    "argv": ["--gen", "--numbits", "5", "--userid", "x"]
+  },
+  {
+    "name": "generate_alias_gen_key",
+    "description": "Generate command alias --gen-key",
+    "argv": ["--gen-key", "--numbits", "5", "--userid", "x"]
+  },
+  {
+    "name": "generate_alias_generate",
+    "description": "Generate command alias --generate",
+    "argv": ["--generate", "--numbits", "5", "--userid", "x"]
+  },
+  {
+    "name": "generate_command",
+    "description": "Canonical --generate-key command accepts generation options",
+    "argv": ["--generate-key", "--numbits", "5", "--userid", "x"]
+  },
+  {
+    "name": "export_alias",
+    "description": "Export command alias --export with a userid filter",
+    "argv": ["--export", "--userid", "foo", "--homedir", "{HOME}"]
+  },
+  {
+    "name": "export_command",
+    "description": "Export command --export-key with a positional filter",
+    "argv": ["--export-key", "foo", "--homedir", "{HOME}"]
+  },
+  {
+    "name": "export_autocrypt_key",
+    "description": "Autocrypt export fails cleanly on an empty keyring",
+    "argv": ["--export-autocrypt-key", "foo", "--homedir", "{HOME}"]
+  },
+  {
+    "name": "import_alias_key",
+    "description": "Import command alias --import-key reports a missing input file",
+    "argv": ["--import-key", "--homedir", "{HOME}", "missing.asc"]
+  },
+  {
+    "name": "import_command_keys",
+    "description": "Import command --import-keys reports a missing input file",
+    "argv": ["--import-keys", "--homedir", "{HOME}", "missing.asc"]
+  },
+  {
+    "name": "import_command_auto",
+    "description": "Import command --import reports a missing input file",
+    "argv": ["--import", "--homedir", "{HOME}", "missing.asc"]
+  },
+  {
+    "name": "import_sigs",
+    "description": "Import signatures command reports a missing input file",
+    "argv": ["--import-sigs", "--homedir", "{HOME}", "missing.asc"]
+  },
+  {
+    "name": "export_rev_alias",
+    "description": "Revocation export alias --export-rev without a key argument",
+    "argv": ["--export-rev", "--homedir", "{HOME}"]
+  },
+  {
+    "name": "export_revocation_command",
+    "description": "Revocation export command --export-revocation without a key argument",
+    "argv": ["--export-revocation", "--homedir", "{HOME}"]
+  },
+  {
+    "name": "revoke_key_missing_arg",
+    "description": "Revoke command without a key argument fails after loading the empty keyring",
+    "argv": ["--revoke-key", "--homedir", "{HOME}"]
+  },
+  {
+    "name": "remove_key_missing_arg",
+    "description": "Remove command without a key argument fails after loading the empty keyring",
+    "argv": ["--remove-key", "--homedir", "{HOME}"]
+  },
+  {
+    "name": "edit_key_missing_arg",
+    "description": "Edit command without a key argument fails after loading the empty keyring",
+    "argv": ["--edit-key", "--homedir", "{HOME}"]
+  },
+  {
+    "name": "showphoto_missing_arg",
+    "description": "Showphoto command without a key argument fails after loading the empty keyring",
+    "argv": ["--showphoto", "--homedir", "{HOME}"]
+  },
+  {
+    "name": "home_alias",
+    "description": "Alias --home is accepted for --homedir",
+    "argv": ["--home", "{HOME}", "--list-keys"]
+  },
+  {
+    "name": "list_keys_empty_homedir",
+    "description": "Listing keys in an empty homedir reports no keys and exits 1",
+    "argv": ["--homedir", "{HOME}", "--list-keys"]
+  },
+  {
+    "name": "list_keys_secret_empty",
+    "description": "Listing secret keys in an empty homedir reports no keys",
+    "argv": ["--homedir", "{HOME}", "--list-keys", "--secret"]
+  },
+  {
+    "name": "list_keys_with_sigs_empty",
+    "description": "Listing keys with --with-sigs in an empty homedir reports no keys",
+    "argv": ["--homedir", "{HOME}", "--list-keys", "--with-sigs"]
+  },
+  {
+    "name": "list_keys_short",
+    "description": "Short -l alias lists keys",
+    "argv": ["-l", "--homedir", "{HOME}"]
+  },
+  {
+    "name": "repeated_list_keys",
+    "description": "Repeating the same command is accepted",
+    "argv": ["--list-keys", "--list-keys", "--homedir", "{HOME}"]
+  },
+  {
+    "name": "numbits_invalid_text",
+    "description": "Non-numeric --numbits is rejected",
+    "argv": ["--numbits", "abc", "--userid", "x", "--generate-key"]
+  },
+  {
+    "name": "numbits_invalid_small",
+    "description": "Out-of-range --numbits is rejected",
+    "argv": ["--numbits", "5", "--userid", "x", "--generate-key"]
+  },
+  {
+    "name": "s2k_iterations_invalid",
+    "description": "Non-numeric --s2k-iterations is rejected",
+    "argv": ["--s2k-iterations", "abc", "--userid", "x", "--generate-key"]
+  },
+  {
+    "name": "s2k_msec_invalid",
+    "description": "Zero --s2k-msec is rejected",
+    "argv": ["--s2k-msec", "0", "--userid", "x", "--generate-key"]
+  },
+  {
+    "name": "repeated_userids_generate",
+    "description": "Multiple --userid values are rejected for key generation",
+    "argv": ["--userid", "a", "--userid", "b", "--generate-key"]
+  },
+  {
+    "name": "keyfile_missing",
+    "description": "Missing --keyfile is reported before the operation starts",
+    "argv": ["--keyfile", "missing.asc", "--list-keys"]
+  },
+  {
+    "name": "keystore_format_invalid",
+    "description": "Unknown --keystore-format is rejected during keystore setup",
+    "argv": ["--keystore-format", "BOGUS", "--homedir", "{HOME}", "--list-keys"]
+  },
+  {
+    "name": "debug_deprecated_quirk",
+    "description": "Deprecated --debug option warns and is ignored",
+    "argv": ["--list-keys", "--debug", "yes", "--homedir", "{HOME}"]
+  }
+]

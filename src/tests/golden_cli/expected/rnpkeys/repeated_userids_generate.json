@@ -1,0 +1,8 @@
+{
+  "exit": 1,
+  "stdout": [],
+  "stderr": [
+    "Only single userid is supported for generated keys",
+    ""
+  ]
+}

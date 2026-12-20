@@ -1,0 +1,9 @@
+{
+  "exit": 1,
+  "stdout": [],
+  "stderr": [
+    "Wrong iterations value: abc",
+    "Failed to process argument --s2k-iterations",
+    ""
+  ]
+}

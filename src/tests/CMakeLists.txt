@@ -380,4 +380,31 @@ if(Python3_EXECUTABLE)
             --schema-cache "${CMAKE_CURRENT_BINARY_DIR}/cbom-schema-cache"
   )
   set_tests_properties(capability-generators PROPERTIES TIMEOUT 300)
+
+  # Golden CLI snapshots: every case runs the built binary in a fresh process
+  # (so tests are re-entrant and never share getopt state) and compares the
+  # normalized stdout, stderr and exit status against checked-in expectations
+  # under golden_cli/expected/. Update after intentional behaviour changes with
+  # `python3 src/tests/cli_golden_tests.py ... --update`.
+  add_test(
+    NAME cli-golden
+    COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/cli_golden_tests.py"
+            --rnp "$<TARGET_FILE:rnp>"
+            --rnpkeys "$<TARGET_FILE:rnpkeys>"
+            --rnpsop "$<TARGET_FILE:rnpsop>"
+  )
+  set_tests_properties(cli-golden PROPERTIES TIMEOUT 600)
+
+  # Consistency checks for duplicated CLI help/man option metadata and
+  # algorithm name/default/capability projections.
+  add_test(
+    NAME cli-consistency
+    COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/cli_consistency.py"
+            --rnp "$<TARGET_FILE:rnp>"
+            --rnpkeys "$<TARGET_FILE:rnpkeys>"
+            --source-root "${PROJECT_SOURCE_DIR}"
+  )
+  set_tests_properties(cli-consistency PROPERTIES TIMEOUT 300)
 endif()

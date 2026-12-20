@@ -1,0 +1,21 @@
+{
+  "exit": 0,
+  "stdout": [
+    "rnp <VERSION>",
+    "Ribose Inc. <rnpgp@ribose.com>",
+    "Backend: <BACKEND>",
+    "Backend version: <BACKEND_VERSION>",
+    "Supported algorithms:",
+    "Public key: <ALGORITHMS>",
+    "Encryption: <ALGORITHMS>",
+    "AEAD: <ALGORITHMS>",
+    "Key protection: <ALGORITHMS>",
+    "Hash: <ALGORITHMS>",
+    "Compression: <ALGORITHMS>",
+    "Curves: <ALGORITHMS>",
+    "Please report security issues at (https://www.rnpgp.org/feedback) and",
+    "general bugs at https://github.com/rnpgp/rnp/issues.",
+    ""
+  ],
+  "stderr": []
+}

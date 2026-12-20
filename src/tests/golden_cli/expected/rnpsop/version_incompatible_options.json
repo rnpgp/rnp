@@ -1,0 +1,8 @@
+{
+  "exit": 83,
+  "stdout": [],
+  "stderr": [
+    "rnpsop: --extended, --backend, --sop-spec and --sopv are mutually exclusive",
+    ""
+  ]
+}

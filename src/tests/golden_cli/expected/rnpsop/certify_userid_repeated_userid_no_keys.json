@@ -1,0 +1,8 @@
+{
+  "exit": 19,
+  "stdout": [],
+  "stderr": [
+    "rnpsop: certify-userid requires at least one KEYS argument",
+    ""
+  ]
+}

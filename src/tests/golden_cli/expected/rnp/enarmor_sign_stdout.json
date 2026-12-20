@@ -1,0 +1,12 @@
+{
+  "exit": 0,
+  "stdout": [
+    "-----BEGIN PGP SIGNATURE-----",
+    "",
+    "aGVsbG8K",
+    "=WALx",
+    "-----END PGP SIGNATURE-----",
+    ""
+  ],
+  "stderr": []
+}
