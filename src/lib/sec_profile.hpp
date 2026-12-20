@@ -31,12 +31,9 @@
 #include <unordered_map>
 #include "repgp/repgp_def.h"
 #include "crypto/rng.h"
+#include "sec_profile_defs.hpp"
 
 namespace rnp {
-
-enum class FeatureType { Hash, Cipher, PublicKey };
-enum class SecurityLevel { Disabled, Insecure, Default };
-enum class SecurityAction { Any, VerifyKey, VerifyData };
 
 struct SecurityRule {
     FeatureType    type;
@@ -87,9 +84,28 @@ class SecurityProfile {
     SecurityLevel                    hash_level(pgp_hash_alg_t hash,
                                                 uint64_t       time,
                                                 SecurityAction action = SecurityAction::Any) const noexcept;
+    SecurityLevel                    level(FeatureType    type,
+                                           int            value,
+                                           uint64_t       time,
+                                           SecurityAction action = SecurityAction::Any) const noexcept;
     SecurityLevel                    def_level() const;
     const std::vector<SecurityRule> &rules() const noexcept;
 };
+
+/** Shipped policy status of a registry algorithm name, derived from the
+ *  built-in default profile definition. */
+enum class ShippedPolicyStatus : uint8_t { Default, Deprecated, Insecure };
+
+/** Compile a built-in profile definition into a SecurityProfile. */
+SecurityProfile compile_security_profile(BuiltinProfile profile);
+
+/** Policy status of an algorithm registry name under the built-in default
+ *  profile definition (independent of build gates and runtime rules). */
+ShippedPolicyStatus builtin_policy_status(const char *algorithm) noexcept;
+
+/** Whether the built-in FIPS profile disables the registry algorithm name
+ *  (independent of build gates and runtime rules). */
+bool builtin_fips_prohibited(const char *algorithm) noexcept;
 
 class SecurityContext {
     std::unordered_map<int, size_t> s2k_iterations_;

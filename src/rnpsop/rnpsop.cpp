@@ -102,6 +102,7 @@
 
 #include "str-utils.h"
 #include "crypto/alg_registry.h"
+#include "sec_profile_defs.hpp"
 
 /* The feature-indicator macros are emitted into rnp_export.h; accept both the
  * original and the renamed spelling. */
@@ -2150,62 +2151,134 @@ is_known_subcommand(const std::string &sub)
            (sub == "change-key-password") || (sub == "update-key");
 }
 
-#if defined(RNPSOP_HAVE_CRYPTO_REFRESH)
 static bool
-alg_feature_supported(const char *alg)
+profile_alg_supported(const char *alg)
 {
+    if (!alg) {
+        return true;
+    }
     bool supported = false;
     return !rnp_supports_feature(RNP_FEATURE_PK_ALG, alg, &supported) && supported;
 }
-#endif
-
-enum generate_profile_t {
-    RNPSOP_PROFILE_RFC4880,
-    RNPSOP_PROFILE_RFC9580,
-    RNPSOP_PROFILE_RFC9980,
-};
 
 static bool
-generate_profile_supported(generate_profile_t profile)
+generate_profile_supported(const rnp::BuiltinProfileSpec *profile)
 {
-    if (profile == RNPSOP_PROFILE_RFC4880) {
-        return true;
+    if (!profile || !profile->generate_primary) {
+        return false;
     }
-#if defined(RNPSOP_HAVE_CRYPTO_REFRESH)
-    if (profile == RNPSOP_PROFILE_RFC9580) {
-        return alg_feature_supported(RNP_ALGNAME_ED448) &&
-               alg_feature_supported(RNP_ALGNAME_X448);
-    }
-#if defined(RNPSOP_HAVE_PQC)
-    if (profile == RNPSOP_PROFILE_RFC9980) {
-        return alg_feature_supported(RNP_ALGNAME_DILITHIUM3_ED25519) &&
-               alg_feature_supported(RNP_ALGNAME_KYBER768_X25519);
-    }
-#endif
-#endif
-    return false;
+    return profile_alg_supported(profile->generate_primary) &&
+           profile_alg_supported(profile->generate_subkey);
 }
 
 static bool
-parse_generate_profile(const std::string &name, generate_profile_t &profile)
+parse_generate_profile(const std::string &name, const rnp::BuiltinProfileSpec *&profile)
 {
-    if ((name == "rfc4880") || (name == "default") || (name == "compatibility")) {
-        profile = RNPSOP_PROFILE_RFC4880;
-        return true;
+    const rnp::BuiltinProfileSpec *found =
+      rnp::find_builtin_profile_for(name.c_str(), rnp::ProfileUsageGenerateKey);
+    if (!found || !found->generate_primary || !generate_profile_supported(found)) {
+        return false;
     }
-#if defined(RNPSOP_HAVE_CRYPTO_REFRESH)
-    if ((name == "rfc9580") || (name == "performance")) {
-        profile = RNPSOP_PROFILE_RFC9580;
-        return generate_profile_supported(profile);
+    profile = found;
+    return true;
+}
+
+static void
+print_profile_line(const rnp::BuiltinProfileSpec &profile,
+                   const char *                   summary,
+                   bool                           include_generate_aliases)
+{
+    if (!summary) {
+        return;
     }
-#if defined(RNPSOP_HAVE_PQC)
-    if ((name == "rfc9980") || (name == "security")) {
-        profile = RNPSOP_PROFILE_RFC9980;
-        return generate_profile_supported(profile);
+    std::string aliases;
+    size_t      alias_count = 0;
+    auto        add_alias = [&](const char *alias) {
+        if (!alias) {
+            return;
+        }
+        if (!aliases.empty()) {
+            aliases += ", ";
+        }
+        aliases += alias;
+        alias_count++;
+    };
+    if (include_generate_aliases) {
+        for (const char *const *alias = profile.generate_aliases; *alias; alias++) {
+            add_alias(*alias);
+        }
     }
-#endif
-#endif
-    return false;
+    for (const char *const *alias = profile.aliases; *alias; alias++) {
+        add_alias(*alias);
+    }
+    std::string line = std::string(profile.name) + ": " + summary;
+    if (alias_count) {
+        line += (alias_count == 1) ? " (alias: " : " (aliases: ";
+        line += aliases;
+        line += ")";
+    }
+    printf("%s\n", line.c_str());
+}
+
+static int
+apply_profile_rules(rnp_ffi_t ffi, const rnp::BuiltinProfileSpec &profile)
+{
+    if (profile.id == rnp::BuiltinProfile::Default) {
+        return SOP_OK;
+    }
+    size_t                         count = 0;
+    const rnp::BuiltinProfileRule *rules = rnp::builtin_profile_rules(&count);
+    for (size_t i = 0; i < count; i++) {
+        const rnp::BuiltinProfileRule &rule = rules[i];
+        if ((rule.profile != profile.id) || !rnp::builtin_profile_rule_enabled(rule)) {
+            continue;
+        }
+        const char *type = NULL;
+        switch (rule.feature) {
+        case rnp::FeatureType::Hash:
+            type = RNP_FEATURE_HASH_ALG;
+            break;
+        case rnp::FeatureType::Cipher:
+            type = RNP_FEATURE_SYMM_ALG;
+            break;
+        case rnp::FeatureType::PublicKey:
+            type = RNP_FEATURE_PK_ALG;
+            break;
+        }
+        if (!type) {
+            continue;
+        }
+        uint32_t flags = 0;
+        if (rule.override) {
+            flags |= RNP_SECURITY_OVERRIDE;
+        }
+        switch (rule.action) {
+        case rnp::SecurityAction::VerifyKey:
+            flags |= RNP_SECURITY_VERIFY_KEY;
+            break;
+        case rnp::SecurityAction::VerifyData:
+            flags |= RNP_SECURITY_VERIFY_DATA;
+            break;
+        case rnp::SecurityAction::Any:
+            break;
+        }
+        uint32_t level = RNP_SECURITY_DEFAULT;
+        switch (rule.level) {
+        case rnp::SecurityLevel::Disabled:
+            level = RNP_SECURITY_PROHIBITED;
+            break;
+        case rnp::SecurityLevel::Insecure:
+            level = RNP_SECURITY_INSECURE;
+            break;
+        case rnp::SecurityLevel::Default:
+            level = RNP_SECURITY_DEFAULT;
+            break;
+        }
+        if (rnp_add_security_rule(ffi, type, rule.algorithm, flags, rule.from, level)) {
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+    }
+    return SOP_OK;
 }
 
 static int
@@ -2229,23 +2302,24 @@ cmd_list_profiles(int argc, char **argv)
         warn_msg("unsupported subcommand '%s'", argv[first]);
         return SOP_UNSUPPORTED_SUBCOMMAND;
     }
+    size_t                         count = 0;
+    const rnp::BuiltinProfileSpec *profiles = rnp::builtin_profiles(&count);
     if (sub == "generate-key") {
-        printf("rfc4880: RSA 4096 primary (certify, sign) and RSA 4096 encryption subkey "
-               "(aliases: default, compatibility)\n");
-        if (generate_profile_supported(RNPSOP_PROFILE_RFC9580)) {
-            printf("rfc9580: v6 certificate with ED448 primary (certify, sign) and X448 "
-                   "encryption subkey (alias: performance)\n");
-        }
-        if (generate_profile_supported(RNPSOP_PROFILE_RFC9980)) {
-            printf("rfc9980: v6 certificate with ML-DSA-65+Ed25519 primary (certify, sign) "
-                   "and ML-KEM-768+X25519 encryption subkey (alias: security)\n");
+        for (size_t i = 0; i < count; i++) {
+            if ((profiles[i].usage & rnp::ProfileUsageGenerateKey) &&
+                profiles[i].generate_primary && generate_profile_supported(&profiles[i])) {
+                print_profile_line(profiles[i], profiles[i].generate_summary, true);
+            }
         }
         return SOP_OK;
     }
     if (sub == "encrypt") {
-        printf("default: SEIPDv2 when all recipient certificates support it, otherwise "
-               "SEIPDv1; passwords use iterated-and-salted S2K with maximum iterations "
-               "(aliases: compatibility, performance, security)\n");
+        for (size_t i = 0; i < count; i++) {
+            if ((profiles[i].usage & rnp::ProfileUsageEncrypt) &&
+                profiles[i].encrypt_summary) {
+                print_profile_line(profiles[i], profiles[i].encrypt_summary, false);
+            }
+        }
         return SOP_OK;
     }
     /* the other rnpsop subcommands do not accept a --profile option */
@@ -2981,10 +3055,14 @@ cmd_encrypt(int argc, char **argv)
         }
         cert_args.push_back(arg);
     }
-    if (has_profile && (profile != "default") && (profile != "compatibility") &&
-        (profile != "performance") && (profile != "security")) {
-        warn_msg("unsupported profile '%s'", profile.c_str());
-        return SOP_UNSUPPORTED_PROFILE;
+    const rnp::BuiltinProfileSpec *encrypt_profile = NULL;
+    if (has_profile) {
+        encrypt_profile =
+          rnp::find_builtin_profile_for(profile.c_str(), rnp::ProfileUsageEncrypt);
+        if (!encrypt_profile) {
+            warn_msg("unsupported profile '%s'", profile.c_str());
+            return SOP_UNSUPPORTED_PROFILE;
+        }
     }
     if (!has_for) {
         for_mode = "any";
@@ -3012,6 +3090,9 @@ cmd_encrypt(int argc, char **argv)
 
     RnpFfi ffi;
     if (!ffi.ok()) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    if (encrypt_profile && (apply_profile_rules(ffi.get(), *encrypt_profile) != SOP_OK)) {
         return SOP_UNSPECIFIED_FAILURE;
     }
     RnpInput in;
@@ -3602,7 +3683,7 @@ cmd_decrypt(int argc, char **argv)
 
 static int
 generate_profile_key(rnp_ffi_t                       ffi,
-                     generate_profile_t              profile,
+                     const rnp::BuiltinProfileSpec & profile,
                      const std::vector<std::string> &userids,
                      bool                            has_password,
                      const std::string &             password,
@@ -3610,14 +3691,16 @@ generate_profile_key(rnp_ffi_t                       ffi,
                      RnpKey &                        primary)
 {
 #if defined(RNPSOP_HAVE_CRYPTO_REFRESH)
-    const bool        pqc = (profile == RNPSOP_PROFILE_RFC9980);
-    const char *      primary_alg = pqc ? RNP_ALGNAME_DILITHIUM3_ED25519 : RNP_ALGNAME_ED448;
-    const char *      subkey_alg = pqc ? RNP_ALGNAME_KYBER768_X25519 : RNP_ALGNAME_X448;
+    const char *      primary_alg = profile.generate_primary;
+    const char *      subkey_alg = profile.generate_subkey;
     rnp_op_generate_t op = NULL;
     rnp_op_generate_t subop = NULL;
     int               err = SOP_UNSPECIFIED_FAILURE;
 
-    if (rnp_op_generate_create(&op, ffi, primary_alg) || rnp_op_generate_set_v6_key(op) ||
+    if (rnp_op_generate_create(&op, ffi, primary_alg) ||
+        (profile.generate_primary_bits &&
+         rnp_op_generate_set_bits(op, profile.generate_primary_bits)) ||
+        (profile.generate_v6 && rnp_op_generate_set_v6_key(op)) ||
         (!userids.empty() && rnp_op_generate_set_userid(op, userids[0].c_str())) ||
         rnp_op_generate_add_usage(op, "certify") || rnp_op_generate_add_usage(op, "sign")) {
         warn_msg("failed to initialize primary key generation");
@@ -3628,8 +3711,10 @@ generate_profile_key(rnp_ffi_t                       ffi,
         warn_msg("primary key generation failed");
         goto done;
     }
-    if (!signing_only) {
+    if (!signing_only && subkey_alg) {
         if (rnp_op_generate_subkey_create(&subop, ffi, primary.key, subkey_alg) ||
+            (profile.generate_subkey_bits &&
+             rnp_op_generate_set_bits(subop, profile.generate_subkey_bits)) ||
             rnp_op_generate_add_usage(subop, "encrypt")) {
             warn_msg("failed to initialize subkey generation");
             goto done;
@@ -3753,7 +3838,11 @@ cmd_generate_key(int argc, char **argv)
         }
         userids.push_back(arg);
     }
-    generate_profile_t gen_profile = RNPSOP_PROFILE_RFC4880;
+    const rnp::BuiltinProfileSpec *gen_profile =
+      rnp::find_builtin_profile_for("rfc4880", rnp::ProfileUsageGenerateKey);
+    if (!gen_profile) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
     if (has_profile && !parse_generate_profile(profile, gen_profile)) {
         warn_msg("unsupported profile '%s'", profile.c_str());
         return SOP_UNSUPPORTED_PROFILE;
@@ -3765,7 +3854,7 @@ cmd_generate_key(int argc, char **argv)
             return SOP_EXPECTED_TEXT;
         }
     }
-    if (userids.empty() && (gen_profile == RNPSOP_PROFILE_RFC4880)) {
+    if (userids.empty() && gen_profile->generate_requires_userid) {
         warn_msg("generate-key requires at least one USERID");
         return SOP_BAD_DATA;
     }
@@ -3773,18 +3862,22 @@ cmd_generate_key(int argc, char **argv)
     if (!ffi.ok()) {
         return SOP_UNSPECIFIED_FAILURE;
     }
+    if (apply_profile_rules(ffi.get(), *gen_profile) != SOP_OK) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
     RnpKey primary;
-    if (gen_profile == RNPSOP_PROFILE_RFC4880) {
-        rnp_result_t ret = rnp_generate_key_ex(ffi.get(),
-                                               "RSA",
-                                               signing_only ? NULL : "RSA",
-                                               4096,
-                                               4096,
-                                               NULL,
-                                               NULL,
-                                               userids[0].c_str(),
-                                               has_password ? password.c_str() : NULL,
-                                               &primary.key);
+    if (!gen_profile->generate_v6) {
+        rnp_result_t ret =
+          rnp_generate_key_ex(ffi.get(),
+                              gen_profile->generate_primary,
+                              signing_only ? NULL : gen_profile->generate_subkey,
+                              gen_profile->generate_primary_bits,
+                              gen_profile->generate_subkey_bits,
+                              NULL,
+                              NULL,
+                              userids[0].c_str(),
+                              has_password ? password.c_str() : NULL,
+                              &primary.key);
         if (ret || !primary.key) {
             warn_msg("key generation failed: %s", rnp_result_to_string(ret));
             return SOP_UNSPECIFIED_FAILURE;
@@ -3808,7 +3901,7 @@ cmd_generate_key(int argc, char **argv)
         }
     } else {
         int err = generate_profile_key(
-          ffi.get(), gen_profile, userids, has_password, password, signing_only, primary);
+          ffi.get(), *gen_profile, userids, has_password, password, signing_only, primary);
         if (err != SOP_OK) {
             return err;
         }

@@ -7550,16 +7550,22 @@ TEST_F(rnp_tests, test_ffi_security_profile)
       rnp_get_security_rule(ffi, RNP_FEATURE_HASH_ALG, "MD5", 0, &flags, &from, &level));
     assert_int_equal(from, 0);
 #if defined(RNP_FIPS_MODE)
-    /* The FIPS default profile disables MD5 from time 0; at later times the
-     * regular insecure rule (greater `from`) still wins. */
+    /* The FIPS Disabled rule wins for every timestamp and action. */
     assert_int_equal(level, RNP_SECURITY_PROHIBITED);
 #else
     assert_int_equal(level, RNP_SECURITY_DEFAULT);
 #endif
     assert_rnp_success(rnp_get_security_rule(
       ffi, RNP_FEATURE_HASH_ALG, "MD5", time(NULL), &flags, &from, &level));
+#if defined(RNP_FIPS_MODE)
+    /* The FIPS Disabled rule wins for every timestamp and action. */
+    assert_int_equal(from, 0);
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+    assert_int_equal(flags, 0);
+#else
     assert_int_equal(from, MD5_FROM);
     assert_int_equal(level, RNP_SECURITY_INSECURE);
+#endif
     assert_rnp_success(rnp_get_security_rule(
       ffi, RNP_FEATURE_HASH_ALG, "MD5", MD5_FROM - 1, &flags, &from, &level));
     assert_int_equal(from, 0);
@@ -7653,9 +7659,15 @@ TEST_F(rnp_tests, test_ffi_security_profile)
     assert_int_equal(removed, 1);
     assert_rnp_success(rnp_get_security_rule(
       ffi, RNP_FEATURE_HASH_ALG, "MD5", time(NULL), &flags, &from, &level));
+#if defined(RNP_FIPS_MODE)
+    assert_int_equal(from, 0);
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+    assert_int_equal(flags, 0);
+#else
     assert_int_equal(from, MD5_FROM);
     assert_int_equal(level, RNP_SECURITY_INSECURE);
     assert_int_equal(flags, 0);
+#endif
     /* Add for data sigs only */
     assert_rnp_success(rnp_add_security_rule(ffi,
                                              RNP_FEATURE_HASH_ALG,
@@ -7666,9 +7678,15 @@ TEST_F(rnp_tests, test_ffi_security_profile)
     flags = RNP_SECURITY_VERIFY_DATA;
     assert_rnp_success(rnp_get_security_rule(
       ffi, RNP_FEATURE_HASH_ALG, "MD5", time(NULL), &flags, &from, &level));
+#if defined(RNP_FIPS_MODE)
+    assert_int_equal(from, 0);
+    assert_int_equal(flags, 0);
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+#else
     assert_int_equal(from, MD5_FROM + 1);
     assert_int_equal(flags, RNP_SECURITY_VERIFY_DATA);
     assert_int_equal(level, RNP_SECURITY_DEFAULT);
+#endif
     /* Add for key sigs only */
     assert_rnp_success(rnp_add_security_rule(ffi,
                                              RNP_FEATURE_HASH_ALG,
@@ -7679,9 +7697,15 @@ TEST_F(rnp_tests, test_ffi_security_profile)
     flags = RNP_SECURITY_VERIFY_KEY;
     assert_rnp_success(rnp_get_security_rule(
       ffi, RNP_FEATURE_HASH_ALG, "MD5", time(NULL), &flags, &from, &level));
+#if defined(RNP_FIPS_MODE)
+    assert_int_equal(from, 0);
+    assert_int_equal(flags, 0);
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+#else
     assert_int_equal(from, MD5_FROM + 2);
     assert_int_equal(flags, RNP_SECURITY_VERIFY_KEY);
     assert_int_equal(level, RNP_SECURITY_DEFAULT);
+#endif
     /* Remove added two rules */
     assert_rnp_success(rnp_remove_security_rule(ffi,
                                                 RNP_FEATURE_HASH_ALG,
@@ -7759,6 +7783,43 @@ TEST_F(rnp_tests, test_ffi_security_profile)
     /* SHA1 - now, data verify disabled, key sig verify is enabled */
     flags = 0;
     auto now = time(NULL);
+#if defined(RNP_FIPS_MODE)
+    /* The FIPS Disabled rule wins for every timestamp and action. */
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_HASH_ALG, "SHA1", now, &flags, &from, &level));
+    assert_int_equal(from, 0);
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+    assert_int_equal(flags, 0);
+    flags = 0;
+    assert_rnp_success(rnp_get_security_rule(
+      ffi, RNP_FEATURE_HASH_ALG, "SHA1", SHA1_DATA_FROM - 1, &flags, &from, &level));
+    assert_int_equal(from, 0);
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+    flags = RNP_SECURITY_VERIFY_DATA;
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_HASH_ALG, "SHA1", now, &flags, &from, &level));
+    assert_int_equal(from, 0);
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+    assert_int_equal(flags, 0);
+    flags = RNP_SECURITY_VERIFY_KEY;
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_HASH_ALG, "SHA1", now, &flags, &from, &level));
+    assert_int_equal(from, 0);
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+    assert_int_equal(flags, 0);
+    flags = RNP_SECURITY_VERIFY_KEY;
+    assert_rnp_success(rnp_get_security_rule(
+      ffi, RNP_FEATURE_HASH_ALG, "SHA1", SHA1_KEY_FROM + 5, &flags, &from, &level));
+    assert_int_equal(from, 0);
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+    assert_int_equal(flags, 0);
+    flags = 0;
+    assert_rnp_success(rnp_get_security_rule(
+      ffi, RNP_FEATURE_HASH_ALG, "SHA1", SHA1_KEY_FROM + 5, &flags, &from, &level));
+    assert_int_equal(from, 0);
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+    assert_int_equal(flags, 0);
+#else
     bool sha1_cutoff = now > SHA1_KEY_FROM;
     /* This would pick default rule closer to the date independent on usage */
     assert_rnp_success(
@@ -7772,11 +7833,7 @@ TEST_F(rnp_tests, test_ffi_security_profile)
     assert_rnp_success(rnp_get_security_rule(
       ffi, RNP_FEATURE_HASH_ALG, "SHA1", SHA1_DATA_FROM - 1, &flags, &from, &level));
     assert_int_equal(from, 0);
-#if defined(RNP_FIPS_MODE)
-    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
-#else
     assert_int_equal(level, RNP_SECURITY_DEFAULT);
-#endif
     flags = RNP_SECURITY_VERIFY_DATA;
     assert_rnp_success(rnp_get_security_rule(
       ffi, RNP_FEATURE_HASH_ALG, "SHA1", time(NULL), &flags, &from, &level));
@@ -7787,13 +7844,7 @@ TEST_F(rnp_tests, test_ffi_security_profile)
     assert_rnp_success(
       rnp_get_security_rule(ffi, RNP_FEATURE_HASH_ALG, "SHA1", now, &flags, &from, &level));
     expect_from = sha1_cutoff ? SHA1_KEY_FROM : 0;
-    uint32_t expect_level_no_cutoff;
-#if defined(RNP_FIPS_MODE)
-    expect_level_no_cutoff = RNP_SECURITY_PROHIBITED;
-#else
-    expect_level_no_cutoff = RNP_SECURITY_DEFAULT;
-#endif
-    auto expect_level = sha1_cutoff ? RNP_SECURITY_INSECURE : expect_level_no_cutoff;
+    auto expect_level = sha1_cutoff ? RNP_SECURITY_INSECURE : RNP_SECURITY_DEFAULT;
     expect_usage = sha1_cutoff ? RNP_SECURITY_VERIFY_KEY : 0;
     assert_int_equal(from, expect_from);
     assert_int_equal(level, expect_level);
@@ -7810,6 +7861,7 @@ TEST_F(rnp_tests, test_ffi_security_profile)
     assert_int_equal(from, SHA1_KEY_FROM);
     assert_int_equal(level, RNP_SECURITY_INSECURE);
     assert_int_equal(flags, RNP_SECURITY_VERIFY_KEY);
+#endif
 
     rnp_ffi_destroy(ffi);
 }

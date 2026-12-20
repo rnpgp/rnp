@@ -1,6 +1,32 @@
 = Security and FIPS mode
 :toc:
 
+== Security profiles
+
+The built-in security profiles are defined from one shared rule set
+(`src/lib/sec_profile_defs.hpp`): `default`, `fips`, `rfc4880` (alias
+`compatibility`), `rfc9580` (alias `performance`), `rfc9980` (alias
+`security`), and `librepgp` (LibrePGP compatibility; aliases
+`librepgp-compatibility` and `v5`). Each rule names an algorithm from the
+algorithm registry and carries its feature type, action, security level,
+effective time, and override flag. The same definition compiles into the
+active `SecurityProfile`, drives the named `rnpsop` profiles, and provides
+the policy and FIPS status reported by `rnp --capabilities` and the CBOM.
+
+When several rules match a lookup:
+
+* an explicit override rule takes precedence (an exact-action override
+  before a wildcard override, then the later `from`, then the most recently
+  added rule);
+* otherwise a `Disabled` rule takes precedence over `Insecure` and default
+  rules, regardless of the effective time;
+* otherwise the rule with the later `from` applies, and the stricter level
+  wins ties.
+
+Applications can still add, remove, or override rules at runtime with
+`rnp_add_security_rule()`, `rnp_remove_security_rule()`, and the related
+FFI calls. A `Disabled` rule can only be relaxed by an explicit override.
+
 == FIPS-compliant mode
 
 `rnp` can be built with a FIPS-compliant default security profile. This is a
@@ -47,9 +73,10 @@ cmake -B build \
 
 === What FIPS mode does
 
-When `RNP_FIPS_MODE` is defined, the default `SecurityProfile` (see
-`src/lib/sec_profile.cpp`) marks the following non-FIPS-approved
-algorithms as `Disabled`, regardless of object creation time:
+When `RNP_FIPS_MODE` is defined, the active `SecurityProfile` is compiled
+from the built-in FIPS profile (see `src/lib/sec_profile_defs.hpp`), which
+marks the following non-FIPS-approved algorithms as `Disabled`, regardless
+of object creation time:
 
 * Symmetric: TWOFISH, CAST5, IDEA, BLOWFISH, SM4
 * Hash: MD5, SHA1, RIPEMD160
@@ -57,7 +84,9 @@ algorithms as `Disabled`, regardless of object creation time:
 
 `Disabled` is stricter than `Insecure`: disabled algorithms cannot be
 used at all unless an explicit per-rule override is added via
-`rnp_add_security_rule()` with the `RNP_SECURITY_OVERRIDE` flag.
+`rnp_add_security_rule()` with the `RNP_SECURITY_OVERRIDE` flag. A disabled
+rule takes precedence over `Insecure` and default rules at every timestamp
+and for every action.
 
 DSA, RSA, ECDSA, and ECDH remain available subject to the OpenSSL FIPS
 provider's own key-size and curve policy. `rnp` defers those checks to

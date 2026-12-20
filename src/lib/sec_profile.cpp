@@ -25,11 +25,12 @@
  */
 
 #include "sec_profile.hpp"
+#include "crypto/alg_registry.h"
 #include "types.h"
 #include "defaults.h"
-#include "crypto/alg_registry.h"
 #include <ctime>
 #include <algorithm>
+#include <cstring>
 
 namespace rnp {
 bool
@@ -130,24 +131,87 @@ SecurityProfile::has_rule(FeatureType    type,
     return false;
 }
 
+static int
+action_specificity(SecurityAction rule_action, SecurityAction query_action) noexcept
+{
+    if (query_action == SecurityAction::Any) {
+        return rule_action != SecurityAction::Any;
+    }
+    return (rule_action == query_action) ? 2 : 1;
+}
+
+/* Select the rule matching the given feature, time and action.
+ *
+ * Ranking, from highest to lowest:
+ *  - override rules before regular rules; among overrides, an exact action
+ *    beats a wildcard action, then the later `from` wins, then the most
+ *    recently added rule;
+ *  - regular `Disabled` rules before other regular rules (a disabled
+ *    algorithm cannot be re-enabled without an explicit override);
+ *  - other regular rules by later `from`, with the stricter level winning
+ *    ties.
+ */
+static const SecurityRule *
+select_rule(const std::vector<SecurityRule> &rules,
+            FeatureType                      type,
+            int                              value,
+            uint64_t                         time,
+            SecurityAction                   action) noexcept
+{
+    const SecurityRule *best_override = nullptr;
+    size_t              best_override_idx = 0;
+    const SecurityRule *best_disabled = nullptr;
+    const SecurityRule *best = nullptr;
+
+    for (size_t idx = 0; idx < rules.size(); idx++) {
+        const auto &rule = rules[idx];
+        if (!rule.matches(type, value, time, action)) {
+            continue;
+        }
+        if (rule.override) {
+            if (!best_override) {
+                best_override = &rule;
+                best_override_idx = idx;
+                continue;
+            }
+            int rule_spec = action_specificity(rule.action, action);
+            int best_spec = action_specificity(best_override->action, action);
+            if ((rule_spec > best_spec) ||
+                ((rule_spec == best_spec) &&
+                 ((rule.from > best_override->from) ||
+                  ((rule.from == best_override->from) && (idx > best_override_idx))))) {
+                best_override = &rule;
+                best_override_idx = idx;
+            }
+            continue;
+        }
+        if (rule.level == SecurityLevel::Disabled) {
+            if (!best_disabled || (rule.from > best_disabled->from)) {
+                best_disabled = &rule;
+            }
+            continue;
+        }
+        if (!best || (rule.from > best->from) ||
+            ((rule.from == best->from) && (rule.level < best->level))) {
+            best = &rule;
+        }
+    }
+    if (best_override) {
+        return best_override;
+    }
+    if (best_disabled) {
+        return best_disabled;
+    }
+    return best;
+}
+
 const SecurityRule &
 SecurityProfile::get_rule(FeatureType    type,
                           int            value,
                           uint64_t       time,
                           SecurityAction action) const
 {
-    const SecurityRule *res = nullptr;
-    for (auto &rule : rules_) {
-        if (!rule.matches(type, value, time, action)) {
-            continue;
-        }
-        if (rule.override) {
-            return rule;
-        }
-        if (!res || (res->from < rule.from)) {
-            res = &rule;
-        }
-    }
+    const SecurityRule *res = select_rule(rules_, type, value, time, action);
     if (!res) {
         throw rnp::rnp_exception(RNP_ERROR_BAD_PARAMETERS);
     }
@@ -155,20 +219,21 @@ SecurityProfile::get_rule(FeatureType    type,
 }
 
 SecurityLevel
+SecurityProfile::level(FeatureType    type,
+                       int            value,
+                       uint64_t       time,
+                       SecurityAction action) const noexcept
+{
+    const SecurityRule *res = select_rule(rules_, type, value, time, action);
+    return res ? res->level : def_level();
+}
+
+SecurityLevel
 SecurityProfile::hash_level(pgp_hash_alg_t hash,
                             uint64_t       time,
                             SecurityAction action) const noexcept
 {
-    if (!has_rule(FeatureType::Hash, hash, time, action)) {
-        return def_level();
-    }
-
-    try {
-        return get_rule(FeatureType::Hash, hash, time, action).level;
-    } catch (const std::exception &e) {
-        /* this should never happen however we need to satisfy noexcept specifier */
-        return def_level();
-    }
+    return level(FeatureType::Hash, hash, time, action);
 }
 
 SecurityLevel
@@ -184,94 +249,136 @@ SecurityProfile::rules() const noexcept
 }
 
 static bool
-profile_feature_type(registry::AlgType type, FeatureType &ftype)
+alg_type_matches_feature(registry::AlgType atype, FeatureType feature) noexcept
 {
-    switch (type) {
-    case registry::AlgType::Hash:
-        ftype = FeatureType::Hash;
-        return true;
-    case registry::AlgType::SymmetricCipher:
-        ftype = FeatureType::Cipher;
-        return true;
-    case registry::AlgType::PublicKey:
-    case registry::AlgType::Kem:
-        ftype = FeatureType::PublicKey;
-        return true;
-    case registry::AlgType::Aead:
+    switch (feature) {
+    case FeatureType::Hash:
+        return atype == registry::AlgType::Hash;
+    case FeatureType::Cipher:
+        return atype == registry::AlgType::SymmetricCipher;
+    case FeatureType::PublicKey:
+        return (atype == registry::AlgType::PublicKey) || (atype == registry::AlgType::Kem);
+    }
+    return false;
+}
+
+static bool
+append_profile_rules(SecurityProfile &profile, BuiltinProfile id)
+{
+    const BuiltinProfileSpec *spec = builtin_profile_by_id(id);
+    if (!spec) {
         return false;
+    }
+    if ((spec->base != BuiltinProfile::None) && !append_profile_rules(profile, spec->base)) {
+        return false;
+    }
+    size_t                    rule_count = 0;
+    const BuiltinProfileRule *rows = builtin_profile_rules(&rule_count);
+    for (size_t i = 0; i < rule_count; i++) {
+        const BuiltinProfileRule &row = rows[i];
+        if ((row.profile != id) || !builtin_profile_rule_enabled(row)) {
+            continue;
+        }
+        const registry::AlgInfo *info = registry::find(row.algorithm);
+        if (!info || !alg_type_matches_feature(info->type, row.feature)) {
+            continue;
+        }
+        for (size_t c = 0; (c < registry::MAX_CODES) && info->codes[c].spec; c++) {
+            int feature = info->codes[c].code;
+            if ((row.feature == FeatureType::PublicKey) && (feature == 0) &&
+                (strcmp(row.algorithm, RNP_ALGNAME_PERSISTENT_SYMMETRIC) == 0)) {
+                feature = PGP_PKA_PERSISTENT_SYMMETRIC;
+            }
+            SecurityRule rule(row.feature, feature, row.level, row.from, row.action);
+            rule.override = row.override;
+            profile.add_rule(rule);
+        }
+    }
+    return true;
+}
+
+SecurityProfile
+compile_security_profile(BuiltinProfile profile)
+{
+    SecurityProfile result;
+    if (profile != BuiltinProfile::None) {
+        append_profile_rules(result, profile);
+    }
+    return result;
+}
+
+static bool
+profile_chain_contains(BuiltinProfile profile, BuiltinProfile ancestor) noexcept
+{
+    for (BuiltinProfile id = profile; id != BuiltinProfile::None;) {
+        if (id == ancestor) {
+            return true;
+        }
+        const BuiltinProfileSpec *spec = builtin_profile_by_id(id);
+        if (!spec) {
+            return false;
+        }
+        id = spec->base;
+    }
+    return false;
+}
+
+ShippedPolicyStatus
+builtin_policy_status(const char *algorithm) noexcept
+{
+    if (!algorithm) {
+        return ShippedPolicyStatus::Default;
+    }
+    size_t                    rule_count = 0;
+    const BuiltinProfileRule *rows = builtin_profile_rules(&rule_count);
+    for (size_t i = 0; i < rule_count; i++) {
+        const BuiltinProfileRule &row = rows[i];
+        if (!profile_chain_contains(BuiltinProfile::Default, row.profile)) {
+            continue;
+        }
+        if ((strcmp(row.algorithm, algorithm) == 0) &&
+            ((row.level == SecurityLevel::Disabled) ||
+             (row.level == SecurityLevel::Insecure))) {
+            return ShippedPolicyStatus::Insecure;
+        }
+    }
+    if (builtin_algorithm_deprecated(algorithm)) {
+        return ShippedPolicyStatus::Deprecated;
+    }
+    return ShippedPolicyStatus::Default;
+}
+
+bool
+builtin_fips_prohibited(const char *algorithm) noexcept
+{
+    if (!algorithm) {
+        return false;
+    }
+    size_t                    rule_count = 0;
+    const BuiltinProfileRule *rows = builtin_profile_rules(&rule_count);
+    for (size_t i = 0; i < rule_count; i++) {
+        const BuiltinProfileRule &row = rows[i];
+        if (!profile_chain_contains(BuiltinProfile::Fips, row.profile)) {
+            continue;
+        }
+        if ((strcmp(row.algorithm, algorithm) == 0) &&
+            (row.level == SecurityLevel::Disabled)) {
+            return true;
+        }
     }
     return false;
 }
 
 SecurityContext::SecurityContext() : time_(0), prov_state_(NULL), rng(RNG::Type::DRBG)
 {
-    /* Initialize crypto provider if needed (currently for OpenSSL 3.0) */
+    /* Initialize crypto provider if needed (currently only for OpenSSL 3.0) */
     if (!rnp::backend_init(&prov_state_)) {
         throw rnp::rnp_exception(RNP_ERROR_BAD_STATE);
     }
-
-    size_t                   count = 0;
-    const registry::AlgInfo *algs = registry::algorithms(&count);
-    const uint32_t           gates = registry::enabled_gates();
-
-    /* Seed the default Insecure rules from the registry. The time- and
-     * action-aware rules, runtime additions and overrides are handled by the
-     * SecurityProfile itself; this only installs the shipped defaults. */
-    for (size_t i = 0; i < count; i++) {
-        const registry::AlgInfo &info = algs[i];
-        FeatureType              ftype;
-        if (!profile_feature_type(info.type, ftype)) {
-            continue;
-        }
-        if ((info.seeds.gates & ~gates) != 0) {
-            continue;
-        }
-        int id = static_cast<int>(registry::primary_id(info));
-        if (info.seeds.insecure_from) {
-            profile.add_rule({ftype, id, SecurityLevel::Insecure, info.seeds.insecure_from});
-        }
-        if (info.seeds.insecure_data_from) {
-            profile.add_rule({ftype,
-                              id,
-                              SecurityLevel::Insecure,
-                              info.seeds.insecure_data_from,
-                              SecurityAction::VerifyData});
-        }
-        if (info.seeds.insecure_key_from) {
-            profile.add_rule({ftype,
-                              id,
-                              SecurityLevel::Insecure,
-                              info.seeds.insecure_key_from,
-                              SecurityAction::VerifyKey});
-        }
-    }
-
 #if defined(RNP_FIPS_MODE)
-    /*
-     * FIPS-compliant defaults: mark non-FIPS-approved algorithms as Disabled
-     * (not merely Insecure) so they cannot be used at all. These rules have
-     * from = 0, so they apply to objects regardless of creation time. The
-     * caller may still relax individual rules via rnp_add_security_rule() with
-     * the RNP_SECURITY_OVERRIDE flag, but the defaults are intentionally
-     * strict. See docs/security.adoc for the certification boundary.
-     *
-     * Note: this enforces rnp's policy on top of OpenSSL's validated module.
-     * It does not by itself make rnp a FIPS-validated module.
-     */
-    for (size_t i = 0; i < count; i++) {
-        const registry::AlgInfo &info = algs[i];
-        if (!info.seeds.fips_disabled) {
-            continue;
-        }
-        FeatureType ftype;
-        if (!profile_feature_type(info.type, ftype)) {
-            continue;
-        }
-        for (size_t c = 0; c < registry::MAX_CODES && info.codes[c].spec; c++) {
-            profile.add_rule(
-              {ftype, static_cast<int>(info.codes[c].id), SecurityLevel::Disabled, 0});
-        }
-    }
+    profile = compile_security_profile(BuiltinProfile::Fips);
+#else
+    profile = compile_security_profile(BuiltinProfile::Default);
 #endif
 }
 
