@@ -135,7 +135,9 @@ static int
 action_specificity(SecurityAction rule_action, SecurityAction query_action) noexcept
 {
     if (query_action == SecurityAction::Any) {
-        return rule_action != SecurityAction::Any;
+        /* For a generic lookup a wildcard override is the exact match; a
+         * single-action override is narrower than the query. */
+        return (rule_action == SecurityAction::Any) ? 1 : 0;
     }
     return (rule_action == query_action) ? 2 : 1;
 }

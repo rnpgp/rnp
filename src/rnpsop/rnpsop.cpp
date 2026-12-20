@@ -2226,11 +2226,24 @@ apply_profile_rules(rnp_ffi_t ffi, const rnp::BuiltinProfileSpec &profile)
     if (profile.id == rnp::BuiltinProfile::Default) {
         return SOP_OK;
     }
+    /* Apply the selected profile's chain from base to leaf. The default
+     * profile is already compiled into the fresh FFI context, so skip it to
+     * avoid adding duplicate rules. */
+    const rnp::BuiltinProfileSpec *chain[8];
+    size_t                         chain_len = 0;
+    const rnp::BuiltinProfileSpec *current = &profile;
+    while (current && (current->id != rnp::BuiltinProfile::None) &&
+           (current->id != rnp::BuiltinProfile::Default) && (chain_len < 8)) {
+        chain[chain_len++] = current;
+        current = rnp::builtin_profile_by_id(current->base);
+    }
     size_t                         count = 0;
     const rnp::BuiltinProfileRule *rules = rnp::builtin_profile_rules(&count);
-    for (size_t i = 0; i < count; i++) {
+    for (size_t level = chain_len; level > 0; level--) {
+        const rnp::BuiltinProfileSpec &spec = *chain[level - 1];
+        for (size_t i = 0; i < count; i++) {
         const rnp::BuiltinProfileRule &rule = rules[i];
-        if ((rule.profile != profile.id) || !rnp::builtin_profile_rule_enabled(rule)) {
+        if ((rule.profile != spec.id) || !rnp::builtin_profile_rule_enabled(rule)) {
             continue;
         }
         const char *type = NULL;
@@ -2276,6 +2289,7 @@ apply_profile_rules(rnp_ffi_t ffi, const rnp::BuiltinProfileSpec &profile)
         }
         if (rnp_add_security_rule(ffi, type, rule.algorithm, flags, rule.from, level)) {
             return SOP_UNSPECIFIED_FAILURE;
+        }
         }
     }
     return SOP_OK;

@@ -93,11 +93,15 @@ expected_fips_rules()
     rules.push_back(make_security_rule(
       rnp::FeatureType::Cipher, PGP_SA_SM4, rnp::SecurityLevel::Disabled, 0));
     rules.push_back(make_security_rule(
+      rnp::FeatureType::Cipher, PGP_SA_TRIPLEDES, rnp::SecurityLevel::Disabled, 0));
+    rules.push_back(make_security_rule(
       rnp::FeatureType::Hash, PGP_HASH_MD5, rnp::SecurityLevel::Disabled, 0));
     rules.push_back(make_security_rule(
       rnp::FeatureType::Hash, PGP_HASH_SHA1, rnp::SecurityLevel::Disabled, 0));
     rules.push_back(make_security_rule(
       rnp::FeatureType::Hash, PGP_HASH_RIPEMD, rnp::SecurityLevel::Disabled, 0));
+    rules.push_back(make_security_rule(
+      rnp::FeatureType::Hash, PGP_HASH_SM3, rnp::SecurityLevel::Disabled, 0));
     rules.push_back(make_security_rule(
       rnp::FeatureType::PublicKey, PGP_PKA_EDDSA, rnp::SecurityLevel::Disabled, 0));
     rules.push_back(make_security_rule(
@@ -106,6 +110,10 @@ expected_fips_rules()
       rnp::FeatureType::PublicKey, PGP_PKA_ELGAMAL, rnp::SecurityLevel::Disabled, 0));
     rules.push_back(make_security_rule(rnp::FeatureType::PublicKey,
                                        PGP_PKA_ELGAMAL_ENCRYPT_OR_SIGN,
+                                       rnp::SecurityLevel::Disabled,
+                                       0));
+    rules.push_back(make_security_rule(rnp::FeatureType::PublicKey,
+                                       PGP_PKA_PERSISTENT_SYMMETRIC,
                                        rnp::SecurityLevel::Disabled,
                                        0));
     return rules;
@@ -248,6 +256,32 @@ TEST_F(rnp_tests, test_security_profile_precedence_and_overrides)
     assert_int_equal(
       fips.level(rnp::FeatureType::Hash, PGP_HASH_MD5, now, rnp::SecurityAction::VerifyData),
       rnp::SecurityLevel::Disabled);
+
+    /* For a generic (Any) lookup a wildcard override outranks a single-action
+     * override; an explicit VerifyData lookup still prefers its exact match. */
+    rnp::SecurityProfile action_override;
+    action_override.add_rule(make_security_rule(rnp::FeatureType::Hash,
+                                                PGP_HASH_SHA256,
+                                                rnp::SecurityLevel::Default,
+                                                10,
+                                                rnp::SecurityAction::Any,
+                                                true));
+    action_override.add_rule(make_security_rule(rnp::FeatureType::Hash,
+                                                PGP_HASH_SHA256,
+                                                rnp::SecurityLevel::Insecure,
+                                                100,
+                                                rnp::SecurityAction::VerifyData,
+                                                true));
+    assert_int_equal(action_override.level(rnp::FeatureType::Hash,
+                                            PGP_HASH_SHA256,
+                                            1000,
+                                            rnp::SecurityAction::Any),
+                     rnp::SecurityLevel::Default);
+    assert_int_equal(action_override.level(rnp::FeatureType::Hash,
+                                            PGP_HASH_SHA256,
+                                            1000,
+                                            rnp::SecurityAction::VerifyData),
+                     rnp::SecurityLevel::Insecure);
 
     /* Stricter level wins when matching rules have the same timestamp. */
     rnp::SecurityProfile tie;
