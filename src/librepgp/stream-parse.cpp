@@ -154,15 +154,14 @@ typedef struct pgp_source_signed_param_t {
     /* line ending of the last processed cleartext line, held back until the next line
      * is known to be cleartext too: the line ending right before the signature armor
      * is the separator and is not part of the signed message */
-    uint8_t clr_pending_eol[2]{};
-    size_t  clr_pending_eollen{};
-    uint8_t out[CT_BUF_LEN + 2]; /* cleartext output cache for easier parsing */
-    size_t  outlen;              /* total bytes in out */
-    size_t  outpos;              /* offset of first available byte in out */
-    bool    max_line_warn;       /* warning about too long line is already issued */
-    size_t  text_line_len;       /* length of a current line in a text document */
-    long    stripped_crs; /* number of trailing CR characters stripped from the end of the last
-                             processed chunk */
+    uint8_t           clr_pending_eol[2]{};
+    size_t            clr_pending_eollen{};
+    uint8_t           out[CT_BUF_LEN + 2]; /* cleartext output cache for easier parsing */
+    size_t            outlen;              /* total bytes in out */
+    size_t            outpos;              /* offset of first available byte in out */
+    bool              max_line_warn;       /* warning about too long line is already issued */
+    size_t            text_line_len;       /* length of a current line in a text document */
+    bool              text_last_cr{};      /* last processed text byte was a CR */
     pgp_literal_hdr_t lhdr{};
     bool              has_lhdr = false;
 
@@ -1122,18 +1121,6 @@ signed_validate_signature(pgp_source_signed_param_t &param, rnp::SignatureInfo &
       sinfo, *shash, param.handler->ctx->sec_ctx, param.has_lhdr ? &param.lhdr : NULL);
 }
 
-static long
-stripped_line_len(uint8_t *begin, uint8_t *end)
-{
-    uint8_t *stripped_end = end;
-
-    while (stripped_end >= begin && (*stripped_end == CH_CR || *stripped_end == CH_LF)) {
-        stripped_end--;
-    }
-
-    return stripped_end - begin + 1;
-}
-
 static void
 signed_src_set_literal_hdr(pgp_source_t &src, const pgp_literal_hdr_t &hdr)
 {
@@ -1182,69 +1169,46 @@ signed_src_update(pgp_source_t *src, const void *buf, size_t len)
         return;
     }
 
-    uint8_t *ch = (uint8_t *) buf;
-    uint8_t *linebeg = ch;
-    uint8_t *end = (uint8_t *) buf + len;
-    /* we support LF and CRLF line endings */
+    /* Canonicalize line endings by converting LF and CRLF to CRLF; any other
+     * byte, including extra CRs before LF and a lone CR, is hashed as-is. */
+    const uint8_t *ch = (const uint8_t *) buf;
+    const uint8_t *end = ch + len;
     while (ch < end) {
-        /* continue if not reached LF */
-        if (*ch != CH_LF) {
-            if (*ch != CH_CR && param->stripped_crs > 0) {
-                while (param->stripped_crs--) {
-                    try {
-                        param->txt_hashes.add(ST_CR, 1);
-                    } catch (const std::exception &e) {
-                        RNP_LOG("%s", e.what()); // LCOV_EXCL_LINE
-                    }
-                }
-                param->stripped_crs = 0;
-            }
-
-            if (!param->max_line_warn && param->text_line_len >= MAXIMUM_GNUPG_LINELEN) {
+        const uint8_t *lf = (const uint8_t *) memchr(ch, CH_LF, end - ch);
+        const uint8_t *stop = lf ? lf : end;
+        if (stop > ch) {
+            size_t span = (size_t)(stop - ch);
+            if (!param->max_line_warn &&
+                (param->text_line_len + span > MAXIMUM_GNUPG_LINELEN)) {
                 RNP_LOG("Canonical text document signature: line is too long, may cause "
                         "incompatibility with other implementations. Consider using binary "
                         "signature instead.");
                 param->max_line_warn = true;
             }
-
-            ch++;
-            param->text_line_len++;
-            continue;
-        }
-        /* reached eol: dump line contents */
-        param->stripped_crs = 0;
-        param->text_line_len = 0;
-        if (ch > linebeg) {
-            long stripped_len = stripped_line_len(linebeg, ch);
-            if (stripped_len > 0) {
-                try {
-                    param->txt_hashes.add(linebeg, stripped_len);
-                } catch (const std::exception &e) {
-                    RNP_LOG("%s", e.what()); // LCOV_EXCL_LINE
-                }
-            }
-        }
-        /* dump EOL */
-        try {
-            param->txt_hashes.add(ST_CRLF, 2);
-        } catch (const std::exception &e) {
-            RNP_LOG("%s", e.what()); // LCOV_EXCL_LINE
-        }
-        ch++;
-        linebeg = ch;
-    }
-    /* check if we have undumped line contents */
-    if (linebeg < end) {
-        long stripped_len = stripped_line_len(linebeg, end - 1);
-        if (stripped_len < end - linebeg) {
-            param->stripped_crs += end - linebeg - stripped_len;
-        }
-        if (stripped_len > 0) {
             try {
-                param->txt_hashes.add(linebeg, stripped_len);
+                param->txt_hashes.add(ch, span);
             } catch (const std::exception &e) {
                 RNP_LOG("%s", e.what()); // LCOV_EXCL_LINE
             }
+            param->text_line_len += span;
+            param->text_last_cr = (ch[span - 1] == CH_CR);
+            ch = stop;
+        }
+        if (ch < end) {
+            /* *ch is LF: a preceding CR was already hashed as part of the line
+             * ending, otherwise add the missing CR. */
+            try {
+                if (param->text_last_cr) {
+                    param->txt_hashes.add(ch, 1);
+                } else {
+                    param->txt_hashes.add(ST_CRLF, 2);
+                }
+            } catch (const std::exception &e) {
+                RNP_LOG("%s", e.what()); // LCOV_EXCL_LINE
+            }
+            param->text_last_cr = false;
+            param->text_line_len = 0;
+            ch++;
         }
     }
 }
@@ -3015,7 +2979,7 @@ init_signed_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *r
      * flag, so a signature file which does not end together with its signature list
      * is still recognized as the detached one (issue #1045). */
     param->detached = handler->ctx && handler->ctx->detached;
-    param->stripped_crs = 0;
+    param->text_last_cr = false;
     src->raw_read = cleartext ? cleartext_src_read : signed_src_read;
     src->raw_close = signed_src_close;
     src->raw_finish = signed_src_finish;

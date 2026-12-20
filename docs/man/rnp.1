@@ -2,12 +2,12 @@
 .\"     Title: rnp
 .\"    Author: RNP
 .\" Generator: Asciidoctor 2.0.26
-.\"      Date: 2026-12-19
+.\"      Date: 2026-12-20
 .\"    Manual: RNP Manual
 .\"    Source: RNP 0.18.1
 .\"  Language: English
 .\"
-.TH "RNP" "1" "2026-12-19" "RNP 0.18.1" "RNP Manual"
+.TH "RNP" "1" "2026-12-20" "RNP 0.18.1" "RNP Manual"
 .ie \n(.g .ds Aq \(aq
 .el       .ds Aq '
 .ss \n[.ss] 0
@@ -218,7 +218,7 @@ By default, the signature is stored together with signed data. This option detac
 .sp
 \fB\-\-text\fP
 .RS 4
-Create a canonical text document signature (OpenPGP signature type 0x01) instead of a binary document signature.
+Create a canonical text document signature (OpenPGP signature type 0x01) instead of a binary document signature. LF and CRLF line endings are converted to CRLF for hashing; any other bytes, including extra CRs before LF and a trailing CR at end of file, are signed as\-is.
 .RE
 .sp
 \fB\-\-hash\fP

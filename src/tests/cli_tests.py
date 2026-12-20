@@ -18,8 +18,8 @@ from platform import architecture
 
 from cli_common import (CLIError, file_text, find_utility, is_windows, list_upto,
                         path_for_gpg, pswd_pipe, raise_err, random_text,
-                        run_proc, decode_string_escape, CONSOLE_ENCODING,
-                        set_gpg_path_style, set_workdir)
+                        random_text_canonical, run_proc, decode_string_escape,
+                        CONSOLE_ENCODING, set_gpg_path_style, set_workdir)
 from gnupg import GnuPG as GnuPG
 from rnp import Rnp as Rnp
 
@@ -1015,7 +1015,12 @@ def rnp_signing_gpg_to_rnp(filesize, z=None):
 def rnp_detached_signing_gpg_to_rnp(filesize, textsig=False):
     src, sig, asc = reg_workfiles('cleartext', '.txt', EXT_SIG, EXT_ASC)
     # Generate random file of required size
-    random_text(src, filesize)
+    if textsig:
+        # GnuPG collapses repeated CRs in text mode while RNP preserves them;
+        # keep the interop input free of extra CRs.
+        random_text_canonical(src, filesize)
+    else:
+        random_text(src, filesize)
     for armor in [True, False]:
         # Sign file with GPG
         gpg_sign_detached(src, KEY_SIGN_GPG, armor, textsig)
@@ -4582,6 +4587,56 @@ class Misc(unittest.TestCase):
                   '--source', srclast])
         self.assertEqual(ret, 0, err)
         self.assertIn('Good signature made', err)
+        # repeated CRs before LF and a trailing CR at EOF are content (#2771)
+        srccr2, srccr1, sigcr2, sigcr1 = reg_workfiles(
+            'textsig', '.cr2', '.cr1', '.cr2.sig', '.cr1.sig')
+        with open(srccr2, 'wb') as f:
+            f.write(b'a\r\r\na')
+        with open(srccr1, 'wb') as f:
+            f.write(b'a\r\na')
+        ret, _, err = run_proc(
+            RNP, ['--homedir', RNPDIR, '--keyfile', seckey, '--password', PASSWORD,
+                  '--sign', '--detach', '--text', srccr2, '--output', sigcr2])
+        self.assertEqual(ret, 0, err)
+        ret, _, err = run_proc(
+            RNP, ['--homedir', RNPDIR, '--keyfile', pubkey, '--verify', sigcr2,
+                  '--source', srccr2])
+        self.assertEqual(ret, 0, err)
+        self.assertIn('Good signature made', err)
+        ret, _, _ = run_proc(
+            RNP, ['--homedir', RNPDIR, '--keyfile', pubkey, '--verify', sigcr2,
+                  '--source', srccr1])
+        self.assertNotEqual(ret, 0)
+        ret, _, err = run_proc(
+            RNP, ['--homedir', RNPDIR, '--keyfile', seckey, '--password', PASSWORD,
+                  '--sign', '--detach', '--text', srccr1, '--output', sigcr1])
+        self.assertEqual(ret, 0, err)
+        ret, _, _ = run_proc(
+            RNP, ['--homedir', RNPDIR, '--keyfile', pubkey, '--verify', sigcr1,
+                  '--source', srccr2])
+        self.assertNotEqual(ret, 0)
+        ret, _, err = run_proc(
+            RNP, ['--homedir', RNPDIR, '--keyfile', pubkey, '--verify', sigcr1,
+                  '--source', srccr1])
+        self.assertEqual(ret, 0, err)
+        srctrail, srctrail0, sigtrail = reg_workfiles(
+            'textsig', '.trailcr', '.trailcr0', '.trailcr.sig')
+        with open(srctrail, 'wb') as f:
+            f.write(b'abc\r')
+        with open(srctrail0, 'wb') as f:
+            f.write(b'abc')
+        ret, _, err = run_proc(
+            RNP, ['--homedir', RNPDIR, '--keyfile', seckey, '--password', PASSWORD,
+                  '--sign', '--detach', '--text', srctrail, '--output', sigtrail])
+        self.assertEqual(ret, 0, err)
+        ret, _, err = run_proc(
+            RNP, ['--homedir', RNPDIR, '--keyfile', pubkey, '--verify', sigtrail,
+                  '--source', srctrail])
+        self.assertEqual(ret, 0, err)
+        ret, _, _ = run_proc(
+            RNP, ['--homedir', RNPDIR, '--keyfile', pubkey, '--verify', sigtrail,
+                  '--source', srctrail0])
+        self.assertNotEqual(ret, 0)
         # attached text signing emits a type 1 onepass/signature and a text literal
         sigatt, outatt = reg_workfiles('textsig', '.att', '.att.out')
         ret, _, err = run_proc(
@@ -4601,6 +4656,20 @@ class Misc(unittest.TestCase):
         self.assertEqual(ret, 0, err)
         self.assertIn('Good signature made', err)
         compare_files(src, outatt, 'attached text signature output mismatch')
+        # attached text signature preserves repeated CRs in the signed text
+        srcattcr, sigattcr, outattcr = reg_workfiles(
+            'textsig', '.attcr', '.attcr.sig', '.attcr.out')
+        with open(srcattcr, 'wb') as f:
+            f.write(b'a\r\r\na')
+        ret, _, err = run_proc(
+            RNP, ['--homedir', RNPDIR, '--keyfile', seckey, '--password', PASSWORD,
+                  '--sign', '--text', srcattcr, '--output', sigattcr])
+        self.assertEqual(ret, 0, err)
+        ret, _, err = run_proc(
+            RNP, ['--homedir', RNPDIR, '--keyfile', pubkey, '--verify', sigattcr,
+                  '--output', outattcr])
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(read_file_bytes(outattcr), b'a\r\r\na')
         # --text is applied when signing with encryption
         sigenc, outenc = reg_workfiles('textsig', '.enc', '.enc.out')
         recdir = os.path.join(WORKDIR, 'textsig-recdir')
@@ -4626,6 +4695,19 @@ class Misc(unittest.TestCase):
         self.assertEqual(ret, 0, err)
         self.assertIn('Good signature made', err)
         compare_files(src, outenc, 'encrypted text signature output mismatch')
+        # encrypted text signature preserves repeated CRs in the signed text
+        sigenc_cr, outenc_cr = reg_workfiles('textsig', '.enccr', '.enccr.out')
+        ret, _, err = run_proc(
+            RNP, ['--homedir', recdir, '--password', PASSWORD, '--sign', '--encrypt',
+                  '--text', '--userid', 'alice@rnp', '--recipient', 'alice@rnp',
+                  srcattcr, '--output', sigenc_cr])
+        self.assertEqual(ret, 0, err)
+        ret, _, err = run_proc(
+            RNP, ['--homedir', recdir, '--password', PASSWORD, '--decrypt', sigenc_cr,
+                  '--output', outenc_cr])
+        self.assertEqual(ret, 0, err)
+        self.assertIn('Good signature made', err)
+        self.assertEqual(read_file_bytes(outenc_cr), b'a\r\r\na')
 
     def test_clearsign_stray_cr(self):
         # Stray carriage returns in the line endings of the header region
@@ -7786,6 +7868,30 @@ class RnpSop(unittest.TestCase):
         self.assertEqual(ret, 0, verr)
         lines = self.sop_verify_lines(vout)
         self.assertIn('mode:text', lines[0])
+        # repeated CRs before LF and a trailing CR at EOF are content (#2771)
+        msg_crcr = b'a\r\r\na'
+        msg_cr = b'a\r\na'
+        sig_crcr = reg_workfiles('sign', '.crcr.sig')[0]
+        ret, out, err = self.sop_run_bytes(
+            ['sign', '--as=text', '--with-key-password=' + pw, tsk1], msg_crcr)
+        self.assertEqual(ret, 0, err)
+        with open(sig_crcr, 'wb') as f:
+            f.write(out)
+        ret, _, verr = self.sop_run(['verify', sig_crcr, cert1], msg_crcr)
+        self.assertEqual(ret, 0, verr)
+        ret, _, verr = self.sop_run(['verify', sig_crcr, cert1], msg_cr)
+        self.assertEqual(ret, 3)
+        self.assertIn('No valid signatures found', verr)
+        sig_endcr = reg_workfiles('sign', '.endcr.sig')[0]
+        ret, out, err = self.sop_run_bytes(
+            ['sign', '--as=text', '--with-key-password=' + pw, tsk1], b'abc\r')
+        self.assertEqual(ret, 0, err)
+        with open(sig_endcr, 'wb') as f:
+            f.write(out)
+        ret, _, verr = self.sop_run(['verify', sig_endcr, cert1], b'abc\r')
+        self.assertEqual(ret, 0, verr)
+        ret, _, verr = self.sop_run(['verify', sig_endcr, cert1], b'abc')
+        self.assertEqual(ret, 3, verr)
         # binary (unarmored) signature
         ret, out, err = self.sop_run_bytes(
             ['sign', '--no-armor', '--with-key-password=' + pw, tsk1], data)
