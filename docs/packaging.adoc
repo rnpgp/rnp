@@ -251,16 +251,15 @@ Each tarball ships with a `.sha256` sidecar:
 sha256sum -c rnp-v0.18.1-x86_64-unknown-linux-gnu-botan.sha256
 ----
 
-Each tarball also ships with two detached PGP signatures made in CI with the
-project's release key (the `RNP_RELEASE_PGP_KEY`, `RNP_RELEASE_PGP_KEY_2` and
-`RNP_RELEASE_PGP_PASSPHRASE` repository secrets): `.asc` is made by the
-classical signing subkeys and `.pq.asc` by the post-quantum signing key of the
-release key. A tag build fails when the key is not configured or either
-signature cannot be produced, so a release cannot carry unsigned tarballs.
-The release key is a version 6 key with post-quantum subkeys, which GnuPG
-cannot read, so both signatures are verified with rnp (0.18 or newer, built
-with `ENABLE_PQC`), after importing the public half from
-https://www.rnpgp.org/openpgp-keys/[rnpgp.org]:
+CI publishes each tarball with its `.sha256` sidecar. The release officer then
+signs the published tarball locally with `ci/release-sign.sh <tag>` and uploads
+two detached PGP signatures to the release: `.asc` is made by the classical
+signing subkeys and `.pq.asc` by the post-quantum signing key of the release
+key. The release key and passphrase never reach CI; see
+link:signing-keys.adoc[the signing keys page]. The release key is a version 6
+key with post-quantum subkeys, which GnuPG cannot read, so both signatures are
+verified with rnp (0.18 or newer, built with `ENABLE_PQC`), after importing
+the public half from https://www.rnpgp.org/openpgp-keys/[rnpgp.org]:
 
 [source,console]
 ----
@@ -271,8 +270,8 @@ rnp --verify rnp-v1.0.0-x86_64-unknown-linux-gnu-botan.tar.gz.pq.asc \
              --source rnp-v1.0.0-x86_64-unknown-linux-gnu-botan.tar.gz
 ----
 
-Tarballs without a sidecar `.asc` were published before the signature
-became mandatory; rely on the `.sha256` and the Sigstore attestation
+Tarballs without `.asc`/`.pq.asc` signatures have not completed the local
+signing step; rely on the `.sha256` and the Sigstore attestation
 (see link:develop/release-workflow.adoc[the release workflow]) for those.
 
 === Reproducibility

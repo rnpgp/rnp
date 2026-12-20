@@ -89,27 +89,25 @@ The release should contain:
 
 == Release PGP signing key
 
-link:.github/workflows/prebuilt.yml[`prebuilt.yml`] signs every prebuilt
-tarball with the project's release PGP key (see link:../signing-keys.adoc[the
-signing keys page] for the public half). The signatures are made with the rnp
-built from the same source tree, not with GnuPG, because the release key is a
-version 6 key with post-quantum subkeys that GnuPG cannot read. The key comes
-from three repository secrets: `RNP_RELEASE_PGP_KEY` and
-`RNP_RELEASE_PGP_KEY_2` hold the armored secret key in two parts, because a
-repository secret is limited to 48 KB and the armored key of a version 6 key
-is larger, and `RNP_RELEASE_PGP_PASSPHRASE` holds its passphrase. The two
-parts are split at a line boundary and joined before the import.
-link:../../ci/lib/sign.sh[`ci/lib/sign.sh`]
-imports it into a throwaway keyring, which is removed as soon as the
-signatures are written and verified.
+CI publishes every release artifact unsigned, each alongside a per-file
+`.sha256` checksum companion. The release officer then signs the published
+artifacts locally with link:../../ci/release-sign.sh[`ci/release-sign.sh <tag>`]
+(see link:../signing-keys.adoc[the signing keys page] for the public half and
+the key components). The script downloads the published assets, verifies each
+against its `.sha256`, imports the release key into a throwaway keyring,
+signs every asset twice with pinned, checksum-verified rnp/rnpkeys binaries
+(`RNP_CLI`, `RNPKEYS_CLI`, `RNP_CLI_SHA256`, `RNPKEYS_CLI_SHA256`), and
+uploads the signatures to the same release. The release key and its
+passphrase stay on the release officer's machine and never reach CI or any
+third-party service.
 
 Every artifact carries two detached signatures: `<name>.asc` is made by the
 classical signing (sub)keys and `<name>.pq.asc` by the post-quantum ones (the
 ML-DSA and SLH-DSA composites), so each verifier checks the file that its
-implementation supports. On a tag build both are mandatory: the job fails
-when the key is missing, when a signer class is absent, when a signing key
-expires within 90 days (`RNP_PGP_MIN_DAYS`), or when a signature does not
-verify. Pull request builds skip signing.
+implementation supports. The signatures are made with rnp, not GnuPG, because
+the release key is a version 6 key with post-quantum subkeys that GnuPG cannot
+read. A release is not complete until the signed `.asc` and `.pq.asc`
+signatures are attached to the release; pull request builds skip signing.
 
 === Key rotation
 
@@ -131,11 +129,12 @@ each release is signed by a key that is valid on the day it is published:
   `openpgp_keys/` directories of the advisory sites, and point the
   `RNP_RELEASE_PGP_PUBLIC_KEY_URL` repository variable at the new file (its
   name carries the fingerprints of the primary and signing keys).
-. Store the armored secret key in the `RNP_RELEASE_PGP_KEY` and
-  `RNP_RELEASE_PGP_KEY_2` secrets, split at a line boundary when it exceeds
-  the 48 KB secret limit, store its passphrase in
-  `RNP_RELEASE_PGP_PASSPHRASE`, and remove the previous key
-  material from the repository and organization secrets.
+. Store the armored secret key and its passphrase in the release officer's
+  local key directory (point `RNP_RELEASE_KEY_FILE` and
+  `RNP_RELEASE_PASSPHRASE_FILE` at them; `ci/release-sign.sh` uses the
+  default local release-key location when they are unset). Never store the
+  release key material or passphrase in repository or organization secrets,
+  and remove any previous key material from those secrets.
 
 link:.github/workflows/key-lifecycle.yml[`key-lifecycle.yml`] checks the
 published key on the first day of every month with
