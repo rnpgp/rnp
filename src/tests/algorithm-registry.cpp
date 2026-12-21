@@ -34,6 +34,7 @@
  *  not support, or when a consumer drifts from the registry.
  */
 
+#include <algorithm>
 #include <gtest/gtest.h>
 #include <map>
 #include <set>
@@ -240,8 +241,11 @@ TEST_F(rnp_tests, test_algorithm_registry_table_sane)
             }
         }
         if (info.keygen.default_curve) {
+            /* ED448/X448 keep fixed curve ids when ENABLE_CRYPTO_REFRESH is off,
+             * where pgp_curve_t omits them and PGP_CURVE_MAX stops before them. */
+            const int max_curve_id = std::max<int>(PGP_CURVE_MAX, 13);
             assert_true(info.keygen.default_curve > 0 &&
-                        info.keygen.default_curve < PGP_CURVE_MAX)
+                        info.keygen.default_curve < max_curve_id)
               << info.name;
         }
 
