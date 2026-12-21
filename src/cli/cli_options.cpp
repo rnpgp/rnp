@@ -1763,7 +1763,10 @@ build_rnpsop_options()
                               "security",
                               "rfc4880",
                               "rfc9580",
-                              "rfc9980"}));
+                              "rfc9980",
+                              "librepgp",
+                              "librepgp-compatibility",
+                              "v5"}));
     t.back().value.error_format = "unsupported profile '%s'";
     t.back().value.invalid_error_code = 89;
     t.back().subcommands = sop_bits({SOP_CMD_ENCRYPT, SOP_CMD_GENERATE_KEY});
