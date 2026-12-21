@@ -85,13 +85,16 @@ static const uint32_t KF_SIGN = PGP_KF_SIGN;
 static const uint32_t KF_PSK =
   PGP_KF_SIGN | PGP_KF_CERTIFY | PGP_KF_ENCRYPT_COMMS | PGP_KF_ENCRYPT_STORAGE | PGP_KF_AUTH;
 
-/* Curve ids that are only defined when ENABLE_CRYPTO_REFRESH is on. */
+/* Curve ids for ED448/448 are omitted from pgp_curve_t when
+ * ENABLE_CRYPTO_REFRESH is off. They directly follow PGP_CURVE_SM2_P_256 in
+ * that enum, so their numeric values are fixed; report them regardless of
+ * the build gate so the capability metadata does not change with it. */
 #if defined(ENABLE_CRYPTO_REFRESH)
 static const int16_t C_ED448 = PGP_CURVE_ED448;
 static const int16_t C_448 = PGP_CURVE_448;
 #else
-static const int16_t C_ED448 = 0;
-static const int16_t C_448 = 0;
+static const int16_t C_ED448 = 11;
+static const int16_t C_448 = 12;
 #endif
 
 /* Role capability shorthands. */
