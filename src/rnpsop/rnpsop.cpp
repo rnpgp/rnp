@@ -2354,6 +2354,21 @@ apply_profile_rules(rnp_ffi_t ffi, const rnp::BuiltinProfileSpec &profile)
             case rnp::SecurityAction::VerifyData:
                 flags |= RNP_SECURITY_VERIFY_DATA;
                 break;
+            case rnp::SecurityAction::SignKey:
+                flags |= RNP_SECURITY_SIGN_KEY;
+                break;
+            case rnp::SecurityAction::SignData:
+                flags |= RNP_SECURITY_SIGN_DATA;
+                break;
+            case rnp::SecurityAction::Encrypt:
+                flags |= RNP_SECURITY_ENCRYPT;
+                break;
+            case rnp::SecurityAction::Decrypt:
+                flags |= RNP_SECURITY_DECRYPT;
+                break;
+            case rnp::SecurityAction::GenerateKey:
+                flags |= RNP_SECURITY_GENERATE_KEY;
+                break;
             case rnp::SecurityAction::Any:
                 break;
             }
@@ -3191,9 +3206,8 @@ cmd_encrypt(int argc, char **argv)
     if (encrypt_profile && (apply_profile_rules(ffi.get(), *encrypt_profile) != SOP_OK)) {
         return SOP_UNSPECIFIED_FAILURE;
     }
-    if (encrypt_profile &&
-        ((encrypt_profile->id == rnp::BuiltinProfile::Rfc4880) ||
-         (encrypt_profile->id == rnp::BuiltinProfile::LibrePgp))) {
+    if (encrypt_profile && ((encrypt_profile->id == rnp::BuiltinProfile::Rfc4880) ||
+                            (encrypt_profile->id == rnp::BuiltinProfile::LibrePgp))) {
         size_t fips_enabled = 0;
         if (rnp_is_fips_mode_enabled(ffi.get(), &fips_enabled) ||
             rnp_add_security_rule(ffi.get(),
@@ -3214,7 +3228,6 @@ cmd_encrypt(int argc, char **argv)
                                   RNP_SECURITY_DEFAULT)) {
             return SOP_UNSPECIFIED_FAILURE;
         }
-    }
     }
     RnpInput in;
     err = input_from_bytes(in, data);

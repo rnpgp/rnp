@@ -3344,7 +3344,8 @@ rnp_op_add_signatures(rnp_op_sign_signatures_t &opsigs, rnp_ctx_t &ctx)
             FFI_LOG(
               sig.ffi,
               "Refusing to sign with key algorithm '%s' disallowed by the security profile",
-              id_str_pair::lookup(pubkey_alg_map, sinfo.key->alg(), "unknown"));
+              pk_alg_name_by_id(sinfo.key->alg()) ? pk_alg_name_by_id(sinfo.key->alg()) :
+                                                    "unknown");
             return RNP_ERROR_DEPRECATED_ALGORITHM;
         }
         /* Refuse weak hash algorithms unless enabled by the security profile. */
