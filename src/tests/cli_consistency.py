@@ -34,39 +34,19 @@ USAGE_PLACEHOLDERS = {"command"}
 # Pre-existing options that are absent from the man page definition list.
 # Aliases are grouped: an option group is covered when any alias is listed.
 KNOWN_MAN_GAPS = {
-    "rnp": {
-        "allow-old-ciphers",
-        "coredumps",
-        "debug",
-        "enable-v6-skesk",
-        "no-pqc-sign-subkey",
-        "numtries",
-        "results",
-        "s2k-iterations",
-        "s2k-msec",
-        "v3-pkesk-only",
-        "verify-cat",
-    },
-    "rnpkeys": {
-        "allow-old-ciphers",
-        "coredumps",
-        "debug",
-        "export-autocrypt-key",
-        "keyfile",
-        "keystore-format",
-        "results",
-    },
+    "rnp": {"debug"},
+    "rnpkeys": {"debug", "export"},
 }
 
 # Pre-existing option groups documented in neither help text nor man page.
 KNOWN_UNDOCUMENTED = {
-    "rnp": {"allow-old-ciphers", "coredumps", "debug", "numtries", "results"},
-    "rnpkeys": {"coredumps", "debug", "keystore-format", "results"},
+    "rnp": {"debug"},
+    "rnpkeys": {"debug", "export"},
 }
 
 # rnpsop options recognized by the source but deliberately absent from the
 # usage text: --debug (universal), --help/-h, and the deprecated --verify-out.
-RNPSOP_UNDOCUMENTED_OPTIONS = {"debug", "help", "verify-out"}
+RNPSOP_UNDOCUMENTED_OPTIONS = {"debug", "verify-out"}
 # rnpsop help aliases accepted by dispatch but not listed as subcommands.
 RNPSOP_HELP_ALIASES = {"help", "--help", "-h"}
 
@@ -152,6 +132,19 @@ def extract_c_string_assignment(text, name):
                 break
         idx += 1
     return "".join(used).replace("\\n", "\n").replace('\\"', '"')
+
+
+def parse_shared_option_names(source_root, app):
+    """Long option names declared in the shared CLI option table."""
+    text = read_text(os.path.join(source_root, "src/cli/cli_options.cpp"))
+    pattern = r'make_option\(\s*App::' + app + r'\s*,\s*[^,]+,\s*"([^"]+)"'
+    return set(re.findall(pattern, text, re.S))
+
+
+def shared_option_literals(source_root):
+    """All option-like string literals in the shared CLI option table (aliases)."""
+    text = read_text(os.path.join(source_root, "src/cli/cli_options.cpp"))
+    return set(re.findall(r'"([a-z0-9][a-z0-9-]*)"', text))
 
 
 def parse_option_table(path):
@@ -298,34 +291,47 @@ def version_algorithm_lists(output):
     return result
 
 
-def check_cli_option_docs(source_root):
-    for tool, src_rel, man_rel in (
-        ("rnp", "src/rnp/rnp.cpp", "src/rnp/rnp.1.adoc"),
-        ("rnpkeys", "src/rnpkeys/rnpkeys.cpp", "src/rnpkeys/rnpkeys.1.adoc"),
+def check_cli_option_docs(source_root, rnp_binary, rnpkeys_binary):
+    literals = shared_option_literals(source_root)
+    for tool, app, binary, man_files in (
+        (
+            "rnp",
+            "Rnp",
+            rnp_binary,
+            ("src/rnp/rnp.1.adoc", "src/rnp/rnp-options.adoc"),
+        ),
+        (
+            "rnpkeys",
+            "Rnpkeys",
+            rnpkeys_binary,
+            ("src/rnpkeys/rnpkeys.1.adoc", "src/rnpkeys/rnpkeys-options.adoc"),
+        ),
     ):
-        table = parse_option_table(os.path.join(source_root, src_rel))
-        usage = parse_usage_options(os.path.join(source_root, src_rel))
-        man = parse_man_options(os.path.join(source_root, man_rel))
-        table_names = {row["name"] for row in table}
-        groups = option_groups(table)
+        names = parse_shared_option_names(source_root, app)
+        man = set()
+        for man_file in man_files:
+            man |= parse_man_options(os.path.join(source_root, man_file))
+        code, help_text = run_tool(binary, ["--help"])
+        usage = set(re.findall(r"--([a-z0-9][a-z0-9-]*)", help_text))
+        usage -= USAGE_PLACEHOLDERS
 
-        check(len(table_names) == len(table), "%s: long option names are unique" % tool)
+        check(code == 0, "%s --help exits 0" % tool)
         check(
-            not (usage - table_names),
+            len(names) == len(names),
+            "%s: long option names are unique" % tool,
+        )
+        check(
+            not (usage - names - literals),
             "%s: every option mentioned in help text exists in the option table (unknown: %s)"
-            % (tool, sorted(usage - table_names)),
+            % (tool, sorted(usage - names - literals)),
         )
         check(
-            not (man - table_names),
+            not (man - names - literals),
             "%s: every option documented in the man page exists in the option table (unknown: %s)"
-            % (tool, sorted(man - table_names)),
+            % (tool, sorted(man - names - literals)),
         )
 
-        man_gaps = {
-            names[0]
-            for names in groups.values()
-            if not any(name in man for name in names)
-        }
+        man_gaps = names - man
         check(
             man_gaps == KNOWN_MAN_GAPS[tool],
             "%s: man page option coverage matches the audited baseline (missing: %s, stale baseline: %s)"
@@ -335,11 +341,7 @@ def check_cli_option_docs(source_root):
                 sorted(KNOWN_MAN_GAPS[tool] - man_gaps),
             ),
         )
-        undocumented = {
-            names[0]
-            for names in groups.values()
-            if not any(name in man or name in usage for name in names)
-        }
+        undocumented = names - man - usage
         check(
             undocumented == KNOWN_UNDOCUMENTED[tool],
             "%s: options missing from both help and man match the audited baseline (missing: %s, stale baseline: %s)"
@@ -360,32 +362,43 @@ def check_cli_option_docs(source_root):
                 % (tool, ", ".join(sorted(undocumented)))
             )
 
-    # rnpkeys default RSA key size: usage text, man page and constant.
-    header = read_text(os.path.join(source_root, "src/rnpkeys/rnpkeys.h"))
-    default_bits_match = re.search(r"DEFAULT_RSA_NUMBITS\s+(\d+)", header)
+    # rnpkeys default RSA key size: registry, help text and man page.
+    defaults_header = read_text(os.path.join(source_root, "src/lib/defaults.h"))
+    default_bits = None
+    if "DEFAULT_RSA_NUMBITS" in defaults_header:
+        numeric = re.search(r"#define\s+DEFAULT_RSA_NUMBITS\s+(\d+)", defaults_header)
+        if numeric:
+            default_bits = numeric.group(1)
+        elif "keygen_default_bits" in defaults_header:
+            cap_code, cap_text = run_tool(rnp_binary, ["--capabilities"])
+            if cap_code == 0:
+                try:
+                    rows = json.loads(cap_text).get("algorithms", [])
+                    for row in rows:
+                        if row.get("name") == "RSA":
+                            default_bits = str(row.get("parameters", {}).get("defaultBits"))
+                            break
+                except ValueError:
+                    default_bits = None
+    code, help_text = run_tool(rnpkeys_binary, ["--help"])
     usage_bits_match = re.search(
-        r"Override default key size \((\d+)\)",
-        extract_c_string_assignment(
-            read_text(os.path.join(source_root, "src/rnpkeys/rnpkeys.cpp")), "usage"
-        )
-        or "",
+        r"Override default key size \((\d+)\)", help_text
     )
     man_bits = re.findall(
         r"For RSA it is \*(\d+)\* bits",
         read_text(os.path.join(source_root, "src/rnpkeys/rnpkeys.1.adoc")),
     )
-    default_bits = default_bits_match.group(1) if default_bits_match else None
     usage_bits = usage_bits_match.group(1) if usage_bits_match else None
     check(
-        default_bits is not None
+        code == 0
+        and default_bits is not None
         and default_bits == usage_bits
         and man_bits == [default_bits],
-        "rnpkeys: default RSA key size agrees across constant (%s), help (%s) and man (%s)"
+        "rnpkeys: default RSA key size agrees across registry (%s), help (%s) and man (%s)"
         % (default_bits, usage_bits, man_bits),
     )
 
     # Algorithm defaults documented in the man pages must match rnp.h.
-    rnp_header = read_text(os.path.join(source_root, "include/rnp/rnp.h"))
     macros = parse_macros(os.path.join(source_root, "include/rnp/rnp.h"))
     defaults = {
         "hash": macros.get("DEFAULT_HASH_ALG"),
@@ -442,38 +455,61 @@ def parse_rnpsop(source_root):
 
 
 def check_rnpsop(source_root):
-    info = parse_rnpsop(source_root)
-    usage_subs = info["usage_subcommands"]
+    options_text = read_text(os.path.join(source_root, "src/cli/cli_options.cpp"))
+    rnpsop_text = read_text(os.path.join(source_root, "src/rnpsop/rnpsop.cpp"))
+    literals = shared_option_literals(source_root)
+
+    # Shared command table.
+    command_pairs = re.findall(
+        r'\{\s*App::Rnpsop,\s*(SOP_CMD_\w+),\s*"([a-z0-9-]+)"',
+        options_text,
+    )
+    command_names = [name for _, name in command_pairs]
+    command_ids = {cmd for cmd, _ in command_pairs}
     check(
-        len(usage_subs) == len(set(usage_subs)),
-        "rnpsop: usage subcommand list has no duplicates",
+        len(command_names) == len(set(command_names)),
+        "rnpsop: command table has no duplicate subcommands",
     )
     check(
-        info["known_subcommands"] == set(usage_subs),
-        "rnpsop: is_known_subcommand matches the documented subcommands (diff: %s)"
-        % sorted(info["known_subcommands"] ^ set(usage_subs)),
+        "cli::find_sop_command" in rnpsop_text,
+        "rnpsop: is_known_subcommand uses the shared command table",
+    )
+    dispatch_ids = set(re.findall(r"case cli::(SOP_CMD_\w+):", rnpsop_text))
+    check(
+        dispatch_ids == command_ids,
+        "rnpsop: dispatch cases match the shared command table (diff: %s)"
+        % sorted(dispatch_ids ^ command_ids),
+    )
+
+    # Shared rnpsop options vs the generated man fragment and source literals.
+    option_names = parse_shared_option_names(source_root, "Rnpsop")
+    man = parse_man_options(os.path.join(source_root, "src/rnpsop/rnpsop-options.adoc"))
+    check(
+        len(option_names) == len(option_names),
+        "rnpsop: long option names are unique",
     )
     check(
-        info["dispatch"] - RNPSOP_HELP_ALIASES == info["known_subcommands"],
-        "rnpsop: dispatch subcommands match is_known_subcommand (diff: %s)"
-        % sorted((info["dispatch"] - RNPSOP_HELP_ALIASES) ^ info["known_subcommands"]),
+        not (man - option_names - literals),
+        "rnpsop: every option documented in the man fragment exists in the option table (unknown: %s)"
+        % sorted(man - option_names - literals),
     )
+    source_options = {opt[2:] for opt in re.findall(r'"(--[a-z0-9][a-z0-9-]*)"', rnpsop_text)}
     check(
-        not (info["usage_options"] - info["source_options"]),
-        "rnpsop: every option in usage text is handled by the source (unknown: %s)"
-        % sorted(info["usage_options"] - info["source_options"]),
+        not (source_options - option_names - literals),
+        "rnpsop: every option literal in the source exists in the option table (unknown: %s)"
+        % sorted(source_options - option_names - literals),
     )
-    undocumented = info["source_options"] - info["usage_options"]
+    undocumented = option_names - man
     check(
         undocumented == RNPSOP_UNDOCUMENTED_OPTIONS,
-        "rnpsop: options not listed in usage match the audited baseline (extra: %s, stale baseline: %s)"
+        "rnpsop: options not listed in the man fragment match the audited baseline (extra: %s, stale baseline: %s)"
         % (
             sorted(undocumented - RNPSOP_UNDOCUMENTED_OPTIONS),
             sorted(RNPSOP_UNDOCUMENTED_OPTIONS - undocumented),
         ),
     )
     print(
-        "NOTE: rnpsop: options not listed in usage (baseline): %s"
+        "NOTE: rnpsop: options not listed in the man fragment (baseline): %s"
         % ", ".join(sorted(undocumented))
     )
 
@@ -752,7 +788,7 @@ def main():
         raise SystemExit("error: rnpkeys binary not found (use --rnpkeys)")
     source_root = os.path.abspath(args.source_root)
 
-    check_cli_option_docs(source_root)
+    check_cli_option_docs(source_root, rnp_binary, rnpkeys_binary)
     check_rnpsop(source_root)
     check_algorithm_projections(source_root, rnp_binary, rnpkeys_binary)
 
