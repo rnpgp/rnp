@@ -655,6 +655,7 @@ add_library(librnp-obj OBJECT
   userid.cpp
   keygen.cpp
   key.cpp
+  ffi-operations.cpp
   rnp.cpp
 )
 

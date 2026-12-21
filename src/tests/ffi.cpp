@@ -8403,3 +8403,98 @@ TEST_F(rnp_tests, test_ffi_cleartext_output_trailing_newlines)
     rnp_output_destroy(output);
     rnp_ffi_destroy(ffi);
 }
+
+TEST_F(rnp_tests, test_ffi_operation_state_guards)
+{
+    rnp_ffi_t        ffi = NULL;
+    rnp_key_handle_t key = NULL;
+    rnp_key_handle_t recipient = NULL;
+
+    test_ffi_init(&ffi);
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password"));
+    assert_rnp_success(rnp_locate_key(ffi, "userid", "key0-uid2", &key));
+    assert_rnp_success(rnp_locate_key(ffi, "userid", "key1-uid1", &recipient));
+
+    /* Validation failure leaves signing request reusable and streams unconsumed. */
+    {
+        rnp_input_t   input = NULL;
+        rnp_output_t  output = NULL;
+        rnp_op_sign_t op = NULL;
+        test_ffi_init_sign_memory_input(&input, &output);
+        assert_rnp_success(rnp_op_sign_create(&op, ffi, input, output));
+        assert_rnp_success(rnp_op_sign_add_signature(op, key, NULL));
+        assert_rnp_success(rnp_op_sign_set_hash(op, "MD5"));
+        assert_int_equal(rnp_op_sign_execute(op), RNP_ERROR_SIG_WEAK_HASH);
+        assert_rnp_success(rnp_op_sign_set_hash(op, "SHA256"));
+        assert_rnp_success(rnp_op_sign_execute(op));
+        /* Successful execution consumes the streams. */
+        assert_int_equal(rnp_op_sign_execute(op), RNP_ERROR_NULL_POINTER);
+        rnp_op_sign_destroy(op);
+        rnp_input_destroy(input);
+        rnp_output_destroy(output);
+    }
+
+    /* Validation failure leaves encryption request reusable and streams unconsumed. */
+    {
+        rnp_input_t      input = NULL;
+        rnp_output_t     output = NULL;
+        rnp_op_encrypt_t op = NULL;
+        test_ffi_init_sign_memory_input(&input, &output);
+        assert_rnp_success(rnp_op_encrypt_create(&op, ffi, input, output));
+        assert_rnp_success(rnp_op_encrypt_add_recipient(op, recipient));
+        assert_rnp_success(rnp_op_encrypt_add_signature(op, key, NULL));
+        assert_rnp_success(rnp_op_encrypt_set_hash(op, "SHA1"));
+        assert_int_equal(rnp_op_encrypt_execute(op), RNP_ERROR_SIG_WEAK_HASH);
+        assert_rnp_success(rnp_op_encrypt_set_hash(op, "SHA256"));
+        assert_rnp_success(rnp_op_encrypt_execute(op));
+        assert_int_equal(rnp_op_encrypt_execute(op), RNP_ERROR_NULL_POINTER);
+        rnp_op_encrypt_destroy(op);
+        rnp_input_destroy(input);
+        rnp_output_destroy(output);
+    }
+
+    /* Rejected verify flags do not prevent a valid execution. */
+    {
+        rnp_input_t     input = NULL;
+        rnp_output_t    output = NULL;
+        rnp_op_verify_t op = NULL;
+        size_t          sigcount = 0;
+        assert_rnp_success(
+          rnp_input_from_path(&input, "data/test_messages/message.txt.signed"));
+        assert_rnp_success(rnp_output_to_memory(&output, 0));
+        assert_rnp_success(rnp_op_verify_create(&op, ffi, input, output));
+        assert_int_equal(rnp_op_verify_set_flags(op, 0xFFFFFFFFU), RNP_ERROR_BAD_PARAMETERS);
+        assert_rnp_success(rnp_op_verify_set_flags(op, 0));
+        assert_rnp_success(rnp_op_verify_execute(op));
+        assert_rnp_success(rnp_op_verify_get_signature_count(op, &sigcount));
+        assert_int_equal(sigcount, 1);
+        rnp_op_verify_destroy(op);
+        rnp_input_destroy(input);
+        rnp_output_destroy(output);
+    }
+
+    /* Key generation result access is guarded; re-execution is allowed. */
+    {
+        rnp_op_generate_t op = NULL;
+        rnp_key_handle_t  genkey = NULL;
+        assert_rnp_success(rnp_op_generate_create(&op, ffi, "EDDSA"));
+        assert_int_equal(rnp_op_generate_get_key(op, &genkey), RNP_ERROR_BAD_PARAMETERS);
+        assert_null(genkey);
+        assert_rnp_success(rnp_op_generate_set_userid(op, "state-guard@example.com"));
+        assert_rnp_success(rnp_op_generate_execute(op));
+        assert_rnp_success(rnp_op_generate_get_key(op, &genkey));
+        assert_non_null(genkey);
+        rnp_key_handle_destroy(genkey);
+        genkey = NULL;
+        assert_rnp_success(rnp_op_generate_execute(op));
+        assert_rnp_success(rnp_op_generate_get_key(op, &genkey));
+        assert_non_null(genkey);
+        rnp_key_handle_destroy(genkey);
+        rnp_op_generate_destroy(op);
+    }
+
+    rnp_key_handle_destroy(key);
+    rnp_key_handle_destroy(recipient);
+    rnp_ffi_destroy(ffi);
+}

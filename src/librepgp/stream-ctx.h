@@ -194,4 +194,11 @@ typedef struct rnp_ctx_t {
 #endif
 } rnp_ctx_t;
 
+namespace rnp {
+#if defined(ENABLE_PQC)
+/* Shared helper for rnp_ctx_t::recipients_signal_pqc() and FFI requests. */
+bool recipients_signal_pqc(const std::list<Key *> &recipients);
+#endif
+} // namespace rnp
+
 #endif
