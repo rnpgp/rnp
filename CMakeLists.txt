@@ -387,11 +387,13 @@ add_executable(rnp-cli-docgen
 )
 target_include_directories(rnp-cli-docgen
   PRIVATE
+    "${PROJECT_SOURCE_DIR}/include"
     "${PROJECT_SOURCE_DIR}/src"
     "${PROJECT_SOURCE_DIR}/src/lib"
     "${PROJECT_BINARY_DIR}/src/lib"
     "${PROJECT_SOURCE_DIR}/src/common"
 )
+target_link_libraries(rnp-cli-docgen PRIVATE librnp)
 
 # Capability-matrix and CBOM generators (issues #2645 / #2646).
 # Opt-in developer/release targets: nothing depends on them, so a default
