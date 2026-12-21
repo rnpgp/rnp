@@ -648,7 +648,7 @@ validate_cleartext_signed(const uint8_t *data, size_t len)
     }
     /* Validate that the signature armor contains valid signature packets. */
     std::vector<uint8_t> sig_raw;
-    if (!decode_input(data + sig_begin, sig_end_offset - sig_begin + 1, sig_raw) ||
+    if (!decode_input(data + sig_begin, sig_end_offset - sig_begin, sig_raw) ||
         sig_raw.empty()) {
         return false;
     }

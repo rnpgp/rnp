@@ -380,6 +380,32 @@ main(void)
         CHECK(badinline3 == NULL);
     }
 
+    /* a cleartext-signed message whose armor trailer is the last line, with no
+     * line terminator after it, is still accepted; the buffer is sized to the
+     * message exactly so that reading past the trailer is an out-of-bounds
+     * access */
+    {
+        uint8_t *         csf = NULL;
+        uint8_t *         csf_exact = NULL;
+        size_t            csf_len = 0;
+        sop_inlinesigned *csf_inline = NULL;
+        CHECK(
+          read_file(data_dir, "test_messages/message.txt.cleartext-signed", &csf, &csf_len));
+        CHECK(sop_inlinesigned_from_bytes(ctx, csf, csf_len, &csf_inline) == SOP_OK);
+        sop_inlinesigned_free(csf_inline);
+        csf_inline = NULL;
+        while (csf_len && ((csf[csf_len - 1] == '\n') || (csf[csf_len - 1] == '\r'))) {
+            csf_len--;
+        }
+        csf_exact = (uint8_t *) malloc(csf_len);
+        CHECK(csf_exact != NULL);
+        memcpy(csf_exact, csf, csf_len);
+        CHECK(sop_inlinesigned_from_bytes(ctx, csf_exact, csf_len, &csf_inline) == SOP_OK);
+        sop_inlinesigned_free(csf_inline);
+        free(csf_exact);
+        free(csf);
+    }
+
     /* trailing garbage is rejected for signatures and inline-signed messages */
     {
         uint8_t *         bad = NULL;
