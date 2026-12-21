@@ -50,6 +50,7 @@
 #include "librepgp/stream-ctx.h"
 #include "key.hpp"
 #include "ffi-priv-types.h"
+#include "ffi-operations.h"
 #include "key_material.hpp"
 #include "keygen.hpp"
 
@@ -535,11 +536,11 @@ TEST_F(rnp_tests, test_algorithm_registry_key_projection)
                   (int) pgp_pk_alg_capabilities(static_cast<pgp_pubkey_alg_t>(code.id)),
                   (int) code.key_flags)
                   << info.name;
-                assert_int_equal((int) rnp_op_generate_st::default_key_flags(
+                assert_int_equal((int) rnp::ffi::KeygenRequest::default_key_flags(
                                    static_cast<pgp_pubkey_alg_t>(code.id), false),
                                  rnp::registry::keygen_primary_flags(code.id))
                   << info.name;
-                assert_int_equal((int) rnp_op_generate_st::default_key_flags(
+                assert_int_equal((int) rnp::ffi::KeygenRequest::default_key_flags(
                                    static_cast<pgp_pubkey_alg_t>(code.id), true),
                                  rnp::registry::keygen_subkey_flags(code.id))
                   << info.name;
@@ -567,21 +568,22 @@ TEST_F(rnp_tests, test_algorithm_registry_key_projection)
                      (int) PGP_KF_ENCRYPT);
     assert_int_equal((int) pgp_pk_alg_capabilities(PGP_PKA_ELGAMAL_ENCRYPT_OR_SIGN),
                      (int) PGP_KF_NONE);
-    assert_int_equal((int) rnp_op_generate_st::default_key_flags(PGP_PKA_RSA, false),
+    assert_int_equal((int) rnp::ffi::KeygenRequest::default_key_flags(PGP_PKA_RSA, false),
                      (int) (PGP_KF_SIGN | PGP_KF_CERTIFY));
-    assert_int_equal((int) rnp_op_generate_st::default_key_flags(PGP_PKA_RSA, true),
+    assert_int_equal((int) rnp::ffi::KeygenRequest::default_key_flags(PGP_PKA_RSA, true),
                      (int) PGP_KF_ENCRYPT);
-    assert_int_equal((int) rnp_op_generate_st::default_key_flags(PGP_PKA_DSA, true),
+    assert_int_equal((int) rnp::ffi::KeygenRequest::default_key_flags(PGP_PKA_DSA, true),
                      (int) PGP_KF_SIGN);
-    assert_int_equal((int) rnp_op_generate_st::default_key_flags(PGP_PKA_ECDH, true),
+    assert_int_equal((int) rnp::ffi::KeygenRequest::default_key_flags(PGP_PKA_ECDH, true),
                      (int) PGP_KF_ENCRYPT);
-    assert_int_equal((int) rnp_op_generate_st::default_key_flags(PGP_PKA_RSA_SIGN_ONLY, false),
-                     (int) PGP_KF_NONE);
     assert_int_equal(
-      (int) rnp_op_generate_st::default_key_flags(PGP_PKA_RSA_ENCRYPT_ONLY, false),
+      (int) rnp::ffi::KeygenRequest::default_key_flags(PGP_PKA_RSA_SIGN_ONLY, false),
       (int) PGP_KF_NONE);
     assert_int_equal(
-      (int) rnp_op_generate_st::default_key_flags(PGP_PKA_ELGAMAL_ENCRYPT_OR_SIGN, false),
+      (int) rnp::ffi::KeygenRequest::default_key_flags(PGP_PKA_RSA_ENCRYPT_ONLY, false),
+      (int) PGP_KF_NONE);
+    assert_int_equal(
+      (int) rnp::ffi::KeygenRequest::default_key_flags(PGP_PKA_ELGAMAL_ENCRYPT_OR_SIGN, false),
       (int) PGP_KF_NONE);
 
     /* key parameter defaults for every compiled-in public-key algorithm */

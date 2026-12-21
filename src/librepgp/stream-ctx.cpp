@@ -250,7 +250,7 @@ rnp_ctx_t::derive_ealg()
 
 #if defined(ENABLE_PQC)
 bool
-rnp_ctx_t::recipients_signal_pqc() const
+rnp::recipients_signal_pqc(const std::list<Key *> &recipients)
 {
     if (recipients.empty()) {
         return false;
@@ -264,5 +264,11 @@ rnp_ctx_t::recipients_signal_pqc() const
         }
     }
     return true;
+}
+
+bool
+rnp_ctx_t::recipients_signal_pqc() const
+{
+    return rnp::recipients_signal_pqc(recipients);
 }
 #endif

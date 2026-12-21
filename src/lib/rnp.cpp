@@ -67,6 +67,11 @@
 #include "ffi-priv-types.h"
 #include "file-utils.h"
 
+using rnp::ffi::extract_flag;
+using rnp::ffi::flags_to_key_type;
+using rnp::ffi::ks_format_supported;
+using rnp::ffi::parse_ks_format;
+
 #define FFI_LOG(ffi, ...)                       \
     do {                                        \
         if (ffi && ffi->errs) {                 \
@@ -400,48 +405,6 @@ str_to_key_flag(const char *str, uint8_t *flag)
     }
     *flag = _flag;
     return true;
-}
-
-static bool
-parse_ks_format(rnp::KeyFormat *key_store_format,
-                const char *    format,
-                bool            is_pub,
-                bool            allow_combined = false)
-{
-    if (!strcmp(format, RNP_KEYSTORE_GPG)) {
-        *key_store_format = rnp::KeyFormat::GPG;
-    } else if (!strcmp(format, RNP_KEYSTORE_KBX)) {
-        *key_store_format = rnp::KeyFormat::KBX;
-    } else if (!strcmp(format, RNP_KEYSTORE_G10)) {
-        *key_store_format = rnp::KeyFormat::G10;
-    } else if (!strcmp(format, RNP_KEYSTORE_GPG21)) {
-        if (!allow_combined) {
-            /* GPG21 addresses both keyrings at once and cannot be used for
-             * an operation on a single key store. */
-            return false;
-        }
-        /* The combined GPG21 format: KBX for the public keyring and G10 for
-         * the secret one, so the resolved format depends on the position. */
-        *key_store_format = is_pub ? rnp::KeyFormat::KBX : rnp::KeyFormat::G10;
-    } else {
-        return false;
-    }
-    return true;
-}
-
-/* The G10 key store can be compiled out of the library with the CMake option
- * ENABLE_G10 (see issue #2252). Its entry points are kept, so that the ABI does
- * not depend on the build options, but loading and saving to a G10 key store
- * reports the missing support. Operations which do not touch the G10 key store,
- * like loading the public keys of a KBX pubring, keep working. */
-static bool
-ks_format_supported(rnp::KeyFormat format)
-{
-#if defined(ENABLE_G10)
-    return true;
-#else
-    return format != rnp::KeyFormat::G10;
-#endif
 }
 
 static rnp_result_t
@@ -1304,14 +1267,6 @@ get_feature_sec_level(rnp_ffi_t ffi, uint32_t flevel, rnp::SecurityLevel &level)
     return true;
 }
 
-static bool
-extract_flag(uint32_t &flags, uint32_t flag)
-{
-    bool res = flags & flag;
-    flags &= ~flag;
-    return res;
-}
-
 rnp_result_t
 rnp_add_security_rule(rnp_ffi_t   ffi,
                       const char *type,
@@ -1839,24 +1794,6 @@ do_load_keys(
     return RNP_SUCCESS;
 }
 
-static key_type_t
-flags_to_key_type(uint32_t *flags)
-{
-    key_type_t type = KEY_TYPE_NONE;
-    // figure out what type of keys to operate on, based on flags
-    if ((*flags & RNP_LOAD_SAVE_PUBLIC_KEYS) && (*flags & RNP_LOAD_SAVE_SECRET_KEYS)) {
-        type = KEY_TYPE_ANY;
-        extract_flag(*flags, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SECRET_KEYS);
-    } else if (*flags & RNP_LOAD_SAVE_PUBLIC_KEYS) {
-        type = KEY_TYPE_PUBLIC;
-        extract_flag(*flags, RNP_LOAD_SAVE_PUBLIC_KEYS);
-    } else if (*flags & RNP_LOAD_SAVE_SECRET_KEYS) {
-        type = KEY_TYPE_SECRET;
-        extract_flag(*flags, RNP_LOAD_SAVE_SECRET_KEYS);
-    }
-    return type;
-}
-
 rnp_result_t
 rnp_load_keys(rnp_ffi_t ffi, const char *format, rnp_input_t input, uint32_t flags)
 try {
@@ -1864,28 +1801,12 @@ try {
     if (!ffi || !format || !input) {
         return RNP_ERROR_NULL_POINTER;
     }
-    key_type_t type = flags_to_key_type(&flags);
-    if (!type) {
-        FFI_LOG(ffi, "invalid flags - must have public and/or secret keys");
-        return RNP_ERROR_BAD_PARAMETERS;
+    rnp::ffi::LoadKeysRequest request;
+    rnp_result_t              ret = rnp::ffi::load_keys_request(ffi, format, flags, request);
+    if (ret) {
+        return ret;
     }
-    auto ks_format = rnp::KeyFormat::Unknown;
-    if (!parse_ks_format(&ks_format, format, false)) {
-        FFI_LOG(ffi, "invalid key store format: %s", format);
-        return RNP_ERROR_BAD_PARAMETERS;
-    }
-    if (!ks_format_supported(ks_format)) {
-        FFI_LOG(ffi, "G10 key store support is disabled in this build");
-        return RNP_ERROR_NOT_SUPPORTED;
-    }
-    bool skipbad = extract_flag(flags, RNP_LOAD_SAVE_PERMISSIVE);
-
-    // check for any unrecognized flags (not forward-compat, but maybe still a good idea)
-    if (flags) {
-        FFI_LOG(ffi, "unexpected flags remaining: 0x%X", flags);
-        return RNP_ERROR_BAD_PARAMETERS;
-    }
-    return do_load_keys(ffi, input, ks_format, type, skipbad);
+    return do_load_keys(ffi, input, request.format, request.key_type, request.permissive);
 }
 FFI_GUARD
 
@@ -1995,25 +1916,18 @@ try {
     if (!ffi || !input) {
         return RNP_ERROR_NULL_POINTER;
     }
-    bool sec = extract_flag(flags, RNP_LOAD_SAVE_SECRET_KEYS);
-    bool pub = extract_flag(flags, RNP_LOAD_SAVE_PUBLIC_KEYS);
-    if (!pub && !sec) {
-        FFI_LOG(ffi, "bad flags: need to specify public and/or secret keys");
-        return RNP_ERROR_BAD_PARAMETERS;
+    rnp::ffi::ImportKeysRequest request;
+    rnp_result_t                ret = rnp::ffi::import_keys_request(ffi, flags, request);
+    if (ret) {
+        return ret;
     }
-    bool skipbad = extract_flag(flags, RNP_LOAD_SAVE_PERMISSIVE);
-    bool single = extract_flag(flags, RNP_LOAD_SAVE_SINGLE);
-    bool base64 = extract_flag(flags, RNP_LOAD_SAVE_BASE64);
-    if (flags) {
-        FFI_LOG(ffi, "unexpected flags remaining: 0x%X", flags);
-        return RNP_ERROR_BAD_PARAMETERS;
-    }
+    bool pub = request.public_keys;
+    bool sec = request.secret_keys;
 
-    rnp_result_t  ret = RNP_ERROR_GENERIC;
     rnp::KeyStore tmp_store("", ffi->context);
 
     /* check whether input is base64 */
-    if (base64 && input->src.is_base64()) {
+    if (request.base64 && input->src.is_base64()) {
         ret = rnp_input_dearmor_if_needed(input, true);
         if (ret) {
             return ret;
@@ -2021,7 +1935,7 @@ try {
     }
 
     // load keys to temporary keystore.
-    if (single) {
+    if (request.single) {
         /* we need to init and handle dearmor on this layer since it may be used for the next
          * keys import */
         ret = rnp_input_dearmor_if_needed(input);
@@ -2032,20 +1946,18 @@ try {
             FFI_LOG(ffi, "Failed to init/check dearmor.");
             return ret;
         }
-        ret = tmp_store.load_pgp_key(input->src, skipbad);
+        ret = tmp_store.load_pgp_key(input->src, request.permissive);
         if (ret) {
             return ret;
         }
     } else {
-        ret = tmp_store.load_pgp(input->src, skipbad);
+        ret = tmp_store.load_pgp(input->src, request.permissive);
         if (ret) {
             return ret;
         }
     }
 
-    nlohmann::ordered_json jsores = nlohmann::ordered_json::object();
-    jsores["keys"] = nlohmann::ordered_json::array();
-    nlohmann::ordered_json &jsokeys = jsores["keys"];
+    rnp::ffi::ImportKeysResult importres;
 
     // import keys to the main keystore.
     for (auto &key : tmp_store.keys) {
@@ -2086,14 +1998,19 @@ try {
                 }
             }
         }
-        // now add key fingerprint to json based on statuses
-        rnp_result_t tmpret = add_key_status(jsokeys, &key, pub_status, sec_status);
-        if (tmpret) {
-            return tmpret;
-        }
+        importres.add(&key, pub_status, sec_status);
     }
     if (!results) {
         return RNP_SUCCESS;
+    }
+    nlohmann::ordered_json jsores = nlohmann::ordered_json::object();
+    jsores["keys"] = nlohmann::ordered_json::array();
+    nlohmann::ordered_json &jsokeys = jsores["keys"];
+    for (const auto &status : importres.keys) {
+        rnp_result_t tmpret = add_key_status(jsokeys, status.key, status.pub, status.sec);
+        if (tmpret) {
+            return tmpret;
+        }
     }
     return ret_str_value(rnp::json::dump_pretty(jsores).c_str(), results);
 }
@@ -2144,9 +2061,10 @@ try {
     if (!ffi || !input) {
         return RNP_ERROR_NULL_POINTER;
     }
-    if (flags) {
-        FFI_LOG(ffi, "wrong flags: %d", (int) flags);
-        return RNP_ERROR_BAD_PARAMETERS;
+    rnp::ffi::ImportSignaturesRequest request;
+    rnp_result_t ret = rnp::ffi::import_signatures_request(ffi, flags, request);
+    if (ret) {
+        return ret;
     }
 
     pgp::pkt::Signatures sigs;
@@ -2156,22 +2074,25 @@ try {
         return sigret;
     }
 
-    nlohmann::ordered_json jsores = nlohmann::ordered_json::object();
-    jsores["sigs"] = nlohmann::ordered_json::array();
-    nlohmann::ordered_json &jsosigs = jsores["sigs"];
-
+    rnp::ffi::ImportSignaturesResult importres;
     for (auto &sig : sigs) {
         pgp_sig_import_status_t pub_status = PGP_SIG_IMPORT_STATUS_UNKNOWN;
         pgp_sig_import_status_t sec_status = PGP_SIG_IMPORT_STATUS_UNKNOWN;
         auto *                  pkey = ffi->pubring->import_signature(sig, &pub_status);
         auto *                  skey = ffi->secring->import_signature(sig, &sec_status);
-        sigret = add_sig_status(jsosigs, pkey ? pkey : skey, pub_status, sec_status);
-        if (sigret) {
-            return sigret; // LCOV_EXCL_LINE
-        }
+        importres.add(pkey ? pkey : skey, pub_status, sec_status);
     }
     if (!results) {
         return RNP_SUCCESS;
+    }
+    nlohmann::ordered_json jsores = nlohmann::ordered_json::object();
+    jsores["sigs"] = nlohmann::ordered_json::array();
+    nlohmann::ordered_json &jsosigs = jsores["sigs"];
+    for (const auto &status : importres.sigs) {
+        sigret = add_sig_status(jsosigs, status.signer, status.pub, status.sec);
+        if (sigret) {
+            return sigret; // LCOV_EXCL_LINE
+        }
     }
     return ret_str_value(rnp::json::dump_pretty(jsores).c_str(), results);
 }
@@ -2310,26 +2231,12 @@ try {
     if (!ffi || !format || !output) {
         return RNP_ERROR_NULL_POINTER;
     }
-    key_type_t type = flags_to_key_type(&flags);
-    if (!type) {
-        FFI_LOG(ffi, "invalid flags - must have public and/or secret keys");
-        return RNP_ERROR_BAD_PARAMETERS;
+    rnp::ffi::SaveKeysRequest request;
+    rnp_result_t              ret = rnp::ffi::save_keys_request(ffi, format, flags, request);
+    if (ret) {
+        return ret;
     }
-    // check for any unrecognized flags (not forward-compat, but maybe still a good idea)
-    if (flags) {
-        FFI_LOG(ffi, "unexpected flags remaining: 0x%X", flags);
-        return RNP_ERROR_BAD_PARAMETERS;
-    }
-    auto ks_format = rnp::KeyFormat::Unknown;
-    if (!parse_ks_format(&ks_format, format, false)) {
-        FFI_LOG(ffi, "unknown key store format: %s", format);
-        return RNP_ERROR_BAD_PARAMETERS;
-    }
-    if (!ks_format_supported(ks_format)) {
-        FFI_LOG(ffi, "G10 key store support is disabled in this build");
-        return RNP_ERROR_NOT_SUPPORTED;
-    }
-    return do_save_keys(ffi, output, ks_format, type);
+    return do_save_keys(ffi, output, request.format, request.key_type);
 }
 FFI_GUARD
 
@@ -2811,19 +2718,15 @@ static rnp_result_t
 rnp_op_add_signature(rnp_ffi_t                 ffi,
                      rnp_op_sign_signatures_t &signatures,
                      rnp_key_handle_t          key,
-                     rnp_ctx_t &               ctx,
+                     int64_t                   def_create,
+                     uint64_t                  def_expire,
+                     bool                      pref_pqc_sign,
                      rnp_op_sign_signature_t * sig)
 {
     if (!key) {
         return RNP_ERROR_NULL_POINTER;
     }
 
-    bool pref_pqc_sign = false;
-#if defined(ENABLE_PQC)
-    /* prefer the signer's PQC signing subkey only if all recipients of the encrypted
-     * message signal support of post-quantum algorithms, and the caller didn't opt out */
-    pref_pqc_sign = ctx.pref_pqc_sign_subkey && ctx.recipients_signal_pqc();
-#endif
     rnp::Key *extkey = NULL;
     if (key->pub && key->pub->external()) {
         extkey = key->pub;
@@ -2837,8 +2740,13 @@ rnp_op_add_signature(rnp_ffi_t                 ffi,
             extkey = key->pub;
         }
     }
-    auto *signkey = find_suitable_key(
-      PGP_OP_SIGN, extkey, &key->ffi->key_provider, false, pref_pqc_sign, true, &ctx.sec_ctx);
+    auto *signkey = find_suitable_key(PGP_OP_SIGN,
+                                      extkey,
+                                      &key->ffi->key_provider,
+                                      false,
+                                      pref_pqc_sign,
+                                      true,
+                                      &key->ffi->context);
     if (!signkey) {
         return RNP_ERROR_NO_SUITABLE_KEY;
     }
@@ -2852,10 +2760,10 @@ rnp_op_add_signature(rnp_ffi_t                 ffi,
         /* LCOV_EXCL_END */
     }
     rnp_op_sign_signature_t newsig = &signatures.back();
-    newsig->signer.key = signkey;
+    newsig->key = signkey;
     /* set default create/expire times */
-    newsig->signer.sigcreate = ctx.sigcreate;
-    newsig->signer.sigexpire = ctx.sigexpire;
+    newsig->sigcreate = def_create;
+    newsig->sigexpire = def_expire;
     newsig->ffi = ffi;
 
     if (sig) {
@@ -2865,14 +2773,17 @@ rnp_op_add_signature(rnp_ffi_t                 ffi,
 }
 
 static rnp_result_t
-rnp_op_set_armor(rnp_ctx_t &ctx, bool armored)
+rnp_op_set_armor(rnp::ffi::SignConfig &cfg, bool armored)
 {
-    ctx.armor = armored;
+    cfg.set_armor(armored);
     return RNP_SUCCESS;
 }
 
 static rnp_result_t
-rnp_op_set_compression(rnp_ffi_t ffi, rnp_ctx_t &ctx, const char *compression, int level)
+rnp_op_set_compression(rnp_ffi_t             ffi,
+                       rnp::ffi::SignConfig &cfg,
+                       const char *          compression,
+                       int                   level)
 {
     if (!compression) {
         return RNP_ERROR_NULL_POINTER;
@@ -2883,61 +2794,57 @@ rnp_op_set_compression(rnp_ffi_t ffi, rnp_ctx_t &ctx, const char *compression, i
         FFI_LOG(ffi, "Invalid compression: %s", compression);
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    ctx.zalg = (int) zalg;
-    ctx.zlevel = level;
+    cfg.set_compression(zalg, level);
     return RNP_SUCCESS;
 }
 
 static rnp_result_t
-rnp_op_set_hash(rnp_ffi_t ffi, rnp_ctx_t &ctx, const char *hash)
+rnp_op_set_hash(rnp_ffi_t ffi, rnp::ffi::SignConfig &cfg, const char *hash)
 {
     if (!hash) {
         return RNP_ERROR_NULL_POINTER;
     }
 
-    if (!str_to_hash_alg(hash, &ctx.halg)) {
+    pgp_hash_alg_t halg = PGP_HASH_UNKNOWN;
+    if (!str_to_hash_alg(hash, &halg)) {
         FFI_LOG(ffi, "Invalid hash: %s", hash);
         return RNP_ERROR_BAD_PARAMETERS;
     }
+    cfg.set_hash(halg);
     return RNP_SUCCESS;
 }
 
 static rnp_result_t
-rnp_op_set_creation_time(rnp_ctx_t &ctx, uint32_t create)
+rnp_op_set_creation_time(rnp::ffi::SignConfig &cfg, uint32_t create)
 {
-    ctx.sigcreate = create;
+    cfg.set_creation_time(create);
     return RNP_SUCCESS;
 }
 
 static rnp_result_t
-rnp_op_set_expiration_time(rnp_ctx_t &ctx, uint32_t expire)
+rnp_op_set_expiration_time(rnp::ffi::SignConfig &cfg, uint32_t expire)
 {
-    ctx.sigexpire = expire;
+    cfg.set_expiration_time(expire);
     return RNP_SUCCESS;
 }
 
 static rnp_result_t
-rnp_op_set_flags(rnp_ffi_t ffi, rnp_ctx_t &ctx, uint32_t flags)
+rnp_op_set_flags(rnp_ffi_t ffi, rnp::ffi::SignConfig &cfg, uint32_t flags)
 {
-    ctx.no_wrap = extract_flag(flags, RNP_ENCRYPT_NOWRAP);
-    if (flags) {
-        FFI_LOG(ffi, "Unknown operation flags: %x", flags);
-        return RNP_ERROR_BAD_PARAMETERS;
-    }
+    return cfg.set_flags(ffi, flags);
+}
+
+static rnp_result_t
+rnp_op_set_file_name(rnp::ffi::SignConfig &cfg, const char *filename)
+{
+    cfg.set_file_name(filename);
     return RNP_SUCCESS;
 }
 
 static rnp_result_t
-rnp_op_set_file_name(rnp_ctx_t &ctx, const char *filename)
+rnp_op_set_file_mtime(rnp::ffi::SignConfig &cfg, uint32_t mtime)
 {
-    ctx.filename = filename ? filename : "";
-    return RNP_SUCCESS;
-}
-
-static rnp_result_t
-rnp_op_set_file_mtime(rnp_ctx_t &ctx, uint32_t mtime)
-{
-    ctx.filemtime = mtime;
+    cfg.set_file_mtime(mtime);
     return RNP_SUCCESS;
 }
 
@@ -2966,7 +2873,7 @@ try {
     }
 
 #if defined(ENABLE_PQC)
-    bool prefer_pqc = op->rnpctx.pref_pqc_enc_subkey;
+    bool prefer_pqc = op->request().pref_pqc_enc_subkey;
 #else
     bool       prefer_pqc = false;
 #endif
@@ -2976,7 +2883,7 @@ try {
                                   false,
                                   prefer_pqc,
                                   false,
-                                  &op->rnpctx.sec_ctx);
+                                  &op->ffi->context);
     if (!key) {
         /* distinguish a policy rejection from a genuinely unusable key */
         if (find_suitable_key(PGP_OP_ENCRYPT,
@@ -2988,7 +2895,7 @@ try {
         }
         return RNP_ERROR_NO_SUITABLE_KEY;
     }
-    op->rnpctx.recipients.push_back(key);
+    op->request().recipients.push_back(key);
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -3001,7 +2908,7 @@ try {
         return RNP_ERROR_NULL_POINTER;
     }
 
-    op->rnpctx.enable_pkesk_v6 = true;
+    op->request().enable_pkesk_v6 = true;
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -3013,7 +2920,7 @@ try {
         return RNP_ERROR_NULL_POINTER;
     }
 
-    op->rnpctx.enable_skesk_v6 = true;
+    op->request().enable_skesk_v6 = true;
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -3027,7 +2934,7 @@ try {
         return RNP_ERROR_NULL_POINTER;
     }
 
-    op->rnpctx.pref_pqc_enc_subkey = true;
+    op->request().pref_pqc_enc_subkey = true;
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -3040,7 +2947,7 @@ try {
     }
 
     /* opt out of the recipient-driven selection of the signer's PQC signing subkey */
-    op->rnpctx.pref_pqc_sign_subkey = false;
+    op->request().pref_pqc_sign_subkey = false;
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -3054,7 +2961,19 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
-    return rnp_op_add_signature(op->ffi, op->signatures, key, op->rnpctx, sig);
+    bool pref_pqc_sign = false;
+#if defined(ENABLE_PQC)
+    /* prefer the signer's PQC signing subkey only if all recipients of the encrypted
+     * message signal support of post-quantum algorithms, and the caller didn't opt out */
+    pref_pqc_sign = op->request().prefers_pqc_signing_subkey();
+#endif
+    return rnp_op_add_signature(op->ffi,
+                                op->request().signers,
+                                key,
+                                op->request().config.sigcreate,
+                                op->request().config.sigexpire,
+                                pref_pqc_sign,
+                                sig);
 }
 FFI_GUARD
 
@@ -3064,7 +2983,7 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
-    return rnp_op_set_hash(op->ffi, op->rnpctx, hash);
+    return rnp_op_set_hash(op->ffi, op->request().config, hash);
 }
 FFI_GUARD
 
@@ -3074,7 +2993,7 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
-    return rnp_op_set_creation_time(op->rnpctx, create);
+    return rnp_op_set_creation_time(op->request().config, create);
 }
 FFI_GUARD
 
@@ -3084,7 +3003,7 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
-    return rnp_op_set_expiration_time(op->rnpctx, expire);
+    return rnp_op_set_expiration_time(op->request().config, expire);
 }
 FFI_GUARD
 
@@ -3146,7 +3065,7 @@ try {
         }
         password = ask_pass.data();
     }
-    return op->rnpctx.add_encryption_password(password, hash_alg, symm_alg, iterations);
+    return op->request().add_password(op->ffi, password, hash_alg, symm_alg, iterations);
 }
 FFI_GUARD
 
@@ -3157,7 +3076,7 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
-    return rnp_op_set_armor(op->rnpctx, armored);
+    return rnp_op_set_armor(op->request().config, armored);
 }
 FFI_GUARD
 
@@ -3197,11 +3116,13 @@ try {
         FFI_LOG(op->ffi, "Deprecated cipher: %s", cipher);
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    if (!str_to_cipher(cipher, &op->rnpctx.ealg)) {
+    pgp_symm_alg_t ealg = PGP_SA_UNKNOWN;
+    if (!str_to_cipher(cipher, &ealg)) {
         FFI_LOG(op->ffi, "Invalid cipher: %s", cipher);
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    op->rnpctx.ealg_explicit = true;
+    op->request().ealg = ealg;
+    op->request().ealg_explicit = true;
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -3213,18 +3134,20 @@ try {
     if (!op || !alg) {
         return RNP_ERROR_NULL_POINTER;
     }
-    if (!str_to_aead_alg(alg, &op->rnpctx.aalg)) {
+    pgp_aead_alg_t aalg = PGP_AEAD_UNKNOWN;
+    if (!str_to_aead_alg(alg, &aalg)) {
         FFI_LOG(op->ffi, "Invalid AEAD algorithm: %s", alg);
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    if (op->rnpctx.aalg == PGP_AEAD_EAX) {
+    op->request().aalg = aalg;
+    if (op->request().aalg == PGP_AEAD_EAX) {
         /* LCOV_EXCL_START */
         /* The define below is not reported as covered however codecov reports error */
         FFI_LOG(op->ffi, "Warning! EAX mode is deprecated and should not be used.");
         /* LCOV_EXCL_END */
     }
 #ifdef ENABLE_CRYPTO_REFRESH
-    if (op->rnpctx.aalg == PGP_AEAD_NONE && op->rnpctx.enable_pkesk_v6) {
+    if (op->request().aalg == PGP_AEAD_NONE && op->request().enable_pkesk_v6) {
         FFI_LOG(op->ffi,
                 "Setting AEAD algorithm to PGP_AEAD_NONE (%s) would contradict the previously "
                 "enabled PKESKv6 setting",
@@ -3245,7 +3168,7 @@ try {
     if ((bits < 0) || (bits > 16)) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    op->rnpctx.abits = bits;
+    op->request().abits = bits;
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -3257,7 +3180,7 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
-    return rnp_op_set_compression(op->ffi, op->rnpctx, compression, level);
+    return rnp_op_set_compression(op->ffi, op->request().config, compression, level);
 }
 FFI_GUARD
 
@@ -3268,7 +3191,7 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
-    return rnp_op_set_flags(op->ffi, op->rnpctx, flags);
+    return rnp_op_set_flags(op->ffi, op->request().config, flags);
 }
 FFI_GUARD
 
@@ -3278,7 +3201,7 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
-    return rnp_op_set_file_name(op->rnpctx, filename);
+    return rnp_op_set_file_name(op->request().config, filename);
 }
 FFI_GUARD
 
@@ -3288,7 +3211,7 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
-    return rnp_op_set_file_mtime(op->rnpctx, mtime);
+    return rnp_op_set_file_mtime(op->request().config, mtime);
 }
 FFI_GUARD
 
@@ -3298,146 +3221,41 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
-    op->rnpctx.sig_text = text;
-    op->rnpctx.literal_format = text ? 'u' : 'b';
+    op->request().config.set_text(text);
     return RNP_SUCCESS;
 }
 FFI_GUARD
-
-static void
-rnp_op_set_external_signer(rnp_ctx_t &ctx, rnp_ffi_t ffi)
-{
-    ctx.external_signer.cb = ffi->external_signer_cb;
-    ctx.external_signer.app_ctx = ffi->external_signer_ctx;
-}
-
-static rnp_result_t
-rnp_op_add_signatures(rnp_op_sign_signatures_t &opsigs, rnp_ctx_t &ctx)
-{
-    std::vector<rnp_signer_info_t> signers;
-    signers.reserve(opsigs.size());
-    for (auto &sig : opsigs) {
-        if (!sig.signer.key) {
-            return RNP_ERROR_NO_SUITABLE_KEY;
-        }
-
-        rnp_signer_info_t sinfo = sig.signer;
-        if (!sig.hash_set) {
-            sinfo.halg = ctx.halg;
-        }
-        if (!sig.expiry_set) {
-            sinfo.sigexpire = ctx.sigexpire;
-        }
-        if (!sig.create_set) {
-            sinfo.sigcreate = ctx.sigcreate;
-        }
-        if (sinfo.key->external() && !ctx.external_signer.cb) {
-            FFI_LOG(sig.ffi, "External signer callback is not set");
-            return RNP_ERROR_SIGNING_FAILED;
-        }
-        /* Re-check the signer key algorithm at execute time so rules added
-         * after add_signature cannot bypass the active profile. */
-        if (ctx.sec_ctx.profile.level(rnp::FeatureType::PublicKey,
-                                      sinfo.key->alg(),
-                                      ctx.sec_ctx.time(),
-                                      rnp::SecurityAction::SignData) <
-            rnp::SecurityLevel::Default) {
-            FFI_LOG(
-              sig.ffi,
-              "Refusing to sign with key algorithm '%s' disallowed by the security profile",
-              pk_alg_name_by_id(sinfo.key->alg()) ? pk_alg_name_by_id(sinfo.key->alg()) :
-                                                    "unknown");
-            return RNP_ERROR_DEPRECATED_ALGORITHM;
-        }
-        /* Refuse weak hash algorithms unless enabled by the security profile. */
-        if (ctx.sec_ctx.profile.hash_level(
-              sinfo.halg, ctx.sec_ctx.time(), rnp::SecurityAction::SignData) <
-            rnp::SecurityLevel::Default) {
-            FFI_LOG(sig.ffi,
-                    "Refusing to sign with weak hash algorithm '%s'",
-                    alg_name_by_id(rnp::registry::AlgType::Hash, sinfo.halg) ?
-                      alg_name_by_id(rnp::registry::AlgType::Hash, sinfo.halg) :
-                      "unknown");
-            return RNP_ERROR_SIG_WEAK_HASH;
-        }
-        signers.push_back(sinfo);
-    }
-    for (auto &sinfo : signers) {
-        ctx.signers.push_back(sinfo);
-    }
-    return RNP_SUCCESS;
-}
 
 rnp_result_t
 rnp_op_encrypt_execute(rnp_op_encrypt_t op)
 try {
     // checks
-    if (!op || !op->input || !op->output) {
+    if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
-
-    // set the default hash alg if none was specified
-    if (!op->rnpctx.halg) {
-        op->rnpctx.halg = DEFAULT_PGP_HASH_ALG;
-    }
-    /* derive the symmetric algorithm from the recipients' preferred algorithms,
-     * unless it was explicitly set by the caller */
-    if (!op->rnpctx.ealg_explicit) {
-        op->rnpctx.derive_ealg();
-    }
-
-    if (op->ffi->context.profile.level(rnp::FeatureType::Cipher,
-                                       op->rnpctx.ealg,
-                                       op->ffi->context.time(),
-                                       rnp::SecurityAction::Encrypt) <
-        rnp::SecurityLevel::Default) {
-        FFI_LOG(op->ffi, "Refusing to encrypt with deprecated/disallowed cipher");
-        return RNP_ERROR_BAD_PARAMETERS;
-    }
-    for (const auto &pass : op->rnpctx.passwords) {
-        if (op->ffi->context.profile.level(rnp::FeatureType::Cipher,
-                                           pass.s2k_cipher,
-                                           op->ffi->context.time(),
-                                           rnp::SecurityAction::Encrypt) <
-            rnp::SecurityLevel::Default) {
-            FFI_LOG(op->ffi, "Refusing to encrypt SKESK with deprecated/disallowed cipher");
-            return RNP_ERROR_BAD_PARAMETERS;
-        }
-        if (op->ffi->context.profile.hash_level(
-              pass.s2k.hash_alg, op->ffi->context.time(), rnp::SecurityAction::Encrypt) <
-            rnp::SecurityLevel::Default) {
-            FFI_LOG(op->ffi, "Refusing to encrypt SKESK with deprecated/disallowed hash");
-            return RNP_ERROR_BAD_PARAMETERS;
-        }
-    }
-    /* Validate all recipients before any output is produced */
-    for (auto *recipient : op->rnpctx.recipients) {
-        if (op->ffi->context.profile.level(rnp::FeatureType::PublicKey,
-                                           recipient->alg(),
-                                           op->ffi->context.time(),
-                                           rnp::SecurityAction::Encrypt) <
-            rnp::SecurityLevel::Default) {
-            FFI_LOG(op->ffi, "Refusing to encrypt to deprecated/disallowed recipient key");
-            return RNP_ERROR_DEPRECATED_ALGORITHM;
-        }
-    }
-
-    rnp_result_t ret = RNP_ERROR_GENERIC;
-    rnp_op_set_external_signer(op->rnpctx, op->ffi);
-    if (!op->signatures.empty() && (ret = rnp_op_add_signatures(op->signatures, op->rnpctx))) {
+    rnp_result_t ret = op->begin_stream_execution();
+    if (ret) {
         return ret;
     }
-    ret = rnp_encrypt_sign_src(op->rnpctx, op->input->src, op->output->dst);
+
+    rnp_ctx_t ctx(op->ffi->context, op->ffi->key_provider, op->ffi->pass_provider);
+    ret = op->request().prepare(op->ffi, ctx);
     if (ret) {
-        rnp::secure_bytes empty;
-        op->rnpctx.used_session_key.swap(empty);
-        op->rnpctx.used_session_key_alg = PGP_SA_UNKNOWN;
+        /* Validation failed before execution consumed the streams, so the
+         * request stays configurable as before. */
+        op->abort_execution();
+        return ret;
+    }
+    ret = rnp_encrypt_sign_src(ctx, op->input->src, op->output->dst);
+    if (ret) {
+        op->result().clear_session_key();
+    } else {
+        op->result().set_session_key(ctx.used_session_key_alg, ctx.used_session_key);
     }
 
     dst_flush(&op->output->dst);
     op->output->keep = ret == RNP_SUCCESS;
-    op->input = NULL;
-    op->output = NULL;
+    op->end_stream_execution();
     return ret;
 }
 FFI_GUARD
@@ -3493,7 +3311,7 @@ try {
         return RNP_ERROR_NULL_POINTER;
     }
     return get_session_key(
-      op->rnpctx.used_session_key_alg, op->rnpctx.used_session_key, cipher, key, key_len);
+      op->result().session_key_alg, op->result().session_key, cipher, key, key_len);
 }
 FFI_GUARD
 
@@ -3518,7 +3336,7 @@ rnp_op_sign_cleartext_create(rnp_op_sign_t *op,
 try {
     rnp_result_t res = rnp_op_sign_create(op, ffi, input, output);
     if (!res) {
-        (*op)->rnpctx.clearsign = true;
+        (*op)->request().clearsign = true;
     }
     return res;
 }
@@ -3532,7 +3350,7 @@ rnp_op_sign_detached_create(rnp_op_sign_t *op,
 try {
     rnp_result_t res = rnp_op_sign_create(op, ffi, input, signature);
     if (!res) {
-        (*op)->rnpctx.detached = true;
+        (*op)->request().detached = true;
     }
     return res;
 }
@@ -3544,7 +3362,13 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
-    return rnp_op_add_signature(op->ffi, op->signatures, key, op->rnpctx, sig);
+    return rnp_op_add_signature(op->ffi,
+                                op->request().signers,
+                                key,
+                                op->request().config.sigcreate,
+                                op->request().config.sigexpire,
+                                false,
+                                sig);
 }
 FFI_GUARD
 
@@ -3554,10 +3378,12 @@ try {
     if (!sig || !hash) {
         return RNP_ERROR_NULL_POINTER;
     }
-    if (!str_to_hash_alg(hash, &sig->signer.halg)) {
+    pgp_hash_alg_t halg = PGP_HASH_UNKNOWN;
+    if (!str_to_hash_alg(hash, &halg)) {
         FFI_LOG(sig->ffi, "Invalid hash: %s", hash);
         return RNP_ERROR_BAD_PARAMETERS;
     }
+    sig->halg = halg;
     sig->hash_set = true;
     return RNP_SUCCESS;
 }
@@ -3569,7 +3395,7 @@ try {
     if (!sig) {
         return RNP_ERROR_NULL_POINTER;
     }
-    sig->signer.sigcreate = create;
+    sig->sigcreate = create;
     sig->create_set = true;
     return RNP_SUCCESS;
 }
@@ -3581,7 +3407,7 @@ try {
     if (!sig) {
         return RNP_ERROR_NULL_POINTER;
     }
-    sig->signer.sigexpire = expires;
+    sig->sigexpire = expires;
     sig->expiry_set = true;
     return RNP_SUCCESS;
 }
@@ -3593,7 +3419,7 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
-    return rnp_op_set_armor(op->rnpctx, armored);
+    return rnp_op_set_armor(op->request().config, armored);
 }
 FFI_GUARD
 
@@ -3603,8 +3429,7 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
-    op->rnpctx.sig_text = text;
-    op->rnpctx.literal_format = text ? 'u' : 'b';
+    op->request().config.set_text(text);
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -3615,7 +3440,7 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
-    return rnp_op_set_compression(op->ffi, op->rnpctx, compression, level);
+    return rnp_op_set_compression(op->ffi, op->request().config, compression, level);
 }
 FFI_GUARD
 
@@ -3625,7 +3450,7 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
-    return rnp_op_set_hash(op->ffi, op->rnpctx, hash);
+    return rnp_op_set_hash(op->ffi, op->request().config, hash);
 }
 FFI_GUARD
 
@@ -3635,7 +3460,7 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
-    return rnp_op_set_creation_time(op->rnpctx, create);
+    return rnp_op_set_creation_time(op->request().config, create);
 }
 FFI_GUARD
 
@@ -3645,7 +3470,7 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
-    return rnp_op_set_expiration_time(op->rnpctx, expire);
+    return rnp_op_set_expiration_time(op->request().config, expire);
 }
 FFI_GUARD
 
@@ -3655,7 +3480,7 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
-    return rnp_op_set_file_name(op->rnpctx, filename);
+    return rnp_op_set_file_name(op->request().config, filename);
 }
 FFI_GUARD
 
@@ -3665,7 +3490,7 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
-    return rnp_op_set_file_mtime(op->rnpctx, mtime);
+    return rnp_op_set_file_mtime(op->request().config, mtime);
 }
 FFI_GUARD
 
@@ -3673,25 +3498,27 @@ rnp_result_t
 rnp_op_sign_execute(rnp_op_sign_t op)
 try {
     // checks
-    if (!op || !op->input || !op->output) {
+    if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
-
-    // set the default hash alg if none was specified
-    if (!op->rnpctx.halg) {
-        op->rnpctx.halg = DEFAULT_PGP_HASH_ALG;
-    }
-    rnp_result_t ret = RNP_ERROR_GENERIC;
-    rnp_op_set_external_signer(op->rnpctx, op->ffi);
-    if ((ret = rnp_op_add_signatures(op->signatures, op->rnpctx))) {
+    rnp_result_t ret = op->begin_stream_execution();
+    if (ret) {
         return ret;
     }
-    ret = rnp_sign_src(op->rnpctx, op->input->src, op->output->dst);
+
+    rnp_ctx_t ctx(op->ffi->context, op->ffi->key_provider, op->ffi->pass_provider);
+    ret = op->request().prepare(op->ffi, ctx);
+    if (ret) {
+        /* Validation failed before execution consumed the streams, so the
+         * request stays configurable as before. */
+        op->abort_execution();
+        return ret;
+    }
+    ret = rnp_sign_src(ctx, op->input->src, op->output->dst);
 
     dst_flush(&op->output->dst);
     op->output->keep = ret == RNP_SUCCESS;
-    op->input = NULL;
-    op->output = NULL;
+    op->end_stream_execution();
     return ret;
 }
 FFI_GUARD
@@ -3711,11 +3538,11 @@ rnp_op_verify_on_signatures(const std::vector<rnp::SignatureInfo> &sigs, void *p
 
     try {
         /* in case we have multiple signed layers */
-        op->signatures_.resize(sigs.size());
+        op->result().signatures.resize(sigs.size());
 
         size_t i = 0;
         for (const auto &sinfo : sigs) {
-            auto &res = op->signatures_[i++];
+            auto &res = op->result().signatures[i++];
             /* sinfo.sig may be NULL */
             if (sinfo.sig) {
                 res.sig_pkt = *sinfo.sig;
@@ -3777,7 +3604,7 @@ rnp_verify_dest_provider(pgp_parse_handler_t *    handler,
     }
     *dst = &(op->output->dst);
     *closedst = false;
-    op->lithdr = lithdr ? *lithdr : pgp_literal_hdr_t();
+    op->result().lithdr = lithdr ? *lithdr : pgp_literal_hdr_t();
     return true;
 }
 
@@ -3810,19 +3637,19 @@ rnp_verify_on_recipients(const std::vector<pgp_pk_sesskey_t> &recipients,
 {
     rnp_op_verify_t op = (rnp_op_verify_t) param;
     /* store only top-level encrypted stream recipients info for now */
-    if (op->encrypted_layers++) {
+    if (op->result().encrypted_layers++) {
         return;
     }
     if (!recipients.empty()) {
-        op->recipients.resize(recipients.size());
+        op->result().recipients.resize(recipients.size());
         for (size_t i = 0; i < recipients.size(); i++) {
-            recipient_handle_from_pk_sesskey(op->recipients[i], recipients[i]);
+            recipient_handle_from_pk_sesskey(op->result().recipients[i], recipients[i]);
         }
     }
     if (!passwords.empty()) {
-        op->symencs.resize(passwords.size());
+        op->result().symencs.resize(passwords.size());
         for (size_t i = 0; i < passwords.size(); i++) {
-            symenc_handle_from_sk_sesskey(op->symencs[i], passwords[i]);
+            symenc_handle_from_sk_sesskey(op->result().symencs[i], passwords[i]);
         }
     }
 }
@@ -3832,23 +3659,23 @@ rnp_verify_on_decryption_start(pgp_pk_sesskey_t *pubenc, pgp_sk_sesskey_t *symen
 {
     rnp_op_verify_t op = (rnp_op_verify_t) param;
     /* store only top-level encrypted stream info */
-    if (op->encrypted_layers > 1) {
+    if (op->result().encrypted_layers > 1) {
         return;
     }
     if (pubenc) {
-        op->used_recipient = new (std::nothrow) rnp_recipient_handle_st();
-        if (!op->used_recipient) {
+        op->result().used_recipient = new (std::nothrow) rnp_recipient_handle_st();
+        if (!op->result().used_recipient) {
             return;
         }
-        recipient_handle_from_pk_sesskey(*op->used_recipient, *pubenc);
+        recipient_handle_from_pk_sesskey(*op->result().used_recipient, *pubenc);
         return;
     }
     if (symenc) {
-        op->used_symenc = new (std::nothrow) rnp_symenc_handle_st();
-        if (!op->used_symenc) {
+        op->result().used_symenc = new (std::nothrow) rnp_symenc_handle_st();
+        if (!op->result().used_symenc) {
             return;
         }
-        symenc_handle_from_sk_sesskey(*op->used_symenc, *symenc);
+        symenc_handle_from_sk_sesskey(*op->result().used_symenc, *symenc);
         return;
     }
     FFI_LOG(op->ffi, "Warning! Both pubenc and symenc are NULL.");
@@ -3859,23 +3686,23 @@ rnp_verify_on_decryption_info(bool mdc, pgp_aead_alg_t aead, pgp_symm_alg_t salg
 {
     rnp_op_verify_t op = (rnp_op_verify_t) param;
     /* store only top-level encrypted stream info for now */
-    if (op->encrypted_layers > 1) {
+    if (op->result().encrypted_layers > 1) {
         return;
     }
-    op->mdc = mdc;
-    op->aead = aead;
-    op->salg = salg;
-    op->encrypted = true;
+    op->result().mdc = mdc;
+    op->result().aead = aead;
+    op->result().salg = salg;
+    op->result().encrypted = true;
 }
 
 static void
 rnp_verify_on_decryption_done(bool validated, void *param)
 {
     rnp_op_verify_t op = (rnp_op_verify_t) param;
-    if (op->encrypted_layers > 1) {
+    if (op->result().encrypted_layers > 1) {
         return;
     }
-    op->validated = validated;
+    op->result().validated = validated;
 }
 
 rnp_result_t
@@ -3930,7 +3757,7 @@ ffi_decrypt_key_provider(const pgp_key_request_ctx_t *ctx, void *userdata)
     if (!hidden) {
         return ffi->key_provider.callback(ctx, ffi->key_provider.userdata);
     }
-    if (!kparam->op->allow_hidden) {
+    if (!kparam->op->request().allow_hidden) {
         return NULL;
     }
     /* Iterate over the loaded secret keys, returning the next one on each call. Once the
@@ -3976,20 +3803,7 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
-    /* Allow to decrypt without valid signatures */
-    op->ignore_sigs = extract_flag(flags, RNP_VERIFY_IGNORE_SIGS_ON_DECRYPT);
-    /* Strict mode: require all signatures to be valid */
-    op->require_all_sigs = extract_flag(flags, RNP_VERIFY_REQUIRE_ALL_SIGS);
-    /* Allow hidden recipients if any */
-    op->allow_hidden = extract_flag(flags, RNP_VERIFY_ALLOW_HIDDEN_RECIPIENT);
-    /* Allow obsolete SED packets without integrity protection */
-    op->rnpctx.allow_unprotected = extract_flag(flags, RNP_VERIFY_ALLOW_UNPROTECTED);
-
-    if (flags) {
-        FFI_LOG(op->ffi, "Unknown operation flags: %x", flags);
-        return RNP_ERROR_BAD_PARAMETERS;
-    }
-    return RNP_SUCCESS;
+    return op->request().set_flags(op->ffi, flags);
 }
 FFI_GUARD
 
@@ -3999,7 +3813,7 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
-    op->rnpctx.max_decompressed = limit;
+    op->request().max_decompressed = limit;
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -4023,7 +3837,7 @@ try {
     rnp_session_key_t sk;
     sk.alg = alg;
     sk.key.assign(key, key + key_len);
-    op->rnpctx.decrypt_session_keys.push_back(std::move(sk));
+    op->request().session_keys.push_back(std::move(sk));
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -4038,7 +3852,7 @@ try {
         return RNP_ERROR_NULL_POINTER;
     }
     return get_session_key(
-      op->rnpctx.used_session_key_alg, op->rnpctx.used_session_key, cipher, key, key_len);
+      op->result().session_key_alg, op->result().session_key, cipher, key, key_len);
 }
 FFI_GUARD
 
@@ -4048,6 +3862,13 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
+    rnp_result_t ret = op->begin_verify_execution();
+    if (ret) {
+        return ret;
+    }
+
+    rnp_ctx_t ctx(op->ffi->context, op->ffi->key_provider, op->ffi->pass_provider);
+    op->request().apply(ctx);
 
     pgp_parse_handler_t handler;
 
@@ -4066,24 +3887,25 @@ try {
     handler.on_decryption_info = rnp_verify_on_decryption_info;
     handler.on_decryption_done = rnp_verify_on_decryption_done;
     handler.param = op;
-    handler.ctx = &op->rnpctx;
+    handler.ctx = &ctx;
 
-    rnp_result_t ret = process_pgp_source(&handler, op->input->src);
+    ret = process_pgp_source(&handler, op->input->src);
     /* For hidden recipients, patch used_recipient with the actual key id that was used.
      * kparam.last still points to the key that succeeded: the stream-parse loop breaks
      * immediately after a successful encrypted_try_key(), so the key provider is not
      * called again after that point, and an earlier sweep cut off by the try limit has
      * released it via ffi_decrypt_hidden_search_finished(). */
-    if (kparam.has_hidden && kparam.last && op->used_recipient) {
-        op->used_recipient->keyid = kparam.last->keyid();
+    if (kparam.has_hidden && kparam.last && op->result().used_recipient) {
+        op->result().used_recipient->keyid = kparam.last->keyid();
     }
     /* Allow to decrypt data ignoring the signatures check if requested */
-    if (op->ignore_sigs && op->validated && (ret == RNP_ERROR_SIGNATURE_INVALID)) {
+    if (op->request().ignore_sigs && op->result().validated &&
+        (ret == RNP_ERROR_SIGNATURE_INVALID)) {
         ret = RNP_SUCCESS;
     }
     /* Allow to require all signatures be valid */
-    if (op->require_all_sigs && !ret) {
-        for (auto &sig : op->signatures_) {
+    if (op->request().require_all_sigs && !ret) {
+        for (auto &sig : op->result().signatures) {
             if (sig.verify_status) {
                 ret = RNP_ERROR_SIGNATURE_INVALID;
                 break;
@@ -4091,14 +3913,15 @@ try {
         }
     }
     if (ret) {
-        rnp::secure_bytes empty;
-        op->rnpctx.used_session_key.swap(empty);
-        op->rnpctx.used_session_key_alg = PGP_SA_UNKNOWN;
+        op->result().clear_session_key();
+    } else {
+        op->result().set_session_key(ctx.used_session_key_alg, ctx.used_session_key);
     }
     if (op->output) {
         dst_flush(&op->output->dst);
         op->output->keep = ret == RNP_SUCCESS;
     }
+    op->end_execution();
     return ret;
 }
 FFI_GUARD
@@ -4110,7 +3933,7 @@ try {
         return RNP_ERROR_NULL_POINTER;
     }
 
-    *count = op->signatures_.size();
+    *count = op->result().signatures.size();
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -4121,11 +3944,11 @@ try {
     if (!op || !sig) {
         return RNP_ERROR_NULL_POINTER;
     }
-    if (idx >= op->signatures_.size()) {
+    if (idx >= op->result().signatures.size()) {
         FFI_LOG(op->ffi, "Invalid signature index: %zu", idx);
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    *sig = &op->signatures_[idx];
+    *sig = &op->result().signatures[idx];
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -4137,12 +3960,12 @@ try {
         return RNP_ERROR_NULL_POINTER;
     }
     if (mtime) {
-        *mtime = op->lithdr.timestamp;
+        *mtime = op->result().lithdr.timestamp;
     }
     if (!filename) {
         return RNP_SUCCESS;
     }
-    const std::string fname(op->lithdr.fname, op->lithdr.fname_len);
+    const std::string fname(op->result().lithdr.fname, op->result().lithdr.fname_len);
     return ret_str_value(fname.c_str(), filename);
 }
 FFI_GUARD
@@ -4153,7 +3976,7 @@ try {
     if (!op || !format) {
         return RNP_ERROR_NULL_POINTER;
     }
-    *format = (char) op->lithdr.format;
+    *format = (char) op->result().lithdr.format;
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -4161,16 +3984,16 @@ FFI_GUARD
 static const char *
 get_protection_mode(rnp_op_verify_t op)
 {
-    if (!op->encrypted) {
+    if (!op->result().encrypted) {
         return "none";
     }
-    if (op->mdc) {
+    if (op->result().mdc) {
         return "cfb-mdc";
     }
-    if (op->aead == PGP_AEAD_NONE) {
+    if (op->result().aead == PGP_AEAD_NONE) {
         return "cfb";
     }
-    switch (op->aead) {
+    switch (op->result().aead) {
     case PGP_AEAD_EAX:
         return "aead-eax";
     case PGP_AEAD_OCB:
@@ -4185,10 +4008,11 @@ get_protection_mode(rnp_op_verify_t op)
 static const char *
 get_protection_cipher(rnp_op_verify_t op)
 {
-    if (!op->encrypted) {
+    if (!op->result().encrypted) {
         return "none";
     }
-    const char *name = alg_name_by_id(rnp::registry::AlgType::SymmetricCipher, op->salg);
+    const char *name =
+      alg_name_by_id(rnp::registry::AlgType::SymmetricCipher, op->result().salg);
     return name ? name : "unknown";
 }
 
@@ -4212,7 +4036,7 @@ try {
         }
     }
     if (valid) {
-        *valid = op->validated;
+        *valid = op->result().validated;
     }
     return RNP_SUCCESS;
 }
@@ -4224,7 +4048,7 @@ try {
     if (!op || !count) {
         return RNP_ERROR_NULL_POINTER;
     }
-    *count = op->recipients.size();
+    *count = op->result().recipients.size();
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -4235,7 +4059,7 @@ try {
     if (!op || !recipient) {
         return RNP_ERROR_NULL_POINTER;
     }
-    *recipient = op->used_recipient;
+    *recipient = op->result().used_recipient;
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -4248,10 +4072,10 @@ try {
     if (!op || !recipient) {
         return RNP_ERROR_NULL_POINTER;
     }
-    if (idx >= op->recipients.size()) {
+    if (idx >= op->result().recipients.size()) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    *recipient = &op->recipients[idx];
+    *recipient = &op->result().recipients[idx];
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -4282,7 +4106,7 @@ try {
     if (!op || !count) {
         return RNP_ERROR_NULL_POINTER;
     }
-    *count = op->symencs.size();
+    *count = op->result().symencs.size();
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -4293,7 +4117,7 @@ try {
     if (!op || !symenc) {
         return RNP_ERROR_NULL_POINTER;
     }
-    *symenc = op->used_symenc;
+    *symenc = op->result().used_symenc;
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -4304,10 +4128,10 @@ try {
     if (!op || !symenc) {
         return RNP_ERROR_NULL_POINTER;
     }
-    if (idx >= op->symencs.size()) {
+    if (idx >= op->result().symencs.size()) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    *symenc = &op->symencs[idx];
+    *symenc = &op->result().symencs[idx];
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -4370,12 +4194,6 @@ try {
     return RNP_SUCCESS;
 }
 FFI_GUARD
-
-rnp_op_verify_st::~rnp_op_verify_st()
-{
-    delete used_recipient;
-    delete used_symenc;
-}
 
 rnp_result_t
 rnp_op_verify_signature_get_status(rnp_op_verify_signature_t sig)
@@ -4454,6 +4272,22 @@ try {
 FFI_GUARD
 
 rnp_result_t
+rnp::ffi::decrypt_once(rnp_ffi_t ffi, const DecryptRequest &request, DecryptResult &result)
+{
+    rnp_op_verify_t op = NULL;
+    rnp_result_t    ret = rnp_op_verify_create(&op, ffi, request.input, request.output);
+    if (ret) {
+        result.status = ret;
+        return ret; // LCOV_EXCL_LINE
+    }
+    op->request() = request.verify_request();
+    ret = rnp_op_verify_execute(op);
+    rnp_op_verify_destroy(op);
+    result.status = ret;
+    return ret;
+}
+
+rnp_result_t
 rnp_decrypt(rnp_ffi_t ffi, rnp_input_t input, rnp_output_t output)
 try {
     // checks
@@ -4461,17 +4295,11 @@ try {
         return RNP_ERROR_NULL_POINTER;
     }
 
-    rnp_op_verify_t op = NULL;
-    rnp_result_t    ret = rnp_op_verify_create(&op, ffi, input, output);
-    if (ret) {
-        return ret; // LCOV_EXCL_LINE
-    }
-    ret = rnp_op_verify_set_flags(op, RNP_VERIFY_IGNORE_SIGS_ON_DECRYPT);
-    if (!ret) {
-        ret = rnp_op_verify_execute(op);
-    }
-    rnp_op_verify_destroy(op);
-    return ret;
+    rnp::ffi::DecryptRequest request;
+    request.input = input;
+    request.output = output;
+    rnp::ffi::DecryptResult result;
+    return rnp::ffi::decrypt_once(ffi, request, result);
 }
 FFI_GUARD
 
@@ -4529,14 +4357,12 @@ try {
     if (!handle || !output) {
         return RNP_ERROR_NULL_POINTER;
     }
-    dst = &output->dst;
-    if ((flags & RNP_KEY_EXPORT_PUBLIC) && (flags & RNP_KEY_EXPORT_SECRET)) {
-        FFI_LOG(handle->ffi, "Invalid export flags, select only public or secret, not both.");
-        return RNP_ERROR_BAD_PARAMETERS;
+    rnp::ffi::ExportKeyRequest request;
+    rnp_result_t               ret = rnp::ffi::export_key_request(handle->ffi, flags, request);
+    if (ret) {
+        return ret;
     }
-
-    // handle flags
-    bool           armored = extract_flag(flags, RNP_KEY_EXPORT_ARMORED);
+    dst = &output->dst;
     rnp::Key *     key = nullptr;
     rnp::KeyStore *store = nullptr;
 #if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
@@ -4545,7 +4371,7 @@ try {
      * public export up front. Resolving the key below would otherwise hand
      * back its secret-only representation, and write_xfer() would put the
      * secret key material into a file labelled as a public key. */
-    if (flags & RNP_KEY_EXPORT_PUBLIC) {
+    if (request.public_key) {
         rnp::Key *psk = handle->pub ? handle->pub : handle->sec;
         if (psk && (psk->alg() == PGP_PKA_PERSISTENT_SYMMETRIC)) {
             FFI_LOG(handle->ffi,
@@ -4555,23 +4381,17 @@ try {
         }
     }
 #endif
-    if (flags & RNP_KEY_EXPORT_PUBLIC) {
-        extract_flag(flags, RNP_KEY_EXPORT_PUBLIC);
+    if (request.public_key) {
         key = get_key_require_public(handle);
         store = handle->ffi->pubring;
-    } else if (flags & RNP_KEY_EXPORT_SECRET) {
-        extract_flag(flags, RNP_KEY_EXPORT_SECRET);
+    } else {
         key = get_key_require_secret(handle);
         store = handle->ffi->secring;
-    } else {
-        FFI_LOG(handle->ffi, "must specify public or secret key for export");
-        return RNP_ERROR_BAD_PARAMETERS;
     }
-    bool export_subs = extract_flag(flags, RNP_KEY_EXPORT_SUBKEYS);
-    // check for any unrecognized flags
-    if (flags) {
-        FFI_LOG(handle->ffi, "unrecognized flags remaining: 0x%X", flags);
-        return RNP_ERROR_BAD_PARAMETERS;
+    /* check for any unrecognized flags */
+    ret = request.validate_remaining(handle->ffi);
+    if (ret) {
+        return ret;
     }
     // make sure we found our key
     if (!key) {
@@ -4582,7 +4402,7 @@ try {
     if (key->format != rnp::KeyFormat::GPG && key->format != rnp::KeyFormat::KBX) {
         return RNP_ERROR_NOT_IMPLEMENTED;
     }
-    if (armored) {
+    if (request.armored) {
         auto msgtype = key->is_secret() ? PGP_ARMORED_SECRET_KEY : PGP_ARMORED_PUBLIC_KEY;
         rnp_result_t res = init_armored_dst(&armordst, &output->dst, msgtype);
         if (res) {
@@ -4593,13 +4413,13 @@ try {
     // write
     if (key->is_primary()) {
         // primary key, write just the primary or primary and all subkeys
-        key->write_xfer(*dst, export_subs ? store : NULL);
+        key->write_xfer(*dst, request.subkeys ? store : NULL);
         if (dst->werr) {
             return RNP_ERROR_WRITE;
         }
     } else {
         // subkeys flag is only valid for primary
-        if (export_subs) {
+        if (request.subkeys) {
             FFI_LOG(handle->ffi, "export with subkeys requested but key is not primary");
             return RNP_ERROR_BAD_PARAMETERS;
         }
@@ -4618,7 +4438,7 @@ try {
             return RNP_ERROR_WRITE;
         }
     }
-    if (armored) {
+    if (request.armored) {
         /* the armor tail is flushed to the underlying destination here, so a
          * write failure must be reported instead of silently turning into a
          * successful export of truncated data (issue #1168) */
@@ -4643,10 +4463,10 @@ try {
     if (!key || !output) {
         return RNP_ERROR_NULL_POINTER;
     }
-    bool base64 = extract_flag(flags, RNP_KEY_EXPORT_BASE64);
-    if (flags) {
-        FFI_LOG(key->ffi, "Unknown flags remaining: 0x%X", flags);
-        return RNP_ERROR_BAD_PARAMETERS;
+    rnp::ffi::ExportAutocryptRequest request;
+    rnp_result_t ret = rnp::ffi::export_autocrypt_request(key->ffi, flags, request);
+    if (ret) {
+        return ret;
     }
     /* Get the primary key */
     auto *primary = get_key_prefer_public(key);
@@ -4718,7 +4538,7 @@ try {
     /* Check whether base64 is requested */
     bool         res = false;
     rnp_result_t fret = RNP_SUCCESS;
-    if (base64) {
+    if (request.base64) {
         rnp::ArmoredDest armor(output->dst, PGP_ARMORED_BASE64);
         res = primary->write_autocrypt(armor.dst(), *sub, uididx, pqc_sub);
         /* the armor tail is written by the finish: its failure must not be lost,
@@ -4843,9 +4663,10 @@ try {
     if (!key || !key->ffi || !output) {
         return RNP_ERROR_NULL_POINTER;
     }
-    bool need_armor = extract_flag(flags, RNP_KEY_EXPORT_ARMORED);
-    if (flags) {
-        return RNP_ERROR_BAD_PARAMETERS;
+    rnp::ffi::ExportRevocationRequest request;
+    rnp_result_t ret = rnp::ffi::export_revocation_request(key->ffi, flags, request);
+    if (ret) {
+        return ret;
     }
 
     auto *exkey = get_key_prefer_public(key);
@@ -4857,18 +4678,17 @@ try {
         FFI_LOG(key->ffi, "Revoker secret key not found");
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    if (rnp_result_t ret = check_revocation_issuer(key, exkey, revoker)) {
-        return ret;
+    if (rnp_result_t issuerret = check_revocation_issuer(key, exkey, revoker)) {
+        return issuerret;
     }
 
     pgp::pkt::Signature sig;
-    rnp_result_t        ret =
-      rnp_key_get_revocation(key->ffi, exkey, revoker, hash, code, reason, sig);
+    ret = rnp_key_get_revocation(key->ffi, exkey, revoker, hash, code, reason, sig);
     if (ret) {
         return ret;
     }
 
-    if (need_armor) {
+    if (request.armored) {
         rnp::ArmoredDest armor(output->dst, PGP_ARMORED_PUBLIC_KEY);
         sig.write(armor.dst());
         ret = armor.werr();
@@ -5787,7 +5607,7 @@ try {
         return ret;
     }
 #if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
-    const bool psk = (op->keygen.alg() == PGP_PKA_PERSISTENT_SYMMETRIC);
+    const bool psk = (op->request().keygen.alg() == PGP_PKA_PERSISTENT_SYMMETRIC);
 #else
     const bool psk = false;
 #endif
@@ -5796,7 +5616,7 @@ try {
         pgp_pubkey_alg_t sub_key_alg = PGP_PKA_NOTHING;
         if (str_to_pubkey_alg(sub_alg, &sub_key_alg) &&
             rnp::Key::is_pqc_v6_only_alg(sub_key_alg)) {
-            op->keygen.set_version(PGP_V6);
+            op->request().keygen.set_version(PGP_V6);
         }
     }
 #endif
@@ -5839,7 +5659,7 @@ try {
     if (password && (ret = rnp_op_generate_set_protection_password(subop, password))) {
         goto done;
     }
-    if (pgp_pk_alg_capabilities(subop->keygen.alg()) & PGP_KF_ENCRYPT) {
+    if (pgp_pk_alg_capabilities(subop->request().keygen.alg()) & PGP_KF_ENCRYPT) {
         if ((ret = rnp_op_generate_add_usage(subop, "encrypt"))) {
             goto done;
         }
@@ -5962,15 +5782,6 @@ try {
 }
 FFI_GUARD
 
-pgp_key_flags_t
-rnp_op_generate_st::default_key_flags(pgp_pubkey_alg_t alg, bool subkey)
-{
-    unsigned id = static_cast<unsigned>(alg);
-    int      flags = subkey ? rnp::registry::keygen_subkey_flags(id) :
-                              rnp::registry::keygen_primary_flags(id);
-    return static_cast<pgp_key_flags_t>(flags);
-}
-
 rnp_result_t
 rnp_op_generate_create(rnp_op_generate_t *op, rnp_ffi_t ffi, const char *alg)
 try {
@@ -6032,7 +5843,7 @@ try {
     /* RFC 9580, 10.1.1: every subkey of a version 6 primary key must be a
      * version 6 subkey. Inherit the primary key's version so that added
      * subkeys always match it. */
-    (*op)->keygen.set_version(primary->pub->version());
+    (*op)->request().keygen.set_version(primary->pub->version());
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -6041,7 +5852,7 @@ FFI_GUARD
 static bool
 generate_op_is_psk(rnp_op_generate_t op)
 {
-    return op->keygen.alg() == PGP_PKA_PERSISTENT_SYMMETRIC;
+    return op->request().keygen.alg() == PGP_PKA_PERSISTENT_SYMMETRIC;
 }
 
 static rnp_result_t
@@ -6062,7 +5873,7 @@ try {
         return RNP_ERROR_NULL_POINTER;
     }
 
-    auto bitkeygen = dynamic_cast<pgp::BitsKeyParams *>(&op->keygen.key_params());
+    auto bitkeygen = dynamic_cast<pgp::BitsKeyParams *>(&op->request().keygen.key_params());
     if (!bitkeygen) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
@@ -6088,7 +5899,7 @@ try {
         FFI_LOG(op->ffi, "Invalid hash: %s", hash);
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    op->keygen.set_hash(halg);
+    op->request().keygen.set_hash(halg);
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -6099,10 +5910,10 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
-    if (op->keygen.alg() != PGP_PKA_DSA) {
+    if (op->request().keygen.alg() != PGP_PKA_DSA) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    auto &dsa = dynamic_cast<pgp::DSAKeyParams &>(op->keygen.key_params());
+    auto &dsa = dynamic_cast<pgp::DSAKeyParams &>(op->request().keygen.key_params());
     dsa.set_qbits(qbits);
     return RNP_SUCCESS;
 }
@@ -6114,14 +5925,14 @@ try {
     if (!op || !curve) {
         return RNP_ERROR_NULL_POINTER;
     }
-    if (!pk_alg_allows_custom_curve(op->keygen.alg())) {
+    if (!pk_alg_allows_custom_curve(op->request().keygen.alg())) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
     pgp_curve_t eccurve = PGP_CURVE_UNKNOWN;
     if (!curve_str_to_type(curve, &eccurve)) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    auto &ecc = dynamic_cast<pgp::ECCKeyParams &>(op->keygen.key_params());
+    auto &ecc = dynamic_cast<pgp::ECCKeyParams &>(op->request().keygen.key_params());
     ecc.set_curve(eccurve);
     return RNP_SUCCESS;
 }
@@ -6133,7 +5944,7 @@ try {
     if (!op || !password) {
         return RNP_ERROR_NULL_POINTER;
     }
-    op->password.assign(password, password + strlen(password) + 1);
+    op->request().password.assign(password, password + strlen(password) + 1);
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -6144,7 +5955,7 @@ try {
     if (!op || !request) {
         return RNP_ERROR_NULL_POINTER;
     }
-    op->request_password = request;
+    op->request().request_password = request;
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -6155,7 +5966,7 @@ try {
     if (!op || !cipher) {
         return RNP_ERROR_NULL_POINTER;
     }
-    if (!str_to_cipher(cipher, &op->protection.symm_alg)) {
+    if (!str_to_cipher(cipher, &op->request().protection.symm_alg)) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
     return RNP_SUCCESS;
@@ -6168,7 +5979,7 @@ try {
     if (!op || !hash) {
         return RNP_ERROR_NULL_POINTER;
     }
-    if (!str_to_hash_alg(hash, &op->protection.hash_alg)) {
+    if (!str_to_hash_alg(hash, &op->request().protection.hash_alg)) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
     return RNP_SUCCESS;
@@ -6181,7 +5992,7 @@ try {
     if (!op || !mode) {
         return RNP_ERROR_NULL_POINTER;
     }
-    if (!str_to_cipher_mode(mode, &op->protection.cipher_mode)) {
+    if (!str_to_cipher_mode(mode, &op->request().protection.cipher_mode)) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
     return RNP_SUCCESS;
@@ -6194,7 +6005,7 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
-    op->protection.iterations = iterations;
+    op->request().protection.iterations = iterations;
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -6215,13 +6026,13 @@ try {
     if (!str_to_key_flag(usage, &flag)) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    if (!(pgp_pk_alg_capabilities(op->keygen.alg()) & flag)) {
+    if (!(pgp_pk_alg_capabilities(op->request().keygen.alg()) & flag)) {
         return RNP_ERROR_NOT_SUPPORTED;
     }
-    if (op->primary) {
-        op->cert.flags |= flag;
+    if (op->request().primary) {
+        op->request().cert.flags |= flag;
     } else {
-        op->binding.flags |= flag;
+        op->request().binding.flags |= flag;
     }
     return RNP_SUCCESS;
 }
@@ -6239,10 +6050,10 @@ try {
         return psk_ret;
     }
 #endif
-    if (op->primary) {
-        op->cert.flags = 0;
+    if (op->request().primary) {
+        op->request().cert.flags = 0;
     } else {
-        op->binding.flags = 0;
+        op->request().binding.flags = 0;
     }
     return RNP_SUCCESS;
 }
@@ -6260,13 +6071,13 @@ try {
         return psk_ret;
     }
 #endif
-    if (!op->primary) {
+    if (!op->request().primary) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
     if (strlen(userid) > MAX_ID_LENGTH) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    op->cert.userid = userid;
+    op->request().cert.userid = userid;
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -6283,10 +6094,10 @@ try {
         return psk_ret;
     }
 #endif
-    if (op->primary) {
-        op->cert.key_expiration = expiration;
+    if (op->request().primary) {
+        op->request().cert.key_expiration = expiration;
     } else {
-        op->binding.key_expiration = expiration;
+        op->request().binding.key_expiration = expiration;
     }
     return RNP_SUCCESS;
 }
@@ -6304,10 +6115,10 @@ try {
         return psk_ret;
     }
 #endif
-    if (!op->primary) {
+    if (!op->request().primary) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    op->cert.prefs.hash_algs.clear();
+    op->request().cert.prefs.hash_algs.clear();
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -6324,14 +6135,14 @@ try {
         return psk_ret;
     }
 #endif
-    if (!op->primary) {
+    if (!op->request().primary) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
     pgp_hash_alg_t hash_alg = PGP_HASH_UNKNOWN;
     if (!str_to_hash_alg(hash, &hash_alg)) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    op->cert.prefs.add_hash_alg(hash_alg);
+    op->request().cert.prefs.add_hash_alg(hash_alg);
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -6348,10 +6159,10 @@ try {
         return psk_ret;
     }
 #endif
-    if (!op->primary) {
+    if (!op->request().primary) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    op->cert.prefs.z_algs.clear();
+    op->request().cert.prefs.z_algs.clear();
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -6368,14 +6179,14 @@ try {
         return psk_ret;
     }
 #endif
-    if (!op->primary) {
+    if (!op->request().primary) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
     pgp_compression_type_t z_alg = PGP_C_UNKNOWN;
     if (!str_to_compression_alg(compression, &z_alg)) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    op->cert.prefs.add_z_alg(z_alg);
+    op->request().cert.prefs.add_z_alg(z_alg);
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -6392,10 +6203,10 @@ try {
         return psk_ret;
     }
 #endif
-    if (!op->primary) {
+    if (!op->request().primary) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    op->cert.prefs.symm_algs.clear();
+    op->request().cert.prefs.symm_algs.clear();
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -6412,14 +6223,14 @@ try {
         return psk_ret;
     }
 #endif
-    if (!op->primary) {
+    if (!op->request().primary) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
     pgp_symm_alg_t symm_alg = PGP_SA_UNKNOWN;
     if (!str_to_cipher(cipher, &symm_alg)) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    op->cert.prefs.add_symm_alg(symm_alg);
+    op->request().cert.prefs.add_symm_alg(symm_alg);
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -6436,10 +6247,10 @@ try {
         return psk_ret;
     }
 #endif
-    if (!op->primary) {
+    if (!op->request().primary) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    op->cert.prefs.key_server = keyserver ? keyserver : "";
+    op->request().cert.prefs.key_server = keyserver ? keyserver : "";
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -6451,7 +6262,7 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
-    op->keygen.set_version(PGP_V6);
+    op->request().keygen.set_version(PGP_V6);
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -6460,85 +6271,95 @@ FFI_GUARD
 rnp_result_t
 rnp_op_generate_execute(rnp_op_generate_t op)
 try {
-    if (!op || !op->ffi) {
+    if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
+    rnp_result_t ret = op->begin_generate_execution();
+    if (ret) {
+        return ret;
+    }
 
-    rnp_result_t ret = RNP_ERROR_GENERIC;
     if (op->ffi->context.profile.level(rnp::FeatureType::PublicKey,
-                                       op->keygen.alg(),
+                                       op->request().keygen.alg(),
                                        op->ffi->context.time(),
                                        rnp::SecurityAction::GenerateKey) <
         rnp::SecurityLevel::Default) {
         FFI_LOG(op->ffi, "Refusing to generate key with deprecated/disallowed algorithm");
+        op->abort_execution();
         return RNP_ERROR_DEPRECATED_ALGORITHM;
     }
     rnp::Key                pub;
     rnp::Key                sec;
     pgp_password_provider_t prov;
 #if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
-    const bool psk = op->keygen.alg() == PGP_PKA_PERSISTENT_SYMMETRIC;
+    const bool psk = op->request().keygen.alg() == PGP_PKA_PERSISTENT_SYMMETRIC;
 #else
     const bool psk = false;
 #endif
 
-    if (op->primary) {
+    if (op->request().primary) {
         if (psk) {
             pgp_key_pkt_t secpkt;
-            if (!op->keygen.generate(secpkt, true)) {
+            if (!op->request().keygen.generate(secpkt, true)) {
+                op->end_execution();
                 return RNP_ERROR_KEY_GENERATION;
             }
             sec = rnp::Key(secpkt);
-        } else if (!op->keygen.generate(op->cert, sec, pub, op->ffi->secring->format)) {
+        } else if (!op->request().keygen.generate(
+                     op->request().cert, sec, pub, op->ffi->secring->format)) {
+            op->end_execution();
             return RNP_ERROR_KEY_GENERATION;
         }
     } else {
         /* subkey generation */
-        if (!op->keygen.generate(op->binding,
-                                 *op->primary_sec,
-                                 *op->primary_pub,
-                                 sec,
-                                 pub,
-                                 op->ffi->pass_provider,
-                                 op->ffi->secring->format)) {
+        if (!op->request().keygen.generate(op->request().binding,
+                                           *op->primary_sec,
+                                           *op->primary_pub,
+                                           sec,
+                                           pub,
+                                           op->ffi->pass_provider,
+                                           op->ffi->secring->format)) {
+            op->end_execution();
             return RNP_ERROR_KEY_GENERATION;
         }
     }
 
+    ret = RNP_ERROR_GENERIC;
     /* add public key part to the keyring (persistent symmetric keys have none) */
-    if (!psk && !(op->gen_pub = op->ffi->pubring->add_key(pub))) {
+    if (!psk && !(op->result().gen_pub = op->ffi->pubring->add_key(pub))) {
         ret = RNP_ERROR_OUT_OF_MEMORY;
         goto done;
     }
 
     /* encrypt secret key if requested */
-    if (!op->password.empty()) {
-        prov = {rnp_password_provider_string, (void *) op->password.data()};
-    } else if (op->request_password) {
+    if (!op->request().password.empty()) {
+        prov = {rnp_password_provider_string, (void *) op->request().password.data()};
+    } else if (op->request().request_password) {
         prov = {rnp_password_cb_bounce, op->ffi};
     }
-    if (prov.callback && !sec.protect(op->protection, prov, op->ffi->context)) {
+    if (prov.callback && !sec.protect(op->request().protection, prov, op->ffi->context)) {
         FFI_LOG(op->ffi, "failed to encrypt the key");
         ret = RNP_ERROR_BAD_PARAMETERS;
         goto done;
     }
 
     /* add secret key to the keyring */
-    if (!(op->gen_sec = op->ffi->secring->add_key(sec))) {
+    if (!(op->result().gen_sec = op->ffi->secring->add_key(sec))) {
         ret = RNP_ERROR_OUT_OF_MEMORY;
         goto done;
     }
     ret = RNP_SUCCESS;
 done:
-    op->password.clear();
-    if (ret && op->gen_pub) {
-        op->ffi->pubring->remove_key(*op->gen_pub);
-        op->gen_pub = NULL;
+    op->request().password.clear();
+    if (ret && op->result().gen_pub) {
+        op->ffi->pubring->remove_key(*op->result().gen_pub);
+        op->result().gen_pub = NULL;
     }
-    if (ret && op->gen_sec) {
-        op->ffi->secring->remove_key(*op->gen_sec);
-        op->gen_sec = NULL;
+    if (ret && op->result().gen_sec) {
+        op->ffi->secring->remove_key(*op->result().gen_sec);
+        op->result().gen_sec = NULL;
     }
+    op->end_execution();
     return ret;
 }
 FFI_GUARD
@@ -6550,15 +6371,16 @@ try {
         return RNP_ERROR_NULL_POINTER;
     }
 #if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
-    const bool psk = op->keygen.alg() == PGP_PKA_PERSISTENT_SYMMETRIC;
+    const bool psk = op->request().keygen.alg() == PGP_PKA_PERSISTENT_SYMMETRIC;
 #else
     const bool psk = false;
 #endif
-    if (!op->gen_sec || (!op->gen_pub && !psk)) {
-        return RNP_ERROR_BAD_PARAMETERS;
+    rnp_result_t guard = op->guard_get_key(psk);
+    if (guard) {
+        return guard;
     }
 
-    *handle = new rnp_key_handle_st(op->ffi, op->gen_pub, op->gen_sec);
+    *handle = new rnp_key_handle_st(op->ffi, op->result().gen_pub, op->result().gen_sec);
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -8238,13 +8060,12 @@ try {
     if (!sig || !sig->sig || !output) {
         return RNP_ERROR_NULL_POINTER;
     }
-    bool need_armor = extract_flag(flags, RNP_KEY_EXPORT_ARMORED);
-    if (flags) {
-        FFI_LOG(sig->ffi, "Invalid flags: %" PRIu32, flags);
-        return RNP_ERROR_BAD_PARAMETERS;
+    rnp::ffi::ExportSignatureRequest request;
+    rnp_result_t ret = rnp::ffi::export_signature_request(sig->ffi, flags, request);
+    if (ret) {
+        return ret;
     }
-    rnp_result_t ret;
-    if (need_armor) {
+    if (request.armored) {
         /* an exported signature is armored as a signature, not as a key (RFC 9580,
          * 6.2.1) */
         rnp::ArmoredDest armor(output->dst, PGP_ARMORED_SIGNATURE);
