@@ -63,18 +63,54 @@ expected_default_rules()
                                        rnp::SecurityAction::VerifyKey));
     rules.push_back(make_security_rule(
       rnp::FeatureType::Hash, PGP_HASH_MD5, rnp::SecurityLevel::Insecure, 1325376000));
-    rules.push_back(make_security_rule(
-      rnp::FeatureType::Cipher, PGP_SA_CAST5, rnp::SecurityLevel::Insecure, 1727730000));
-    rules.push_back(make_security_rule(
-      rnp::FeatureType::Cipher, PGP_SA_TRIPLEDES, rnp::SecurityLevel::Insecure, 1727730000));
-    rules.push_back(make_security_rule(
-      rnp::FeatureType::Cipher, PGP_SA_IDEA, rnp::SecurityLevel::Insecure, 1727730000));
-    rules.push_back(make_security_rule(
-      rnp::FeatureType::Cipher, PGP_SA_BLOWFISH, rnp::SecurityLevel::Insecure, 1727730000));
+    rules.push_back(make_security_rule(rnp::FeatureType::Cipher,
+                                       PGP_SA_CAST5,
+                                       rnp::SecurityLevel::Insecure,
+                                       1727730000,
+                                       rnp::SecurityAction::Encrypt));
+    rules.push_back(make_security_rule(rnp::FeatureType::Cipher,
+                                       PGP_SA_TRIPLEDES,
+                                       rnp::SecurityLevel::Insecure,
+                                       1727730000,
+                                       rnp::SecurityAction::Encrypt));
+    rules.push_back(make_security_rule(rnp::FeatureType::Cipher,
+                                       PGP_SA_IDEA,
+                                       rnp::SecurityLevel::Insecure,
+                                       1727730000,
+                                       rnp::SecurityAction::Encrypt));
+    rules.push_back(make_security_rule(rnp::FeatureType::Cipher,
+                                       PGP_SA_BLOWFISH,
+                                       rnp::SecurityLevel::Insecure,
+                                       1727730000,
+                                       rnp::SecurityAction::Encrypt));
 #if defined(ENABLE_CRYPTO_REFRESH)
     rules.push_back(make_security_rule(
       rnp::FeatureType::Hash, PGP_HASH_RIPEMD, rnp::SecurityLevel::Insecure, 1705629600));
 #endif
+    rules.push_back(make_security_rule(rnp::FeatureType::Hash,
+                                       PGP_HASH_SHA1,
+                                       rnp::SecurityLevel::Insecure,
+                                       1547856000,
+                                       rnp::SecurityAction::SignData));
+    rules.push_back(make_security_rule(rnp::FeatureType::Hash,
+                                       PGP_HASH_SHA1,
+                                       rnp::SecurityLevel::Insecure,
+                                       1705629600,
+                                       rnp::SecurityAction::SignKey));
+    for (int feature : {PGP_PKA_RSA, PGP_PKA_RSA_ENCRYPT_ONLY, PGP_PKA_RSA_SIGN_ONLY}) {
+        rules.push_back(make_security_rule(rnp::FeatureType::PublicKey,
+                                           feature,
+                                           rnp::SecurityLevel::Insecure,
+                                           0,
+                                           rnp::SecurityAction::Encrypt));
+    }
+    for (int feature : {PGP_PKA_ELGAMAL, PGP_PKA_ELGAMAL_ENCRYPT_OR_SIGN}) {
+        rules.push_back(make_security_rule(rnp::FeatureType::PublicKey,
+                                           feature,
+                                           rnp::SecurityLevel::Insecure,
+                                           0,
+                                           rnp::SecurityAction::Encrypt));
+    }
     return rules;
 }
 
@@ -257,8 +293,9 @@ TEST_F(rnp_tests, test_security_profile_precedence_and_overrides)
       fips.level(rnp::FeatureType::Hash, PGP_HASH_MD5, now, rnp::SecurityAction::VerifyData),
       rnp::SecurityLevel::Disabled);
 
-    /* For a generic (Any) lookup a wildcard override outranks a single-action
-     * override; an explicit VerifyData lookup still prefers its exact match. */
+    /* A single-action override is more specific than a wildcard override for
+     * a generic (Any) lookup; an explicit VerifyData lookup also prefers its
+     * exact match. */
     rnp::SecurityProfile action_override;
     action_override.add_rule(make_security_rule(rnp::FeatureType::Hash,
                                                 PGP_HASH_SHA256,
@@ -275,7 +312,7 @@ TEST_F(rnp_tests, test_security_profile_precedence_and_overrides)
     assert_int_equal(
       action_override.level(
         rnp::FeatureType::Hash, PGP_HASH_SHA256, 1000, rnp::SecurityAction::Any),
-      rnp::SecurityLevel::Default);
+      rnp::SecurityLevel::Insecure);
     assert_int_equal(
       action_override.level(
         rnp::FeatureType::Hash, PGP_HASH_SHA256, 1000, rnp::SecurityAction::VerifyData),
@@ -371,7 +408,7 @@ TEST_F(rnp_tests, test_security_profile_policy_status)
     assert_int_equal(rnp::builtin_policy_status("EDDSA"),
                      rnp::ShippedPolicyStatus::Deprecated);
     assert_int_equal(rnp::builtin_policy_status("ELGAMAL"),
-                     rnp::ShippedPolicyStatus::Deprecated);
+                     rnp::ShippedPolicyStatus::Insecure);
     assert_int_equal(rnp::builtin_policy_status("AES256"), rnp::ShippedPolicyStatus::Default);
     assert_int_equal(rnp::builtin_policy_status(NULL), rnp::ShippedPolicyStatus::Default);
 

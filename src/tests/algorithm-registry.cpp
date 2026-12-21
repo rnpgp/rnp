@@ -693,6 +693,14 @@ TEST_F(rnp_tests, test_algorithm_registry_policy_seeds)
                         (info.seeds.insecure_data_from ? 1 : 0) +
                         (info.seeds.insecure_key_from ? 1 : 0);
         }
+        /* Action-aware default-profile rules. */
+        if (strcmp(info.name, RNP_ALGNAME_SHA1) == 0) {
+            expected += 2; /* SignData + SignKey */
+        }
+        if ((strcmp(info.name, RNP_ALGNAME_RSA) == 0) ||
+            (strcmp(info.name, RNP_ALGNAME_ELGAMAL) == 0)) {
+            expected += code_count(info); /* Encrypt */
+        }
 #if defined(RNP_FIPS_MODE)
         if (info.seeds.fips_disabled) {
             expected += code_count(info);
@@ -713,7 +721,9 @@ TEST_F(rnp_tests, test_algorithm_registry_policy_seeds)
 #else
     const size_t fips_rules = 0;
 #endif
-    assert_int_equal(rules.size(), 3 + 4 + ripemd_rules + fips_rules);
+    assert_int_equal(rules.size(),
+                     3 + 4 + ripemd_rules + 2 /* SHA1 signing */ +
+                       5 /* RSA + ELGAMAL codes */ + fips_rules);
 
     auto has_rule = [&rules](rnp::FeatureType    type,
                              int                 feature,
@@ -749,11 +759,11 @@ TEST_F(rnp_tests, test_algorithm_registry_policy_seeds)
         if ((info.seeds.gates & ~gates) == 0) {
             int id = static_cast<int>(rnp::registry::primary_id(info));
             if (info.seeds.insecure_from) {
-                assert_true(has_rule(ftype,
-                                     id,
-                                     rnp::SecurityLevel::Insecure,
-                                     info.seeds.insecure_from,
-                                     rnp::SecurityAction::Any))
+                const rnp::SecurityAction action = (info.type == AlgType::SymmetricCipher) ?
+                                                     rnp::SecurityAction::Encrypt :
+                                                     rnp::SecurityAction::Any;
+                assert_true(has_rule(
+                  ftype, id, rnp::SecurityLevel::Insecure, info.seeds.insecure_from, action))
                   << info.name;
             }
             if (info.seeds.insecure_data_from) {
@@ -785,6 +795,29 @@ TEST_F(rnp_tests, test_algorithm_registry_policy_seeds)
             }
         }
 #endif
+    }
+
+    /* Action-aware default rules. */
+    assert_true(has_rule(rnp::FeatureType::Hash,
+                         PGP_HASH_SHA1,
+                         rnp::SecurityLevel::Insecure,
+                         1547856000,
+                         rnp::SecurityAction::SignData));
+    assert_true(has_rule(rnp::FeatureType::Hash,
+                         PGP_HASH_SHA1,
+                         rnp::SecurityLevel::Insecure,
+                         1705629600,
+                         rnp::SecurityAction::SignKey));
+    for (int feature : {PGP_PKA_RSA,
+                        PGP_PKA_RSA_ENCRYPT_ONLY,
+                        PGP_PKA_RSA_SIGN_ONLY,
+                        PGP_PKA_ELGAMAL,
+                        PGP_PKA_ELGAMAL_ENCRYPT_OR_SIGN}) {
+        assert_true(has_rule(rnp::FeatureType::PublicKey,
+                             feature,
+                             rnp::SecurityLevel::Insecure,
+                             0,
+                             rnp::SecurityAction::Encrypt));
     }
 
     /* Runtime policy remains independent of the seed data: an override added

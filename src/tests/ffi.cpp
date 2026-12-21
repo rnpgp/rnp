@@ -7674,7 +7674,6 @@ TEST_F(rnp_tests, test_ffi_security_profile)
     assert_int_equal(level, RNP_SECURITY_INSECURE);
 #endif
     assert_int_equal(flags, 0);
-#endif
     /* Add for data sigs only */
     assert_rnp_success(rnp_add_security_rule(ffi,
                                              RNP_FEATURE_HASH_ALG,
@@ -7742,20 +7741,20 @@ TEST_F(rnp_tests, test_ffi_security_profile)
     size_t sha1_sign_rules = 0;
     size_t pk_encrypt_rules = 0;
 #if defined(RNP_FIPS_MODE)
-    /* FIPS adds 11 Disabled rules: 5 symmetric, 3 hash (2 without
-     * CRYPTO_REFRESH), 3 public-key; see sec_profile.cpp */
-    const size_t add_removed_fips = 11;
-    const size_t fips_symm = 5;
-    const size_t fips_hash_dupes = 3; /* MD5 + SHA1 + RIPEMD */
+    /* FIPS adds 15 Disabled rules: 6 symmetric, 4 hash, 5 public-key. */
+    const size_t add_removed_fips = 15;
+    const size_t fips_symm = 6;
+    const size_t fips_hash_dupes = 4; /* MD5 + SHA1 + RIPEMD + SM3 */
     const size_t fips_hash_alg_dupe = 1;
-    pk_encrypt_rules = 1; /* RSA Encrypt */
+    sha1_sign_rules = 2;  /* SHA1 SignData + SignKey */
+    pk_encrypt_rules = 5; /* RSA (3 codes) + ELGAMAL (2 codes) Encrypt */
 #else
     const size_t add_removed_fips = 0;
     const size_t fips_symm = 0;
     const size_t fips_hash_dupes = 0;
     const size_t fips_hash_alg_dupe = 0;
     sha1_sign_rules = 2;  /* SHA1 SignData + SignKey */
-    pk_encrypt_rules = 2; /* RSA + ELGAMAL Encrypt */
+    pk_encrypt_rules = 5; /* RSA (3 codes) + ELGAMAL (2 codes) Encrypt */
 #endif
     assert_int_equal(removed,
                      3 /*HASH*/ + add_removed_hash + sha1_sign_rules + 4 /*SYMM*/ +
@@ -7898,14 +7897,15 @@ TEST_F(rnp_tests, test_ffi_security_rule_enumeration)
     size_t add_sha1_sign = 0;
     size_t add_pk_encrypt = 0;
 #if defined(RNP_FIPS_MODE)
-    /* The FIPS default profile appends 11 Disabled rules (5 symmetric, 3 hash,
-     * 3 public-key), plus the default RSA encryption rule, see sec_profile.cpp */
-    const size_t fips_rules = 11;
-    add_pk_encrypt = 1;
+    /* The FIPS default profile adds 15 Disabled rules (6 symmetric, 4 hash,
+     * 5 public-key) on top of the default profile rules. */
+    const size_t fips_rules = 15;
+    add_sha1_sign = 2;  /* SHA1 SignData + SignKey */
+    add_pk_encrypt = 5; /* RSA (3 codes) + ELGAMAL (2 codes) Encrypt */
 #else
     const size_t fips_rules = 0;
     add_sha1_sign = 2;  /* SHA1 SignData + SignKey */
-    add_pk_encrypt = 2; /* RSA + ELGAMAL Encrypt */
+    add_pk_encrypt = 5; /* RSA (3 codes) + ELGAMAL (2 codes) Encrypt */
 #endif
     /* 2 SHA1 (data + key) + MD5 + 4 symmetric ciphers + optional RIPEMD +
      * sign rules + public-key encryption rules */
