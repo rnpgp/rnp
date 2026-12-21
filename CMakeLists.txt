@@ -394,6 +394,11 @@ target_include_directories(rnp-cli-docgen
     "${PROJECT_SOURCE_DIR}/src/common"
 )
 target_link_libraries(rnp-cli-docgen PRIVATE librnp)
+if(BUILD_SHARED_LIBS)
+  # Internal librnp symbols are hidden from the shared library, so compile the
+  # registry directly into the generator, as the rnp CLI does.
+  target_sources(rnp-cli-docgen PRIVATE src/lib/crypto/alg_registry.cpp)
+endif()
 
 # Capability-matrix and CBOM generators (issues #2645 / #2646).
 # Opt-in developer/release targets: nothing depends on them, so a default
