@@ -3034,19 +3034,19 @@ cmd_encrypt(int argc, char **argv)
     if (parse_err != SOP_OK) {
         return parse_err;
     }
-    bool &                    armor = opts.armor;
-    bool &                    has_password = opts.has_password;
-    bool &                    has_profile = opts.has_profile;
-    bool &                    has_session_key_out = opts.has_session_key_out;
-    bool &                    has_for = opts.has_for;
-    std::string &             as = opts.as;
-    std::string &             profile = opts.profile;
-    std::string &             for_mode = opts.for_mode;
-    std::string &             session_key_out = opts.session_key_out;
-    std::vector<std::string> &skesk_passwords = opts.skesk_passwords;
-    std::vector<std::string> &key_passwords = opts.key_passwords;
-    std::vector<std::string> &sign_args = opts.sign_args;
-    std::vector<std::string> &cert_args = positionals;
+    bool &                         armor = opts.armor;
+    bool &                         has_password = opts.has_password;
+    bool &                         has_profile = opts.has_profile;
+    bool &                         has_session_key_out = opts.has_session_key_out;
+    bool &                         has_for = opts.has_for;
+    std::string &                  as = opts.as;
+    std::string &                  profile = opts.profile;
+    std::string &                  for_mode = opts.for_mode;
+    std::string &                  session_key_out = opts.session_key_out;
+    std::vector<std::string> &     skesk_passwords = opts.skesk_passwords;
+    std::vector<std::string> &     key_passwords = opts.key_passwords;
+    std::vector<std::string> &     sign_args = opts.sign_args;
+    std::vector<std::string> &     cert_args = positionals;
     const rnp::BuiltinProfileSpec *encrypt_profile = NULL;
     if (has_profile) {
         encrypt_profile =
@@ -3685,13 +3685,13 @@ cmd_generate_key(int argc, char **argv)
     if (parse_err != SOP_OK) {
         return parse_err;
     }
-    bool &                    armor = opts.armor;
-    bool &                    signing_only = opts.signing_only;
-    bool &                    has_password = opts.has_password;
-    bool &                    has_profile = opts.has_profile;
-    std::string &             password = opts.generated_password;
-    std::string &             profile = opts.profile;
-    std::vector<std::string> &userids = positionals;
+    bool &                         armor = opts.armor;
+    bool &                         signing_only = opts.signing_only;
+    bool &                         has_password = opts.has_password;
+    bool &                         has_profile = opts.has_profile;
+    std::string &                  password = opts.generated_password;
+    std::string &                  profile = opts.profile;
+    std::vector<std::string> &     userids = positionals;
     const rnp::BuiltinProfileSpec *gen_profile =
       rnp::find_builtin_profile_for("rfc4880", rnp::ProfileUsageGenerateKey);
     if (!gen_profile) {
