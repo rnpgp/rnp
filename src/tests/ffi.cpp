@@ -31,6 +31,7 @@
 #include <utility>
 #include <algorithm>
 #include <cctype>
+#include <clocale>
 #include <cstdint>
 
 #include <rnp/rnp.h>
@@ -2773,6 +2774,39 @@ TEST_F(rnp_tests, test_ffi_key_dump_edge_cases)
     rnp_buffer_destroy(json);
 
     rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, test_ffi_dump_raw_ascii)
+{
+    // A binary literal data packet with a two-byte payload.
+    const uint8_t packet[] = {0xcb, 8, 'b', 0, 0, 0, 0, 0, 0xe9, ' '};
+    rnp_input_t   input = NULL;
+    assert_rnp_success(rnp_input_from_memory(&input, packet, sizeof(packet), false));
+    rnp_output_t output = NULL;
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+
+#ifdef _WIN32
+    const char *locale = ".1252";
+#else
+    const char *locale = "en_US.ISO8859-1";
+#endif
+    const std::string previous_locale = std::setlocale(LC_CTYPE, nullptr);
+    if (!std::setlocale(LC_CTYPE, locale)) {
+        rnp_input_destroy(input);
+        rnp_output_destroy(output);
+        GTEST_SKIP() << locale << " is unavailable";
+    }
+    const auto result = rnp_dump_packets_to_output(input, output, RNP_DUMP_RAW);
+    assert_non_null(std::setlocale(LC_CTYPE, previous_locale.c_str()));
+    rnp_input_destroy(input);
+    assert_rnp_success(result);
+
+    uint8_t *buf = NULL;
+    size_t   len = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+    const std::string dump(buf, buf + len);
+    rnp_output_destroy(output);
+    assert_true(dump.find(" | b...... ") != std::string::npos) << dump;
 }
 
 TEST_F(rnp_tests, test_ffi_dump_multiple_armored_messages)

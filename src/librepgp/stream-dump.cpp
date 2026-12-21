@@ -44,7 +44,6 @@
 #include "stream-parse.h"
 #include "types.h"
 #include "crypto/alg_registry.h"
-#include "ctype.h"
 #include "crypto/symmetric.h"
 #include "crypto/s2k.h"
 #include "fingerprint.hpp"
@@ -504,7 +503,7 @@ dump_hex_row(pgp_dest_t &dst, const uint8_t *row, size_t count, size_t offset)
         if (col < count) {
             const uint8_t byte = row[col];
             dst_printf(dst, "%.02x ", byte);
-            text[col] = isprint(byte) ? static_cast<char>(byte) : '.';
+            text[col] = (byte >= 0x20 && byte <= 0x7e) ? static_cast<char>(byte) : '.';
         } else {
             dst_printf(dst, "   ");
             text[col] = ' ';
