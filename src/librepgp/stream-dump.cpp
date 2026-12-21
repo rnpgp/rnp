@@ -119,7 +119,6 @@ static const id_str_pair z_alg_map[] = {
   {0x00, NULL},
 };
 
-
 static const char *
 dump_name_z(unsigned id)
 {
@@ -916,7 +915,8 @@ class DumpContextDst::SubpacketDumper final : public pkt::sigsub::Visitor {
     void
     visit(const pkt::sigsub::PreferredSymmetric &subpkt) override
     {
-        dst_print_algs(ctx.dst, "preferred symmetric algorithms", subpkt.algs(), dump_name_symm);
+        dst_print_algs(
+          ctx.dst, "preferred symmetric algorithms", subpkt.algs(), dump_name_symm);
     }
 
     void
@@ -960,7 +960,8 @@ class DumpContextDst::SubpacketDumper final : public pkt::sigsub::Visitor {
     void
     visit(const pkt::sigsub::PreferredCompress &subpkt) override
     {
-        dst_print_algs(ctx.dst, "preferred compression algorithms", subpkt.algs(), dump_name_z);
+        dst_print_algs(
+          ctx.dst, "preferred compression algorithms", subpkt.algs(), dump_name_z);
     }
 
     void
@@ -2172,7 +2173,7 @@ obj_add_intstr_json(nlohmann::ordered_json &obj,
     if (!rnp::json::add(obj, name, val)) {
         return false; // LCOV_EXCL_LINE
     }
-    if (!lookup) {
+    if (!map) {
         return true;
     }
     char        namestr[64] = {0};
