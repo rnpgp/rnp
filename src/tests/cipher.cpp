@@ -938,6 +938,46 @@ class ECDHTestKeyMaterial : public ECDHKeyMaterial {
 };
 } // namespace pgp
 
+TEST_F(rnp_tests, ecdh_decrypt_with_shared_secret)
+{
+    struct curve {
+        pgp_curve_t id;
+    } curves[] = {{PGP_CURVE_NIST_P_256},
+                  {PGP_CURVE_NIST_P_384},
+                  {PGP_CURVE_NIST_P_521},
+                  {PGP_CURVE_25519}};
+
+    rnp::secure_bytes in({1, 2, 3});
+    in.insert(in.end(), 32 - in.size(), 0);
+
+    for (size_t i = 0; i < ARRAY_SIZE(curves); i++) {
+        rnp::KeygenParams keygen(PGP_PKA_ECDH, global_ctx);
+        keygen.set_hash(PGP_HASH_SHA512);
+        auto &ecc = dynamic_cast<pgp::ECCKeyParams &>(keygen.key_params());
+        ecc.set_curve(curves[i].id);
+
+        pgp_key_pkt_t ecdh_key1{};
+        assert_true(keygen.generate(ecdh_key1, true));
+
+        pgp::Fingerprint     ecdh_key1_fpr(ecdh_key1);
+        pgp::ECDHEncMaterial enc;
+        enc.enc.fp = ecdh_key1_fpr.vec();
+        assert_rnp_success(ecdh_key1.material->encrypt(global_ctx, enc, in));
+
+        pgp::ECDHTestKeyMaterial keym(
+          dynamic_cast<pgp::ECDHKeyMaterial &>(*ecdh_key1.material));
+        rnp::secure_bytes shared;
+        assert_rnp_success(pgp::ecdh::derive_shared_secret(keym.ec(), enc.enc, shared));
+        assert_false(shared.empty());
+
+        rnp::secure_bytes res;
+        assert_rnp_success(
+          pgp::ecdh::decrypt_pkcs5_with_secret(res, enc.enc, keym.ec(), shared));
+        assert_int_equal(in.size(), res.size());
+        assert_true(in == res);
+    }
+}
+
 TEST_F(rnp_tests, ecdh_decryptionNegativeCases)
 {
     rnp::secure_bytes in({1, 2, 3, 4});

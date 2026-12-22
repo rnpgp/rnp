@@ -134,6 +134,13 @@ rnp_result_t decrypt_pkcs5_with_secret(rnp::secure_bytes &      out,
                                        const Encrypted &        in,
                                        const ec::Key &          key,
                                        const rnp::secure_bytes &shared_secret);
+
+/* Compute the raw ECDH shared secret between key and the ephemeral public point in in.
+ * Exposed for testing decrypt_pkcs5_with_secret() and for backends that obtain the
+ * shared secret from external hardware. */
+rnp_result_t derive_shared_secret(const ec::Key &    key,
+                                  const Encrypted &  in,
+                                  rnp::secure_bytes &secret);
 } // namespace ecdh
 } // namespace pgp
 

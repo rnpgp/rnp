@@ -61,6 +61,34 @@ kdf_from_secret(uint8_t *                   kek,
                       other_info.size());
 }
 
+static bool
+key_agreement(const ec::Curve *          curve_desc,
+              const mpi &                ec_pubkey,
+              const rnp::botan::Privkey &ec_prvkey,
+              rnp::secure_bytes &        s)
+{
+    const uint8_t *p = ec_pubkey.data();
+    size_t         p_len = ec_pubkey.size();
+
+    if (curve_desc->rnp_curve_id == PGP_CURVE_25519) {
+        if ((p_len != 33) || (p[0] != 0x40)) {
+            return false;
+        }
+        p++;
+        p_len--;
+    }
+
+    s.assign(MAX_CURVE_BYTELEN * 2 + 1, 0);
+    size_t                       s_len = s.size();
+    rnp::botan::op::KeyAgreement op;
+    if (botan_pk_op_key_agreement_create(&op.get(), ec_prvkey.get(), "Raw", 0) ||
+        botan_pk_op_key_agreement(op.get(), s.data(), &s_len, p, p_len, NULL, 0)) {
+        return false;
+    }
+    s.resize(s_len);
+    return true;
+}
+
 // Produces kek of size kek_len which corresponds to length of wrapping key
 static bool
 compute_kek(uint8_t *                   kek,
@@ -71,26 +99,11 @@ compute_kek(uint8_t *                   kek,
             const rnp::botan::Privkey & ec_prvkey,
             const pgp_hash_alg_t        hash_alg)
 {
-    auto * p = ec_pubkey.data();
-    size_t p_len = ec_pubkey.size();
-
-    if (curve_desc->rnp_curve_id == PGP_CURVE_25519) {
-        if ((p_len != 33) || (p[0] != 0x40)) {
-            return false;
-        }
-        p++;
-        p_len--;
-    }
-
-    rnp::secure_bytes            s(MAX_CURVE_BYTELEN * 2 + 1, 0);
-    size_t                       s_len = s.size();
-    rnp::botan::op::KeyAgreement op;
-    if (botan_pk_op_key_agreement_create(&op.get(), ec_prvkey.get(), "Raw", 0) ||
-        botan_pk_op_key_agreement(op.get(), s.data(), &s_len, p, p_len, NULL, 0)) {
+    rnp::secure_bytes s;
+    if (!key_agreement(curve_desc, ec_pubkey, ec_prvkey, s)) {
         return false;
     }
-
-    return kdf_from_secret(kek, kek_len, other_info, s.data(), s_len, hash_alg);
+    return kdf_from_secret(kek, kek_len, other_info, s.data(), s.size(), hash_alg);
 }
 
 static bool
@@ -379,6 +392,25 @@ decrypt_pkcs5(rnp::secure_bytes &out, const Encrypted &in, const ec::Key &key)
     }
 
     return decrypt_with_kek(out, in, kek.data(), kek_len);
+}
+
+rnp_result_t
+derive_shared_secret(const ec::Key &key, const Encrypted &in, rnp::secure_bytes &secret)
+{
+    auto curve_desc = ec::Curve::get(key.curve);
+    if (!curve_desc) {
+        RNP_LOG("unknown curve");
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
+    rnp::botan::Privkey prv_key;
+    if (!load_secret_key(prv_key, key)) {
+        RNP_LOG("failed to load ecdh secret key");
+        return RNP_ERROR_GENERIC;
+    }
+    if (!key_agreement(curve_desc, in.p, prv_key, secret)) {
+        return RNP_ERROR_GENERIC;
+    }
+    return RNP_SUCCESS;
 }
 
 rnp_result_t
