@@ -60,8 +60,9 @@ the PR description.
 - Subject line ≤ 50 characters, imperative mood (`Add X`, not `Added X`).
 - Body wrapped at 72 columns.
 - Explain **why** the change is needed, not just what the change is.
-- No AI-attribution trailers (`Co-authored-by: Copilot`, etc.) — see the
-  project policy on this.
+- No AI-attribution trailers or footers (`Co-authored-by: Copilot`,
+  `Generated with ...`, etc.). The contributor is the sole author of the
+  change; tools are not credited as authors.
 
 ## PR checklist
 
