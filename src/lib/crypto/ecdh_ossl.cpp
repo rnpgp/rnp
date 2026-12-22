@@ -270,6 +270,33 @@ derive_secret(rnp::ossl::evp::PKey &sec, rnp::ossl::evp::PKey &peer, rnp::secure
     return true;
 }
 
+rnp_result_t
+derive_shared_secret(const ec::Key &key, const Encrypted &in, rnp::secure_bytes &secret)
+{
+    if (!key.x.size()) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    auto ephkey = ec::load_key(in.p, nullptr, key.curve);
+    if (!ephkey) {
+        RNP_LOG("Failed to load ephemeral public key.");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    auto pkey = ec::load_key(key.p, &key.x, key.curve);
+    if (!pkey) {
+        /* LCOV_EXCL_START */
+        RNP_LOG("Failed to load secret key.");
+        return RNP_ERROR_BAD_PARAMETERS;
+        /* LCOV_EXCL_END */
+    }
+    if (!derive_secret(pkey, ephkey, secret)) {
+        /* LCOV_EXCL_START */
+        RNP_LOG("ECDH derivation failed.");
+        return RNP_ERROR_GENERIC;
+        /* LCOV_EXCL_END */
+    }
+    return RNP_SUCCESS;
+}
+
 static size_t
 ecdh_kek_len(pgp_symm_alg_t wrap_alg)
 {
