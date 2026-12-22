@@ -686,6 +686,8 @@ try {
         return RNP_ERROR_NULL_POINTER;
     }
     ffi->external_decryptor_cb = cb;
+    /* the application owns app_ctx for the lifetime of the ffi object */
+    // codeql[cpp/stack-address-escape]
     ffi->external_decryptor_ctx = app_ctx;
     return RNP_SUCCESS;
 }

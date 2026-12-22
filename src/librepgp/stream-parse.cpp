@@ -1960,14 +1960,12 @@ encrypted_decrypt_external(const rnp::Key &                seckey,
     if (ret) {
         if (raw) {
             secure_clear(raw, rawlen);
-            free(raw);
         }
+        free(raw);
         return ret;
     }
     if (!raw || !rawlen) {
-        if (raw) {
-            free(raw);
-        }
+        free(raw);
         RNP_LOG("External decryptor returned no session key.");
         return RNP_ERROR_DECRYPT_FAILED;
     }

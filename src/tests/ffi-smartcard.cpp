@@ -24,6 +24,7 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -64,15 +65,20 @@ TEST_F(rnp_tests, test_ffi_smartcard_token_without_card)
 
 TEST_F(rnp_tests, test_ffi_smartcard_live)
 {
-    /* Opt-in live test against a card provisioned with GnuPG:
-     *   RNP_TEST_SMARTCARD_STUB - path to an exported secret stub key file
-     *   RNP_TEST_SMARTCARD_FPR  - fingerprint of its primary key
-     *   RNP_TEST_SMARTCARD_PIN  - user PIN (default: 123456) */
-    const char *stub = getenv("RNP_TEST_SMARTCARD_STUB");
+    /* Opt-in live test against a card provisioned with GnuPG. Copy an exported
+     * secret stub key to ./smartcard-stub.pgp in the test working directory and set
+     *   RNP_TEST_SMARTCARD_FPR - fingerprint of its primary key
+     *   RNP_TEST_SMARTCARD_PIN - user PIN (default: 123456) */
+    const char *stub = "smartcard-stub.pgp";
     const char *fpr = getenv("RNP_TEST_SMARTCARD_FPR");
-    if (!stub || !fpr) {
-        GTEST_SKIP() << "RNP_TEST_SMARTCARD_STUB / RNP_TEST_SMARTCARD_FPR not set";
+    if (!fpr) {
+        GTEST_SKIP() << "RNP_TEST_SMARTCARD_FPR not set";
     }
+    FILE *stubfile = fopen(stub, "rb");
+    if (!stubfile) {
+        GTEST_SKIP() << stub << " not found in the test working directory";
+    }
+    fclose(stubfile);
     const char *pin = getenv("RNP_TEST_SMARTCARD_PIN");
     if (!pin) {
         pin = "123456";
