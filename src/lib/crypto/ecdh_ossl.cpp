@@ -99,7 +99,7 @@ x25519_pubkey_matches_secret(const ec::Key &key)
 }
 
 static rnp_result_t
-derive_kek(rnp::secure_bytes &         x,
+derive_kek(const rnp::secure_bytes &   x,
            const ec::Key &             key,
            const std::vector<uint8_t> &fp,
            rnp::secure_bytes &         kek)
@@ -398,6 +398,50 @@ decrypt_pkcs5(rnp::secure_bytes &out, const Encrypted &in, const ec::Key &key)
     /* here we got x value in sec, deriving kek */
     rnp::secure_bytes kek(keklen, 0);
     auto              ret = derive_kek(sec, key, in.fp, kek);
+    if (ret) {
+        /* LCOV_EXCL_START */
+        RNP_LOG("Failed to derive KEK.");
+        return ret;
+        /* LCOV_EXCL_END */
+    }
+    /* do RFC 3394 AES key unwrap */
+    rnp::secure_bytes mpad(MAX_SESSION_KEY_SIZE, 0);
+    ret = rfc3394_unwrap(mpad, in.m, kek, key.key_wrap_alg);
+    if (ret) {
+        /* LCOV_EXCL_START */
+        RNP_LOG("Failed to unwrap key.");
+        return ret;
+        /* LCOV_EXCL_END */
+    }
+    /* remove PKCS#7 padding */
+    if (!unpad_pkcs7(mpad)) {
+        /* LCOV_EXCL_START */
+        RNP_LOG("Failed to unpad key.");
+        return RNP_ERROR_GENERIC;
+        /* LCOV_EXCL_END */
+    }
+    out.assign(mpad.begin(), mpad.end());
+    return RNP_SUCCESS;
+}
+
+rnp_result_t
+decrypt_pkcs5_with_secret(rnp::secure_bytes &      out,
+                          const Encrypted &        in,
+                          const ec::Key &          key,
+                          const rnp::secure_bytes &shared_secret)
+{
+    /* check whether we have valid wrap_alg before doing heavy operations */
+    size_t keklen = ecdh_kek_len(key.key_wrap_alg);
+    if (!keklen) {
+        RNP_LOG("Unsupported key wrap algorithm: %d", (int) key.key_wrap_alg);
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
+    if (!shared_secret.size()) {
+        return RNP_ERROR_GENERIC;
+    }
+    /* derive KEK from the already calculated ECDH shared secret */
+    rnp::secure_bytes kek(keklen, 0);
+    auto              ret = derive_kek(shared_secret, key, in.fp, kek);
     if (ret) {
         /* LCOV_EXCL_START */
         RNP_LOG("Failed to derive KEK.");

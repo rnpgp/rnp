@@ -573,7 +573,9 @@ attr_supports_key(const KeyAttr &attr, pgp_pubkey_alg_t alg)
     case PGP_PKA_ECDSA:
         return attr.alg == 19;
     case PGP_PKA_EDDSA:
+#if defined(ENABLE_CRYPTO_REFRESH)
     case PGP_PKA_ED25519:
+#endif
         return attr.alg == 22;
     default:
         return false;
@@ -764,7 +766,11 @@ sign(const rnp::Key &               key,
         if (!le) {
             le = (key.material()->bits() + 7) / 8;
         }
-    } else if ((alg == PGP_PKA_ECDSA) || (alg == PGP_PKA_EDDSA) || (alg == PGP_PKA_ED25519)) {
+    } else if ((alg == PGP_PKA_ECDSA) || (alg == PGP_PKA_EDDSA)
+#if defined(ENABLE_CRYPTO_REFRESH)
+               || (alg == PGP_PKA_ED25519)
+#endif
+    ) {
         data = digest;
     } else {
         RNP_LOG("smartcard signing is not supported for algorithm %d", (int) alg);
