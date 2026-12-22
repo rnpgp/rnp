@@ -5173,13 +5173,14 @@ TEST_F(rnp_tests, test_ffi_key_on_token_decrypt)
 {
     rnp_ffi_t ffi = NULL;
     assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
-    /* primary key and encryption subkey stored on a smartcard */
+    /* primary key is local, encryption subkey is stored on a smartcard (RSA, so that
+     * the fixture also works in minimal-Botan builds without extra curves) */
     assert_true(
       import_all_keys(ffi, "data/test_key_edge_cases/alice-s2k-101-2-card-enc-sub.pgp"));
     rnp_key_handle_t primary = NULL;
-    assert_rnp_success(rnp_locate_key(ffi, "keyid", "0451409669FFDE3C", &primary));
+    assert_rnp_success(rnp_locate_key(ffi, "keyid", "DDC5FC01995087E9", &primary));
     rnp_key_handle_t encsub = NULL;
-    assert_rnp_success(rnp_locate_key(ffi, "keyid", "DD23CEB7FEBEFF17", &encsub));
+    assert_rnp_success(rnp_locate_key(ffi, "keyid", "A1CE2FF3F929FBFF", &encsub));
     bool on_token = false;
     assert_rnp_success(rnp_key_is_on_token(encsub, &on_token));
     assert_true(on_token);
@@ -5199,7 +5200,7 @@ TEST_F(rnp_tests, test_ffi_key_on_token_decrypt)
     assert_rnp_success(rnp_key_get_default_key(primary, "encrypt", 0, &defkey));
     char *keyid = NULL;
     assert_rnp_success(rnp_key_get_keyid(defkey, &keyid));
-    assert_string_equal(keyid, "DD23CEB7FEBEFF17");
+    assert_string_equal(keyid, "A1CE2FF3F929FBFF");
     rnp_buffer_destroy(keyid);
     rnp_key_handle_destroy(defkey);
 
