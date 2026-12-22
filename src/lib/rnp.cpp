@@ -535,6 +535,8 @@ rnp_ffi_st::rnp_ffi_st(rnp::KeyFormat pub_fmt, rnp::KeyFormat sec_fmt)
     getpasscb_ctx = NULL;
     external_signer_cb = NULL;
     external_signer_ctx = NULL;
+    external_decryptor_cb = NULL;
+    external_decryptor_ctx = NULL;
     key_provider.callback = ffi_key_provider;
     key_provider.userdata = this;
     pass_provider.callback = rnp_password_cb_bounce;
@@ -673,6 +675,18 @@ try {
     }
     ffi->external_signer_cb = cb;
     ffi->external_signer_ctx = app_ctx;
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_ffi_set_external_decryptor(rnp_ffi_t ffi, rnp_external_decryptor_cb cb, void *app_ctx)
+try {
+    if (!ffi) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    ffi->external_decryptor_cb = cb;
+    ffi->external_decryptor_ctx = app_ctx;
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -863,6 +877,8 @@ rnp_result_to_string(rnp_result_t result)
         return "Signature is issued by another key";
     case RNP_ERROR_DEPRECATED_ALGORITHM:
         return "Algorithm is deprecated by the security profile";
+    case RNP_ERROR_KEY_ON_TOKEN:
+        return "Key is stored on a hardware token";
     }
 
     return "Unsupported error code";
@@ -2748,6 +2764,9 @@ rnp_op_add_signature(rnp_ffi_t                 ffi,
                                       true,
                                       &key->ffi->context);
     if (!signkey) {
+        if (key_on_token_for_op(PGP_OP_SIGN, extkey, &key->ffi->key_provider)) {
+            return RNP_ERROR_KEY_ON_TOKEN;
+        }
         return RNP_ERROR_NO_SUITABLE_KEY;
     }
 
@@ -3869,6 +3888,8 @@ try {
 
     rnp_ctx_t ctx(op->ffi->context, op->ffi->key_provider, op->ffi->pass_provider);
     op->request().apply(ctx);
+    ctx.external_decryptor.cb = op->ffi->external_decryptor_cb;
+    ctx.external_decryptor.app_ctx = op->ffi->external_decryptor_ctx;
 
     pgp_parse_handler_t handler;
 
@@ -6514,6 +6535,9 @@ try {
     /* obtain and unlok secret key */
     auto *secret_key = get_key_require_secret(handle);
     if (!secret_key || !secret_key->usable_for(PGP_OP_ADD_USERID)) {
+        if (secret_key && secret_key->is_on_token()) {
+            return RNP_ERROR_KEY_ON_TOKEN;
+        }
         return RNP_ERROR_NO_SUITABLE_KEY;
     }
     auto *public_key = get_key_prefer_public(handle);
@@ -6577,6 +6601,9 @@ try {
     /* obtain and unlock secret key */
     auto *secret_key = get_key_require_secret(handle);
     if (!secret_key || !secret_key->usable_for(PGP_OP_ADD_USERID)) {
+        if (secret_key && secret_key->is_on_token()) {
+            return RNP_ERROR_KEY_ON_TOKEN;
+        }
         return RNP_ERROR_NO_SUITABLE_KEY;
     }
     auto *public_key = get_key_prefer_public(handle);
@@ -8280,6 +8307,9 @@ try {
                                      &primary_key->ffi->context);
     if (!defkey) {
         *default_key = NULL;
+        if (key_on_token_for_op(op, key, &primary_key->ffi->key_provider, no_primary)) {
+            return RNP_ERROR_KEY_ON_TOKEN;
+        }
         return RNP_ERROR_NO_SUITABLE_KEY;
     }
 
@@ -8880,6 +8910,9 @@ try {
     if (!key) {
         return RNP_ERROR_NO_SUITABLE_KEY;
     }
+    if (key->is_on_token()) {
+        return RNP_ERROR_KEY_ON_TOKEN;
+    }
     bool ok = false;
     if (password) {
         pgp_password_provider_t prov(rnp_password_provider_string,
@@ -8944,6 +8977,9 @@ try {
     auto *key = get_key_require_secret(handle);
     if (!key) {
         return RNP_ERROR_NO_SUITABLE_KEY;
+    }
+    if (key->is_on_token()) {
+        return RNP_ERROR_KEY_ON_TOKEN;
     }
     pgp_key_pkt_t *   decrypted_key = NULL;
     const std::string pass = password;
@@ -9075,6 +9111,9 @@ try {
     if (!key) {
         return RNP_ERROR_NO_SUITABLE_KEY;
     }
+    if (key->is_on_token()) {
+        return RNP_ERROR_KEY_ON_TOKEN;
+    }
     pgp_key_pkt_t *   decrypted_key = NULL;
     const std::string pass = password;
     if (key->encrypted()) {
@@ -9154,6 +9193,9 @@ try {
     auto *key = get_key_require_secret(handle);
     if (!key) {
         return RNP_ERROR_NO_SUITABLE_KEY;
+    }
+    if (key->is_on_token()) {
+        return RNP_ERROR_KEY_ON_TOKEN;
     }
     bool ok = false;
     if (password) {
@@ -9263,6 +9305,50 @@ try {
     *result =
       (handle->pub && handle->pub->external()) || (handle->sec && handle->sec->external());
     return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_key_is_on_token(rnp_key_handle_t handle, bool *result)
+try {
+    if (handle == NULL || result == NULL) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    if (!handle->pub && !handle->sec) {
+        return RNP_ERROR_NO_SUITABLE_KEY;
+    }
+    auto *sec = get_key_require_secret(handle);
+    *result = sec && sec->is_on_token();
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_key_get_token_info(rnp_key_handle_t handle, char **result)
+try {
+    if (handle == NULL || result == NULL) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    auto *key = get_key_require_secret(handle);
+    if (!key || !key->is_on_token()) {
+        return RNP_ERROR_NO_SUITABLE_KEY;
+    }
+    const pgp_s2k_t &s2k = key->pkt().sec_protection.s2k;
+    size_t           len = s2k.gpg_serial_len;
+    if (len > sizeof(s2k.gpg_serial)) {
+        len = sizeof(s2k.gpg_serial);
+    }
+    char serial[sizeof(s2k.gpg_serial) * 2 + 1] = {0};
+    if (len && !rnp::hex_encode(s2k.gpg_serial, len, serial, sizeof(serial))) {
+        return RNP_ERROR_GENERIC; // LCOV_EXCL_LINE
+    }
+    nlohmann::ordered_json jso = nlohmann::ordered_json::object();
+    if (!rnp::json::add(jso, "protection", "GPG-Smartcard") ||
+        !rnp::json::add(jso, "serial", serial) ||
+        !rnp::json::add(jso, "serial length", (uint64_t) len)) {
+        return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+    }
+    return ret_str_value(rnp::json::dump_pretty(jso).c_str(), result);
 }
 FFI_GUARD
 
@@ -9954,6 +10040,8 @@ rnp_dump_src_to_json(pgp_source_t &src, uint32_t flags, char **result, rnp_ffi_t
     if (decrypt) {
         /* the context must be alive during the dump */
         rnp_ctx_t rnpctx(ffi->context, ffi->key_provider, ffi->pass_provider);
+        rnpctx.external_decryptor.cb = ffi->external_decryptor_cb;
+        rnpctx.external_decryptor.app_ctx = ffi->external_decryptor_ctx;
         dumpctx.set_decrypt_params(&ffi->pass_provider, &ffi->key_provider, &rnpctx);
         ret = dumpctx.dump();
     } else {
@@ -10029,6 +10117,8 @@ rnp_dump_src_to_output(rnp_input_t input, rnp_output_t output, uint32_t flags, r
     if (decrypt) {
         /* the context must be alive during the dump */
         rnp_ctx_t rnpctx(ffi->context, ffi->key_provider, ffi->pass_provider);
+        rnpctx.external_decryptor.cb = ffi->external_decryptor_cb;
+        rnpctx.external_decryptor.app_ctx = ffi->external_decryptor_ctx;
         dumpctx.set_decrypt_params(&ffi->pass_provider, &ffi->key_provider, &rnpctx);
         ret = dumpctx.dump();
     } else {

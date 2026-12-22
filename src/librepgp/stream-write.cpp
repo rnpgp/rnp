@@ -1534,6 +1534,10 @@ signed_fill_signature(pgp_dest_signed_param_t &param,
                                      hdr);
         return;
     }
+    if (signer.key->is_on_token()) {
+        RNP_LOG("signing key is stored on a hardware token");
+        throw rnp::rnp_exception(RNP_ERROR_KEY_ON_TOKEN);
+    }
     /* decrypt the secret key if needed */
     rnp::KeyLocker keylock(*signer.key);
     if (signer.key->encrypted() &&
@@ -1763,6 +1767,10 @@ signed_add_signer(pgp_dest_signed_param_t &param,
     if (!signer.key->material() || (!signer.key->is_secret() && !signer.key->external())) {
         RNP_LOG("secret key required for signing");
         return RNP_ERROR_BAD_PARAMETERS;
+    }
+    if (signer.key->is_on_token() && !signer.key->external()) {
+        RNP_LOG("signing key is stored on a hardware token");
+        return RNP_ERROR_KEY_ON_TOKEN;
     }
     /* validate signing key material if didn't before */
     signer.key->material()->validate(param.ctx->sec_ctx, false);

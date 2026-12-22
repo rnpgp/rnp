@@ -5025,6 +5025,200 @@ TEST_F(rnp_tests, test_ffi_key_import_gpg_s2k)
     rnp_ffi_destroy(ffi);
 }
 
+static void
+encrypt_to_key_handle(rnp_ffi_t             ffi,
+                      rnp_key_handle_t      recipient,
+                      const std::string &   plaintext,
+                      std::vector<uint8_t> &res)
+{
+    rnp_input_t input = NULL;
+    assert_rnp_success(rnp_input_from_memory(
+      &input, (const uint8_t *) plaintext.data(), plaintext.size(), false));
+    rnp_output_t output = NULL;
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    rnp_op_encrypt_t op = NULL;
+    assert_rnp_success(rnp_op_encrypt_create(&op, ffi, input, output));
+    assert_rnp_success(rnp_op_encrypt_add_recipient(op, recipient));
+    assert_rnp_success(rnp_op_encrypt_execute(op));
+    rnp_op_encrypt_destroy(op);
+    rnp_input_destroy(input);
+    uint8_t *buf = NULL;
+    size_t   len = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+    res.assign(buf, buf + len);
+    rnp_output_destroy(output);
+}
+
+TEST_F(rnp_tests, test_ffi_key_on_token)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    bool on_token = true;
+    assert_int_equal(rnp_key_is_on_token(NULL, &on_token), RNP_ERROR_NULL_POINTER);
+    char *info = NULL;
+    assert_int_equal(rnp_key_get_token_info(NULL, &info), RNP_ERROR_NULL_POINTER);
+    rnp_key_handle_t bogus = bogus_key_handle(ffi);
+    assert_int_equal(rnp_key_is_on_token(bogus, &on_token), RNP_ERROR_NO_SUITABLE_KEY);
+    assert_int_equal(rnp_key_is_on_token(bogus, NULL), RNP_ERROR_NULL_POINTER);
+    assert_int_equal(rnp_key_get_token_info(bogus, &info), RNP_ERROR_NO_SUITABLE_KEY);
+    assert_int_equal(rnp_key_get_token_info(bogus, NULL), RNP_ERROR_NULL_POINTER);
+    assert_null(info);
+    assert_rnp_success(rnp_key_handle_destroy(bogus));
+
+    /* primary key stored on a smartcard, subkeys are local */
+    assert_true(import_all_keys(ffi, "data/test_key_edge_cases/alice-s2k-101-2-card.pgp"));
+    rnp_key_handle_t primary = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "keyid", "0451409669FFDE3C", &primary));
+    on_token = false;
+    assert_rnp_success(rnp_key_is_on_token(primary, &on_token));
+    assert_true(on_token);
+    assert_rnp_success(rnp_key_get_token_info(primary, &info));
+    assert_non_null(info);
+    {
+        auto jso = nlohmann::ordered_json::parse(info);
+        assert_string_equal(jso.at("protection").get<std::string>().c_str(), "GPG-Smartcard");
+        assert_string_equal(jso.at("serial").get<std::string>().c_str(),
+                            "000102030405060708090A0B0C0D0E0F");
+        assert_int_equal(jso.at("serial length").get<uint64_t>(), 16);
+    }
+    rnp_buffer_destroy(info);
+    info = NULL;
+
+    /* the stub key cannot be unlocked, protected or unprotected */
+    assert_int_equal(rnp_key_unlock(primary, "password"), RNP_ERROR_KEY_ON_TOKEN);
+    assert_int_equal(rnp_key_protect(primary, "password", NULL, NULL, NULL, 0),
+                     RNP_ERROR_KEY_ON_TOKEN);
+    assert_int_equal(rnp_key_unprotect(primary, "password"), RNP_ERROR_KEY_ON_TOKEN);
+
+    /* local subkeys are not on a token and have no token info */
+    rnp_key_handle_t sub = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "keyid", "22F3A217C0E439CB", &sub));
+    on_token = true;
+    assert_rnp_success(rnp_key_is_on_token(sub, &on_token));
+    assert_false(on_token);
+    assert_int_equal(rnp_key_get_token_info(sub, &info), RNP_ERROR_NO_SUITABLE_KEY);
+    assert_null(info);
+    rnp_key_handle_destroy(sub);
+    rnp_key_handle_destroy(primary);
+
+    /* the stub serial is truncated to 16 octets if the stored length is larger */
+    assert_rnp_success(rnp_unload_keys(ffi, RNP_KEY_UNLOAD_PUBLIC | RNP_KEY_UNLOAD_SECRET));
+    assert_true(import_all_keys(ffi, "data/test_key_edge_cases/alice-s2k-101-2-card-len.pgp"));
+    assert_rnp_success(rnp_locate_key(ffi, "keyid", "0451409669FFDE3C", &primary));
+    assert_rnp_success(rnp_key_get_token_info(primary, &info));
+    assert_non_null(info);
+    {
+        auto jso = nlohmann::ordered_json::parse(info);
+        assert_string_equal(jso.at("serial").get<std::string>().c_str(),
+                            "000102030405060708090A0B0C0D0E0F");
+        assert_int_equal(jso.at("serial length").get<uint64_t>(), 16);
+    }
+    rnp_buffer_destroy(info);
+    rnp_key_handle_destroy(primary);
+
+    /* a public-only key cannot be identified as a token key */
+    rnp_ffi_destroy(ffi);
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_true(import_pub_keys(ffi, "data/test_key_edge_cases/alice-s2k-101-2-card.pgp"));
+    primary = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "keyid", "0451409669FFDE3C", &primary));
+    on_token = true;
+    assert_rnp_success(rnp_key_is_on_token(primary, &on_token));
+    assert_false(on_token);
+    info = NULL;
+    assert_int_equal(rnp_key_get_token_info(primary, &info), RNP_ERROR_NO_SUITABLE_KEY);
+    assert_null(info);
+    rnp_key_handle_destroy(primary);
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, test_ffi_key_on_token_signing)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    /* primary key stored on a smartcard, no signing subkey */
+    assert_true(
+      import_all_keys(ffi, "data/test_key_edge_cases/alice-s2k-101-2-card-no-sign-sub.pgp"));
+    rnp_key_handle_t primary = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "keyid", "0451409669FFDE3C", &primary));
+    bool on_token = false;
+    assert_rnp_success(rnp_key_is_on_token(primary, &on_token));
+    assert_true(on_token);
+    /* the default signing key exists but is on the token */
+    rnp_key_handle_t defkey = NULL;
+    assert_int_equal(rnp_key_get_default_key(primary, "sign", 0, &defkey),
+                     RNP_ERROR_KEY_ON_TOKEN);
+    assert_null(defkey);
+    /* certification also needs the token key */
+    assert_int_equal(rnp_key_add_uid(primary, "token-uid", "SHA256", 0, 0, false),
+                     RNP_ERROR_KEY_ON_TOKEN);
+    assert_int_equal(rnp_key_add_photo(primary, "x", 1, "SHA256", 0, 0, false),
+                     RNP_ERROR_KEY_ON_TOKEN);
+    /* signing with the token key reports a specific error */
+    rnp_input_t input = NULL;
+    assert_rnp_success(rnp_input_from_memory(&input, (const uint8_t *) "data", 4, false));
+    rnp_output_t output = NULL;
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    rnp_op_sign_t op = NULL;
+    assert_rnp_success(rnp_op_sign_create(&op, ffi, input, output));
+    assert_int_equal(rnp_op_sign_add_signature(op, primary, NULL), RNP_ERROR_KEY_ON_TOKEN);
+    rnp_op_sign_destroy(op);
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+    rnp_key_handle_destroy(primary);
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, test_ffi_key_on_token_decrypt)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    /* primary key and encryption subkey stored on a smartcard */
+    assert_true(
+      import_all_keys(ffi, "data/test_key_edge_cases/alice-s2k-101-2-card-enc-sub.pgp"));
+    rnp_key_handle_t primary = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "keyid", "0451409669FFDE3C", &primary));
+    rnp_key_handle_t encsub = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "keyid", "DD23CEB7FEBEFF17", &encsub));
+    bool on_token = false;
+    assert_rnp_success(rnp_key_is_on_token(encsub, &on_token));
+    assert_true(on_token);
+    char *info = NULL;
+    assert_rnp_success(rnp_key_get_token_info(encsub, &info));
+    assert_non_null(info);
+    {
+        auto jso = nlohmann::ordered_json::parse(info);
+        assert_string_equal(jso.at("serial").get<std::string>().c_str(),
+                            "000102030405060708090A0B0C0D0E0F");
+    }
+    rnp_buffer_destroy(info);
+    rnp_key_handle_destroy(encsub);
+
+    /* the default encryption key is the token subkey */
+    rnp_key_handle_t defkey = NULL;
+    assert_rnp_success(rnp_key_get_default_key(primary, "encrypt", 0, &defkey));
+    char *keyid = NULL;
+    assert_rnp_success(rnp_key_get_keyid(defkey, &keyid));
+    assert_string_equal(keyid, "DD23CEB7FEBEFF17");
+    rnp_buffer_destroy(keyid);
+    rnp_key_handle_destroy(defkey);
+
+    /* encryption to the public material works, decryption reports the token */
+    const std::string    plaintext = "token decrypt test";
+    std::vector<uint8_t> enc;
+    encrypt_to_key_handle(ffi, primary, plaintext, enc);
+    assert_false(enc.empty());
+    rnp_input_t input = NULL;
+    assert_rnp_success(rnp_input_from_memory(&input, enc.data(), enc.size(), false));
+    rnp_output_t output = NULL;
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_int_equal(rnp_decrypt(ffi, input, output), RNP_ERROR_KEY_ON_TOKEN);
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+    rnp_key_handle_destroy(primary);
+    rnp_ffi_destroy(ffi);
+}
+
 TEST_F(rnp_tests, test_ffi_key_import_replace_offline_stub)
 {
     rnp_ffi_t ffi = NULL;

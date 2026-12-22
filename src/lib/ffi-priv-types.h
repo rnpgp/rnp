@@ -87,18 +87,20 @@ struct rnp_sig_subpacket_st {
 };
 
 struct rnp_ffi_st {
-    FILE *                  errs;
-    rnp::KeyStore *         pubring;
-    rnp::KeyStore *         secring;
-    rnp_get_key_cb          getkeycb;
-    void *                  getkeycb_ctx;
-    rnp_password_cb         getpasscb;
-    void *                  getpasscb_ctx;
-    rnp_external_signer_cb  external_signer_cb;
-    void *                  external_signer_ctx;
-    rnp::KeyProvider        key_provider;
-    pgp_password_provider_t pass_provider;
-    rnp::SecurityContext    context;
+    FILE *                    errs;
+    rnp::KeyStore *           pubring;
+    rnp::KeyStore *           secring;
+    rnp_get_key_cb            getkeycb;
+    void *                    getkeycb_ctx;
+    rnp_password_cb           getpasscb;
+    void *                    getpasscb_ctx;
+    rnp_external_signer_cb    external_signer_cb;
+    void *                    external_signer_ctx;
+    rnp_external_decryptor_cb external_decryptor_cb;
+    void *                    external_decryptor_ctx;
+    rnp::KeyProvider          key_provider;
+    pgp_password_provider_t   pass_provider;
+    rnp::SecurityContext      context;
 
     rnp_ffi_st(rnp::KeyFormat pub_fmt, rnp::KeyFormat sec_fmt);
     ~rnp_ffi_st();

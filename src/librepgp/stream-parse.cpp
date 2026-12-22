@@ -1893,10 +1893,91 @@ check_decrypted_symkey(pgp_pubkey_alg_t alg, size_t keylen, rnp::secure_bytes &d
 }
 
 static bool
-encrypted_try_key(pgp_source_encrypted_param_t *param,
-                  pgp_pk_sesskey_t &            sesskey,
-                  rnp::Key &                    seckey,
-                  rnp::SecurityContext &        ctx)
+external_decryption_supported(pgp_pubkey_alg_t alg)
+{
+    switch (alg) {
+    case PGP_PKA_RSA:
+    case PGP_PKA_RSA_ENCRYPT_ONLY:
+    case PGP_PKA_ECDH:
+        return true;
+#if defined(ENABLE_CRYPTO_REFRESH)
+    case PGP_PKA_X25519:
+    case PGP_PKA_X448:
+        return true;
+#endif
+    default:
+        return false;
+    }
+}
+
+static rnp_result_t
+encrypted_decrypt_external(const rnp::Key &                seckey,
+                           const pgp_pk_sesskey_t &        sesskey,
+                           const pgp::EncMaterial &        encmaterial,
+                           const rnp_external_decryptor_t &decryptor,
+                           rnp::secure_bytes &             out)
+{
+    if (!decryptor.cb) {
+        RNP_LOG("External decryptor callback is not set.");
+        return RNP_ERROR_DECRYPT_FAILED;
+    }
+    if (!external_decryption_supported(sesskey.alg)) {
+        RNP_LOG("External decryption is not supported for algorithm %d", (int) sesskey.alg);
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
+    /* Serialize the algorithm-specific PKESK material in its wire encoding. */
+    pgp_packet_body_t body(PGP_PKT_PK_SESSION_KEY);
+    try {
+        encmaterial.write(body);
+    } catch (const std::exception &e) {
+        RNP_LOG("%s", e.what());
+        return RNP_ERROR_OUT_OF_MEMORY;
+    }
+    const auto &fp = seckey.fp();
+    uint8_t *   raw = NULL;
+    size_t      rawlen = 0;
+    auto        ret = decryptor.cb(decryptor.app_ctx,
+                            fp.data(),
+                            fp.size(),
+                            (uint8_t) sesskey.alg,
+                            (uint8_t) sesskey.version,
+                            body.data(),
+                            body.size(),
+                            &raw,
+                            &rawlen);
+    if (ret) {
+        if (raw) {
+            secure_clear(raw, rawlen);
+            free(raw);
+        }
+        return ret;
+    }
+    if (!raw || !rawlen) {
+        if (raw) {
+            free(raw);
+        }
+        RNP_LOG("External decryptor returned no session key.");
+        return RNP_ERROR_DECRYPT_FAILED;
+    }
+    try {
+        out.assign(raw, raw + rawlen);
+    } catch (const std::exception &e) {
+        secure_clear(raw, rawlen);
+        free(raw);
+        RNP_LOG("%s", e.what());
+        return RNP_ERROR_OUT_OF_MEMORY;
+    }
+    secure_clear(raw, rawlen);
+    free(raw);
+    return RNP_SUCCESS;
+}
+
+static bool
+encrypted_try_key(pgp_source_encrypted_param_t *  param,
+                  pgp_pk_sesskey_t &              sesskey,
+                  rnp::Key &                      seckey,
+                  rnp::SecurityContext &          ctx,
+                  const rnp_external_decryptor_t &decryptor)
 {
     auto encmaterial = sesskey.parse_material();
     if (!encmaterial || !seckey.material()) {
@@ -1947,7 +2028,13 @@ encrypted_try_key(pgp_source_encrypted_param_t *param,
         assert(ecdh);
         ecdh->enc.fp = seckey.fp().vec();
     }
-    auto err = seckey.material()->decrypt(ctx, decbuf, *encmaterial);
+    rnp_result_t err;
+    if (seckey.external()) {
+        /* the private-key operation is delegated to the external decryptor callback */
+        err = encrypted_decrypt_external(seckey, sesskey, *encmaterial, decryptor, decbuf);
+    } else {
+        err = seckey.material()->decrypt(ctx, decbuf, *encmaterial);
+    }
     if (err) {
         return false;
     }
@@ -2672,6 +2759,9 @@ rnp_result_t
 init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *readsrc)
 {
     bool pub_decrypt_tried = false;
+    /* True if a matching recipient key was found but its secret material is stored on a
+     * hardware token (GnuPG smartcard stub), so no local key could decrypt. */
+    bool token_seen = false;
     if (!init_src_common(src, 0)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
@@ -2787,14 +2877,7 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
             }
 #endif
 
-            /* Get the key if any */
-            auto seckey = handler->key_provider->request_key(*search, PGP_OP_DECRYPT, true);
-            if (!seckey) {
-                pubidx++;
-                hidden_tries = 0;
-                continue;
-            }
-            /* Check whether key fits our needs */
+            /* Check whether the recipient is hidden */
             bool hidden;
 #if defined(ENABLE_CRYPTO_REFRESH)
             if (pubenc.version == PGP_PKSK_V3) {
@@ -2805,6 +2888,23 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
                 hidden = !pubenc.fp.size();
             }
 #endif
+
+            /* Get the key if any */
+            auto seckey = handler->key_provider->request_key(*search, PGP_OP_DECRYPT, true);
+            if (!seckey && !hidden) {
+                /* A key marked as external for decryption may have only its public part
+                 * loaded; try the public key in that case. */
+                auto pubkey =
+                  handler->key_provider->request_key(*search, PGP_OP_DECRYPT, false);
+                if (pubkey && pubkey->external()) {
+                    seckey = pubkey;
+                }
+            }
+            if (!seckey) {
+                pubidx++;
+                hidden_tries = 0;
+                continue;
+            }
             if (!hidden || (++hidden_tries >= MAX_HIDDEN_TRIES)) {
                 pubidx++;
                 /* The try limit ends this hidden sweep: the provider is not
@@ -2815,24 +2915,37 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
                     hidden_cutoff = true;
                 }
             }
-            if (!seckey->has_secret() || !seckey->can_encrypt()) {
+            if (!seckey->can_encrypt()) {
                 continue;
             }
             /* Check whether key is of required algorithm for hidden keyid */
             if (hidden && seckey->alg() != pubenc.alg) {
                 continue;
             }
-            /* Decrypt key */
-            rnp::KeyLocker seclock(*seckey);
-            if (!seckey->unlock(*handler->password_provider, PGP_OP_DECRYPT)) {
-                errcode = RNP_ERROR_BAD_PASSWORD;
+            if (!seckey->has_secret() && !seckey->external()) {
+                if (seckey->is_on_token()) {
+                    token_seen = true;
+                }
                 continue;
+            }
+            /* Decrypt key, unless the private-key operation is delegated externally */
+            std::unique_ptr<rnp::KeyLocker> seclock;
+            if (!seckey->external()) {
+                seclock.reset(new rnp::KeyLocker(*seckey));
+                if (!seckey->unlock(*handler->password_provider, PGP_OP_DECRYPT)) {
+                    errcode = RNP_ERROR_BAD_PASSWORD;
+                    continue;
+                }
             }
 
             /* Try to initialize the decryption */
             rnp::LogStop logstop(hidden);
             pub_decrypt_tried = true;
-            if (encrypted_try_key(param, pubenc, *seckey, handler->ctx->sec_ctx)) {
+            if (encrypted_try_key(param,
+                                  pubenc,
+                                  *seckey,
+                                  handler->ctx->sec_ctx,
+                                  handler->ctx->external_decryptor)) {
                 have_key = true;
                 /* inform handler that we used this pubenc */
                 if (handler->on_decryption_start) {
@@ -2883,6 +2996,10 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
             /* A suitable key was found but its session-key decryption failed: report that
              * instead of the misleading "no suitable key" (issue #2465). */
             errcode = RNP_ERROR_DECRYPT_FAILED;
+        } else if (token_seen && (errcode == RNP_ERROR_NO_SUITABLE_KEY)) {
+            /* The recipient key exists but its secret material is stored on a hardware
+             * token (GnuPG smartcard stub): report that instead of "no suitable key". */
+            errcode = RNP_ERROR_KEY_ON_TOKEN;
         }
         if (!errcode) {
             errcode = RNP_ERROR_NO_SUITABLE_KEY;

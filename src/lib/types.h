@@ -234,4 +234,12 @@ typedef struct rnp_external_signer_t {
     rnp_external_signer_t() : cb(NULL), app_ctx(NULL){};
 } rnp_external_signer_t;
 
+/* External decryptor state, using the public FFI callback type. */
+typedef struct rnp_external_decryptor_t {
+    rnp_external_decryptor_cb cb;
+    void *                    app_ctx;
+
+    rnp_external_decryptor_t() : cb(NULL), app_ctx(NULL){};
+} rnp_external_decryptor_t;
+
 #endif /* TYPES_H_ */

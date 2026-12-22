@@ -1,0 +1,83 @@
+= Hardware tokens and smartcard keys
+
+== GnuPG smartcard stub keys
+
+When GnuPG moves a key to an OpenPGP smartcard (such as a YubiKey), it
+replaces the key's secret material in the keyring with a small stub that
+identifies the card. The stub is a secret key packet whose S2K protection
+uses usage 255 and experimental specifier 101 with the GNU smartcard
+extension (2), followed by the card serial number. The public key
+material, key ID, fingerprint and key grip are unchanged.
+
+rnp recognizes these stub keys on import and load:
+
+- `rnp_key_get_protection_type()` reports `GPG-Smartcard`.
+- `rnp_key_is_on_token(key, &result)` returns true for a key whose
+  secret material is stored on a token, and false for keys with locally
+  available secret material (including keys for which only the public
+  part is loaded).
+- `rnp_key_get_token_info(key, &json)` returns a JSON object describing
+  the token:
+
+[source,json]
+----
+{
+  "protection": "GPG-Smartcard",
+  "serial": "000102030405060708090A0B0C0D0E0F",
+  "serial length": 16
+}
+----
+
+`serial` is the card serial number stored in the stub as an uppercase hex
+string (empty if the stub carries none); `serial length` is its length in
+octets (stored lengths above 16 octets are truncated to 16 by the
+OpenPGP keyring format and the parsers). The OpenPGP card slot is not
+recorded in the stub: GnuPG and other card drivers match the key to the
+card by its key grip (available with `rnp_key_get_grip()`).
+
+== Errors for operations that need the token
+
+rnp cannot access the secret material of a smartcard stub key. Operations
+that would need it return `RNP_ERROR_KEY_ON_TOKEN` instead of a generic
+"no suitable key" error, so an application can tell the user to insert
+the token rather than report that no key exists:
+
+- signing with a stub key (`rnp_op_sign_add_signature()`, and the default
+  signing key lookup `rnp_key_get_default_key(key, "sign", ...)` when only
+  the stub is usable);
+- decrypting a public-key encrypted session key whose recipient key is a
+  stub key (`rnp_decrypt()` and `rnp_op_verify_*()`);
+- `rnp_key_unlock()`, `rnp_key_protect()`, `rnp_key_protect_ex()` and
+  `rnp_key_unprotect()` on a stub key;
+- certifying a user ID or photo with a stub primary key
+  (`rnp_key_add_uid()`, `rnp_key_add_photo()`).
+
+When a usable local key exists (for example a signing subkey that is not
+on the card), rnp continues to select and use it as usual; the error is
+returned only when no local key can perform the operation. The key
+remains available for verification, encryption and public key export.
+
+== Using the key on the token
+
+rnp does not access smartcard readers directly. To use the token, load
+the stub (or public) key, mark the signing and/or decryption (sub)key as
+external, and register callbacks that talk to the card through the
+platform or a card library (for example PC/SC):
+
+- `rnp_ffi_set_external_signer()` with `rnp_external_signer_cb()` —
+  receive the finished OpenPGP hash digest and return the signature
+  computed by the token;
+- `rnp_ffi_set_external_decryptor()` with `rnp_external_decryptor_cb()` —
+  receive the encrypted session-key material from the PKESK and return
+  the session-key block decrypted by the token.
+
+See link:develop/workflows.adoc[Common workflow patterns] for the
+callback contracts and wire formats. The external marker is set with
+`rnp_key_set_external()`; once it is set, signing and decryption use the
+callbacks instead of the stub.
+
+== See also
+
+* `include/rnp/rnp.h` — FFI function reference.
+* link:develop/workflows.adoc[Common workflow patterns] — external signer
+  and decryptor delegation.
