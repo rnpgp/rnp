@@ -37,10 +37,11 @@ card by its key grip (available with `rnp_key_get_grip()`).
 
 == Errors for operations that need the token
 
-rnp cannot access the secret material of a smartcard stub key. Operations
-that would need it return `RNP_ERROR_KEY_ON_TOKEN` instead of a generic
-"no suitable key" error, so an application can tell the user to insert
-the token rather than report that no key exists:
+Without a matching PC/SC card, rnp cannot access the secret material of a
+smartcard stub key. Operations that would need it return
+`RNP_ERROR_KEY_ON_TOKEN` instead of a generic "no suitable key" error, so
+an application can tell the user to insert the token rather than report
+that no key exists:
 
 - signing with a stub key (`rnp_op_sign_add_signature()`, and the default
   signing key lookup `rnp_key_get_default_key(key, "sign", ...)` when only
@@ -56,6 +57,11 @@ When a usable local key exists (for example a signing subkey that is not
 on the card), rnp continues to select and use it as usual; the error is
 returned only when no local key can perform the operation. The key
 remains available for verification, encryption and public key export.
+
+When a matching card is present, signing and decryption are performed on
+the card (see the next section). Key certification and other key
+management operations (expiration, revocation, PIN management) are not
+yet delegated to the card and still fail for stub keys.
 
 == Using the key on the token
 

@@ -26,7 +26,10 @@
 
 #include "smartcard.hpp"
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <utility>
 #include <vector>
 #if defined(_WIN32)
 #include <windows.h>
@@ -253,6 +256,9 @@ send_apdu(Card &                      card,
           size_t                      le,
           ApduResult &                out)
 {
+    if (data.size() > 0xFFFF) {
+        return false;
+    }
     std::vector<uint8_t> cmd;
     const bool           extended = (data.size() > 254) || (le > 256);
     cmd.reserve(data.size() + 12);
@@ -293,6 +299,9 @@ send_apdu(Card &                      card,
         resp.resize(resp.size() - 2);
         std::vector<uint8_t> gr = {0x00, 0xC0, 0x00, 0x00, more};
         if (!transceive(card, gr, r2) || r2.size() < 2) {
+            return false;
+        }
+        if (resp.size() + r2.size() > 65538) {
             return false;
         }
         resp.insert(resp.end(), r2.begin(), r2.end());
@@ -690,6 +699,12 @@ verify_user_pin(Card &                         card,
     while ((pinlen < sizeof(pin)) && pin[pinlen]) {
         pinlen++;
     }
+    /* OpenPGP cards accept PINs up to 127 octets; do not send an invalid PIN that the
+     * card would reject and count against the retry counter. */
+    if (!pinlen || (pinlen > 127)) {
+        secure_clear(pin, sizeof(pin));
+        return RNP_ERROR_BAD_PASSWORD;
+    }
     std::vector<uint8_t> data(pin, pin + pinlen);
     secure_clear(pin, sizeof(pin));
 
@@ -757,10 +772,6 @@ sign(const rnp::Key &               key,
     if (!find_key_card(key, PGP_OP_SIGN, card, slot, info)) {
         return RNP_ERROR_KEY_ON_TOKEN;
     }
-    rnp_result_t ret = verify_user_pin(card, 0x81, key, PGP_OP_SIGN, password_provider);
-    if (ret) {
-        return ret;
-    }
 
     const auto           alg = key.alg();
     std::vector<uint8_t> data;
@@ -785,6 +796,11 @@ sign(const rnp::Key &               key,
     } else {
         RNP_LOG("smartcard signing is not supported for algorithm %d", (int) alg);
         return RNP_ERROR_NOT_SUPPORTED;
+    }
+
+    rnp_result_t ret = verify_user_pin(card, 0x81, key, PGP_OP_SIGN, password_provider);
+    if (ret) {
+        return ret;
     }
 
     ApduResult res;
@@ -815,10 +831,13 @@ decrypt_session_key(const rnp::Key &               key,
     if (!find_key_card(key, PGP_OP_DECRYPT, card, slot, info)) {
         return RNP_ERROR_KEY_ON_TOKEN;
     }
-    rnp_result_t ret = verify_user_pin(card, 0x82, key, PGP_OP_DECRYPT, password_provider);
-    if (ret) {
-        return ret;
-    }
+
+    std::vector<uint8_t>        req;
+    size_t                      le = 256;
+    bool                        is_ecdh = false;
+    size_t                      field = 0;
+    const pgp::ECDHEncMaterial *ecdh_mat = nullptr;
+    pgp::ec::Key                eckey{};
 
     if ((sesskey.alg == PGP_PKA_RSA) || (sesskey.alg == PGP_PKA_RSA_ENCRYPT_ONLY)) {
         auto rsa = dynamic_cast<const pgp::RSAEncMaterial *>(&encmaterial);
@@ -832,37 +851,17 @@ decrypt_session_key(const rnp::Key &               key,
         if (!modlen || (rsa->enc.m.size() > modlen)) {
             return RNP_ERROR_DECRYPT_FAILED;
         }
-        std::vector<uint8_t> data;
-        data.reserve(modlen + 1);
-        data.push_back(0x00); /* padding indicator */
-        data.insert(data.end(), modlen - rsa->enc.m.size(), 0x00);
-        data.insert(data.end(), rsa->enc.m.data(), rsa->enc.m.data() + rsa->enc.m.size());
-
-        ApduResult res;
-        if (!send_apdu(card, 0x2A, 0x80, 0x86, data, modlen, res)) {
-            return RNP_ERROR_DECRYPT_FAILED;
-        }
-        if (!res.ok()) {
-            RNP_LOG("smartcard decryption failed: SW=%04X", (unsigned) res.sw);
-            if (res.sw == 0x6982) {
-                return RNP_ERROR_BAD_PASSWORD;
-            }
-            return RNP_ERROR_DECRYPT_FAILED;
-        }
-        if (res.data.empty()) {
-            return RNP_ERROR_DECRYPT_FAILED;
-        }
-        out.assign(res.data.begin(), res.data.end());
-        secure_clear(res.data.data(), res.data.size());
-        return RNP_SUCCESS;
-    }
-    if (sesskey.alg == PGP_PKA_ECDH) {
-        auto ecdh_mat = dynamic_cast<const pgp::ECDHEncMaterial *>(&encmaterial);
+        req.reserve(modlen + 1);
+        req.push_back(0x00); /* padding indicator */
+        req.insert(req.end(), modlen - rsa->enc.m.size(), 0x00);
+        req.insert(req.end(), rsa->enc.m.data(), rsa->enc.m.data() + rsa->enc.m.size());
+        le = modlen;
+    } else if (sesskey.alg == PGP_PKA_ECDH) {
+        ecdh_mat = dynamic_cast<const pgp::ECDHEncMaterial *>(&encmaterial);
         auto km = dynamic_cast<const pgp::ECDHKeyMaterial *>(key.material());
         if (!ecdh_mat || !km) {
             return RNP_ERROR_BAD_PARAMETERS;
         }
-        pgp::ec::Key eckey{};
         eckey.curve = key.curve();
         eckey.kdf_hash_alg = km->kdf_hash_alg();
         eckey.key_wrap_alg = km->key_wrap_alg();
@@ -870,7 +869,7 @@ decrypt_session_key(const rnp::Key &               key,
         if (!curve_desc) {
             return RNP_ERROR_NOT_SUPPORTED;
         }
-        const size_t field = curve_desc->bytes();
+        field = curve_desc->bytes();
         if (!field) {
             return RNP_ERROR_NOT_SUPPORTED;
         }
@@ -908,43 +907,57 @@ decrypt_session_key(const rnp::Key &               key,
         std::vector<uint8_t> do7f49 = {0x7F, 0x49};
         append_len(do7f49, do86.size());
         do7f49.insert(do7f49.end(), do86.begin(), do86.end());
-        std::vector<uint8_t> cipher;
-        cipher.push_back(0xA6);
-        append_len(cipher, do7f49.size());
-        cipher.insert(cipher.end(), do7f49.begin(), do7f49.end());
-
-        ApduResult res;
-        if (!send_apdu(card, 0x2A, 0x80, 0x86, cipher, 256, res)) {
-            return RNP_ERROR_DECRYPT_FAILED;
-        }
-        if (!res.ok()) {
-            RNP_LOG("smartcard ECDH decryption failed: SW=%04X", (unsigned) res.sw);
-            if (res.sw == 0x6982) {
-                return RNP_ERROR_BAD_PASSWORD;
-            }
-            return RNP_ERROR_DECRYPT_FAILED;
-        }
-        std::vector<uint8_t> sec = res.data;
-        secure_clear(res.data.data(), res.data.size());
-        if (sec.size() == field + 1) {
-            uint8_t prefix = sec[0];
-            if ((prefix == 0x40) || (prefix == 0x41) || (prefix == 0x04) ||
-                ((prefix & ~1) == 0x02)) {
-                sec.erase(sec.begin());
-            }
-        }
-        if (sec.size() > field) {
-            return RNP_ERROR_DECRYPT_FAILED;
-        }
-        if (sec.size() < field) {
-            sec.insert(sec.begin(), field - sec.size(), 0x00);
-        }
-        rnp::secure_bytes shared(sec.begin(), sec.end());
-        secure_clear(sec.data(), sec.size());
-        return pgp::ecdh::decrypt_pkcs5_with_secret(out, ecdh_mat->enc, eckey, shared);
+        req.push_back(0xA6);
+        append_len(req, do7f49.size());
+        req.insert(req.end(), do7f49.begin(), do7f49.end());
+        is_ecdh = true;
+    } else {
+        RNP_LOG("smartcard decryption is not supported for algorithm %d", (int) sesskey.alg);
+        return RNP_ERROR_NOT_SUPPORTED;
     }
-    RNP_LOG("smartcard decryption is not supported for algorithm %d", (int) sesskey.alg);
-    return RNP_ERROR_NOT_SUPPORTED;
+
+    rnp_result_t ret = verify_user_pin(card, 0x82, key, PGP_OP_DECRYPT, password_provider);
+    if (ret) {
+        return ret;
+    }
+
+    ApduResult res;
+    if (!send_apdu(card, 0x2A, 0x80, 0x86, req, le, res)) {
+        return RNP_ERROR_DECRYPT_FAILED;
+    }
+    if (!res.ok()) {
+        RNP_LOG("smartcard decryption failed: SW=%04X", (unsigned) res.sw);
+        if (res.sw == 0x6982) {
+            return RNP_ERROR_BAD_PASSWORD;
+        }
+        return RNP_ERROR_DECRYPT_FAILED;
+    }
+    if (!is_ecdh) {
+        if (res.data.empty()) {
+            return RNP_ERROR_DECRYPT_FAILED;
+        }
+        out.assign(res.data.begin(), res.data.end());
+        secure_clear(res.data.data(), res.data.size());
+        return RNP_SUCCESS;
+    }
+
+    /* ECDH: the card returns the shared secret (possibly with a point prefix). */
+    rnp::secure_bytes sec(res.data.begin(), res.data.end());
+    secure_clear(res.data.data(), res.data.size());
+    if (sec.size() == field + 1) {
+        uint8_t prefix = sec[0];
+        if ((prefix == 0x40) || (prefix == 0x41) || (prefix == 0x04) ||
+            ((prefix & ~1) == 0x02)) {
+            sec.erase(sec.begin());
+        }
+    }
+    if (sec.size() > field) {
+        return RNP_ERROR_DECRYPT_FAILED;
+    }
+    if (sec.size() < field) {
+        sec.insert(sec.begin(), field - sec.size(), 0x00);
+    }
+    return pgp::ecdh::decrypt_pkcs5_with_secret(out, ecdh_mat->enc, eckey, sec);
 }
 
 } // namespace smartcard
