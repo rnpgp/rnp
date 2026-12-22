@@ -32,6 +32,12 @@
 #include <utility>
 #include <vector>
 #if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #else
 #include <dlfcn.h>
@@ -65,11 +71,11 @@ struct scard_io_request {
     scard_dword_t cbPciLength;
 };
 
-constexpr scard_dword_t SCARD_SCOPE_SYSTEM = 2;
-constexpr scard_dword_t SCARD_SHARE_SHARED = 2;
-constexpr scard_dword_t SCARD_PROTOCOL_T0 = 1;
-constexpr scard_dword_t SCARD_PROTOCOL_T1 = 2;
-constexpr scard_dword_t SCARD_LEAVE_CARD = 0;
+constexpr scard_dword_t scard_scope_system = 2;
+constexpr scard_dword_t scard_share_shared = 2;
+constexpr scard_dword_t scard_protocol_t0 = 1;
+constexpr scard_dword_t scard_protocol_t1 = 2;
+constexpr scard_dword_t scard_leave_card = 0;
 constexpr size_t        KDF_DATA_LENGTH_MIN = 90;
 
 typedef scard_long_t (*scard_establish_fn)(scard_dword_t,
@@ -193,7 +199,7 @@ class Card {
     close_card()
     {
         if (card_open) {
-            Pcsc::instance().disconnect(handle, SCARD_LEAVE_CARD);
+            Pcsc::instance().disconnect(handle, scard_leave_card);
             card_open = false;
         }
         handle = 0;
@@ -628,7 +634,7 @@ find_key_card(const rnp::Key &key, pgp_op_t op, Card &card, int &slot, CardInfo 
     if (!pcsc.available()) {
         return false;
     }
-    if (pcsc.establish(SCARD_SCOPE_SYSTEM, nullptr, nullptr, &card.ctx) != 0) {
+    if (pcsc.establish(scard_scope_system, nullptr, nullptr, &card.ctx) != 0) {
         return false;
     }
     card.ctx_open = true;
@@ -649,8 +655,8 @@ find_key_card(const rnp::Key &key, pgp_op_t op, Card &card, int &slot, CardInfo 
     for (const char *name = readers.data(); *name; name += strlen(name) + 1) {
         if (pcsc.connect(card.ctx,
                          name,
-                         SCARD_SHARE_SHARED,
-                         SCARD_PROTOCOL_T1 | SCARD_PROTOCOL_T0,
+                         scard_share_shared,
+                         scard_protocol_t1 | scard_protocol_t0,
                          &card.handle,
                          &card.proto) != 0) {
             continue;
