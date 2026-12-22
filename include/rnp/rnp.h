@@ -564,7 +564,7 @@ typedef rnp_result_t (*rnp_external_signer_cb)(void *         app_ctx,
  *    (ML-KEM ciphertext, ECDH ephemeral point, one-octet wrapped-key length and
  *    for v3 PKESK the symmetric algorithm octet + wrapped session key). The
  *    callback performs the KEM decapsulation, combiner and AES key unwrap and
- *    returns the session key).
+ *    returns the session key.
  *  - Other key algorithms are not supported for external decryption and fail with
  *    RNP_ERROR_NOT_SUPPORTED.
  *

@@ -67,6 +67,7 @@ constexpr scard_dword_t SCARD_SHARE_SHARED = 2;
 constexpr scard_dword_t SCARD_PROTOCOL_T0 = 1;
 constexpr scard_dword_t SCARD_PROTOCOL_T1 = 2;
 constexpr scard_dword_t SCARD_LEAVE_CARD = 0;
+constexpr size_t        KDF_DATA_LENGTH_MIN = 90;
 
 typedef scard_long_t (*scard_establish_fn)(scard_dword_t,
                                            const void *,
@@ -671,6 +672,15 @@ verify_user_pin(Card &                         card,
                 pgp_op_t                       op,
                 const pgp_password_provider_t &provider)
 {
+    /* A card with PIN KDF enabled expects the hashed PIN; do not send the raw PIN
+     * (which would count against the PIN retry counter) until that is supported. */
+    ApduResult kdf;
+    if (send_apdu(card, 0xCA, 0x00, 0xF9, {}, 256, kdf) && kdf.ok() &&
+        (kdf.data.size() >= KDF_DATA_LENGTH_MIN) && (kdf.data[2] == 0x03)) {
+        RNP_LOG("smartcard PIN KDF is not supported yet");
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
+
     char               pin[MAX_PASSWORD_LENGTH] = {0};
     pgp_password_ctx_t pctx(op, &key);
     if (!pgp_request_password(&provider, &pctx, pin, sizeof(pin))) {
