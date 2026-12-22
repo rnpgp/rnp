@@ -32,6 +32,8 @@
 #include <rnp/rnp.h>
 #include "rnp_tests.h"
 #include "support.h"
+#include "smartcard.hpp"
+#include "crypto/mem.h"
 
 static void
 output_buffer(rnp_output_t output, std::vector<uint8_t> &res)
@@ -61,6 +63,36 @@ TEST_F(rnp_tests, test_ffi_smartcard_token_without_card)
     rnp_key_handle_destroy(defkey);
     rnp_key_handle_destroy(primary);
     rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, test_ffi_smartcard_pin_kdf)
+{
+    /* KDF data object as used by the OpenPGP card: 90 bytes, hash SHA-256,
+     * iteration count 1024, salt 0011223344556677 at offset 14. The expected
+     * hash was computed independently from RFC 4880 iterated+salted S2K. */
+    std::vector<uint8_t> kdf(90, 0);
+    kdf[2] = 0x03;
+    kdf[8] = 0x00;
+    kdf[9] = 0x00;
+    kdf[10] = 0x04;
+    kdf[11] = 0x00;
+    const uint8_t salt[8] = {0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77};
+    memcpy(kdf.data() + 14, salt, sizeof(salt));
+
+    std::vector<uint8_t> out;
+    assert_true(rnp::smartcard::derive_pin_hash(kdf.data(), kdf.size(), 0x81, "123456", out));
+    assert_int_equal(out.size(), 32);
+    std::string expected = "6DA6D7EF1993A3305576B0C9C9F927E10B6393895E2380F2E4EAB265CF802F24";
+    std::string got = rnp::bin_to_hex(out);
+    assert_string_equal(got.c_str(), expected.c_str());
+
+    /* malformed KDF data is rejected */
+    assert_false(rnp::smartcard::derive_pin_hash(kdf.data(), 89, 0x81, "123456", out));
+    kdf[2] = 0x02;
+    assert_false(rnp::smartcard::derive_pin_hash(kdf.data(), kdf.size(), 0x81, "123456", out));
+    kdf[2] = 0x03;
+    kdf[8] = kdf[9] = kdf[10] = kdf[11] = 0;
+    assert_false(rnp::smartcard::derive_pin_hash(kdf.data(), kdf.size(), 0x81, "123456", out));
 }
 
 TEST_F(rnp_tests, test_ffi_smartcard_live)

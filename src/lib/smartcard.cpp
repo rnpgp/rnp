@@ -49,6 +49,7 @@
 #include "crypto/mem.h"
 #include "crypto/ec.h"
 #include "crypto/ecdh.h"
+#include "crypto/s2k.h"
 #include "key_material.hpp"
 #include "logging.h"
 
@@ -77,6 +78,7 @@ constexpr scard_dword_t scard_protocol_t0 = 1;
 constexpr scard_dword_t scard_protocol_t1 = 2;
 constexpr scard_dword_t scard_leave_card = 0;
 constexpr size_t        KDF_DATA_LENGTH_MIN = 90;
+constexpr size_t        KDF_DATA_LENGTH_MAX = 110;
 
 /* PC/SC functions use the Windows API calling convention (stdcall on 32-bit
  * Windows, ignored on x64/ARM64 and other platforms). */
@@ -695,14 +697,12 @@ verify_user_pin(Card &                         card,
                 pgp_op_t                       op,
                 const pgp_password_provider_t &provider)
 {
-    /* A card with PIN KDF enabled expects the hashed PIN; do not send the raw PIN
-     * (which would count against the PIN retry counter) until that is supported. */
+    /* A card with PIN KDF enabled expects the hashed PIN. Fetch the KDF data
+     * object first so that an unsupported KDF is rejected before touching the
+     * PIN retry counter. */
     ApduResult kdf;
-    if (send_apdu(card, 0xCA, 0x00, 0xF9, {}, 256, kdf) && kdf.ok() &&
-        (kdf.data.size() >= KDF_DATA_LENGTH_MIN) && (kdf.data[2] == 0x03)) {
-        RNP_LOG("smartcard PIN KDF is not supported yet");
-        return RNP_ERROR_NOT_SUPPORTED;
-    }
+    const bool has_kdf = send_apdu(card, 0xCA, 0x00, 0xF9, {}, 256, kdf) && kdf.ok() &&
+                         (kdf.data.size() >= KDF_DATA_LENGTH_MIN) && (kdf.data[2] == 0x03);
 
     char               pin[MAX_PASSWORD_LENGTH] = {0};
     pgp_password_ctx_t pctx(op, &key);
@@ -719,7 +719,15 @@ verify_user_pin(Card &                         card,
         secure_clear(pin, sizeof(pin));
         return RNP_ERROR_BAD_PASSWORD;
     }
-    std::vector<uint8_t> data(pin, pin + pinlen);
+    std::vector<uint8_t> data;
+    if (has_kdf) {
+        if (!derive_pin_hash(kdf.data.data(), kdf.data.size(), p2, pin, data)) {
+            secure_clear(pin, sizeof(pin));
+            return RNP_ERROR_NOT_SUPPORTED;
+        }
+    } else {
+        data.assign(pin, pin + pinlen);
+    }
     secure_clear(pin, sizeof(pin));
 
     ApduResult res;
@@ -762,6 +770,49 @@ bool
 pcsc_available()
 {
     return Pcsc::instance().available();
+}
+
+bool
+derive_pin_hash(
+  const uint8_t *kdf, size_t kdf_len, uint8_t p2, const char *pin, std::vector<uint8_t> &out)
+{
+    if (!kdf || !pin) {
+        return false;
+    }
+    /* OpenPGP card KDF data object: length 90, or 110 when separate salts are
+     * provided for the admin PIN. Byte 2 is the hash algorithm (0x03 = SHA-256),
+     * bytes 8..11 are the iteration count (big-endian) and the 8-octet salt
+     * follows the fixed fields. */
+    if (((kdf_len != KDF_DATA_LENGTH_MIN) && (kdf_len != KDF_DATA_LENGTH_MAX)) ||
+        (kdf[2] != 0x03)) {
+        return false;
+    }
+    const uint32_t count =
+      (static_cast<uint32_t>(kdf[8]) << 24) | (static_cast<uint32_t>(kdf[9]) << 16) |
+      (static_cast<uint32_t>(kdf[10]) << 8) | static_cast<uint32_t>(kdf[11]);
+    if (!count) {
+        return false;
+    }
+    size_t salt_index = 14;
+    if (kdf_len == KDF_DATA_LENGTH_MAX) {
+        uint8_t chv = (p2 >= 0x80) ? static_cast<uint8_t>(p2 - 0x80) : 0;
+        if (chv == 3) {
+            salt_index = 34;
+        } else if (chv == 0) {
+            salt_index = 24;
+        }
+    }
+    if (salt_index + 8 > kdf_len) {
+        return false;
+    }
+    uint8_t hash[32] = {0};
+    if (pgp_s2k_iterated(PGP_HASH_SHA256, hash, sizeof(hash), pin, kdf + salt_index, count)) {
+        secure_clear(hash, sizeof(hash));
+        return false;
+    }
+    out.assign(hash, hash + sizeof(hash));
+    secure_clear(hash, sizeof(hash));
+    return true;
 }
 
 bool

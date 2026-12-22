@@ -76,7 +76,9 @@ holding that key is present, rnp:
   fingerprint in the card's fingerprint data objects;
 - asks for the user PIN through the password provider registered with
   `rnp_ffi_set_pass_provider()` (the operation is `"sign"` or
-  `"decrypt"`, and the PIN is returned as the password);
+  `"decrypt"`, and the PIN is returned as the password); if the card's
+  PIN KDF (DO `00F9`) is enabled, the PIN is hashed as specified by the
+  OpenPGP card specification before verification;
 - performs the private-key operation on the card: `PSO: COMPUTE DIGITAL
   SIGNATURE` for signing (RSA with the matching DigestInfo prefix, or the
   digest directly for EdDSA/ECDSA) and `PSO: DECIPHER` for decryption
