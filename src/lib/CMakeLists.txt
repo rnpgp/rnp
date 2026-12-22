@@ -655,6 +655,7 @@ add_library(librnp-obj OBJECT
   userid.cpp
   keygen.cpp
   key.cpp
+  smartcard.cpp
   ffi-operations.cpp
   rnp.cpp
 )
@@ -682,6 +683,9 @@ if(ENABLE_G10)
   target_include_directories(librnp-obj PRIVATE "${SEXPP_INCLUDE_DIRS}")
 endif()
 target_link_libraries(librnp-obj PRIVATE)
+if (CMAKE_DL_LIBS)
+  target_link_libraries(librnp-obj PRIVATE ${CMAKE_DL_LIBS})
+endif()
 if (CRYPTO_BACKEND_BOTAN)
   target_link_libraries(librnp-obj PRIVATE Botan::Botan)
 elseif (CRYPTO_BACKEND_OPENSSL)

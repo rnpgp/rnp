@@ -39,6 +39,28 @@
 
 namespace pgp {
 namespace ecdh {
+static bool
+kdf_from_secret(uint8_t *                   kek,
+                size_t                      kek_len,
+                const std::vector<uint8_t> &other_info,
+                const uint8_t *             secret,
+                size_t                      secret_len,
+                pgp_hash_alg_t              hash_alg)
+{
+    char kdf_name[32] = {0};
+    snprintf(
+      kdf_name, sizeof(kdf_name), "SP800-56A(%s)", rnp::Hash_Botan::name_backend(hash_alg));
+    return !botan_kdf(kdf_name,
+                      kek,
+                      kek_len,
+                      secret,
+                      secret_len,
+                      NULL,
+                      0,
+                      other_info.data(),
+                      other_info.size());
+}
+
 // Produces kek of size kek_len which corresponds to length of wrapping key
 static bool
 compute_kek(uint8_t *                   kek,
@@ -68,11 +90,7 @@ compute_kek(uint8_t *                   kek,
         return false;
     }
 
-    char kdf_name[32] = {0};
-    snprintf(
-      kdf_name, sizeof(kdf_name), "SP800-56A(%s)", rnp::Hash_Botan::name_backend(hash_alg));
-    return !botan_kdf(
-      kdf_name, kek, kek_len, s.data(), s_len, NULL, 0, other_info.data(), other_info.size());
+    return kdf_from_secret(kek, kek_len, other_info, s.data(), s_len, hash_alg);
 }
 
 static bool
@@ -291,6 +309,32 @@ encrypt_pkcs5(rnp::RNG &rng, Encrypted &out, const rnp::secure_bytes &in, const 
     return RNP_SUCCESS;
 }
 
+static rnp_result_t
+decrypt_with_kek(rnp::secure_bytes &out,
+                 const Encrypted &  in,
+                 const uint8_t *    kek,
+                 size_t             kek_len)
+{
+    size_t deckey_len = MAX_SESSION_KEY_SIZE;
+    out.resize(deckey_len);
+#if defined(CRYPTO_BACKEND_BOTAN3)
+    char name[32];
+    snprintf(name, sizeof(name), "AES-%zu", 8 * kek_len);
+    if (botan_nist_kw_dec(
+          name, 0, in.m.data(), in.m.size(), kek, kek_len, out.data(), &deckey_len)) {
+#else
+    if (botan_key_unwrap3394(
+          in.m.data(), in.m.size(), kek, kek_len, out.data(), &deckey_len)) {
+#endif
+        return RNP_ERROR_GENERIC;
+    }
+    out.resize(deckey_len);
+    if (!unpad_pkcs7(out)) {
+        return RNP_ERROR_GENERIC;
+    }
+    return RNP_SUCCESS;
+}
+
 rnp_result_t
 decrypt_pkcs5(rnp::secure_bytes &out, const Encrypted &in, const ec::Key &key)
 {
@@ -334,24 +378,54 @@ decrypt_pkcs5(rnp::secure_bytes &out, const Encrypted &in, const ec::Key &key)
         return RNP_ERROR_GENERIC;
     }
 
-    size_t deckey_len = MAX_SESSION_KEY_SIZE;
-    out.resize(deckey_len);
-#if defined(CRYPTO_BACKEND_BOTAN3)
-    char name[32];
-    snprintf(name, sizeof(name), "AES-%zu", 8 * kek_len);
-    if (botan_nist_kw_dec(
-          name, 0, in.m.data(), in.m.size(), kek.data(), kek_len, out.data(), &deckey_len)) {
-#else
-    if (botan_key_unwrap3394(
-          in.m.data(), in.m.size(), kek.data(), kek_len, out.data(), &deckey_len)) {
-#endif
+    return decrypt_with_kek(out, in, kek.data(), kek_len);
+}
+
+rnp_result_t
+decrypt_pkcs5_with_secret(rnp::secure_bytes &      out,
+                          const Encrypted &        in,
+                          const ec::Key &          key,
+                          const rnp::secure_bytes &shared_secret)
+{
+    auto curve_desc = ec::Curve::get(key.curve);
+    if (!curve_desc) {
+        RNP_LOG("unknown curve");
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
+
+    auto wrap_alg = key.key_wrap_alg;
+    auto kdf_hash = key.kdf_hash_alg;
+    /* Ensure that AES is used for wrapping */
+    if (!pgp_is_sa_aes(wrap_alg)) {
+        RNP_LOG("non-aes wrap algorithm");
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
+    if (!shared_secret.size()) {
         return RNP_ERROR_GENERIC;
     }
-    out.resize(deckey_len);
-    if (!unpad_pkcs7(out)) {
+
+    // See 13.5 of RFC 4880 for definition of other_info_size
+    auto other_info = kdf_other_info_serialize(*curve_desc, in.fp, kdf_hash, wrap_alg);
+    /* the fingerprint is 20 octets for a v4 key and 32 for a v6 key */
+    assert(other_info.size() == curve_desc->OID.size() + 26 + in.fp.size());
+
+    // Size of SHA-256 or smaller
+    rnp::secure_array<uint8_t, MAX_SYMM_KEY_SIZE> kek;
+
+    /* Security: Always return same error code in case kdf_from_secret,
+     *           botan_key_unwrap3394 or unpad_pkcs7 fails
+     */
+    size_t kek_len = pgp_key_size(wrap_alg);
+    if (!kdf_from_secret(kek.data(),
+                         kek_len,
+                         other_info,
+                         shared_secret.data(),
+                         shared_secret.size(),
+                         kdf_hash)) {
         return RNP_ERROR_GENERIC;
     }
-    return RNP_SUCCESS;
+
+    return decrypt_with_kek(out, in, kek.data(), kek_len);
 }
 
 } // namespace ecdh

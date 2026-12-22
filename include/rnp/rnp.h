@@ -559,6 +559,12 @@ typedef rnp_result_t (*rnp_external_signer_cb)(void *         app_ctx,
  *    only. The callback returns the session key (RFC 9580: X25519, HKDF and AES key
  *    unwrap).
  *  - X448 (PGP_PKA_X448): as X25519, with a 56-octet ephemeral public key.
+ *  - ML-KEM composites (PGP_PKA_KYBER*, in builds with post-quantum support):
+ *    ciphertext is the algorithm-specific PKESK material in its wire encoding
+ *    (ML-KEM ciphertext, ECDH ephemeral point, one-octet wrapped-key length and
+ *    for v3 PKESK the symmetric algorithm octet + wrapped session key). The
+ *    callback performs the KEM decapsulation, combiner and AES key unwrap and
+ *    returns the session key).
  *  - Other key algorithms are not supported for external decryption and fail with
  *    RNP_ERROR_NOT_SUPPORTED.
  *
@@ -567,6 +573,9 @@ typedef rnp_result_t (*rnp_external_signer_cb)(void *         app_ctx,
  * require a secret key stub (a public-only key cannot be found for an all-zero key
  * ID). The key used for decryption is normally the encryption subkey: mark that
  * subkey as external.
+ *
+ * GnuPG smartcard stub keys do not need this callback when a matching PC/SC
+ * OpenPGP card is present: rnp performs the operation on the card directly.
  *
  * Trust assumptions: the callback is registered for the whole ffi object and may be
  * invoked for any key marked as external on that ffi. rnp does not restrict which

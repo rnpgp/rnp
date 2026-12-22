@@ -122,6 +122,18 @@ rnp_result_t encrypt_pkcs5(rnp::RNG &               rng,
  * @return RNP_ERROR_GENERIC decryption failed or implementation error
  */
 rnp_result_t decrypt_pkcs5(rnp::secure_bytes &out, const Encrypted &in, const ec::Key &key);
+
+/*
+ * Decrypt a session key as in decrypt_pkcs5() but with the ECDH shared secret
+ * already computed (for example by a smartcard). Only the curve and KDF/wrap
+ * parameters of key are used; its private key is not required.
+ *
+ * @param shared_secret the raw ECDH shared secret, padded to the curve field size
+ */
+rnp_result_t decrypt_pkcs5_with_secret(rnp::secure_bytes &      out,
+                                       const Encrypted &        in,
+                                       const ec::Key &          key,
+                                       const rnp::secure_bytes &shared_secret);
 } // namespace ecdh
 } // namespace pgp
 

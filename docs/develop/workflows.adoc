@@ -364,6 +364,13 @@ rnp frees after copying and wiping it.
 | X448 (26)
 | As X25519, with a 56-octet ephemeral public key.
 
+| ML-KEM composites (in PQC-enabled builds)
+| `ciphertext` is the algorithm-specific PKESK material in its wire encoding
+  (ML-KEM ciphertext, ECDH ephemeral point, one-octet wrapped-key length and,
+  for v3 PKESK, the symmetric algorithm octet and wrapped session key). The
+  callback performs the KEM decapsulation, combiner and AES key unwrap and
+  returns the session key.
+
 | Other algorithms
 | Not supported; the decryption attempt fails with
   `RNP_ERROR_NOT_SUPPORTED`.

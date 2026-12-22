@@ -123,6 +123,7 @@ set(RNP_TEST_SOURCES
   ffi-key-sig.cpp
   ffi-key-prop.cpp
   ffi-key.cpp
+  ffi-smartcard.cpp
   file-utils.cpp
   dll-verify.cpp
   generatekey.cpp
