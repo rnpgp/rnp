@@ -59,10 +59,41 @@ remains available for verification, encryption and public key export.
 
 == Using the key on the token
 
-rnp does not access smartcard readers directly. To use the token, load
-the stub (or public) key, mark the signing and/or decryption (sub)key as
-external, and register callbacks that talk to the card through the
-platform or a card library (for example PC/SC):
+rnp uses OpenPGP smartcards directly through PC/SC when a smartcard stack
+is available at runtime (macOS, Linux and Windows). No build-time
+dependency is required: the PC/SC library is loaded when a token stub
+key is used. When a stub key is used for signing or decryption and a card
+holding that key is present, rnp:
+
+- matches the card by the serial number stored in the stub (GnuPG's
+  serialization of the OpenPGP application identifier) and by the key
+  fingerprint in the card's fingerprint data objects;
+- asks for the user PIN through the password provider registered with
+  `rnp_ffi_set_pass_provider()` (the operation is `"sign"` or
+  `"decrypt"`, and the PIN is returned as the password);
+- performs the private-key operation on the card: `PSO: COMPUTE DIGITAL
+  SIGNATURE` for signing (RSA with the matching DigestInfo prefix, or the
+  digest directly for EdDSA/ECDSA) and `PSO: DECIPHER` for decryption
+  (RSA, or the ECDH shared secret; for ECDH rnp completes the RFC 6637
+  KDF and AES key unwrap after receiving the shared secret).
+
+Supported card key algorithms are RSA (signing and decryption), EdDSA and
+ECDSA (signing), and ECDH with Curve25519 and NIST/Brainpool curves
+(decryption). The card's algorithm attributes for the three key slots are
+read from the OpenPGP application data (DO `6E`); OpenPGP card version
+3.x, including the YubiKey OpenPGP applet, is supported.
+
+When the card is not present, is removed during the operation, or does
+not hold the key, the operation fails with `RNP_ERROR_KEY_ON_TOKEN`. A
+cancelled PIN prompt or a PIN rejected by the card fails with
+`RNP_ERROR_BAD_PASSWORD`; rnp never retries with a guessed PIN (a wrong
+PIN is verified by the card and decrements its retry counter).
+
+For tokens that are not PC/SC OpenPGP cards (remote key services, HSMs
+and other hardware), the external signer and decryptor callbacks remain
+available. Load the key with its public material (or a stub), mark the
+signing and/or decryption (sub)key as external with
+`rnp_key_set_external()`, and register callbacks:
 
 - `rnp_ffi_set_external_signer()` with `rnp_external_signer_cb()` —
   receive the finished OpenPGP hash digest and return the signature
@@ -72,9 +103,20 @@ platform or a card library (for example PC/SC):
   the session-key block decrypted by the token.
 
 See link:develop/workflows.adoc[Common workflow patterns] for the
-callback contracts and wire formats. The external marker is set with
-`rnp_key_set_external()`; once it is set, signing and decryption use the
-callbacks instead of the stub.
+callback contracts and wire formats.
+
+== Post-quantum note
+
+OpenPGP cards, including the YubiKey 5 series (firmware 5.8x, OpenPGP
+applet 3.4), support only classical algorithms; their firmware cannot be
+upgraded to add post-quantum algorithms. For post-quantum protection
+combine the card key with a post-quantum OpenPGP key — for example an
+ML-DSA-65+Ed25519 signing subkey and an ML-KEM-768+X25519 encryption
+subkey stored in software or on an HSM — and use multiple signatures and
+multiple recipients. rnp supports these composite algorithms when built
+with post-quantum support, and the external signer/decryptor callbacks
+can delegate their operations to a future post-quantum device or key
+service.
 
 == See also
 

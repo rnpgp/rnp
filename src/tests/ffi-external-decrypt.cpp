@@ -118,12 +118,14 @@ software_external_decryptor(void *         app_ctx,
     return RNP_SUCCESS;
 }
 
+enum class decryptor_key_kind { rsa, ecdh_p256, mlkem768_x25519 };
+
 static void
 setup_external_decryptor_key(rnp_ffi_t *             ffi,
                              rnp_key_handle_t *      key,
                              external_decryptor_env &env,
                              const char *            uid,
-                             bool                    ecdh_subkey,
+                             decryptor_key_kind      kind,
                              rnp::SecurityContext &  secctx)
 {
     rnp_ffi_t         src = NULL;
@@ -131,7 +133,7 @@ setup_external_decryptor_key(rnp_ffi_t *             ffi,
     rnp_key_handle_t  srckey = NULL;
     rnp_key_handle_t  srcdec = NULL;
     assert_rnp_success(rnp_ffi_create(&src, "GPG", "GPG"));
-    if (!ecdh_subkey) {
+    if (kind == decryptor_key_kind::rsa) {
         /* RSA primary key usable for encryption */
         assert_rnp_success(rnp_op_generate_create(&op, src, "RSA"));
         assert_rnp_success(rnp_op_generate_set_userid(op, uid));
@@ -144,7 +146,7 @@ setup_external_decryptor_key(rnp_ffi_t *             ffi,
         rnp_op_generate_destroy(op);
         srcdec = srckey;
     } else {
-        /* ECDSA primary key with an ECDH encryption subkey */
+        /* ECDSA primary key with an ECDH or ML-KEM encryption subkey */
         assert_rnp_success(rnp_op_generate_create(&op, src, "ECDSA"));
         assert_rnp_success(rnp_op_generate_set_curve(op, "NIST P-256"));
         assert_rnp_success(rnp_op_generate_set_userid(op, uid));
@@ -152,9 +154,13 @@ setup_external_decryptor_key(rnp_ffi_t *             ffi,
         assert_rnp_success(rnp_op_generate_get_key(op, &srckey));
         rnp_op_generate_destroy(op);
         op = NULL;
-        assert_rnp_success(rnp_op_generate_subkey_create(&op, src, srckey, "ECDH"));
-        assert_rnp_success(rnp_op_generate_set_curve(op, "NIST P-256"));
-        assert_rnp_success(rnp_op_generate_add_usage(op, "encrypt"));
+        const char *subalg =
+          kind == decryptor_key_kind::mlkem768_x25519 ? "ML-KEM-768+X25519" : "ECDH";
+        assert_rnp_success(rnp_op_generate_subkey_create(&op, src, srckey, subalg));
+        if (kind == decryptor_key_kind::ecdh_p256) {
+            assert_rnp_success(rnp_op_generate_set_curve(op, "NIST P-256"));
+            assert_rnp_success(rnp_op_generate_add_usage(op, "encrypt"));
+        }
         assert_rnp_success(rnp_op_generate_execute(op));
         rnp_op_generate_destroy(op);
         op = NULL;
@@ -252,12 +258,14 @@ decrypt_with_ffi(rnp_ffi_t ffi, const std::vector<uint8_t> &enc, std::vector<uin
 }
 
 static void
-run_external_decryptor_test(const char *uid, bool ecdh_subkey, rnp::SecurityContext &secctx)
+run_external_decryptor_test(const char *          uid,
+                            decryptor_key_kind    kind,
+                            rnp::SecurityContext &secctx)
 {
     external_decryptor_env env;
     rnp_ffi_t              ffi = NULL;
     rnp_key_handle_t       key = NULL;
-    setup_external_decryptor_key(&ffi, &key, env, uid, ecdh_subkey, secctx);
+    setup_external_decryptor_key(&ffi, &key, env, uid, kind, secctx);
 
     const std::string    plaintext = "external decryptor test message";
     std::vector<uint8_t> enc;
@@ -316,10 +324,20 @@ TEST_F(rnp_tests, test_ffi_external_decryptor_api)
 
 TEST_F(rnp_tests, test_ffi_external_decryptor_rsa)
 {
-    run_external_decryptor_test("external-decrypt-rsa <rsa@rnp>", false, global_ctx);
+    run_external_decryptor_test(
+      "external-decrypt-rsa <rsa@rnp>", decryptor_key_kind::rsa, global_ctx);
 }
 
 TEST_F(rnp_tests, test_ffi_external_decryptor_ecdh_p256)
 {
-    run_external_decryptor_test("external-decrypt-ecdh <ecdh@rnp>", true, global_ctx);
+    run_external_decryptor_test(
+      "external-decrypt-ecdh <ecdh@rnp>", decryptor_key_kind::ecdh_p256, global_ctx);
 }
+
+#if defined(ENABLE_PQC)
+TEST_F(rnp_tests, test_ffi_external_decryptor_mlkem768_x25519)
+{
+    run_external_decryptor_test(
+      "external-decrypt-mlkem <mlkem@rnp>", decryptor_key_kind::mlkem768_x25519, global_ctx);
+}
+#endif

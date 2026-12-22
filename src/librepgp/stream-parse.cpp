@@ -50,6 +50,7 @@
 #include "crypto/mem.h"
 #include "fingerprint.hpp"
 #include "key.hpp"
+#include "smartcard.hpp"
 #ifdef ENABLE_CRYPTO_REFRESH
 #include "crypto/hkdf.hpp"
 #include "v2_seipd.h"
@@ -1905,6 +1906,17 @@ external_decryption_supported(pgp_pubkey_alg_t alg)
     case PGP_PKA_X448:
         return true;
 #endif
+#if defined(ENABLE_PQC)
+    case PGP_PKA_KYBER768_X25519:
+#if defined(ENABLE_CRYPTO_REFRESH)
+    case PGP_PKA_KYBER1024_X448:
+    case PGP_PKA_KYBER768_P384:
+    case PGP_PKA_KYBER1024_P521:
+    case PGP_PKA_KYBER768_BP384:
+    case PGP_PKA_KYBER1024_BP512:
+#endif
+        return true;
+#endif
     default:
         return false;
     }
@@ -1977,7 +1989,9 @@ encrypted_try_key(pgp_source_encrypted_param_t *  param,
                   pgp_pk_sesskey_t &              sesskey,
                   rnp::Key &                      seckey,
                   rnp::SecurityContext &          ctx,
-                  const rnp_external_decryptor_t &decryptor)
+                  const rnp_external_decryptor_t &decryptor,
+                  const pgp_password_provider_t & password_provider,
+                  rnp_result_t *                  keyerr)
 {
     auto encmaterial = sesskey.parse_material();
     if (!encmaterial || !seckey.material()) {
@@ -2032,10 +2046,17 @@ encrypted_try_key(pgp_source_encrypted_param_t *  param,
     if (seckey.external()) {
         /* the private-key operation is delegated to the external decryptor callback */
         err = encrypted_decrypt_external(seckey, sesskey, *encmaterial, decryptor, decbuf);
+    } else if (seckey.is_on_token()) {
+        /* the private-key operation is performed by the PC/SC smartcard driver */
+        err = rnp::smartcard::decrypt_session_key(
+          seckey, sesskey, *encmaterial, password_provider, decbuf);
     } else {
         err = seckey.material()->decrypt(ctx, decbuf, *encmaterial);
     }
     if (err) {
+        if (keyerr && ((err == RNP_ERROR_BAD_PASSWORD) || (err == RNP_ERROR_KEY_ON_TOKEN))) {
+            *keyerr = err;
+        }
         return false;
     }
     /* decrypt() may report success yet return an empty buffer (for example
@@ -2922,15 +2943,18 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
             if (hidden && seckey->alg() != pubenc.alg) {
                 continue;
             }
-            if (!seckey->has_secret() && !seckey->external()) {
-                if (seckey->is_on_token()) {
-                    token_seen = true;
-                }
+            if (!seckey->has_secret() && !seckey->external() && !seckey->is_on_token()) {
                 continue;
             }
-            /* Decrypt key, unless the private-key operation is delegated externally */
+            if (seckey->is_on_token() && !seckey->external() &&
+                !rnp::smartcard::key_available(*seckey, PGP_OP_DECRYPT)) {
+                token_seen = true;
+                continue;
+            }
+            /* Decrypt key, unless the private-key operation is delegated externally or
+             * performed by a smartcard */
             std::unique_ptr<rnp::KeyLocker> seclock;
-            if (!seckey->external()) {
+            if (!seckey->external() && !seckey->is_on_token()) {
                 seclock.reset(new rnp::KeyLocker(*seckey));
                 if (!seckey->unlock(*handler->password_provider, PGP_OP_DECRYPT)) {
                     errcode = RNP_ERROR_BAD_PASSWORD;
@@ -2941,17 +2965,23 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
             /* Try to initialize the decryption */
             rnp::LogStop logstop(hidden);
             pub_decrypt_tried = true;
+            rnp_result_t keyerr = RNP_SUCCESS;
             if (encrypted_try_key(param,
                                   pubenc,
                                   *seckey,
                                   handler->ctx->sec_ctx,
-                                  handler->ctx->external_decryptor)) {
+                                  handler->ctx->external_decryptor,
+                                  *handler->password_provider,
+                                  &keyerr)) {
                 have_key = true;
                 /* inform handler that we used this pubenc */
                 if (handler->on_decryption_start) {
                     handler->on_decryption_start(&pubenc, NULL, handler->param);
                 }
                 break;
+            }
+            if (keyerr != RNP_SUCCESS) {
+                errcode = keyerr;
             }
         }
     }
