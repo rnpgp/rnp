@@ -78,25 +78,33 @@ constexpr scard_dword_t scard_protocol_t1 = 2;
 constexpr scard_dword_t scard_leave_card = 0;
 constexpr size_t        KDF_DATA_LENGTH_MIN = 90;
 
-typedef scard_long_t (*scard_establish_fn)(scard_dword_t,
-                                           const void *,
-                                           const void *,
-                                           scard_long_t *);
-typedef scard_long_t (*scard_release_fn)(scard_long_t);
-typedef scard_long_t (*scard_list_readers_fn)(scard_long_t,
-                                              const char *,
-                                              char *,
-                                              scard_dword_t *);
-typedef scard_long_t (*scard_connect_fn)(
+/* PC/SC functions use the Windows API calling convention (stdcall on 32-bit
+ * Windows, ignored on x64/ARM64 and other platforms). */
+#if defined(_WIN32)
+#define SCARD_CALL WINAPI
+#else
+#define SCARD_CALL
+#endif
+
+typedef scard_long_t(SCARD_CALL *scard_establish_fn)(scard_dword_t,
+                                                     const void *,
+                                                     const void *,
+                                                     scard_long_t *);
+typedef scard_long_t(SCARD_CALL *scard_release_fn)(scard_long_t);
+typedef scard_long_t(SCARD_CALL *scard_list_readers_fn)(scard_long_t,
+                                                        const char *,
+                                                        char *,
+                                                        scard_dword_t *);
+typedef scard_long_t(SCARD_CALL *scard_connect_fn)(
   scard_long_t, const char *, scard_dword_t, scard_dword_t, scard_long_t *, scard_dword_t *);
-typedef scard_long_t (*scard_disconnect_fn)(scard_long_t, scard_dword_t);
-typedef scard_long_t (*scard_transmit_fn)(scard_long_t,
-                                          const scard_io_request *,
-                                          const uint8_t *,
-                                          scard_dword_t,
-                                          scard_io_request *,
-                                          uint8_t *,
-                                          scard_dword_t *);
+typedef scard_long_t(SCARD_CALL *scard_disconnect_fn)(scard_long_t, scard_dword_t);
+typedef scard_long_t(SCARD_CALL *scard_transmit_fn)(scard_long_t,
+                                                    const scard_io_request *,
+                                                    const uint8_t *,
+                                                    scard_dword_t,
+                                                    scard_io_request *,
+                                                    uint8_t *,
+                                                    scard_dword_t *);
 
 /* PC/SC library loaded at runtime so that builds need no PC/SC development
  * dependencies and work on systems without a smartcard stack. */
