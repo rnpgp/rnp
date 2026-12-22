@@ -73,6 +73,13 @@ rnp_result_t decrypt_session_key(const rnp::Key &               key,
  * loaded). Exposed for diagnostics and tests. */
 bool pcsc_available();
 
+/* Derive the VERIFY payload for a user PIN from the card's KDF data object
+ * (DO 00F9) as specified by the OpenPGP card specification and implemented by
+ * GnuPG. p2 is the VERIFY mode octet (0x81 signing, 0x82 other, 0x83 admin).
+ * Returns false for malformed or unsupported KDF data. Exposed for tests. */
+bool derive_pin_hash(
+  const uint8_t *kdf, size_t kdf_len, uint8_t p2, const char *pin, std::vector<uint8_t> &out);
+
 } // namespace smartcard
 } // namespace rnp
 
