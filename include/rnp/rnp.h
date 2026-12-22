@@ -498,6 +498,94 @@ typedef rnp_result_t (*rnp_external_signer_cb)(void *         app_ctx,
                                                uint8_t **     sig_out,
                                                size_t *       sig_len_out);
 
+/**
+ * @brief External decryptor callback, used to delegate the public-key decryption
+ *        operation for keys marked as external (see rnp_key_set_external() and
+ *        rnp_ffi_set_external_decryptor()).
+ *
+ * When rnp decrypts a public-key encrypted session key (PKESK) whose key is marked
+ * as external, it calls this callback with the algorithm-specific encrypted
+ * session-key material from the PKESK instead of using secret key material. The
+ * callback receives only public parameters and the encrypted material, never secret
+ * key material. The returned decrypted session-key block is then parsed and
+ * validated by rnp exactly as it is for locally decrypted keys, and the resulting
+ * message decryption is a normal OpenPGP decryption.
+ *
+ * @param app_ctx application context passed to rnp_ffi_set_external_decryptor()
+ * @param fingerprint binary fingerprint of the decrypting key (the subkey if a subkey
+ *        decrypts), in the form returned by the key packet (20 octets for v4, 32
+ *        octets for v5/v6)
+ * @param fingerprint_len length of fingerprint, in octets
+ * @param key_alg OpenPGP public key algorithm ID of the decrypting key
+ *        (pgp_pubkey_alg_t)
+ * @param pkesk_version version of the PKESK packet carrying the encrypted session
+ *        key (3 for v3 PKESK, 6 for v6 PKESK)
+ * @param ciphertext algorithm-specific encrypted session-key material from the PKESK
+ *        packet body, in wire encoding as it follows the version, keyid/fingerprint
+ *        and algorithm fields (see the formats below); MPI and length prefixes are
+ *        included
+ * @param ciphertext_len length of ciphertext, in octets
+ * @param plaintext_out on success must be set to a buffer allocated with malloc()
+ *        containing the decrypted session-key block in the format described below.
+ *        rnp takes ownership of the buffer and releases it with free()
+ *        (rnp_buffer_destroy()). On failure the callback must leave plaintext_out
+ *        untouched (NULL).
+ * @param plaintext_len_out on success must be set to the length of the decrypted
+ *        session-key block in plaintext_out, in octets
+ * @return RNP_SUCCESS on success. Any other rnp_result_t value fails this decryption
+ *         attempt (rnp may still try other recipients), and if no recipient
+ *         succeeds the operation fails with RNP_ERROR_DECRYPT_FAILED. If the
+ *         callback returns RNP_SUCCESS but plaintext_out is NULL or
+ *         plaintext_len_out is zero, the attempt fails as well.
+ *
+ * Ciphertext and session-key block formats expected by rnp:
+ *  - RSA (PGP_PKA_RSA, PGP_PKA_RSA_ENCRYPT_ONLY): ciphertext is the PKESK MPI of
+ *    the RSA-encrypted session key (two-octet bit length followed by the
+ *    big-endian ciphertext value). The callback performs the RSA private-key
+ *    operation and PKCS#1 v1.5 decryption (as with EVP_PKEY_decrypt() and
+ *    RSA_PKCS1_PADDING) and returns the plaintext: for v3 PKESK the symmetric
+ *    algorithm octet followed by the session key and its two-octet checksum; for v6
+ *    PKESK the session key and checksum without an algorithm octet.
+ *  - ECDH (PGP_PKA_ECDH): ciphertext is the MPI of the ephemeral point followed by
+ *    a one-octet length and the wrapped session key. The callback returns the
+ *    session-key block per RFC 6637 (ECDH shared secret, KDF using the recipient
+ *    fingerprint and the key's curve/KDF/wrap parameters, AES key unwrap and
+ *    PKCS#7 unpadding): for v3 PKESK the symmetric algorithm octet followed by the
+ *    session key and checksum; for v6 PKESK the session key and checksum without an
+ *    algorithm octet.
+ *  - X25519 (PGP_PKA_X25519): ciphertext is the 32-octet ephemeral public key
+ *    followed by a one-octet length, then for v3 PKESK the symmetric algorithm
+ *    octet and the encrypted session key, or for v6 PKESK the encrypted session key
+ *    only. The callback returns the session key (RFC 9580: X25519, HKDF and AES key
+ *    unwrap).
+ *  - X448 (PGP_PKA_X448): as X25519, with a 56-octet ephemeral public key.
+ *  - Other key algorithms are not supported for external decryption and fail with
+ *    RNP_ERROR_NOT_SUPPORTED.
+ *
+ * Decryption with an external key requires at least the public key material to be
+ * loaded and marked as external with rnp_key_set_external(). Hidden recipients
+ * require a secret key stub (a public-only key cannot be found for an all-zero key
+ * ID). The key used for decryption is normally the encryption subkey: mark that
+ * subkey as external.
+ *
+ * Trust assumptions: the callback is registered for the whole ffi object and may be
+ * invoked for any key marked as external on that ffi. rnp does not restrict which
+ * external key the callback decrypts for and cannot verify that the returned
+ * session key was produced by the claimed key; the application controls the mapping
+ * between keys (fingerprints) and decryptors and must implement the callback
+ * accordingly. The callback should only process session keys encrypted to the
+ * private key matching fingerprint and key_alg.
+ */
+typedef rnp_result_t (*rnp_external_decryptor_cb)(void *         app_ctx,
+                                                  const uint8_t *fingerprint,
+                                                  size_t         fingerprint_len,
+                                                  uint8_t        key_alg,
+                                                  uint8_t        pkesk_version,
+                                                  const uint8_t *ciphertext,
+                                                  size_t         ciphertext_len,
+                                                  uint8_t **     plaintext_out,
+                                                  size_t *       plaintext_len_out);
+
 /** create the top-level object used for interacting with the library
  *
  *  Thread safety: separate rnp_ffi_t objects may be used concurrently from different
@@ -614,6 +702,28 @@ RNP_API rnp_result_t rnp_ffi_set_pass_provider(rnp_ffi_t       ffi,
 RNP_API rnp_result_t rnp_ffi_set_external_signer(rnp_ffi_t              ffi,
                                                  rnp_external_signer_cb cb,
                                                  void *                 app_ctx);
+
+/**
+ * @brief Set external decryptor callback. The callback is used by decryption
+ *        operations (rnp_decrypt(), rnp_op_verify_*(), and packet dumping with
+ *        RNP_JSON_DUMP_DECRYPT) whenever a decryption key has been marked as
+ *        external with rnp_key_set_external().
+ *
+ * A single callback and application context apply to all decryption operations
+ * using the ffi object. A key marked as external that is used for decryption
+ * without a registered callback fails the decryption attempt. Keys not marked as
+ * external are decrypted as usual with their secret key material.
+ *
+ * @param ffi initialized ffi object, cannot be NULL.
+ * @param cb callback function, or NULL to unregister the external decryptor. See
+ *           rnp_external_decryptor_cb documentation for the callback contract and
+ *           formats.
+ * @param app_ctx implementation-specific context passed to cb on invocation.
+ * @return RNP_SUCCESS on success, or RNP_ERROR_NULL_POINTER if ffi is NULL.
+ */
+RNP_API rnp_result_t rnp_ffi_set_external_decryptor(rnp_ffi_t                 ffi,
+                                                    rnp_external_decryptor_cb cb,
+                                                    void *                    app_ctx);
 
 /* Operations on key rings */
 
@@ -3507,13 +3617,19 @@ RNP_API rnp_result_t rnp_key_have_public(rnp_key_handle_t key, bool *result);
 /**
  * @brief Mark or unmark a key as external.
  *
- * A key marked as external has its signing operation delegated to the callback registered
- * with rnp_ffi_set_external_signer() instead of secret key material held by rnp. The key
- * must still be known with its public material (for example a public key imported into
- * the keyring); a secret key part is not required. The callback receives the hash and
- * public parameters and returns the raw signature, which rnp writes into a normal
- * signature packet. Supported for data signing operations (rnp_op_sign_create(),
- * rnp_op_sign_detached_create(), rnp_op_sign_cleartext_create() and encrypt-and-sign).
+ * A key marked as external has its secret-key operations delegated to callbacks
+ * registered on the ffi object instead of secret key material held by rnp:
+ * signing to the callback registered with rnp_ffi_set_external_signer(), and
+ * public-key decryption to the callback registered with
+ * rnp_ffi_set_external_decryptor(). The key must still be known with its public
+ * material (for example a public key imported into the keyring); a secret key part
+ * is not required. For signing the callback receives the hash and public parameters
+ * and returns the raw signature, which rnp writes into a normal signature packet;
+ * supported for data signing operations (rnp_op_sign_create(),
+ * rnp_op_sign_detached_create(), rnp_op_sign_cleartext_create() and
+ * encrypt-and-sign). For decryption the callback receives the encrypted session-key
+ * material from the PKESK and returns the decrypted session-key block; see
+ * rnp_external_decryptor_cb().
  * The flag is kept only in memory in this ffi keyring; it is not stored in the key
  * packets, is not exported, and is lost when the keyring is unloaded or the ffi object
  * is destroyed.
@@ -3534,6 +3650,47 @@ RNP_API rnp_result_t rnp_key_set_external(rnp_key_handle_t key, bool external);
  *         RNP_ERROR_NO_SUITABLE_KEY if the handle does not reference a key.
  */
 RNP_API rnp_result_t rnp_key_is_external(rnp_key_handle_t key, bool *result);
+
+/**
+ * @brief Check whether the key's secret material is stored on a smartcard or other
+ *        hardware token.
+ *
+ * GnuPG leaves a "stub" secret key in the keyring when a key is moved to an
+ * OpenPGP smartcard (for example a YubiKey). Such a key has no secret material
+ * available to rnp: signing and decryption fail with RNP_ERROR_KEY_ON_TOKEN
+ * instead of "no suitable key", unless the key is marked as external and delegated
+ * to an external signer or decryptor callback.
+ *
+ * @param key key handle, cannot be NULL.
+ * @param result true if the key has a secret part whose secret material is stored on
+ *        a hardware token, false otherwise (including when only the public key is
+ *        available).
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key or result is NULL, or
+ *         RNP_ERROR_NO_SUITABLE_KEY if the handle does not reference a key.
+ */
+RNP_API rnp_result_t rnp_key_is_on_token(rnp_key_handle_t key, bool *result);
+
+/**
+ * @brief Get information about the hardware token holding the key's secret
+ *        material, in JSON format.
+ *
+ * Currently the following fields are returned:
+ *   - "protection": protection type, "GPG-Smartcard" for GnuPG smartcard stub keys
+ *   - "serial": card serial number stored in the stub as an uppercase hex string
+ *     (empty if the stub carries no serial number)
+ *   - "serial length": length of the serial number in octets (at most 16)
+ *
+ * The key slot is not recorded in the stub: OpenPGP card keys are matched to the
+ * card by their key grip.
+ *
+ * @param key key handle, cannot be NULL.
+ * @param result on success the JSON string will be stored here. Must be freed by the
+ *        caller via rnp_buffer_destroy().
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key or result is NULL,
+ *         or RNP_ERROR_NO_SUITABLE_KEY if the key has no secret part or its secret
+ *         material is not stored on a hardware token.
+ */
+RNP_API rnp_result_t rnp_key_get_token_info(rnp_key_handle_t key, char **result);
 
 /** Get the information about key packets in JSON string.
  *  Note: this will not work for G10 keys.

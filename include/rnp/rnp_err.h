@@ -107,7 +107,12 @@ enum {
     RNP_ERROR_SIG_WRONG_SIGNER,
 
     /* Policy errors */
-    RNP_ERROR_DEPRECATED_ALGORITHM = 0x15000000
+    RNP_ERROR_DEPRECATED_ALGORITHM = 0x15000000,
+
+    /* Key state errors */
+    /* The key's secret material is stored on a smartcard or other hardware token
+     * (for example a GnuPG smartcard stub key), so it is not available to rnp. */
+    RNP_ERROR_KEY_ON_TOKEN = 0x16000000
 };
 
 #endif

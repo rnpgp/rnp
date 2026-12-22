@@ -267,6 +267,144 @@ selected and the callback receives the subkey's fingerprint.
   not exported and is lost when the keyring is unloaded or the ffi
   object is destroyed.
 
+== Delegating decryption to an external decryptor
+
+When the public-key decryption operation is performed outside rnp (a
+hardware token, an HSM, or a remote key service), the application can
+delegate it while rnp still handles the OpenPGP packet parsing, session
+key validation, message decryption and integrity checks. rnp reads the
+PKESK packets and calls the callback with the algorithm-specific
+encrypted session-key material only; the returned session-key block is
+validated and used exactly as for a locally decrypted key.
+
+Mark the decrypting key as external and register a callback on the ffi
+object. The key only needs its public material loaded (for example a
+normally imported public key); its secret key packet is not required.
+The decrypting key is normally the encryption subkey, so mark that
+subkey as external (a subkey handle can be obtained with
+`rnp_locate_key()` or `rnp_key_get_subkey_at()`).
+
+.External decryptor setup and decryption
+[source,c]
+----
+#include <rnp/rnp.h>
+
+/* Application-defined callback, described by rnp_external_decryptor_cb(). */
+rnp_result_t my_decryptor(void *         app_ctx,
+                          const uint8_t *fingerprint,
+                          size_t         fingerprint_len,
+                          uint8_t        key_alg,
+                          uint8_t        pkesk_version,
+                          const uint8_t *ciphertext,
+                          size_t         ciphertext_len,
+                          uint8_t **     plaintext_out,
+                          size_t *       plaintext_len_out);
+
+/* Application-defined context passed back to my_decryptor(). */
+extern void *my_app_ctx;
+
+rnp_result_t
+decrypt_with_external_key(rnp_ffi_t ffi, rnp_key_handle_t key,
+                          rnp_input_t input, rnp_output_t output)
+{
+    rnp_result_t ret;
+
+    /* The key remains usable for export and encryption; the marker is
+     * in-memory only and is not written into key packets. */
+    if ((ret = rnp_key_set_external(key, true))) {
+        return ret;
+    }
+    /* Registered once per ffi; NULL unregisters the callback. */
+    if ((ret = rnp_ffi_set_external_decryptor(ffi, my_decryptor, my_app_ctx))) {
+        return ret;
+    }
+    return rnp_decrypt(ffi, input, output);
+}
+----
+
+The callback receives the application context, the binary fingerprint of
+the actual decrypting key (the subkey when a subkey decrypts), the
+OpenPGP public-key algorithm ID, the PKESK packet version, and the
+algorithm-specific encrypted session-key material from the PKESK packet
+body in its wire encoding (including MPI and length prefixes). It returns
+the decrypted session-key block in a `malloc()`-allocated buffer, which
+rnp frees after copying and wiping it.
+
+.Ciphertext and session-key block formats
+[cols="1,3",options="header"]
+|===
+| Key algorithm | `ciphertext` / `plaintext_out` contents
+
+| RSA (1, 2)
+| `ciphertext` is the PKESK MPI of the RSA-encrypted session key
+  (two-octet bit length followed by the big-endian ciphertext value). The
+  callback performs the RSA private-key operation and PKCS#1 v1.5
+  decryption (equivalent to `EVP_PKEY_decrypt()` with
+  `RSA_PKCS1_PADDING`) and returns the plaintext: for v3 PKESK the
+  symmetric algorithm octet followed by the session key and its
+  two-octet checksum; for v6 PKESK the session key and checksum without
+  an algorithm octet.
+
+| ECDH (18)
+| `ciphertext` is the MPI of the ephemeral point followed by a one-octet
+  length and the wrapped session key. The callback returns the
+  session-key block per RFC 6637 (ECDH shared secret, KDF using the
+  recipient fingerprint and the key's curve/KDF/wrap parameters, AES key
+  unwrap and PKCS#7 unpadding): for v3 PKESK the symmetric algorithm
+  octet followed by the session key and checksum; for v6 PKESK the
+  session key and checksum without an algorithm octet.
+
+| X25519 (25)
+| `ciphertext` is the 32-octet ephemeral public key followed by a
+  one-octet length, then for v3 PKESK the symmetric algorithm octet and
+  the encrypted session key, or for v6 PKESK the encrypted session key
+  only. The callback returns the session key (RFC 9580: X25519, HKDF and
+  AES key unwrap).
+
+| X448 (26)
+| As X25519, with a 56-octet ephemeral public key.
+
+| Other algorithms
+| Not supported; the decryption attempt fails with
+  `RNP_ERROR_NOT_SUPPORTED`.
+|===
+
+Return `RNP_SUCCESS` from the callback on success. Any other
+`rnp_result_t` value fails this decryption attempt; rnp may still try
+other recipients, and if none succeeds the operation returns
+`RNP_ERROR_DECRYPT_FAILED`. Returning `RNP_SUCCESS` with a NULL or empty
+session-key block fails the attempt as well. Using a key marked as
+external when no callback is registered fails the attempt with
+`RNP_ERROR_DECRYPT_FAILED`.
+
+Decryption through a public-only key requires the recipient to be
+identified in the PKESK (the usual key-ID or fingerprint case). Hidden
+recipients require a secret key stub to be loaded, because a public-only
+key is not found by the hidden-recipient key search.
+
+Keys whose secret material is stored on a smartcard by GnuPG (smartcard
+stub keys) are recognized by rnp and fail local operations with
+`RNP_ERROR_KEY_ON_TOKEN`; see link:../hardware-tokens.adoc[hardware
+tokens] for combining them with the external signer and decryptor
+callbacks.
+
+=== Trust assumptions and scope
+
+* The callback receives only the fingerprint, public-key algorithm ID,
+  PKESK version and encrypted session-key material — never secret key
+  material.
+* A decryptor registered on an ffi object may be called for any key
+  marked as external on that ffi object. rnp does not restrict or
+  validate which external key the callback decrypts for; the application
+  controls the mapping from fingerprint to decryptor and must only
+  process session keys encrypted to the matching private key.
+* rnp parses the PKESK and outer packets, validates the session-key
+  checksum, decrypts the message and checks its integrity; only the
+  public-key operation producing the session-key block is delegated.
+* Marking a key as external is local to the ffi keyring; the marker is
+  not exported and is lost when the keyring is unloaded or the ffi
+  object is destroyed.
+
 == Composing the patterns
 
 A common application of the three patterns above is the "escrowed

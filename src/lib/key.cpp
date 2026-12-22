@@ -574,6 +574,38 @@ find_suitable_key(pgp_op_t               op,
     return subkey;
 }
 
+static bool
+key_is_token_for_op(pgp_op_t op, const Key *key)
+{
+    return key && key->is_on_token() && key->usable_for(op, true);
+}
+
+bool
+key_on_token_for_op(pgp_op_t op, Key *key, KeyProvider *key_provider, bool no_primary)
+{
+    if (!key || !key_provider) {
+        return false;
+    }
+    if (!no_primary) {
+        if (key_is_token_for_op(op, key)) {
+            return true;
+        }
+        if (!key->is_secret()) {
+            KeyFingerprintSearch search(key->fp());
+            if (key_is_token_for_op(op, key_provider->request_key(search, op, true))) {
+                return true;
+            }
+        }
+    }
+    for (auto &fp : key->subkey_fps()) {
+        KeyFingerprintSearch search(fp);
+        if (key_is_token_for_op(op, key_provider->request_key(search, op, true))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 Key::Key(const pgp_key_pkt_t &keypkt) : pkt_(keypkt)
 {
     if (!is_key_pkt(pkt_.tag) || !pkt_.material->alg()) {
@@ -1384,6 +1416,17 @@ Key::has_secret() const noexcept
     default:
         return false;
     }
+}
+
+bool
+Key::is_on_token() const noexcept
+{
+    if (!is_secret()) {
+        return false;
+    }
+    const pgp_s2k_t &s2k = pkt_.sec_protection.s2k;
+    return (s2k.usage == PGP_S2KU_ENCRYPTED) && (s2k.specifier == PGP_S2KS_EXPERIMENTAL) &&
+           (s2k.gpg_ext_num == PGP_S2K_GPG_SMARTCARD);
 }
 
 #if defined(ENABLE_PQC)

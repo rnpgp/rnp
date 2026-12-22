@@ -242,6 +242,10 @@ class Key {
     bool             can_certify() const noexcept;
     bool             can_encrypt() const noexcept;
     bool             has_secret() const noexcept;
+    /** @brief Check whether the secret material of the key is stored on a smartcard or
+     *  other hardware token (GnuPG smartcard stub: S2K usage 255, specifier 101, GNU
+     *  extension 2). Such a key has no secret material available to rnp. */
+    bool is_on_token() const noexcept;
     /** @brief Check whether the key is marked as external, i.e. private-key
      *  operations are delegated to an application-provided callback rather than
      *  performed with secret material held by rnp. */
@@ -787,6 +791,14 @@ Key *find_suitable_key(pgp_op_t               op,
                        bool                   pref_pqc_sub = false,
                        bool                   allow_external = false,
                        const SecurityContext *sec_ctx = nullptr);
+
+/* Check whether the key or one of its subkeys matches the specified operation but
+ * has its secret material stored on a hardware token (GnuPG smartcard stub key).
+ * Used to report RNP_ERROR_KEY_ON_TOKEN instead of RNP_ERROR_NO_SUITABLE_KEY. */
+bool key_on_token_for_op(pgp_op_t     op,
+                         Key *        key,
+                         KeyProvider *key_provider,
+                         bool         no_primary = false);
 
 } // namespace rnp
 
