@@ -141,6 +141,65 @@ algorithm registry (`src/lib/crypto/alg_registry.h`): RFC 9980 assigns
 30–36, while the additional ML-KEM and ML-DSA composites (37–44) come from
 the current Internet-Draft and are not yet assigned by IANA.
 
+== Token management
+
+`rnp_token_open()` opens an OpenPGP card for management operations,
+either by the card serial (the hex string returned in the `"serial"`
+field of `rnp_key_get_token_info()`) or, with `NULL` or an empty serial,
+the first connected OpenPGP card. The returned `rnp_token_t` handle is
+used by the card lifecycle functions and released with
+`rnp_token_destroy()`:
+
+- `rnp_token_get_info(token, &json)` reports the live card state:
+
+[source,json]
+----
+{
+  "serial": "D2760001240100000006385311630000",
+  "version": "3.4",
+  "pin retries": {"user": 3, "reset": 0, "admin": 3},
+  "pin kdf": false,
+  "key import": true,
+  "algorithm attributes changeable": true,
+  "lifecycle": true,
+  "algorithm attributes": {"sign": "...", "decrypt": "...", "auth": "..."},
+  "fingerprints": {"sign": "...", "decrypt": "...", "auth": "..."}
+}
+----
+
+`pin retries` are the remaining retry counters (PW status bytes, DO
+`C4`); `pin kdf` shows whether the card PIN KDF (DO `00F9`) is enabled;
+`lifecycle` shows that the card supports `TERMINATE DF` / `ACTIVATE
+FILE`. The `algorithm attributes` and `fingerprints` objects carry the
+raw templates (DO `C1`-`C3`) and key fingerprints (DO `C5`/`C7`-`C9`)
+for the signature, decryption and authentication slots as uppercase hex
+strings (empty when not set).
+
+- `rnp_token_change_pin(token, "user" | "admin", old_pin, new_pin)`
+  changes PW1 or PW3 with `CHANGE REFERENCE DATA` (`00 24`). The old and
+  new PINs are hashed with the card's KDF data object when the PIN KDF
+  is enabled. A wrong old PIN consumes one retry of that PIN.
+- `rnp_token_reset_pin(token, admin_pin, new_pin)` verifies the admin
+  PIN and sends `RESET RETRY COUNTER` (`00 2C`, P1 `02`) to set a new
+  user PIN and restore its retry counter (this also unblocks a blocked
+  user PIN).
+- `rnp_token_set_kdf(token, admin_pin, enable)` writes the KDF data
+  object (DO `00F9`): enabling generates random salts and S2K hashes of
+  the default PINs (`123456` / `12345678`, SHA-256 over 7,864,320
+  bytes), disabling writes `81 01 00`. Cards that only accept a KDF data
+  object on a factory-fresh card (such as the YubiKey) refuse enabling
+  on a provisioned card with `RNP_ERROR_BAD_STATE`.
+- `rnp_token_erase(token, true)` factory-resets the card: it blocks PW1
+  and PW3, then sends `TERMINATE DF` (`E6`) and `ACTIVATE FILE` (`44`).
+  This destroys all keys, certificates and PINs stored on the card and
+  restores the default PINs; passing `confirm = false` returns
+  `RNP_ERROR_BAD_PARAMETERS` without touching the card.
+
+All PIN operations return `RNP_ERROR_BAD_PASSWORD` when the PIN is
+wrong or blocked, and PIN lengths are validated before any APDU is sent
+so that invalid input never consumes a retry. Cards that use PIN block
+format 2 are rejected with `RNP_ERROR_NOT_SUPPORTED`.
+
 == Post-quantum note
 
 OpenPGP cards, including the YubiKey 5 series (firmware 5.8x, OpenPGP
@@ -162,9 +221,15 @@ and decrypts with a connected OpenPGP card. It is skipped unless
 `RNP_TEST_SMARTCARD_FPR` is set to the fingerprint of a card-resident key
 and a GnuPG-exported stub key named `smartcard-stub.pgp` is present in the
 test working directory. `RNP_TEST_SMARTCARD_PIN` sets the user PIN
-(default `123456`). Because a card cannot be attached to hosted CI
-runners, run the live test on a workstation with the card connected; CI
-only runs the hardware-free tests.
+(default `123456`). The opt-in token management live test
+(`test_ffi_smartcard_live_management`) runs when
+`RNP_TEST_SMARTCARD_SERIAL` is set to the card serial; it changes the
+user and admin PINs to temporary values and back, resets the user PIN,
+and exercises the PIN KDF when the card permits it
+(`RNP_TEST_SMARTCARD_ADMIN_PIN`, default `12345678`). Because a card
+cannot be attached to hosted CI runners, run the live tests on a
+workstation with the card connected; CI only runs the hardware-free
+tests.
 
 == See also
 

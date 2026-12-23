@@ -56,6 +56,31 @@ struct KeyAttr {
     std::vector<uint8_t> raw;
 };
 
+/* DO C4 (PW status bytes): lengths, formats and remaining retry counters. */
+struct PinStatus {
+    bool    pw1_single_use{};
+    uint8_t max_pw1{};
+    uint8_t max_rc{};
+    uint8_t max_pw3{};
+    bool    pw1_pin_block2{};
+    bool    pw3_pin_block2{};
+    uint8_t retry_pw1{};
+    uint8_t retry_rc{};
+    uint8_t retry_pw3{};
+};
+
+/* DO C0 (extended capabilities), first byte flags. */
+struct ExtCaps {
+    bool sm{};
+    bool get_challenge{};
+    bool key_import{};
+    bool chv_status_changeable{};
+    bool private_dos{};
+    bool algo_attr_change{};
+    bool decrypt{};
+    bool kdf{};
+};
+
 struct CardInfo {
     std::vector<uint8_t> aid;
     KeyAttr              attrs[3];
@@ -63,6 +88,15 @@ struct CardInfo {
     std::vector<uint8_t> fprs[3];
     bool                 cmd_chaining{false};
     bool                 ext_lc_le{false};
+    uint8_t              version_major{};
+    uint8_t              version_minor{};
+    /* Last status indicator byte of the historical bytes: 0 = no information,
+     * 3 = initialisation state, 5 = operational state. */
+    uint8_t   state{};
+    bool      has_pins{false};
+    PinStatus pins{};
+    bool      has_caps{false};
+    ExtCaps   caps{};
 };
 
 struct ApduResult {
@@ -85,6 +119,37 @@ const Tlv *find_tlv(const std::vector<Tlv> &tlvs, uint16_t tag);
 
 /* Parse a card algorithm attribute template (DO C1-C3). */
 void parse_key_attr(const std::vector<uint8_t> &val, KeyAttr &attr);
+
+/* Parse the PW status bytes (DO C4). Returns false if the value is malformed. */
+bool parse_pw_status(const std::vector<uint8_t> &val, PinStatus &out);
+
+/* Parse the extended capabilities (DO C0). Returns false if the value is empty. */
+bool parse_ext_caps(const std::vector<uint8_t> &val, ExtCaps &out);
+
+/* Last status indicator byte of the historical bytes: 0 = no information,
+ * 3 = initialisation state, 5 = operational state. */
+uint8_t historical_state(const std::vector<uint8_t> &hb);
+
+/* Whether a KDF data object (DO 00F9) enables PIN KDF: a 90- or 110-byte
+ * object using iterated+salted S2K (KDF algorithm 0x03). */
+bool kdf_enabled(const std::vector<uint8_t> &kdf);
+
+/* Number of S2K rounds used when enabling the PIN KDF (SHA-256 over
+ * 7864320 bytes, the same default as YubiKey Manager). */
+constexpr uint32_t KDF_DEFAULT_ITERATIONS = 0x780000;
+
+/* Build the 110-byte KDF data object with separate salts for the user PIN,
+ * reset code and admin PIN (the layout GnuPG's kdf-setup writes). The
+ * embedded initial password hashes are computed over the default PINs
+ * "123456" and "12345678". Returns false if the S2K runs fail. */
+bool build_kdf_data(const uint8_t         salt_user[8],
+                    const uint8_t         salt_reset[8],
+                    const uint8_t         salt_admin[8],
+                    uint32_t              iterations,
+                    std::vector<uint8_t> &out);
+
+/* KDF data object value that turns the PIN KDF off (81 01 00). */
+std::vector<uint8_t> kdf_disabled_data();
 
 /* Parse the card capabilities historical bytes (tag 5F52). */
 void parse_historical(const std::vector<uint8_t> &hb, CardInfo &info);

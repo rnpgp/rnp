@@ -301,6 +301,7 @@ RNP_API RNP_DEPRECATED rnp_result_t rnp_disable_debug();
  */
 typedef struct rnp_ffi_st *                rnp_ffi_t;
 typedef struct rnp_key_handle_st *         rnp_key_handle_t;
+typedef struct rnp_token_st *              rnp_token_t;
 typedef struct rnp_input_st *              rnp_input_t;
 typedef struct rnp_output_st *             rnp_output_t;
 typedef struct rnp_op_generate_st *        rnp_op_generate_t;
@@ -3741,6 +3742,155 @@ RNP_API rnp_result_t rnp_key_is_on_token(rnp_key_handle_t key, bool *result);
  *         material is not stored on a hardware token.
  */
 RNP_API rnp_result_t rnp_key_get_token_info(rnp_key_handle_t key, char **result);
+
+/**
+ * @brief Open an OpenPGP smartcard (hardware token) for management operations.
+ *
+ * The token handle addresses the card directly over PC/SC and provides the card
+ * lifecycle operations of the OpenPGP smartcard application: status and retry
+ * counters, PIN changes and resets, PIN KDF configuration and a factory reset.
+ * Signing and decryption continue to be invoked through key handles of smartcard
+ * stub keys (see rnp_key_is_on_token()).
+ *
+ * @param ffi the ffi object, cannot be NULL.
+ * @param serial card serial as a hexadecimal string (16 octets, as reported in
+ *        the "serial" field of rnp_key_get_token_info()), or NULL (or an empty
+ *        string) to open the first connected OpenPGP card.
+ * @param token on success the token handle will be stored here. Must be
+ *        destroyed with rnp_token_destroy().
+ * @return RNP_SUCCESS on success; RNP_ERROR_NULL_POINTER if ffi or token is
+ *         NULL; RNP_ERROR_BAD_PARAMETERS if serial is not a valid serial;
+ *         RNP_ERROR_NOT_FOUND if no matching card is present; or
+ *         RNP_ERROR_NOT_SUPPORTED if PC/SC support is not available.
+ */
+RNP_API rnp_result_t rnp_token_open(rnp_ffi_t ffi, const char *serial, rnp_token_t *token);
+
+/**
+ * @brief Destroy a token handle.
+ *
+ * The handle only references the card: destroying it does not reset or
+ * disconnect the card state in any permanent way.
+ *
+ * @param token token handle, cannot be NULL.
+ * @return RNP_SUCCESS on success.
+ */
+RNP_API rnp_result_t rnp_token_destroy(rnp_token_t token);
+
+/**
+ * @brief Get the live status of an OpenPGP card in JSON format.
+ *
+ * The following fields are returned:
+ *   - "serial": card serial (16-byte application identifier with the version
+ *     bytes zeroed, uppercase hex; the same value stored in GnuPG stubs)
+ *   - "version": OpenPGP card application version, e.g. "3.4"
+ *   - "pin retries": object with the remaining retry counters "user", "reset"
+ *     and "admin"
+ *   - "pin kdf": true if the card PIN KDF is enabled (DO 00F9)
+ *   - "key import": true if the card supports importing private keys
+ *   - "algorithm attributes changeable": true if DO C1-C3 can be written
+ *   - "lifecycle": true if the card supports TERMINATE DF / ACTIVATE FILE
+ *   - "algorithm attributes": object with the raw algorithm attribute
+ *     templates (hex) for the "sign", "decrypt" and "auth" slots
+ *   - "fingerprints": object with the key fingerprints (hex, empty when not
+ *     set) for the "sign", "decrypt" and "auth" slots
+ *
+ * @param token token handle, cannot be NULL.
+ * @param result on success the JSON string will be stored here. Must be freed
+ *        by the caller via rnp_buffer_destroy().
+ * @return RNP_SUCCESS on success; RNP_ERROR_NULL_POINTER if token or result is
+ *         NULL; RNP_ERROR_NOT_FOUND if the card is not available; or
+ *         RNP_ERROR_NOT_SUPPORTED if PC/SC support is not available.
+ */
+RNP_API rnp_result_t rnp_token_get_info(rnp_token_t token, char **result);
+
+/**
+ * @brief Change the user PIN or the admin PIN of an OpenPGP card.
+ *
+ * Sends CHANGE REFERENCE DATA (00 24) with the old and new PIN. When the card
+ * PIN KDF is enabled, the old and new PINs are hashed with the card's KDF
+ * data object exactly as GnuPG does. A wrong old PIN consumes one retry of the
+ * corresponding PIN. PIN block format 2 cards are not supported.
+ *
+ * @param token token handle, cannot be NULL.
+ * @param pin "user" for PW1 or "admin" for PW3.
+ * @param old_pin the current PIN.
+ * @param new_pin the new PIN (at least 6 octets for the user PIN, 8 for the
+ *        admin PIN, at most 127 octets and the card's maximum length).
+ * @return RNP_SUCCESS on success; RNP_ERROR_NULL_POINTER if an argument is
+ *         NULL; RNP_ERROR_BAD_PARAMETERS for an unknown pin selector or an
+ *         invalid PIN length; RNP_ERROR_BAD_PASSWORD if the old PIN is wrong
+ *         or the PIN is blocked; RNP_ERROR_NOT_FOUND if the card is not
+ *         available; or RNP_ERROR_NOT_SUPPORTED for PIN block format 2 cards.
+ */
+RNP_API rnp_result_t rnp_token_change_pin(rnp_token_t token,
+                                          const char *pin,
+                                          const char *old_pin,
+                                          const char *new_pin);
+
+/**
+ * @brief Reset the user PIN and its retry counter.
+ *
+ * Verifies the admin PIN and sends RESET RETRY COUNTER (00 2C, P1 = 02): the
+ * user PIN becomes new_pin and its retry counter is restored to the card
+ * default. This also unblocks a blocked user PIN.
+ *
+ * @param token token handle, cannot be NULL.
+ * @param admin_pin the admin PIN (PW3).
+ * @param new_pin the new user PIN (at least 6 octets).
+ * @return RNP_SUCCESS on success; RNP_ERROR_NULL_POINTER if an argument is
+ *         NULL; RNP_ERROR_BAD_PARAMETERS for an invalid PIN length;
+ *         RNP_ERROR_BAD_PASSWORD if the admin PIN is wrong or blocked;
+ *         RNP_ERROR_NOT_FOUND if the card is not available; or
+ *         RNP_ERROR_NOT_SUPPORTED for PIN block format 2 cards.
+ */
+RNP_API rnp_result_t rnp_token_reset_pin(rnp_token_t token,
+                                         const char *admin_pin,
+                                         const char *new_pin);
+
+/**
+ * @brief Enable or disable the PIN KDF of an OpenPGP card (DO 00F9).
+ *
+ * Requires the admin PIN. Enabling writes a KDF data object with random salts
+ * and SHA-256 iterated+salted S2K hashes of the default PINs ("123456" and
+ * "12345678"), so the user and admin PINs are reset to their default values;
+ * the card must be in a factory-fresh state without keys. Some cards (for
+ * example the YubiKey) refuse the KDF data object with RNP_ERROR_BAD_STATE
+ * on a provisioned card. With the KDF enabled every later VERIFY / CHANGE
+ * REFERENCE DATA / RESET RETRY COUNTER hashes the PIN with the card's salts
+ * (rnp does this transparently for card operations). Disabling restores
+ * plain PIN handling.
+ *
+ * @param token token handle, cannot be NULL.
+ * @param admin_pin the admin PIN (PW3) under the current KDF setting.
+ * @param enable true to enable the KDF, false to disable it.
+ * @return RNP_SUCCESS on success; RNP_ERROR_NULL_POINTER if an argument is
+ *         NULL; RNP_ERROR_BAD_PASSWORD if the admin PIN is wrong or blocked;
+ *         RNP_ERROR_BAD_STATE if the card refuses the KDF data object (e.g.
+ *         KDF setup requires a factory-fresh card); RNP_ERROR_NOT_SUPPORTED if
+ *         the card does not support the KDF; RNP_ERROR_NOT_FOUND if the card
+ *         is not available; or RNP_ERROR_GENERIC on other card errors.
+ */
+RNP_API rnp_result_t rnp_token_set_kdf(rnp_token_t token, const char *admin_pin, bool enable);
+
+/**
+ * @brief Factory reset an OpenPGP card (TERMINATE DF then ACTIVATE FILE).
+ *
+ * This DESTROYS all keys, certificates, PINs and other data stored on the
+ * card: the card is reset to its initial state with the default PINs
+ * ("123456" / "12345678") and the PIN KDF disabled. To prevent accidental
+ * data loss confirm must be true; otherwise the call returns
+ * RNP_ERROR_BAD_PARAMETERS without touching the card. The user and admin PIN
+ * retry counters are run down first, which is required for TERMINATE DF to be
+ * accepted without the admin PIN.
+ *
+ * @param token token handle, cannot be NULL.
+ * @param confirm must be true to perform the reset.
+ * @return RNP_SUCCESS on success; RNP_ERROR_NULL_POINTER if token is NULL;
+ *         RNP_ERROR_BAD_PARAMETERS if confirm is false; RNP_ERROR_NOT_FOUND if
+ *         the card is not available; or RNP_ERROR_NOT_SUPPORTED if the card
+ *         does not offer life cycle management.
+ */
+RNP_API rnp_result_t rnp_token_erase(rnp_token_t token, bool confirm);
 
 /** Get the information about key packets in JSON string.
  *  Note: this will not work for G10 keys.

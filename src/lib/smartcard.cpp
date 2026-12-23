@@ -50,6 +50,7 @@
 #include "crypto/mem.h"
 #include "crypto/ec.h"
 #include "crypto/ecdh.h"
+#include "crypto/rng.h"
 #include "crypto/s2k.h"
 #include "key_material.hpp"
 #include "logging.h"
@@ -308,6 +309,7 @@ find_tlv(const std::vector<Tlv> &tlvs, uint16_t tag)
 void
 parse_key_attr(const std::vector<uint8_t> &val, KeyAttr &attr)
 {
+    attr = KeyAttr{};
     if (val.empty()) {
         return;
     }
@@ -322,12 +324,64 @@ parse_key_attr(const std::vector<uint8_t> &val, KeyAttr &attr)
     }
 }
 
+bool
+parse_pw_status(const std::vector<uint8_t> &val, PinStatus &out)
+{
+    /* OpenPGP card 3.x: 7 bytes. Byte 0 is the PW1 usage flag, bytes 1-3
+     * hold the maximum lengths (bit 0x80 = PIN block format 2), bytes 4-6
+     * the remaining retry counters of PW1, RC and PW3. */
+    if (val.size() < 7) {
+        return false;
+    }
+    out = PinStatus{};
+    out.pw1_single_use = !val[0];
+    out.max_pw1 = static_cast<uint8_t>(val[1] & 0x7f);
+    out.pw1_pin_block2 = !!(val[1] & 0x80);
+    out.max_rc = val[2];
+    out.max_pw3 = static_cast<uint8_t>(val[3] & 0x7f);
+    out.pw3_pin_block2 = !!(val[3] & 0x80);
+    out.retry_pw1 = val[4];
+    out.retry_rc = val[5];
+    out.retry_pw3 = val[6];
+    return true;
+}
+
+bool
+parse_ext_caps(const std::vector<uint8_t> &val, ExtCaps &out)
+{
+    if (val.empty()) {
+        return false;
+    }
+    out = ExtCaps{};
+    out.sm = !!(val[0] & 0x80);
+    out.get_challenge = !!(val[0] & 0x40);
+    out.key_import = !!(val[0] & 0x20);
+    out.chv_status_changeable = !!(val[0] & 0x10);
+    out.private_dos = !!(val[0] & 0x08);
+    out.algo_attr_change = !!(val[0] & 0x04);
+    out.decrypt = !!(val[0] & 0x02);
+    out.kdf = !!(val[0] & 0x01);
+    return true;
+}
+
+uint8_t
+historical_state(const std::vector<uint8_t> &hb)
+{
+    /* The last three historical bytes are the status indicator and the
+     * processing status bytes SW1/SW2. */
+    if ((hb.size() < 4) || hb[0]) {
+        return 0;
+    }
+    return hb[hb.size() - 3];
+}
+
 void
 parse_historical(const std::vector<uint8_t> &hb, CardInfo &info)
 {
     if ((hb.size() < 4) || hb[0]) {
         return;
     }
+    info.state = hb[hb.size() - 3];
     size_t remaining = hb.size() - 1 - 3;
     size_t pos = 1;
     while (remaining) {
@@ -346,6 +400,73 @@ parse_historical(const std::vector<uint8_t> &hb, CardInfo &info)
         pos += l;
         remaining -= l;
     }
+}
+
+bool
+kdf_enabled(const std::vector<uint8_t> &kdf)
+{
+    /* The KDF algorithm identifer is the first TLV (81 01 xx) of the data
+     * object; 0x03 means iterated+salted S2K. */
+    return ((kdf.size() == KDF_DATA_LENGTH_MIN) || (kdf.size() == KDF_DATA_LENGTH_MAX)) &&
+           (kdf[0] == 0x81) && (kdf[1] == 0x01) && (kdf[2] == 0x03);
+}
+
+std::vector<uint8_t>
+kdf_disabled_data()
+{
+    return {0x81, 0x01, 0x00};
+}
+
+bool
+build_kdf_data(const uint8_t         salt_user[8],
+               const uint8_t         salt_reset[8],
+               const uint8_t         salt_admin[8],
+               uint32_t              iterations,
+               std::vector<uint8_t> &out)
+{
+    if (!salt_user || !salt_reset || !salt_admin || !iterations) {
+        return false;
+    }
+    /* Layout as produced by GnuPG's gen_kdf_data() with separate salts:
+     *   81 01 03          KDF_ITERSALTED_S2K
+     *   82 01 08          SHA-256
+     *   83 04 <count>     iterations, big-endian
+     *   84 08 <salt>      user PIN
+     *   85 08 <salt>      reset code
+     *   86 08 <salt>      admin PIN
+     *   87 20 <hash>      initial user PIN hash ("123456")
+     *   88 20 <hash>      initial admin PIN hash ("12345678")
+     */
+    out.clear();
+    out.reserve(KDF_DATA_LENGTH_MAX);
+    out.insert(out.end(), {0x81, 0x01, 0x03, 0x82, 0x01, 0x08, 0x83, 0x04});
+    out.push_back(static_cast<uint8_t>((iterations >> 24) & 0xff));
+    out.push_back(static_cast<uint8_t>((iterations >> 16) & 0xff));
+    out.push_back(static_cast<uint8_t>((iterations >> 8) & 0xff));
+    out.push_back(static_cast<uint8_t>(iterations & 0xff));
+    out.insert(out.end(), {0x84, 0x08});
+    out.insert(out.end(), salt_user, salt_user + 8);
+    out.insert(out.end(), {0x85, 0x08});
+    out.insert(out.end(), salt_reset, salt_reset + 8);
+    out.insert(out.end(), {0x86, 0x08});
+    out.insert(out.end(), salt_admin, salt_admin + 8);
+
+    uint8_t hash[32] = {0};
+    if (pgp_s2k_iterated(
+          PGP_HASH_SHA256, hash, sizeof(hash), "123456", salt_user, iterations)) {
+        return false;
+    }
+    out.insert(out.end(), {0x87, 0x20});
+    out.insert(out.end(), hash, hash + sizeof(hash));
+    if (pgp_s2k_iterated(
+          PGP_HASH_SHA256, hash, sizeof(hash), "12345678", salt_admin, iterations)) {
+        secure_clear(hash, sizeof(hash));
+        return false;
+    }
+    out.insert(out.end(), {0x88, 0x20});
+    out.insert(out.end(), hash, hash + sizeof(hash));
+    secure_clear(hash, sizeof(hash));
+    return out.size() == KDF_DATA_LENGTH_MAX;
 }
 
 bool
@@ -385,6 +506,8 @@ parse_card_info(const std::vector<uint8_t> &data, CardInfo &info)
         return false;
     }
     info.aid = taid->value;
+    info.version_major = info.aid[6];
+    info.version_minor = info.aid[7];
     if (thistorical) {
         parse_historical(thistorical->value, info);
     }
@@ -404,14 +527,29 @@ parse_card_info(const std::vector<uint8_t> &data, CardInfo &info)
     if (const Tlv *t = find_tlv(disc, 0xC3)) {
         parse_key_attr(t->value, info.attrs[2]);
     }
+    if (const Tlv *t = find_tlv(disc, 0xC0)) {
+        info.has_caps = parse_ext_caps(t->value, info.caps);
+    }
+    if (const Tlv *t = find_tlv(disc, 0xC4)) {
+        info.has_pins = parse_pw_status(t->value, info.pins);
+    }
+    auto set_fpr = [&info](size_t idx, const uint8_t *fpr) {
+        if (std::any_of(fpr, fpr + 20, [](uint8_t b) { return b != 0; })) {
+            info.has_fprs[idx] = true;
+            info.fprs[idx].assign(fpr, fpr + 20);
+        }
+    };
     const Tlv *fprtlv = find_tlv(disc, 0xC5);
     if (fprtlv && (fprtlv->value.size() >= 60)) {
         for (size_t i = 0; i < 3; i++) {
-            const uint8_t *fpr = fprtlv->value.data() + i * 20;
-            if (std::any_of(fpr, fpr + 20, [](uint8_t b) { return b != 0; })) {
-                info.has_fprs[i] = true;
-                info.fprs[i].assign(fpr, fpr + 20);
-            }
+            set_fpr(i, fprtlv->value.data() + i * 20);
+        }
+    }
+    /* Individual fingerprint DOs C7-C9 take precedence over the combined DO C5. */
+    for (size_t i = 0; i < 3; i++) {
+        const Tlv *t = find_tlv(disc, static_cast<uint16_t>(0xC7 + i));
+        if (t && (t->value.size() == 20)) {
+            set_fpr(i, t->value.data());
         }
     }
     return true;
@@ -686,13 +824,13 @@ match_slot(const CardInfo &info, const rnp::Key &key, pgp_op_t op)
     return -1;
 }
 
+/* Connect to the first reader holding a card with a selectable OpenPGP
+ * application for which match() accepts the parsed card information. On
+ * success the connection is kept open in card. */
+template <typename Match>
 bool
-find_key_card(const rnp::Key &key, pgp_op_t op, Card &card, int &slot, CardInfo &info)
+connect_card(Card &card, CardInfo &info, Match match)
 {
-    std::vector<uint8_t> serial;
-    if (!stub_serial(key, serial)) {
-        return false;
-    }
     const Pcsc &pcsc = Pcsc::instance();
     if (!pcsc.available()) {
         return false;
@@ -714,7 +852,6 @@ find_key_card(const rnp::Key &key, pgp_op_t op, Card &card, int &slot, CardInfo 
         return false;
     }
 
-    bool matched = false;
     for (const char *name = readers.data(); *name; name += strlen(name) + 1) {
         if (pcsc.connect(card.ctx,
                          name,
@@ -726,21 +863,155 @@ find_key_card(const rnp::Key &key, pgp_op_t op, Card &card, int &slot, CardInfo 
         }
         card.card_open = true;
         info = CardInfo{};
-        slot = -1;
-        if (select_application(card) && read_card_info(card, info) &&
-            serial_matches(info, serial)) {
-            slot = match_slot(info, key, op);
-            if (slot >= 0) {
-                matched = true;
-                break;
-            }
+        if (select_application(card) && read_card_info(card, info) && match(info)) {
+            return true;
         }
         card.close_card();
     }
-    if (!matched) {
-        card.close();
+    card.close();
+    return false;
+}
+
+bool
+find_key_card(const rnp::Key &key, pgp_op_t op, Card &card, int &slot, CardInfo &info)
+{
+    std::vector<uint8_t> serial;
+    if (!stub_serial(key, serial)) {
+        return false;
     }
-    return matched;
+    slot = -1;
+    return connect_card(card, info, [&](const CardInfo &ci) {
+        if (!serial_matches(ci, serial)) {
+            return false;
+        }
+        slot = match_slot(ci, key, op);
+        return slot >= 0;
+    });
+}
+
+bool
+open_token(const std::vector<uint8_t> &serial, Card &card, CardInfo &info)
+{
+    return connect_card(card, info, [&](const CardInfo &ci) {
+        return serial.empty() || serial_matches(ci, serial);
+    });
+}
+
+bool
+get_data(Card &card, uint16_t tag, ApduResult &res)
+{
+    return send_apdu(card,
+                     0xCA,
+                     static_cast<uint8_t>(tag >> 8),
+                     static_cast<uint8_t>(tag & 0xff),
+                     {},
+                     256,
+                     res);
+}
+
+bool
+put_data(Card &card, uint16_t tag, const std::vector<uint8_t> &data, ApduResult &res)
+{
+    return send_apdu(card,
+                     0xDA,
+                     static_cast<uint8_t>(tag >> 8),
+                     static_cast<uint8_t>(tag & 0xff),
+                     data,
+                     0,
+                     res);
+}
+
+bool
+read_kdf_do(Card &card, std::vector<uint8_t> &kdf)
+{
+    ApduResult res;
+    if (!get_data(card, 0x00F9, res) || !res.ok()) {
+        return false;
+    }
+    kdf = std::move(res.data);
+    return true;
+}
+
+/* Convert a PIN to the bytes the card expects in VERIFY / CHANGE REFERENCE
+ * DATA / RESET RETRY COUNTER: the raw PIN, or its S2K hash when the card's
+ * KDF data object enables the PIN KDF. */
+rnp_result_t
+pin_payload(const std::vector<uint8_t> &kdf,
+            bool                        has_kdf,
+            uint8_t                     p2,
+            const char *                pin,
+            std::vector<uint8_t> &      out)
+{
+    if (!pin) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    if (has_kdf && kdf_enabled(kdf)) {
+        if (!derive_pin_hash(kdf.data(), kdf.size(), p2, pin, out)) {
+            return RNP_ERROR_NOT_SUPPORTED;
+        }
+        return RNP_SUCCESS;
+    }
+    size_t len = strlen(pin);
+    if (!len || (len > 127)) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    out.assign(pin, pin + len);
+    return RNP_SUCCESS;
+}
+
+rnp_result_t
+verify_token_pin(
+  Card &card, const std::vector<uint8_t> &kdf, bool has_kdf, uint8_t p2, const char *pin)
+{
+    std::vector<uint8_t> data;
+    rnp_result_t         ret = pin_payload(kdf, has_kdf, p2, pin, data);
+    if (ret) {
+        return ret;
+    }
+    ApduResult res;
+    bool       sent = send_apdu(card, 0x20, 0x00, p2, data, 0, res);
+    secure_clear(data.data(), data.size());
+    if (!sent) {
+        return RNP_ERROR_GENERIC;
+    }
+    if (res.ok()) {
+        return RNP_SUCCESS;
+    }
+    if (((res.sw & 0xFFF0) == 0x63C0) || (res.sw == 0x6983) || (res.sw == 0x6982)) {
+        return RNP_ERROR_BAD_PASSWORD;
+    }
+    RNP_LOG("smartcard VERIFY failed: SW=%04X", (unsigned) res.sw);
+    return RNP_ERROR_GENERIC;
+}
+
+rnp_result_t
+open_token_check(const std::vector<uint8_t> &serial, Card &card, CardInfo &info)
+{
+    if (!Pcsc::instance().available()) {
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
+    if (!open_token(serial, card, info)) {
+        return RNP_ERROR_NOT_FOUND;
+    }
+    return RNP_SUCCESS;
+}
+
+void
+load_pin_status(Card &card, CardInfo &info)
+{
+    if (info.has_pins) {
+        return;
+    }
+    ApduResult res;
+    if (get_data(card, 0x00C4, res) && res.ok()) {
+        info.has_pins = parse_pw_status(res.data, info.pins);
+    }
+}
+
+std::string
+version_string(const CardInfo &info)
+{
+    return std::to_string(info.version_major) + "." + std::to_string(info.version_minor);
 }
 
 rnp_result_t
@@ -754,8 +1025,8 @@ verify_user_pin(Card &                         card,
      * object first so that an unsupported KDF is rejected before touching the
      * PIN retry counter. */
     ApduResult kdf;
-    const bool has_kdf = send_apdu(card, 0xCA, 0x00, 0xF9, {}, 256, kdf) && kdf.ok() &&
-                         (kdf.data.size() >= KDF_DATA_LENGTH_MIN) && (kdf.data[2] == 0x03);
+    const bool has_kdf =
+      send_apdu(card, 0xCA, 0x00, 0xF9, {}, 256, kdf) && kdf.ok() && kdf_enabled(kdf.data);
 
     char               pin[MAX_PASSWORD_LENGTH] = {0};
     pgp_password_ctx_t pctx(op, &key);
@@ -845,6 +1116,297 @@ derive_pin_hash(
     out.assign(hash, hash + sizeof(hash));
     secure_clear(hash, sizeof(hash));
     return true;
+}
+
+rnp_result_t
+token_find(const std::vector<uint8_t> &serial, std::vector<uint8_t> &actual_aid)
+{
+    Card         card;
+    CardInfo     info;
+    rnp_result_t ret = open_token_check(serial, card, info);
+    if (ret) {
+        return ret;
+    }
+    actual_aid = info.aid;
+    return RNP_SUCCESS;
+}
+
+rnp_result_t
+token_info(const std::vector<uint8_t> &serial, TokenInfo &out)
+{
+    Card         card;
+    CardInfo     info;
+    rnp_result_t ret = open_token_check(serial, card, info);
+    if (ret) {
+        return ret;
+    }
+    load_pin_status(card, info);
+    if (!info.has_pins) {
+        RNP_LOG("smartcard: PW status bytes are not available");
+        return RNP_ERROR_GENERIC;
+    }
+    if (!info.has_caps) {
+        ApduResult res;
+        if (get_data(card, 0x00C0, res) && res.ok()) {
+            info.has_caps = parse_ext_caps(res.data, info.caps);
+        }
+    }
+    for (size_t i = 0; i < 3; i++) {
+        if (!info.attrs[i].raw.empty()) {
+            continue;
+        }
+        ApduResult res;
+        if (get_data(card, static_cast<uint16_t>(0xC1 + i), res) && res.ok()) {
+            parse_key_attr(res.data, info.attrs[i]);
+        }
+    }
+    std::vector<uint8_t> kdf;
+    bool                 has_kdf = read_kdf_do(card, kdf);
+
+    out = TokenInfo{};
+    out.serial = info.aid;
+    if (out.serial.size() >= 8) {
+        out.serial[6] = 0;
+        out.serial[7] = 0;
+    }
+    out.version = version_string(info);
+    out.pins = info.pins;
+    out.has_pins = true;
+    out.caps = info.caps;
+    out.lifecycle = (info.state == 0x03) || (info.state == 0x05);
+    out.pin_kdf = has_kdf && kdf_enabled(kdf);
+    for (size_t i = 0; i < 3; i++) {
+        out.attrs[i] = info.attrs[i].raw;
+        out.fprs[i] = info.fprs[i];
+    }
+    return RNP_SUCCESS;
+}
+
+rnp_result_t
+token_change_pin(const std::vector<uint8_t> &serial,
+                 bool                        admin,
+                 const char *                old_pin,
+                 const char *                new_pin)
+{
+    if (!old_pin || !new_pin) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    Card         card;
+    CardInfo     info;
+    rnp_result_t ret = open_token_check(serial, card, info);
+    if (ret) {
+        return ret;
+    }
+    load_pin_status(card, info);
+
+    const uint8_t        p2 = admin ? 0x83 : 0x81;
+    std::vector<uint8_t> kdf;
+    const bool           has_kdf = read_kdf_do(card, kdf);
+    const bool           kdf_on = has_kdf && kdf_enabled(kdf);
+    const size_t         minlen = admin ? 8 : 6;
+    const size_t         newlen = strlen(new_pin);
+    if (!strlen(old_pin) || (newlen < minlen) || (newlen > 127)) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    if (info.has_pins) {
+        if (admin ? info.pins.pw3_pin_block2 : info.pins.pw1_pin_block2) {
+            return RNP_ERROR_NOT_SUPPORTED;
+        }
+        if (!kdf_on) {
+            const uint8_t maxlen = admin ? info.pins.max_pw3 : info.pins.max_pw1;
+            if (newlen > maxlen) {
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+        }
+    }
+
+    std::vector<uint8_t> old_data;
+    std::vector<uint8_t> new_data;
+    ret = pin_payload(kdf, has_kdf, p2, old_pin, old_data);
+    if (!ret) {
+        ret = pin_payload(kdf, has_kdf, p2, new_pin, new_data);
+    }
+    if (ret) {
+        secure_clear(old_data.data(), old_data.size());
+        secure_clear(new_data.data(), new_data.size());
+        return ret;
+    }
+    std::vector<uint8_t> data;
+    data.reserve(old_data.size() + new_data.size());
+    data.insert(data.end(), old_data.begin(), old_data.end());
+    data.insert(data.end(), new_data.begin(), new_data.end());
+    secure_clear(old_data.data(), old_data.size());
+    secure_clear(new_data.data(), new_data.size());
+
+    ApduResult res;
+    bool       sent = send_apdu(card, 0x24, 0x00, p2, data, 0, res);
+    secure_clear(data.data(), data.size());
+    if (!sent) {
+        return RNP_ERROR_GENERIC;
+    }
+    if (res.ok()) {
+        return RNP_SUCCESS;
+    }
+    if (((res.sw & 0xFFF0) == 0x63C0) || (res.sw == 0x6983) || (res.sw == 0x6982)) {
+        return RNP_ERROR_BAD_PASSWORD;
+    }
+    RNP_LOG("smartcard CHANGE REFERENCE DATA failed: SW=%04X", (unsigned) res.sw);
+    return RNP_ERROR_GENERIC;
+}
+
+rnp_result_t
+token_reset_pin(const std::vector<uint8_t> &serial, const char *admin_pin, const char *new_pin)
+{
+    if (!admin_pin || !new_pin) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    Card         card;
+    CardInfo     info;
+    rnp_result_t ret = open_token_check(serial, card, info);
+    if (ret) {
+        return ret;
+    }
+    load_pin_status(card, info);
+
+    std::vector<uint8_t> kdf;
+    const bool           has_kdf = read_kdf_do(card, kdf);
+    const bool           kdf_on = has_kdf && kdf_enabled(kdf);
+    const size_t         newlen = strlen(new_pin);
+    if ((newlen < 6) || (newlen > 127)) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    if (info.has_pins) {
+        if (info.pins.pw1_pin_block2) {
+            return RNP_ERROR_NOT_SUPPORTED;
+        }
+        if (!kdf_on && (newlen > info.pins.max_pw1)) {
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+    }
+    ret = verify_token_pin(card, kdf, has_kdf, 0x83, admin_pin);
+    if (ret) {
+        return ret;
+    }
+    std::vector<uint8_t> data;
+    ret = pin_payload(kdf, has_kdf, 0x81, new_pin, data);
+    if (ret) {
+        return ret;
+    }
+    ApduResult res;
+    bool       sent = send_apdu(card, 0x2C, 0x02, 0x81, data, 0, res);
+    secure_clear(data.data(), data.size());
+    if (!sent) {
+        return RNP_ERROR_GENERIC;
+    }
+    if (res.ok()) {
+        return RNP_SUCCESS;
+    }
+    if (((res.sw & 0xFFF0) == 0x63C0) || (res.sw == 0x6983) || (res.sw == 0x6982)) {
+        return RNP_ERROR_BAD_PASSWORD;
+    }
+    RNP_LOG("smartcard RESET RETRY COUNTER failed: SW=%04X", (unsigned) res.sw);
+    return RNP_ERROR_GENERIC;
+}
+
+rnp_result_t
+token_set_kdf(const std::vector<uint8_t> &serial, const char *admin_pin, bool enable)
+{
+    if (!admin_pin) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    Card         card;
+    CardInfo     info;
+    rnp_result_t ret = open_token_check(serial, card, info);
+    if (ret) {
+        return ret;
+    }
+    if (!info.has_caps) {
+        ApduResult res;
+        if (get_data(card, 0x00C0, res) && res.ok()) {
+            info.has_caps = parse_ext_caps(res.data, info.caps);
+        }
+    }
+    if (!info.has_caps || !info.caps.kdf) {
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
+    std::vector<uint8_t> kdf;
+    const bool           has_kdf = read_kdf_do(card, kdf);
+    ret = verify_token_pin(card, kdf, has_kdf, 0x83, admin_pin);
+    if (ret) {
+        return ret;
+    }
+
+    std::vector<uint8_t> data;
+    if (enable) {
+        uint8_t  salts[24] = {0};
+        rnp::RNG rng;
+        rng.get(salts, sizeof(salts));
+        if (!build_kdf_data(salts, salts + 8, salts + 16, KDF_DEFAULT_ITERATIONS, data)) {
+            secure_clear(salts, sizeof(salts));
+            return RNP_ERROR_GENERIC;
+        }
+        secure_clear(salts, sizeof(salts));
+    } else {
+        data = kdf_disabled_data();
+    }
+    ApduResult res;
+    bool       sent = put_data(card, 0x00F9, data, res);
+    if (!sent) {
+        return RNP_ERROR_GENERIC;
+    }
+    if (!res.ok()) {
+        RNP_LOG("smartcard KDF setup failed: SW=%04X", (unsigned) res.sw);
+        /* Cards such as the YubiKey only accept a new KDF data object on a
+         * factory-fresh card (no keys, default PINs). */
+        if (res.sw == 0x6985) {
+            return RNP_ERROR_BAD_STATE;
+        }
+        return RNP_ERROR_GENERIC;
+    }
+    return RNP_SUCCESS;
+}
+
+rnp_result_t
+token_erase(const std::vector<uint8_t> &serial)
+{
+    Card         card;
+    CardInfo     info;
+    rnp_result_t ret = open_token_check(serial, card, info);
+    if (ret) {
+        return ret;
+    }
+    if (info.state != 0x05) {
+        /* life cycle management is announced by the operational state (5) */
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
+    /* Block PW1 and PW3 so that TERMINATE DF is accepted without the admin PIN;
+     * four attempts cover the maximum retry counter (GnuPG does the same). */
+    const std::vector<uint8_t> wrong(32, 0x40);
+    static const uint8_t       pins[2] = {0x81, 0x83};
+    for (uint8_t p2 : pins) {
+        for (int i = 0; i < 4; i++) {
+            ApduResult res;
+            if (!send_apdu(card, 0x20, 0x00, p2, wrong, 0, res)) {
+                return RNP_ERROR_GENERIC;
+            }
+        }
+    }
+    ApduResult res;
+    if (!send_apdu(card, 0xE6, 0x00, 0x00, {}, 0, res)) {
+        return RNP_ERROR_GENERIC;
+    }
+    if (!res.ok()) {
+        RNP_LOG("smartcard TERMINATE DF failed: SW=%04X", (unsigned) res.sw);
+        return RNP_ERROR_GENERIC;
+    }
+    if (!send_apdu(card, 0x44, 0x00, 0x00, {}, 0, res)) {
+        return RNP_ERROR_GENERIC;
+    }
+    if (!res.ok()) {
+        RNP_LOG("smartcard ACTIVATE FILE failed: SW=%04X", (unsigned) res.sw);
+        return RNP_ERROR_GENERIC;
+    }
+    return RNP_SUCCESS;
 }
 
 bool

@@ -29,6 +29,7 @@
 #include <vector>
 #include "rnp_tests.h"
 #include "support.h"
+#include "smartcard.hpp"
 #include "smartcard_internal.hpp"
 
 int smartcard_LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
@@ -585,6 +586,158 @@ TEST_F(rnp_tests, test_smartcard_apdu_transact)
         assert_false(out.ok());
         assert_true(out.data.empty());
     }
+}
+
+TEST_F(rnp_tests, test_smartcard_card_info_extensions)
+{
+    std::vector<uint8_t> aid = test_card_aid();
+    aid[6] = 0x03;
+    aid[7] = 0x04;
+    std::vector<uint8_t> hist = {0x00, 0x73, 0x03, 0x00, 0xC0, 0x00, 0x05, 0x90, 0x00};
+
+    std::vector<uint8_t> fprs(60, 0);
+    memset(fprs.data(), 0x11, 20);
+    memset(fprs.data() + 20, 0x22, 20);
+    std::vector<uint8_t> disc;
+    tlv_append(disc, 0xC0, {0x25}); /* key import, algo attr change, KDF */
+    tlv_append(disc, 0xC4, {0x01, 0x06, 0x08, 0x88, 0x03, 0x02, 0x01});
+    tlv_append(disc, 0xC5, fprs);
+    tlv_append(disc, 0xC7, std::vector<uint8_t>(20, 0xAA));
+    tlv_append(disc, 0xC9, std::vector<uint8_t>(20, 0xCC));
+
+    std::vector<uint8_t> top;
+    tlv_append(top, 0x4F, aid);
+    tlv_append(top, 0x5F52, hist);
+    tlv_append(top, 0x73, disc);
+
+    rnp::smartcard::CardInfo info;
+    assert_true(rnp::smartcard::parse_card_info(make_tlv(0x6E, top), info));
+    assert_int_equal(info.version_major, 3);
+    assert_int_equal(info.version_minor, 4);
+    assert_int_equal(info.state, 5);
+
+    assert_true(info.has_caps);
+    assert_true(info.caps.key_import);
+    assert_true(info.caps.algo_attr_change);
+    assert_true(info.caps.kdf);
+    assert_false(info.caps.sm);
+    assert_false(info.caps.get_challenge);
+
+    assert_true(info.has_pins);
+    assert_false(info.pins.pw1_single_use);
+    assert_int_equal(info.pins.max_pw1, 6);
+    assert_int_equal(info.pins.max_rc, 8);
+    assert_int_equal(info.pins.max_pw3, 8);
+    assert_true(info.pins.pw3_pin_block2);
+    assert_false(info.pins.pw1_pin_block2);
+    assert_int_equal(info.pins.retry_pw1, 3);
+    assert_int_equal(info.pins.retry_rc, 2);
+    assert_int_equal(info.pins.retry_pw3, 1);
+
+    /* C7/C9 override the combined C5 fingerprint DO */
+    assert_true(info.has_fprs[0]);
+    assert_true(info.has_fprs[1]);
+    assert_true(info.has_fprs[2]);
+    assert_true(info.fprs[0] == std::vector<uint8_t>(20, 0xAA));
+    assert_true(info.fprs[1] == std::vector<uint8_t>(20, 0x22));
+    assert_true(info.fprs[2] == std::vector<uint8_t>(20, 0xCC));
+
+    /* raw algorithm attribute template is preserved */
+    rnp::smartcard::KeyAttr attr;
+    rnp::smartcard::parse_key_attr({0x01, 0x08, 0x00, 0x00, 0x11, 0x00}, attr);
+    assert_true(attr.raw == std::vector<uint8_t>({0x01, 0x08, 0x00, 0x00, 0x11, 0x00}));
+    rnp::smartcard::parse_key_attr({}, attr);
+    assert_true(attr.raw.empty());
+
+    /* a malformed C7 does not override C5 */
+    rnp::smartcard::CardInfo other;
+    std::vector<uint8_t>     top2;
+    std::vector<uint8_t>     disc2;
+    tlv_append(disc2, 0xC5, fprs);
+    tlv_append(disc2, 0xC7, std::vector<uint8_t>(19, 0xAA));
+    tlv_append(top2, 0x4F, aid);
+    tlv_append(top2, 0x73, disc2);
+    assert_true(rnp::smartcard::parse_card_info(make_tlv(0x6E, top2), other));
+    assert_true(other.fprs[0] == std::vector<uint8_t>(20, 0x11));
+
+    /* PW status parsing */
+    rnp::smartcard::PinStatus pins;
+    assert_false(rnp::smartcard::parse_pw_status({0x01, 0x06, 0x08, 0x08, 3, 3}, pins));
+    assert_true(rnp::smartcard::parse_pw_status({0x00, 0x86, 0x08, 0x88, 0, 3, 2}, pins));
+    assert_true(pins.pw1_single_use);
+    assert_true(pins.pw1_pin_block2);
+    assert_int_equal(pins.max_pw1, 6);
+    assert_true(pins.pw3_pin_block2);
+    assert_int_equal(pins.retry_pw1, 0);
+    assert_int_equal(pins.retry_rc, 3);
+    assert_int_equal(pins.retry_pw3, 2);
+
+    /* extended capabilities parsing */
+    rnp::smartcard::ExtCaps caps;
+    assert_false(rnp::smartcard::parse_ext_caps({}, caps));
+    assert_true(rnp::smartcard::parse_ext_caps({0xFF}, caps));
+    assert_true(caps.sm && caps.get_challenge && caps.key_import &&
+                caps.chv_status_changeable && caps.private_dos && caps.algo_attr_change &&
+                caps.decrypt && caps.kdf);
+
+    /* historical state indicator */
+    assert_int_equal(rnp::smartcard::historical_state(hist), 5);
+    assert_int_equal(rnp::smartcard::historical_state({0x00, 0x00, 0x00}), 0);
+    assert_int_equal(rnp::smartcard::historical_state({0x01, 0x00, 0x00, 0x05, 0x90, 0x00}),
+                     0);
+}
+
+TEST_F(rnp_tests, test_smartcard_kdf_data)
+{
+    const uint8_t  salt_user[8] = {0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37};
+    const uint8_t  salt_rc[8] = {0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17};
+    const uint8_t  salt_admin[8] = {0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48};
+    const uint32_t iterations = 100000; /* 0x000186A0 */
+
+    std::vector<uint8_t> kdf;
+    assert_true(
+      rnp::smartcard::build_kdf_data(salt_user, salt_rc, salt_admin, iterations, kdf));
+    assert_int_equal(kdf.size(), 110);
+    assert_true(rnp::smartcard::kdf_enabled(kdf));
+
+    /* header: KDF_ITERSALTED_S2K, SHA-256, iteration count */
+    assert_memory_equal(kdf.data(), "\x81\x01\x03\x82\x01\x08\x83\x04", 8);
+    assert_int_equal(kdf[8], 0x00);
+    assert_int_equal(kdf[9], 0x01);
+    assert_int_equal(kdf[10], 0x86);
+    assert_int_equal(kdf[11], 0xA0);
+
+    /* salts at the offsets defined by the KDF data object */
+    assert_memory_equal(kdf.data() + 14, salt_user, 8);
+    assert_memory_equal(kdf.data() + 24, salt_rc, 8);
+    assert_memory_equal(kdf.data() + 34, salt_admin, 8);
+
+    /* initial password hashes match the S2K derivation of the default PINs */
+    std::vector<uint8_t> derived;
+    assert_true(
+      rnp::smartcard::derive_pin_hash(kdf.data(), kdf.size(), 0x81, "123456", derived));
+    assert_true(derived == std::vector<uint8_t>(kdf.begin() + 44, kdf.begin() + 76));
+    assert_true(
+      rnp::smartcard::derive_pin_hash(kdf.data(), kdf.size(), 0x83, "12345678", derived));
+    assert_true(derived == std::vector<uint8_t>(kdf.begin() + 78, kdf.begin() + 110));
+    /* the reset code salt is applied for p2 0x80 */
+    assert_true(
+      rnp::smartcard::derive_pin_hash(kdf.data(), kdf.size(), 0x80, "123456", derived));
+    assert_false(derived == std::vector<uint8_t>(kdf.begin() + 44, kdf.begin() + 76));
+
+    /* disabling data and malformed objects */
+    std::vector<uint8_t> off = rnp::smartcard::kdf_disabled_data();
+    assert_true(off == std::vector<uint8_t>({0x81, 0x01, 0x00}));
+    assert_false(rnp::smartcard::kdf_enabled(off));
+    assert_false(rnp::smartcard::kdf_enabled({}));
+    kdf[2] = 0x00;
+    assert_false(rnp::smartcard::kdf_enabled(kdf));
+    kdf[2] = 0x03;
+    kdf.resize(89);
+    assert_false(rnp::smartcard::kdf_enabled(kdf));
+
+    assert_false(rnp::smartcard::build_kdf_data(salt_user, salt_rc, salt_admin, 0, kdf));
+    assert_false(rnp::smartcard::build_kdf_data(nullptr, salt_rc, salt_admin, 1000, kdf));
 }
 
 TEST_F(rnp_tests, test_fuzz_smartcard)
