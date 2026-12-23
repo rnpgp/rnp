@@ -160,6 +160,22 @@ typedef uint32_t rnp_result_t;
 #define RNP_SECURITY_REMOVE_ALL (1U << 16)
 
 /**
+ * Security presets for rnp_ffi_set_security_preset().
+ *
+ *  - RNP_SECURITY_PRESET_CLASSICAL: post-quantum public-key algorithms are
+ *    disabled; classical algorithms remain governed by the other rules.
+ *  - RNP_SECURITY_PRESET_HYBRID: classical and post-quantum public-key
+ *    algorithms are both allowed (the default policy).
+ *  - RNP_SECURITY_PRESET_PQ_ONLY: classical public-key algorithms are
+ *    disabled; only post-quantum algorithms are allowed.
+ *
+ * Symmetric algorithms and hashes are not affected by the presets.
+ */
+#define RNP_SECURITY_PRESET_CLASSICAL (0U)
+#define RNP_SECURITY_PRESET_HYBRID (1U)
+#define RNP_SECURITY_PRESET_PQ_ONLY (2U)
+
+/**
  * Encryption flags
  */
 #define RNP_ENCRYPT_NOWRAP (1U << 0)
@@ -986,6 +1002,31 @@ RNP_API rnp_result_t rnp_get_security_rule_at(rnp_ffi_t ffi,
                                               uint32_t *level,
                                               uint64_t *from,
                                               uint32_t *flags);
+
+/**
+ * @brief Apply a named post-quantum security preset to the active security profile.
+ *
+ * The preset disables public-key algorithms of one class by adding security
+ * rules: RNP_SECURITY_PRESET_CLASSICAL disables the post-quantum algorithms
+ * (ML-KEM, ML-DSA and SLH-DSA composites), while RNP_SECURITY_PRESET_PQ_ONLY
+ * disables all classical public-key algorithms. RNP_SECURITY_PRESET_HYBRID
+ * allows both classes and removes any rules added by a previous preset call.
+ * Classification is based on the algorithm registry's NIST quantum security
+ * level; symmetric algorithms and hashes are not affected.
+ *
+ * Rules previously added by a preset are replaced on the next call to this
+ * function; rules added directly via rnp_add_security_rule() are left
+ * untouched. As with rnp_add_security_rule(), the preset should be applied
+ * before keyrings are loaded, or keyrings should be reloaded afterwards,
+ * because signature validation results are cached.
+ *
+ * @param ffi initialized FFI object, cannot be NULL.
+ * @param preset one of RNP_SECURITY_PRESET_CLASSICAL, RNP_SECURITY_PRESET_HYBRID
+ *               or RNP_SECURITY_PRESET_PQ_ONLY.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi is NULL, or
+ *         RNP_ERROR_BAD_PARAMETERS if the preset is not known.
+ */
+RNP_API rnp_result_t rnp_ffi_set_security_preset(rnp_ffi_t ffi, uint32_t preset);
 
 /**
  * @brief Query whether the library was built with FIPS-compliant defaults.

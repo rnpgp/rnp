@@ -182,6 +182,7 @@ enum OptionId : int {
     RNP_OPT_ALLOW_WEAK_HASH,
     RNP_OPT_ALLOW_SHA1_KEY_SIGS,
     RNP_OPT_PERMISSIVE,
+    RNP_OPT_SECURITY_PROFILE,
 
     /* rnpkeys commands */
     RNPKEYS_CMD_LIST_KEYS,

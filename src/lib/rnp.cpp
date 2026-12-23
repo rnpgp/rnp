@@ -1640,6 +1640,30 @@ try {
 FFI_GUARD
 
 rnp_result_t
+rnp_ffi_set_security_preset(rnp_ffi_t ffi, uint32_t preset)
+try {
+    if (!ffi) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    rnp::SecurityPreset value;
+    switch (preset) {
+    case RNP_SECURITY_PRESET_CLASSICAL:
+        value = rnp::SecurityPreset::Classical;
+        break;
+    case RNP_SECURITY_PRESET_HYBRID:
+        value = rnp::SecurityPreset::Hybrid;
+        break;
+    case RNP_SECURITY_PRESET_PQ_ONLY:
+        value = rnp::SecurityPreset::PqOnly;
+        break;
+    default:
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    return ffi->profile().set_preset(value) ? RNP_SUCCESS : RNP_ERROR_BAD_PARAMETERS;
+}
+FFI_GUARD
+
+rnp_result_t
 rnp_is_fips_mode_enabled(rnp_ffi_t ffi, size_t *enabled)
 try {
     if (!ffi || !enabled) {

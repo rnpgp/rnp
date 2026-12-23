@@ -794,6 +794,18 @@ build_rnp_options()
                   options,
                   2,
                   "Skip keys/signatures which fail to parse during keyring loading."));
+    t.push_back(with_choices(
+      make_option(App::Rnp,
+                  RNP_OPT_SECURITY_PROFILE,
+                  "security-profile",
+                  '\0',
+                  Arity::Required,
+                  ValueKind::String,
+                  "preset",
+                  options,
+                  2,
+                  "Apply a post-quantum security preset: classical, hybrid or pq-only."),
+      {"classical", "hybrid", "pq-only"}));
     t.push_back(make_option(App::Rnp,
                             RNP_OPT_ALLOW_OLD_CIPHERS,
                             "allow-old-ciphers",

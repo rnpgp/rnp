@@ -110,6 +110,8 @@
     "allow-legacy-encryption" /* Allow deprecated PKCS#1 v1.5 public-key encryption */
 #define CFG_ALLOW_HIDDEN "allow-hidden"           /* allow hidden recipients */
 #define CFG_ALLOW_UNPROTECTED "allow-unprotected" /* allow SED packets without MDC */
+#define CFG_SECURITY_PROFILE \
+    "security-profile" /* security preset: classical, hybrid, pq-only */
 
 /* rnp keyring setup variables */
 #define CFG_KR_PUB_FORMAT "kr-pub-format"
