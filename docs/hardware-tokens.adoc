@@ -126,6 +126,18 @@ with post-quantum support, and the external signer/decryptor callbacks
 can delegate their operations to a future post-quantum device or key
 service.
 
+== Testing with a live card
+
+The APDU and TLV parsing is covered by unit tests that need no hardware.
+The opt-in live test (`test_ffi_smartcard_live`) signs, verifies, encrypts
+and decrypts with a connected OpenPGP card. It is skipped unless
+`RNP_TEST_SMARTCARD_FPR` is set to the fingerprint of a card-resident key
+and a GnuPG-exported stub key named `smartcard-stub.pgp` is present in the
+test working directory. `RNP_TEST_SMARTCARD_PIN` sets the user PIN
+(default `123456`). Because a card cannot be attached to hosted CI
+runners, run the live test on a workstation with the card connected; CI
+only runs the hardware-free tests.
+
 == See also
 
 * `include/rnp/rnp.h` — FFI function reference.
