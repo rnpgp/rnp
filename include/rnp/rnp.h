@@ -3725,9 +3725,9 @@ RNP_API rnp_result_t rnp_ffi_set_pkcs11_module(rnp_ffi_t ffi, const char *module
  * imported into the keyring). The PKCS#11 URI (RFC 7512) selects the token and
  * key object; the `token`, `object` (CKA_LABEL) and `id` (CKA_ID) attributes are
  * recognised, and at least `object` or `id` must be present. Signing operations
- * (RsaPKCS#1 v1.5 and ECDSA) and RSA PKESK decryption are delegated to the
- * token. The PIN is requested through the password provider with operation
- * "sign" or "decrypt".
+ * (RsaPKCS#1 v1.5 and ECDSA) and PKESK decryption (RSA and ECDH) are delegated
+ * to the token. The PIN is requested through the password provider with
+ * operation "sign" or "decrypt".
  *
  * The binding is kept only in memory in this ffi keyring; it is not stored in
  * the key packets, is not exported, and is lost when the keyring is unloaded or
