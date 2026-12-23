@@ -32,6 +32,8 @@
 #include "smartcard.hpp"
 #include "smartcard_internal.hpp"
 #include "crypto/rsa.h"
+#include "enc_material.hpp"
+#include "librepgp/stream-packet.h"
 
 int smartcard_LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 
@@ -890,6 +892,127 @@ TEST_F(rnp_tests, test_smartcard_rsa_crt_params)
 
     pgp::rsa::Key empty;
     assert_false(pgp::rsa::card_crt_params(empty, iqmp, dmp1, dmq1));
+}
+
+TEST_F(rnp_tests, test_smartcard_algorithm_handlers)
+{
+    using namespace rnp::smartcard;
+
+    class TestHandler : public AlgorithmHandler {
+      public:
+        pgp_pubkey_alg_t     alg{PGP_PKA_EDDSA};
+        std::vector<uint8_t> sig{0xAA, 0xBB, 0xCC};
+        bool                 sign_called{};
+        bool                 decrypt_called{};
+        int                  last_slot{-1};
+
+        bool
+        matches(const KeyAttr &attr) const override
+        {
+            return (attr.alg == 0x77) && (attr.raw.size() >= 2) && (attr.raw[1] == 0x01);
+        }
+
+        pgp_pubkey_alg_t
+        key_alg(const KeyAttr &attr) const override
+        {
+            return (attr.alg == 0x77) ? alg : PGP_PKA_NOTHING;
+        }
+
+        rnp_result_t
+        sign(const CardSession &session,
+             pgp_hash_alg_t,
+             const std::vector<uint8_t> &,
+             std::vector<uint8_t> &raw_sig) override
+        {
+            sign_called = true;
+            last_slot = session.slot;
+            raw_sig = sig;
+            return RNP_SUCCESS;
+        }
+
+        rnp_result_t
+        decrypt(const CardSession &,
+                const pgp_pk_sesskey_t &,
+                const pgp::EncMaterial &,
+                rnp::secure_bytes &out) override
+        {
+            decrypt_called = true;
+            out.assign(sig.begin(), sig.end());
+            return RNP_SUCCESS;
+        }
+    };
+
+    struct RegistryGuard {
+        ~RegistryGuard()
+        {
+            clear_algorithm_handlers();
+        }
+    } guard;
+
+    KeyAttr attr;
+    parse_key_attr({0x77, 0x01, 0x02, 0x03}, attr);
+    assert_int_equal(attr.alg, 0x77);
+    assert_false(attr_supports_key(attr, PGP_PKA_EDDSA));
+    assert_false(attr_supports_key(attr, PGP_PKA_ECDSA));
+
+    auto handler = std::make_shared<TestHandler>();
+    register_algorithm_handler(handler);
+    /* registering the same handler twice keeps a single entry */
+    register_algorithm_handler(handler);
+
+    assert_true(attr_supports_key(attr, PGP_PKA_EDDSA));
+    assert_false(attr_supports_key(attr, PGP_PKA_ECDSA));
+    assert_true(algorithm_handler(attr) == handler);
+
+    /* built-in attributes keep working without a handler */
+    KeyAttr rsa;
+    parse_key_attr({0x01, 0x08, 0x00, 0x00, 0x11, 0x00}, rsa);
+    assert_true(attr_supports_key(rsa, PGP_PKA_RSA));
+    assert_true(algorithm_handler(rsa) == nullptr);
+
+    CardSession session;
+    session.slot = 1;
+    session.info.attrs[1] = attr;
+    bool io_called = false;
+    session.io = [&io_called](const std::vector<uint8_t> &, std::vector<uint8_t> &) {
+        io_called = true;
+        return true;
+    };
+
+    std::vector<uint8_t> raw;
+    assert_rnp_success(
+      algorithm_handler_sign(session, PGP_PKA_EDDSA, PGP_HASH_SHA256, {1, 2, 3}, raw));
+    assert_true(handler->sign_called);
+    assert_int_equal(handler->last_slot, 1);
+    assert_true(raw == handler->sig);
+    assert_false(io_called);
+
+    handler->sign_called = false;
+    raw.clear();
+    assert_int_equal(
+      algorithm_handler_sign(session, PGP_PKA_ECDSA, PGP_HASH_SHA256, {1, 2, 3}, raw),
+      RNP_ERROR_NOT_SUPPORTED);
+    assert_false(handler->sign_called);
+
+    CardSession bad = session;
+    bad.slot = 3;
+    assert_int_equal(
+      algorithm_handler_sign(bad, PGP_PKA_EDDSA, PGP_HASH_SHA256, {1, 2, 3}, raw),
+      RNP_ERROR_BAD_PARAMETERS);
+
+    pgp_pk_sesskey_t     sesskey{};
+    pgp::ECDHEncMaterial enc{};
+    rnp::secure_bytes    out;
+    assert_rnp_success(algorithm_handler_decrypt(session, PGP_PKA_EDDSA, sesskey, enc, out));
+    assert_true(handler->decrypt_called);
+    assert_int_equal(out.size(), 3);
+    assert_int_equal(out[0], 0xAA);
+    assert_int_equal(algorithm_handler_decrypt(session, PGP_PKA_ECDSA, sesskey, enc, out),
+                     RNP_ERROR_NOT_SUPPORTED);
+
+    clear_algorithm_handlers();
+    assert_true(algorithm_handler(attr) == nullptr);
+    assert_false(attr_supports_key(attr, PGP_PKA_EDDSA));
 }
 
 TEST_F(rnp_tests, test_fuzz_smartcard)
