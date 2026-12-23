@@ -57,6 +57,17 @@ destroyed. rnp does not generate keys on the token; use the token's own
 management tools (for example `softhsm2-util` or `pkcs11-tool`) or the
 vendor's software.
 
+== Post-quantum keys
+
+OpenPGP post-quantum keys are composite keys (for example ML-DSA-65+Ed25519
+and ML-KEM-768+X25519) whose private material contains both a classical and
+a post-quantum key. Binding a composite key to PKCS#11 token objects is not
+yet implemented; modules exposing ML-DSA (`CKM_ML_DSA`) or ML-KEM
+(`CKM_ML_KEM`) objects are not used for rnp's composite keys yet. The
+external signer and decryptor callbacks support the RFC 9980 composites and
+remain the way to delegate those operations to a PQC device or key service
+(see link:hardware-tokens.adoc[Hardware tokens and smartcard keys]).
+
 == Testing with SoftHSM2
 
 The test suite includes a SoftHSM2 test (`test_ffi_pkcs11_sign_soft_hsm`):
