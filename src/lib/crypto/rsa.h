@@ -92,6 +92,11 @@ class Key {
                             const rnp::secure_bytes &hash) const noexcept;
 };
 
+/* Compute the OpenPGP card CRT import parameters from the RFC 4880 secret
+ * components: iqmp = q^-1 mod p, dmp1 = d mod (p-1), dmq1 = d mod (q-1).
+ * Returns false if the secret components are missing or not invertible. */
+bool card_crt_params(const Key &key, mpi &iqmp, mpi &dmp1, mpi &dmq1);
+
 } // namespace rsa
 } // namespace pgp
 

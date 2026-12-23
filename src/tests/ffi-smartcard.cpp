@@ -35,6 +35,11 @@
 #include "support.h"
 #include "smartcard.hpp"
 #include "crypto/mem.h"
+#include "crypto/hash.hpp"
+#include "crypto/signatures.h"
+#include "key.hpp"
+#include "librepgp/stream-common.h"
+#include "librepgp/stream-key.h"
 
 static void
 output_buffer(rnp_output_t output, std::vector<uint8_t> &res)
@@ -220,6 +225,363 @@ TEST_F(rnp_tests, test_ffi_smartcard_live_management)
     /* disabling the KDF resets the PINs to their default values */
     assert_rnp_success(rnp_token_reset_pin(token, admin, pin));
 
+    assert_rnp_success(rnp_token_destroy(token));
+    rnp_ffi_destroy(ffi);
+}
+
+static void
+detached_sign_verify(rnp_ffi_t ffi, rnp_key_handle_t key, const std::string &msg)
+{
+    rnp_input_t min = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&min, (const uint8_t *) msg.data(), msg.size(), false));
+    rnp_output_t sigout = NULL;
+    assert_rnp_success(rnp_output_to_memory(&sigout, 0));
+    rnp_op_sign_t sop = NULL;
+    assert_rnp_success(rnp_op_sign_detached_create(&sop, ffi, min, sigout));
+    assert_rnp_success(rnp_op_sign_add_signature(sop, key, NULL));
+    assert_rnp_success(rnp_op_sign_execute(sop));
+    rnp_op_sign_destroy(sop);
+    rnp_input_destroy(min);
+    std::vector<uint8_t> sig;
+    output_buffer(sigout, sig);
+    rnp_output_destroy(sigout);
+    assert_false(sig.empty());
+
+    assert_rnp_success(
+      rnp_input_from_memory(&min, (const uint8_t *) msg.data(), msg.size(), false));
+    rnp_input_t sigin = NULL;
+    assert_rnp_success(rnp_input_from_memory(&sigin, sig.data(), sig.size(), false));
+    rnp_op_verify_t vop = NULL;
+    assert_rnp_success(rnp_op_verify_detached_create(&vop, ffi, min, sigin));
+    assert_rnp_success(rnp_op_verify_execute(vop));
+    size_t sigcount = 0;
+    assert_rnp_success(rnp_op_verify_get_signature_count(vop, &sigcount));
+    assert_int_equal(sigcount, 1);
+    rnp_op_verify_signature_t vsig = NULL;
+    assert_rnp_success(rnp_op_verify_get_signature_at(vop, 0, &vsig));
+    assert_rnp_success(rnp_op_verify_signature_get_status(vsig));
+    rnp_op_verify_destroy(vop);
+    rnp_input_destroy(sigin);
+    rnp_input_destroy(min);
+}
+
+static void
+encrypt_decrypt_roundtrip(rnp_ffi_t ffi, rnp_key_handle_t recipient, const std::string &msg)
+{
+    rnp_input_t min = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&min, (const uint8_t *) msg.data(), msg.size(), false));
+    rnp_output_t encout = NULL;
+    assert_rnp_success(rnp_output_to_memory(&encout, 0));
+    rnp_op_encrypt_t eop = NULL;
+    assert_rnp_success(rnp_op_encrypt_create(&eop, ffi, min, encout));
+    assert_rnp_success(rnp_op_encrypt_add_recipient(eop, recipient));
+    assert_rnp_success(rnp_op_encrypt_execute(eop));
+    rnp_op_encrypt_destroy(eop);
+    rnp_input_destroy(min);
+    std::vector<uint8_t> enc;
+    output_buffer(encout, enc);
+    rnp_output_destroy(encout);
+    assert_false(enc.empty());
+
+    rnp_input_t encin = NULL;
+    assert_rnp_success(rnp_input_from_memory(&encin, enc.data(), enc.size(), false));
+    rnp_output_t pout = NULL;
+    assert_rnp_success(rnp_output_to_memory(&pout, 0));
+    assert_rnp_success(rnp_decrypt(ffi, encin, pout));
+    rnp_input_destroy(encin);
+    std::vector<uint8_t> plain;
+    output_buffer(pout, plain);
+    rnp_output_destroy(pout);
+    assert_true(std::string(plain.begin(), plain.end()) == msg);
+}
+
+TEST_F(rnp_tests, test_ffi_smartcard_live_erase)
+{
+    /* Destructive opt-in live test: factory-resets the card and then checks
+     * the PIN KDF on the now factory-fresh card. Set
+     *   RNP_TEST_SMARTCARD_SERIAL   - card serial (hex)
+     *   RNP_TEST_SMARTCARD_ERASE=1  - acknowledge that the card is erased
+     *   RNP_TEST_SMARTCARD_PIN / RNP_TEST_SMARTCARD_ADMIN_PIN - default PINs */
+    const char *serial = getenv("RNP_TEST_SMARTCARD_SERIAL");
+    const char *erase = getenv("RNP_TEST_SMARTCARD_ERASE");
+    if (!serial || !erase || !*erase || !strcmp(erase, "0")) {
+        GTEST_SKIP() << "RNP_TEST_SMARTCARD_SERIAL/RNP_TEST_SMARTCARD_ERASE not set";
+    }
+    const char *pin = getenv("RNP_TEST_SMARTCARD_PIN");
+    if (!pin) {
+        pin = "123456";
+    }
+    const char *admin = getenv("RNP_TEST_SMARTCARD_ADMIN_PIN");
+    if (!admin) {
+        admin = "12345678";
+    }
+
+    rnp_ffi_t   ffi = NULL;
+    rnp_token_t token = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(rnp_token_open(ffi, serial, &token));
+
+    assert_rnp_success(rnp_token_erase(token, true));
+
+    nlohmann::ordered_json info;
+    token_info_json(token, info);
+    assert_false(info["pin kdf"].get<bool>());
+    assert_int_equal(info["pin retries"]["user"].get<int>(), 3);
+    assert_int_equal(info["pin retries"]["admin"].get<int>(), 3);
+    assert_string_equal(info["fingerprints"]["sign"].get<std::string>().c_str(), "");
+    assert_string_equal(info["fingerprints"]["decrypt"].get<std::string>().c_str(), "");
+    assert_string_equal(info["fingerprints"]["auth"].get<std::string>().c_str(), "");
+
+    /* the default PINs work after the reset */
+    assert_rnp_success(rnp_token_reset_pin(token, admin, pin));
+
+    /* KDF setup is accepted on a factory-fresh card; exercise PIN changes
+     * and reset through the KDF-hashed path */
+    assert_rnp_success(rnp_token_set_kdf(token, admin, true));
+    token_info_json(token, info);
+    assert_true(info["pin kdf"].get<bool>());
+    rnp_result_t r1 = rnp_token_change_pin(token, "user", pin, "654321");
+    rnp_result_t r2 = rnp_token_change_pin(token, "user", "654321", pin);
+    assert_rnp_success(r1);
+    assert_rnp_success(r2);
+    r1 = rnp_token_change_pin(token, "admin", admin, "87654321");
+    r2 = rnp_token_change_pin(token, "admin", "87654321", admin);
+    assert_rnp_success(r1);
+    assert_rnp_success(r2);
+    assert_rnp_success(rnp_token_reset_pin(token, admin, pin));
+
+    /* disabling the KDF restores the default PINs */
+    assert_rnp_success(rnp_token_set_kdf(token, admin, false));
+    token_info_json(token, info);
+    assert_false(info["pin kdf"].get<bool>());
+    assert_rnp_success(rnp_token_reset_pin(token, admin, pin));
+
+    assert_rnp_success(rnp_token_destroy(token));
+    rnp_ffi_destroy(ffi);
+}
+
+struct CardSignerCtx {
+    const rnp::Key *               key;
+    const pgp_password_provider_t *provider;
+};
+
+static rnp_result_t
+card_signer_cb(void *         app_ctx,
+               const uint8_t *fingerprint,
+               size_t         fingerprint_len,
+               uint8_t        key_alg,
+               uint8_t        hash_alg,
+               const uint8_t *hash,
+               size_t         hash_len,
+               uint8_t **     sig_out,
+               size_t *       sig_len_out)
+{
+    (void) fingerprint;
+    (void) fingerprint_len;
+    (void) key_alg;
+    auto *               ctx = static_cast<CardSignerCtx *>(app_ctx);
+    std::vector<uint8_t> digest(hash, hash + hash_len);
+    std::vector<uint8_t> raw;
+    rnp_result_t         ret = rnp::smartcard::sign(
+      *ctx->key, static_cast<pgp_hash_alg_t>(hash_alg), digest, *ctx->provider, raw);
+    if (ret) {
+        return ret;
+    }
+    *sig_out = static_cast<uint8_t *>(malloc(raw.size()));
+    if (!*sig_out) {
+        return RNP_ERROR_OUT_OF_MEMORY;
+    }
+    memcpy(*sig_out, raw.data(), raw.size());
+    *sig_len_out = raw.size();
+    return RNP_SUCCESS;
+}
+
+TEST_F(rnp_tests, test_ffi_smartcard_live_keys)
+{
+    /* Destructive opt-in live test: imports locally generated keys into the
+     * card slots (overwriting the keys in those slots) and generates new keys
+     * on the card. Set
+     *   RNP_TEST_SMARTCARD_SERIAL    - card serial (hex)
+     *   RNP_TEST_SMARTCARD_WRITE=1   - acknowledge that card keys are replaced
+     *   RNP_TEST_SMARTCARD_PIN       - user PIN (default: 123456)
+     *   RNP_TEST_SMARTCARD_ADMIN_PIN - admin PIN (default: 12345678) */
+    const char *serial = getenv("RNP_TEST_SMARTCARD_SERIAL");
+    const char *write = getenv("RNP_TEST_SMARTCARD_WRITE");
+    if (!serial || !write || !*write || !strcmp(write, "0")) {
+        GTEST_SKIP() << "RNP_TEST_SMARTCARD_SERIAL/RNP_TEST_SMARTCARD_WRITE not set";
+    }
+    const char *pin = getenv("RNP_TEST_SMARTCARD_PIN");
+    if (!pin) {
+        pin = "123456";
+    }
+    const char *admin = getenv("RNP_TEST_SMARTCARD_ADMIN_PIN");
+    if (!admin) {
+        admin = "12345678";
+    }
+
+    rnp_ffi_t   ffi = NULL;
+    rnp_token_t token = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(rnp_token_open(ffi, serial, &token));
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) pin));
+
+    /* generate an ECDSA P-256 primary key and an ECDH P-256 subkey */
+    rnp_op_generate_t op = NULL;
+    assert_rnp_success(rnp_op_generate_create(&op, ffi, "ECDSA"));
+    assert_rnp_success(rnp_op_generate_set_curve(op, "NIST P-256"));
+    assert_rnp_success(rnp_op_generate_set_userid(op, "Card Import <card-import@rnp>"));
+    assert_rnp_success(rnp_op_generate_execute(op));
+    rnp_key_handle_t primary = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(op, &primary));
+    rnp_op_generate_destroy(op);
+    rnp_op_generate_t subop = NULL;
+    assert_rnp_success(rnp_op_generate_subkey_create(&subop, ffi, primary, "ECDH"));
+    assert_rnp_success(rnp_op_generate_set_curve(subop, "NIST P-256"));
+    assert_rnp_success(rnp_op_generate_execute(subop));
+    rnp_op_generate_destroy(subop);
+    rnp_key_handle_t subkey = NULL;
+    assert_rnp_success(rnp_key_get_subkey_at(primary, 0, &subkey));
+
+    /* import both keys onto the card */
+    assert_rnp_success(rnp_token_import_key(token, "sign", admin, primary));
+    assert_rnp_success(rnp_token_import_key(token, "decrypt", admin, subkey));
+    bool on_token = false;
+    assert_rnp_success(rnp_key_is_on_token(primary, &on_token));
+    assert_true(on_token);
+    assert_rnp_success(rnp_key_is_on_token(subkey, &on_token));
+    assert_true(on_token);
+    char *ptype = NULL;
+    assert_rnp_success(rnp_key_get_protection_type(primary, &ptype));
+    assert_string_equal(ptype, "GPG-Smartcard");
+    rnp_buffer_destroy(ptype);
+
+    nlohmann::ordered_json info;
+    token_info_json(token, info);
+    char *pfp = NULL;
+    char *sfp = NULL;
+    assert_rnp_success(rnp_key_get_fprint(primary, &pfp));
+    assert_rnp_success(rnp_key_get_fprint(subkey, &sfp));
+    assert_string_equal(info["fingerprints"]["sign"].get<std::string>().c_str(), pfp);
+    assert_string_equal(info["fingerprints"]["decrypt"].get<std::string>().c_str(), sfp);
+    auto sign_attr = info["algorithm attributes"]["sign"].get<std::string>();
+    auto dec_attr = info["algorithm attributes"]["decrypt"].get<std::string>();
+    assert_string_equal(sign_attr.substr(0, 2).c_str(), "13"); /* ECDSA */
+    assert_string_equal(dec_attr.substr(0, 2).c_str(), "12");  /* ECDH */
+    rnp_buffer_destroy(pfp);
+    rnp_buffer_destroy(sfp);
+
+    /* sign, verify, encrypt and decrypt through the card */
+    detached_sign_verify(ffi, primary, "card imported key");
+    encrypt_decrypt_roundtrip(ffi, subkey, "card imported ecdh key");
+
+    /* import an RSA-2048 key (the Cardholder private key template exceeds 254
+     * bytes and uses extended length) into the signature slot */
+    rnp_op_generate_t rop = NULL;
+    assert_rnp_success(rnp_op_generate_create(&rop, ffi, "RSA"));
+    assert_rnp_success(rnp_op_generate_set_bits(rop, 2048));
+    assert_rnp_success(rnp_op_generate_set_userid(rop, "Card RSA <card-rsa@rnp>"));
+    assert_rnp_success(rnp_op_generate_execute(rop));
+    rnp_key_handle_t rsakey = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(rop, &rsakey));
+    rnp_op_generate_destroy(rop);
+    assert_rnp_success(rnp_token_import_key(token, "sign", admin, rsakey));
+    assert_rnp_success(rnp_key_is_on_token(rsakey, &on_token));
+    assert_true(on_token);
+    token_info_json(token, info);
+    char *rfp = NULL;
+    assert_rnp_success(rnp_key_get_fprint(rsakey, &rfp));
+    assert_string_equal(info["fingerprints"]["sign"].get<std::string>().c_str(), rfp);
+    auto rsa_attr = info["algorithm attributes"]["sign"].get<std::string>();
+    assert_string_equal(rsa_attr.substr(0, 2).c_str(), "01"); /* RSA */
+    rnp_buffer_destroy(rfp);
+    detached_sign_verify(ffi, rsakey, "card imported rsa key");
+    rnp_key_handle_destroy(rsakey);
+
+    /* generate a new primary key on the card */
+    const std::string gparams =
+      "{\"slot\":\"sign\",\"algorithm\":\"ECDSA\",\"curve\":\"NIST P-256\"}";
+    char *gres = NULL;
+    assert_rnp_success(rnp_token_generate_key(token, gparams.c_str(), admin, &gres));
+    nlohmann::ordered_json gj = nlohmann::ordered_json::parse(gres);
+    rnp_buffer_destroy(gres);
+    std::string          genfp = gj["fingerprint"].get<std::string>();
+    std::vector<uint8_t> genpkt = rnp::hex_to_bin(gj["public key"].get<std::string>());
+    assert_int_equal(genfp.size(), 40);
+    assert_false(genpkt.empty());
+    token_info_json(token, info);
+    assert_string_equal(info["fingerprints"]["sign"].get<std::string>().c_str(),
+                        genfp.c_str());
+
+    pgp_source_t  src = {};
+    pgp_key_pkt_t pubpkt;
+    assert_rnp_success(init_mem_src(&src, genpkt.data(), genpkt.size(), false));
+    assert_rnp_success(pubpkt.parse(src));
+    src.close();
+    assert_int_equal(pubpkt.tag, PGP_PKT_PUBLIC_KEY);
+    assert_true(pubpkt.alg == PGP_PKA_ECDSA);
+    rnp::Key pubkey(pubpkt);
+    assert_string_equal(rnp::bin_to_hex(pubkey.fp().data(), pubkey.fp().size()).c_str(),
+                        genfp.c_str());
+
+    /* build a GnuPG stub secret key for the generated key and sign with it */
+    std::vector<uint8_t> serial_bin = rnp::hex_to_bin(info["serial"].get<std::string>());
+    assert_int_equal(serial_bin.size(), 16);
+    pgp_key_pkt_t secpkt(pubpkt);
+    secpkt.tag = PGP_PKT_SECRET_KEY;
+    secpkt.sec_protection = pgp_key_protection_t{};
+    secpkt.sec_protection.s2k.usage = PGP_S2KU_ENCRYPTED;
+    secpkt.sec_protection.symm_alg = static_cast<pgp_symm_alg_t>(0);
+    secpkt.sec_protection.s2k.specifier = PGP_S2KS_EXPERIMENTAL;
+    secpkt.sec_protection.s2k.gpg_ext_num = PGP_S2K_GPG_SMARTCARD;
+    secpkt.sec_protection.s2k.gpg_serial_len = 16;
+    memcpy(secpkt.sec_protection.s2k.gpg_serial, serial_bin.data(), 16);
+    rnp::Key seckey(secpkt);
+    assert_true(seckey.is_on_token());
+
+    pgp_password_provider_t prov(rnp_password_provider_string, (void *) pin);
+    rnp::SecurityContext    ctx;
+    pgp::pkt::Signature     sigpkt;
+    pubkey.sign_init(ctx.rng, sigpkt, PGP_HASH_SHA256, ctx.time(), PGP_V4);
+    sigpkt.set_type(PGP_SIG_BINARY);
+    const std::string gmsg = "generated on card";
+    auto              hash = rnp::Hash::create(PGP_HASH_SHA256);
+    hash->add(gmsg.data(), gmsg.size());
+    CardSignerCtx         sctx{&seckey, &prov};
+    rnp_external_signer_t signer;
+    signer.cb = card_signer_cb;
+    signer.app_ctx = &sctx;
+    signature_calculate_external(sigpkt, pubkey.fp(), *pubkey.material(), signer, *hash, ctx);
+    auto hash2 = rnp::Hash::create(PGP_HASH_SHA256);
+    hash2->add(gmsg.data(), gmsg.size());
+    auto validity = signature_validate(sigpkt, *pubkey.material(), *hash2, ctx);
+    assert_true(validity.errors().empty());
+
+    /* generate an ECDH key on the card in the decryption slot */
+    const std::string dparams =
+      "{\"slot\":\"decrypt\",\"algorithm\":\"ECDH\",\"curve\":\"Curve25519\"}";
+    char *dres = NULL;
+    assert_rnp_success(rnp_token_generate_key(token, dparams.c_str(), admin, &dres));
+    nlohmann::ordered_json dj = nlohmann::ordered_json::parse(dres);
+    rnp_buffer_destroy(dres);
+    std::vector<uint8_t> dpkt = rnp::hex_to_bin(dj["public key"].get<std::string>());
+    assert_false(dpkt.empty());
+    token_info_json(token, info);
+    assert_string_equal(info["fingerprints"]["decrypt"].get<std::string>().c_str(),
+                        dj["fingerprint"].get<std::string>().c_str());
+    pgp_source_t  dsrc = {};
+    pgp_key_pkt_t dpubpkt;
+    assert_rnp_success(init_mem_src(&dsrc, dpkt.data(), dpkt.size(), false));
+    assert_rnp_success(dpubpkt.parse(dsrc));
+    dsrc.close();
+    assert_int_equal(dpubpkt.tag, PGP_PKT_PUBLIC_SUBKEY);
+    assert_true(dpubpkt.alg == PGP_PKA_ECDH);
+    assert_int_equal(dpubpkt.material->curve(), PGP_CURVE_25519);
+
+    rnp_key_handle_destroy(subkey);
+    rnp_key_handle_destroy(primary);
     assert_rnp_success(rnp_token_destroy(token));
     rnp_ffi_destroy(ffi);
 }

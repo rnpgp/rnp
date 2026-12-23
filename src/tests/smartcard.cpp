@@ -31,6 +31,7 @@
 #include "support.h"
 #include "smartcard.hpp"
 #include "smartcard_internal.hpp"
+#include "crypto/rsa.h"
 
 int smartcard_LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 
@@ -738,6 +739,157 @@ TEST_F(rnp_tests, test_smartcard_kdf_data)
 
     assert_false(rnp::smartcard::build_kdf_data(salt_user, salt_rc, salt_admin, 0, kdf));
     assert_false(rnp::smartcard::build_kdf_data(nullptr, salt_rc, salt_admin, 1000, kdf));
+}
+
+TEST_F(rnp_tests, test_smartcard_key_templates)
+{
+    using rnp::smartcard::KeyAttr;
+    using rnp::smartcard::Tlv;
+
+    /* algorithm attributes with a trailing import-format byte */
+    KeyAttr attr;
+    rnp::smartcard::parse_key_attr(
+      {0x13, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07, 0xFF}, attr);
+    assert_int_equal(attr.alg, 19);
+    assert_int_equal(attr.oid.size(), 8);
+    assert_true(attr.ecc_has_format);
+    assert_int_equal(attr.ecc_format, 0xFF);
+    assert_int_equal(attr.raw.size(), 10);
+    assert_true(rnp::smartcard::attr_pubkey_alg(attr) == PGP_PKA_ECDSA);
+
+    rnp::smartcard::parse_key_attr(
+      {0x16, 0x2B, 0x06, 0x01, 0x04, 0x01, 0xDA, 0x47, 0x0F, 0x01, 0x00}, attr);
+    assert_int_equal(attr.alg, 22);
+    assert_int_equal(attr.oid.size(), 9);
+    assert_true(attr.ecc_has_format);
+    assert_int_equal(attr.ecc_format, 0x00);
+    assert_true(rnp::smartcard::attr_pubkey_alg(attr) == PGP_PKA_EDDSA);
+
+    /* RSA standard template */
+    std::vector<uint8_t> e = {0x01, 0x00, 0x01};
+    std::vector<uint8_t> p(4, 0xAA);
+    std::vector<uint8_t> q(4, 0xBB);
+    std::vector<uint8_t> tpl;
+    assert_true(rnp::smartcard::build_rsa_import_template(0, 0, e, p, q, {}, {}, {}, {}, tpl));
+    std::vector<Tlv> outer;
+    assert_true(rnp::smartcard::parse_tlvs(tpl.data(), tpl.size(), outer));
+    assert_int_equal(outer.size(), 1);
+    assert_int_equal(outer[0].tag, 0x4D);
+    std::vector<Tlv> inner;
+    assert_true(
+      rnp::smartcard::parse_tlvs(outer[0].value.data(), outer[0].value.size(), inner));
+    assert_int_equal(inner.size(), 3);
+    assert_int_equal(inner[0].tag, 0xB6);
+    assert_true(inner[0].value.empty());
+    assert_int_equal(inner[1].tag, 0x7F48);
+    assert_true(inner[1].value == std::vector<uint8_t>({0x91, 0x03, 0x92, 0x04, 0x93, 0x04}));
+    assert_int_equal(inner[2].tag, 0x5F48);
+    std::vector<uint8_t> expected = e;
+    expected.insert(expected.end(), p.begin(), p.end());
+    expected.insert(expected.end(), q.begin(), q.end());
+    assert_true(inner[2].value == expected);
+
+    /* RSA CRT template with iqmp, dmp1 and dmq1 */
+    std::vector<uint8_t> iqmp = {0x01};
+    std::vector<uint8_t> dmp1 = {0x02};
+    std::vector<uint8_t> dmq1 = {0x03};
+    assert_true(
+      rnp::smartcard::build_rsa_import_template(1, 2, e, p, q, iqmp, dmp1, dmq1, {}, tpl));
+    outer.clear();
+    assert_true(rnp::smartcard::parse_tlvs(tpl.data(), tpl.size(), outer));
+    inner.clear();
+    assert_true(
+      rnp::smartcard::parse_tlvs(outer[0].value.data(), outer[0].value.size(), inner));
+    assert_int_equal(inner[0].tag, 0xB8);
+    assert_true(inner[1].value ==
+                std::vector<uint8_t>(
+                  {0x91, 0x03, 0x92, 0x04, 0x93, 0x04, 0x94, 0x01, 0x95, 0x01, 0x96, 0x01}));
+    assert_int_equal(inner[2].value.size(), 3 + 4 + 4 + 1 + 1 + 1);
+
+    /* RSA CRT template with the modulus (format 3) */
+    std::vector<uint8_t> n(8, 0xCC);
+    assert_true(
+      rnp::smartcard::build_rsa_import_template(2, 3, e, p, q, iqmp, dmp1, dmq1, n, tpl));
+    outer.clear();
+    assert_true(rnp::smartcard::parse_tlvs(tpl.data(), tpl.size(), outer));
+    inner.clear();
+    assert_true(
+      rnp::smartcard::parse_tlvs(outer[0].value.data(), outer[0].value.size(), inner));
+    assert_int_equal(inner[0].tag, 0xA4);
+    assert_true(
+      inner[1].value ==
+      std::vector<uint8_t>(
+        {0x91, 0x03, 0x92, 0x04, 0x93, 0x04, 0x94, 0x01, 0x95, 0x01, 0x96, 0x01, 0x97, 0x08}));
+    assert_int_equal(inner[2].value.size(), 3 + 4 + 4 + 1 + 1 + 1 + 8);
+
+    /* invalid RSA templates */
+    assert_false(
+      rnp::smartcard::build_rsa_import_template(0, 2, e, p, q, {}, dmp1, dmq1, {}, tpl));
+    assert_false(
+      rnp::smartcard::build_rsa_import_template(0, 1, e, p, q, {}, {}, {}, {}, tpl));
+    assert_false(
+      rnp::smartcard::build_rsa_import_template(3, 0, e, p, q, {}, {}, {}, {}, tpl));
+    assert_false(
+      rnp::smartcard::build_rsa_import_template(0, 4, e, p, q, {}, {}, {}, {}, tpl));
+    assert_false(
+      rnp::smartcard::build_rsa_import_template(0, 0, {}, p, q, {}, {}, {}, {}, tpl));
+
+    /* ECC template with and without the public key */
+    std::vector<uint8_t> d(32, 0x11);
+    std::vector<uint8_t> pub(33, 0x22);
+    assert_true(rnp::smartcard::build_ecc_import_template(2, d, pub, tpl));
+    outer.clear();
+    assert_true(rnp::smartcard::parse_tlvs(tpl.data(), tpl.size(), outer));
+    inner.clear();
+    assert_true(
+      rnp::smartcard::parse_tlvs(outer[0].value.data(), outer[0].value.size(), inner));
+    assert_int_equal(inner[0].tag, 0xA4);
+    assert_true(inner[1].value == std::vector<uint8_t>({0x92, 0x20, 0x99, 0x21}));
+    std::vector<uint8_t> expected2 = d;
+    expected2.insert(expected2.end(), pub.begin(), pub.end());
+    assert_true(inner[2].value == expected2);
+
+    assert_true(rnp::smartcard::build_ecc_import_template(0, d, {}, tpl));
+    outer.clear();
+    assert_true(rnp::smartcard::parse_tlvs(tpl.data(), tpl.size(), outer));
+    inner.clear();
+    assert_true(
+      rnp::smartcard::parse_tlvs(outer[0].value.data(), outer[0].value.size(), inner));
+    assert_int_equal(inner[0].tag, 0xB6);
+    assert_true(inner[1].value == std::vector<uint8_t>({0x92, 0x20}));
+    assert_true(inner[2].value == d);
+
+    assert_false(rnp::smartcard::build_ecc_import_template(-1, d, {}, tpl));
+    assert_false(rnp::smartcard::build_ecc_import_template(0, {}, {}, tpl));
+}
+
+TEST_F(rnp_tests, test_smartcard_rsa_crt_params)
+{
+    pgp::rsa::Key key;
+    auto          set_mpi = [](pgp::mpi &m, const char *hex) {
+        auto v = rnp::hex_to_bin(hex);
+        m.assign(v.data(), v.size());
+    };
+    /* p = 61, q = 53, e = 17, d = 2753 (17 * 2753 = 1 mod 3120) */
+    set_mpi(key.p, "3D");
+    set_mpi(key.q, "35");
+    set_mpi(key.e, "11");
+    set_mpi(key.d, "0AC1");
+    set_mpi(key.n, "0CA1");
+    pgp::mpi iqmp;
+    pgp::mpi dmp1;
+    pgp::mpi dmq1;
+    assert_true(pgp::rsa::card_crt_params(key, iqmp, dmp1, dmq1));
+    /* q^-1 mod p = 38; d mod (p-1) = 53; d mod (q-1) = 49 */
+    assert_int_equal(iqmp.size(), 1);
+    assert_int_equal(iqmp[0], 38);
+    assert_int_equal(dmp1.size(), 1);
+    assert_int_equal(dmp1[0], 53);
+    assert_int_equal(dmq1.size(), 1);
+    assert_int_equal(dmq1[0], 49);
+
+    pgp::rsa::Key empty;
+    assert_false(pgp::rsa::card_crt_params(empty, iqmp, dmp1, dmq1));
 }
 
 TEST_F(rnp_tests, test_fuzz_smartcard)
