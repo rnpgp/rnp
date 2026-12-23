@@ -148,10 +148,12 @@ setup_external_decryptor_key(rnp_ffi_t *             ffi,
     } else {
         /* ECDSA primary key with an ECDH or ML-KEM encryption subkey */
         assert_rnp_success(rnp_op_generate_create(&op, src, "ECDSA"));
+#if defined(ENABLE_CRYPTO_REFRESH)
         if (kind == decryptor_key_kind::mlkem1024_x448) {
             /* ML-KEM-1024+X448 may only be used in v6 keys */
             assert_rnp_success(rnp_op_generate_set_v6_key(op));
         }
+#endif
         assert_rnp_success(rnp_op_generate_set_curve(op, "NIST P-256"));
         assert_rnp_success(rnp_op_generate_set_userid(op, uid));
         assert_rnp_success(rnp_op_generate_execute(op));
