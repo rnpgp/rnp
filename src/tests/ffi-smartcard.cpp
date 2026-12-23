@@ -98,26 +98,26 @@ TEST_F(rnp_tests, test_ffi_smartcard_pin_kdf)
 TEST_F(rnp_tests, test_ffi_smartcard_live)
 {
     /* Opt-in live test against a card provisioned with GnuPG. Copy an exported
-     * secret stub key to ./smartcard-stub.pgp in the test working directory (or
-     * point RNP_TEST_SMARTCARD_STUB to it) and set
+     * secret stub key to ./smartcard-stub.pgp in the test working directory or to
+     * src/tests/smartcard-stub.pgp in the source tree, and set
      *   RNP_TEST_SMARTCARD_FPR - fingerprint of its primary key
      *   RNP_TEST_SMARTCARD_PIN - user PIN (default: 123456) */
-    const char *stub = getenv("RNP_TEST_SMARTCARD_STUB");
-    if (!stub || !*stub) {
-        stub = "smartcard-stub.pgp";
+    const char *stub = "smartcard-stub.pgp";
+    FILE *      stubfile = fopen(stub, "rb");
+#ifdef RNP_SOURCE_DIR
+    if (!stubfile) {
+        stub = RNP_SOURCE_DIR "/src/tests/smartcard-stub.pgp";
+        stubfile = fopen(stub, "rb");
     }
+#endif
+    if (!stubfile) {
+        GTEST_SKIP() << "smartcard-stub.pgp not found";
+    }
+    fclose(stubfile);
     const char *fpr = getenv("RNP_TEST_SMARTCARD_FPR");
     if (!fpr) {
         GTEST_SKIP() << "RNP_TEST_SMARTCARD_FPR not set";
     }
-    /* The stub path comes from the operator running this opt-in test, not from
-     * untrusted input. */
-    // codeql[cpp/path-injection]
-    FILE *stubfile = fopen(stub, "rb");
-    if (!stubfile) {
-        GTEST_SKIP() << stub << " not found in the test working directory";
-    }
-    fclose(stubfile);
     const char *pin = getenv("RNP_TEST_SMARTCARD_PIN");
     if (!pin) {
         pin = "123456";
