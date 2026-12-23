@@ -181,6 +181,7 @@ constexpr ck_ulong CKD_NULL = 0x00000001UL;
 constexpr ck_mechanism_type CKM_RSA_PKCS = 0x00000001UL;
 constexpr ck_mechanism_type CKM_ECDSA = 0x00001041UL;
 constexpr ck_mechanism_type CKM_ECDH1_DERIVE = 0x00001050UL;
+constexpr ck_mechanism_type CKM_EDDSA = 0x00001057UL;
 
 constexpr ck_user_type CKU_USER = 1UL;
 
@@ -628,6 +629,13 @@ sign(const rnp::Key &               key,
     } else if (alg == PGP_PKA_ECDSA) {
         input = digest;
         mech.mechanism = CKM_ECDSA;
+    } else if ((alg == PGP_PKA_EDDSA)
+#if defined(ENABLE_CRYPTO_REFRESH)
+               || (alg == PGP_PKA_ED25519) || (alg == PGP_PKA_ED448)
+#endif
+    ) {
+        input = digest;
+        mech.mechanism = CKM_EDDSA;
     } else {
         RNP_LOG("PKCS#11 signing is not supported for algorithm %d", (int) alg);
         return RNP_ERROR_NOT_SUPPORTED;
@@ -639,6 +647,12 @@ sign(const rnp::Key &               key,
     size_t maxlen = (key.material()->bits() + 7) / 8;
     if (mech.mechanism == CKM_ECDSA) {
         maxlen *= 2;
+    } else if (mech.mechanism == CKM_EDDSA) {
+#if defined(ENABLE_CRYPTO_REFRESH)
+        maxlen = (alg == PGP_PKA_ED448) ? 114 : 64;
+#else
+        maxlen = 64;
+#endif
     }
     if (!maxlen) {
         return RNP_ERROR_SIGNING_FAILED;
