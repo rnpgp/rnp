@@ -337,11 +337,41 @@ TEST_F(rnp_tests, test_ffi_smartcard_live_erase)
     /* the default PINs work after the reset */
     assert_rnp_success(rnp_token_reset_pin(token, admin, pin));
 
-    /* KDF setup is accepted on a factory-fresh card; exercise PIN changes
-     * and reset through the KDF-hashed path */
+    /* KDF setup is accepted on a factory-fresh card; a fresh card also
+     * accepts disabling it again */
     assert_rnp_success(rnp_token_set_kdf(token, admin, true));
     token_info_json(token, info);
     assert_true(info["pin kdf"].get<bool>());
+    assert_rnp_success(rnp_token_set_kdf(token, admin, false));
+    token_info_json(token, info);
+    assert_false(info["pin kdf"].get<bool>());
+    assert_rnp_success(rnp_token_set_kdf(token, admin, true));
+    token_info_json(token, info);
+    assert_true(info["pin kdf"].get<bool>());
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) pin));
+    /* import keys and use them through the card while the KDF is enabled */
+    rnp_op_generate_t op = NULL;
+    assert_rnp_success(rnp_op_generate_create(&op, ffi, "ECDSA"));
+    assert_rnp_success(rnp_op_generate_set_curve(op, "NIST P-256"));
+    assert_rnp_success(rnp_op_generate_set_userid(op, "KDF Card <kdf-card@rnp>"));
+    assert_rnp_success(rnp_op_generate_execute(op));
+    rnp_key_handle_t primary = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(op, &primary));
+    rnp_op_generate_destroy(op);
+    rnp_op_generate_t subop = NULL;
+    assert_rnp_success(rnp_op_generate_subkey_create(&subop, ffi, primary, "ECDH"));
+    assert_rnp_success(rnp_op_generate_set_curve(subop, "NIST P-256"));
+    assert_rnp_success(rnp_op_generate_execute(subop));
+    rnp_op_generate_destroy(subop);
+    rnp_key_handle_t subkey = NULL;
+    assert_rnp_success(rnp_key_get_subkey_at(primary, 0, &subkey));
+    assert_rnp_success(rnp_token_import_key(token, "sign", admin, primary));
+    assert_rnp_success(rnp_token_import_key(token, "decrypt", admin, subkey));
+    detached_sign_verify(ffi, primary, "card kdf signing");
+    encrypt_decrypt_roundtrip(ffi, subkey, "card kdf encryption");
+    rnp_key_handle_destroy(subkey);
+    rnp_key_handle_destroy(primary);
     rnp_result_t r1 = rnp_token_change_pin(token, "user", pin, "654321");
     rnp_result_t r2 = rnp_token_change_pin(token, "user", "654321", pin);
     assert_rnp_success(r1);
@@ -352,10 +382,14 @@ TEST_F(rnp_tests, test_ffi_smartcard_live_erase)
     assert_rnp_success(r2);
     assert_rnp_success(rnp_token_reset_pin(token, admin, pin));
 
-    /* disabling the KDF restores the default PINs */
-    assert_rnp_success(rnp_token_set_kdf(token, admin, false));
+    /* a card with keys does not accept KDF changes any more; a factory reset
+     * turns the KDF off, clears the keys and restores the default PINs */
+    assert_rnp_success(rnp_token_erase(token, true));
     token_info_json(token, info);
     assert_false(info["pin kdf"].get<bool>());
+    assert_int_equal(info["pin retries"]["user"].get<int>(), 3);
+    assert_int_equal(info["pin retries"]["admin"].get<int>(), 3);
+    assert_string_equal(info["fingerprints"]["sign"].get<std::string>().c_str(), "");
     assert_rnp_success(rnp_token_reset_pin(token, admin, pin));
 
     assert_rnp_success(rnp_token_destroy(token));
@@ -499,6 +533,56 @@ TEST_F(rnp_tests, test_ffi_smartcard_live_keys)
     rnp_buffer_destroy(rfp);
     detached_sign_verify(ffi, rsakey, "card imported rsa key");
     rnp_key_handle_destroy(rsakey);
+
+    /* import keys with other supported curves: NIST P-384/P-521 and Brainpool */
+    const char *ecdsa_curves[] = {
+      "NIST P-384", "NIST P-521", "brainpoolP256r1", "brainpoolP384r1", "brainpoolP512r1"};
+    for (const char *curve : ecdsa_curves) {
+        if (!pgp::ec::Curve::is_supported(pgp::ec::Curve::by_name(curve))) {
+            continue;
+        }
+        rnp_op_generate_t cop = NULL;
+        assert_rnp_success(rnp_op_generate_create(&cop, ffi, "ECDSA"));
+        assert_rnp_success(rnp_op_generate_set_curve(cop, curve));
+        assert_rnp_success(rnp_op_generate_set_userid(cop, "Card Curve <card-curve@rnp>"));
+        assert_rnp_success(rnp_op_generate_execute(cop));
+        rnp_key_handle_t ckey = NULL;
+        assert_rnp_success(rnp_op_generate_get_key(cop, &ckey));
+        rnp_op_generate_destroy(cop);
+        assert_rnp_success(rnp_token_import_key(token, "sign", admin, ckey));
+        token_info_json(token, info);
+        char *cfp = NULL;
+        assert_rnp_success(rnp_key_get_fprint(ckey, &cfp));
+        assert_string_equal(info["fingerprints"]["sign"].get<std::string>().c_str(), cfp);
+        rnp_buffer_destroy(cfp);
+        detached_sign_verify(ffi, ckey, std::string("card curve ") + curve);
+        rnp_key_handle_destroy(ckey);
+    }
+    const char *ecdh_curves[] = {"NIST P-384", "brainpoolP256r1"};
+    for (const char *curve : ecdh_curves) {
+        if (!pgp::ec::Curve::is_supported(pgp::ec::Curve::by_name(curve))) {
+            continue;
+        }
+        rnp_op_generate_t cop = NULL;
+        assert_rnp_success(rnp_op_generate_create(&cop, ffi, "ECDSA"));
+        assert_rnp_success(rnp_op_generate_set_curve(cop, "NIST P-256"));
+        assert_rnp_success(rnp_op_generate_set_userid(cop, "Card ECDH <card-ecdh@rnp>"));
+        assert_rnp_success(rnp_op_generate_execute(cop));
+        rnp_key_handle_t ckey = NULL;
+        assert_rnp_success(rnp_op_generate_get_key(cop, &ckey));
+        rnp_op_generate_destroy(cop);
+        rnp_op_generate_t csubop = NULL;
+        assert_rnp_success(rnp_op_generate_subkey_create(&csubop, ffi, ckey, "ECDH"));
+        assert_rnp_success(rnp_op_generate_set_curve(csubop, curve));
+        assert_rnp_success(rnp_op_generate_execute(csubop));
+        rnp_op_generate_destroy(csubop);
+        rnp_key_handle_t csub = NULL;
+        assert_rnp_success(rnp_key_get_subkey_at(ckey, 0, &csub));
+        assert_rnp_success(rnp_token_import_key(token, "decrypt", admin, csub));
+        encrypt_decrypt_roundtrip(ffi, csub, std::string("card ecdh ") + curve);
+        rnp_key_handle_destroy(csub);
+        rnp_key_handle_destroy(ckey);
+    }
 
     /* generate a new primary key on the card */
     const std::string gparams =

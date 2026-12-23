@@ -187,8 +187,9 @@ strings (empty when not set).
   object (DO `00F9`): enabling generates random salts and S2K hashes of
   the default PINs (`123456` / `12345678`, SHA-256 over 7,864,320
   bytes), disabling writes `81 01 00`. Cards that only accept a KDF data
-  object on a factory-fresh card (such as the YubiKey) refuse enabling
-  on a provisioned card with `RNP_ERROR_BAD_STATE`.
+  object on a factory-fresh card (such as the YubiKey) refuse KDF
+  changes with `RNP_ERROR_BAD_STATE` once keys are stored; a factory
+  reset turns the KDF off again.
 - `rnp_token_erase(token, true)` factory-resets the card: it blocks PW1
   and PW3, then sends `TERMINATE DF` (`E6`) and `ACTIVATE FILE` (`44`).
   This destroys all keys, certificates and PINs stored on the card and

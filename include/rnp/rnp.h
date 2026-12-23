@@ -3855,10 +3855,11 @@ RNP_API rnp_result_t rnp_token_reset_pin(rnp_token_t token,
  * "12345678"), so the user and admin PINs are reset to their default values;
  * the card must be in a factory-fresh state without keys. Some cards (for
  * example the YubiKey) refuse the KDF data object with RNP_ERROR_BAD_STATE
- * on a provisioned card. With the KDF enabled every later VERIFY / CHANGE
- * REFERENCE DATA / RESET RETRY COUNTER hashes the PIN with the card's salts
- * (rnp does this transparently for card operations). Disabling restores
- * plain PIN handling.
+ * on a provisioned card; once keys are stored on such a card the KDF can only
+ * be changed again by a factory reset (rnp_token_erase()). With the KDF
+ * enabled every later VERIFY / CHANGE REFERENCE DATA / RESET RETRY COUNTER
+ * hashes the PIN with the card's salts (rnp does this transparently for card
+ * operations). Disabling restores plain PIN handling on a factory-fresh card.
  *
  * @param token token handle, cannot be NULL.
  * @param admin_pin the admin PIN (PW3) under the current KDF setting.
