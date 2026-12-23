@@ -311,6 +311,7 @@ parse_key_attr(const std::vector<uint8_t> &val, KeyAttr &attr)
     if (val.empty()) {
         return;
     }
+    attr.raw = val;
     attr.alg = val[0];
     if ((val[0] == 1) && (val.size() >= 5)) {
         attr.rsa_bits = static_cast<uint16_t>((val[1] << 8) | val[2]);
