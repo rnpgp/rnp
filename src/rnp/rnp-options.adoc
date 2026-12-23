@@ -172,6 +172,9 @@ Override file name, stored inside of OpenPGP message.
 *--permissive*:::
 Skip keys/signatures which fail to parse during keyring loading.
 
+*--security-profile* preset:::
+Apply a post-quantum security preset: classical, hybrid or pq-only.
+
 *--allow-old-ciphers*:::
 Allow to use 64-bit ciphers (CAST5, 3DES, IDEA, BLOWFISH).
 
