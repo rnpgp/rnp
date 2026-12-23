@@ -41,6 +41,7 @@
 #include "pkcs11.hpp"
 
 #ifndef _WIN32
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -61,41 +62,29 @@ file_readable(const std::string &path)
 bool
 find_soft_hsm(std::string &module, std::string &util)
 {
-    const char *env_module = getenv("RNP_TEST_PKCS11_MODULE");
-    const char *env_util = getenv("RNP_TEST_PKCS11_SOFTHSM_UTIL");
-    if (env_module && *env_module) {
-        module = env_module;
-    }
-    if (env_util && *env_util) {
-        util = env_util;
-    }
-    if (module.empty()) {
-        static const char *modules[] = {
-          "/opt/homebrew/lib/softhsm/libsofthsm2.so",
-          "/opt/homebrew/opt/softhsm/lib/softhsm/libsofthsm2.so",
-          "/usr/lib/softhsm/libsofthsm2.so",
-          "/usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so",
-          "/usr/lib/aarch64-linux-gnu/softhsm/libsofthsm2.so",
-          "/usr/lib64/pkcs11/libsofthsm2.so",
-        };
-        for (const char *candidate : modules) {
-            if (file_readable(candidate)) {
-                module = candidate;
-                break;
-            }
+    static const char *modules[] = {
+      "/opt/homebrew/lib/softhsm/libsofthsm2.so",
+      "/opt/homebrew/opt/softhsm/lib/softhsm/libsofthsm2.so",
+      "/usr/lib/softhsm/libsofthsm2.so",
+      "/usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so",
+      "/usr/lib/aarch64-linux-gnu/softhsm/libsofthsm2.so",
+      "/usr/lib64/pkcs11/libsofthsm2.so",
+    };
+    for (const char *candidate : modules) {
+        if (file_readable(candidate)) {
+            module = candidate;
+            break;
         }
     }
-    if (util.empty()) {
-        static const char *utils[] = {
-          "/opt/homebrew/bin/softhsm2-util",
-          "/usr/local/bin/softhsm2-util",
-          "/usr/bin/softhsm2-util",
-        };
-        for (const char *candidate : utils) {
-            if (file_executable(candidate)) {
-                util = candidate;
-                break;
-            }
+    static const char *utils[] = {
+      "/opt/homebrew/bin/softhsm2-util",
+      "/usr/local/bin/softhsm2-util",
+      "/usr/bin/softhsm2-util",
+    };
+    for (const char *candidate : utils) {
+        if (file_executable(candidate)) {
+            util = candidate;
+            break;
         }
     }
     return !module.empty() && !util.empty();
@@ -164,10 +153,24 @@ p256_pkcs8(const std::vector<uint8_t> &scalar, const std::vector<uint8_t> &point
     return out;
 }
 
+FILE *
+create_file_0600(const std::string &path)
+{
+    int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) {
+        return nullptr;
+    }
+    FILE *f = fdopen(fd, "wb");
+    if (!f) {
+        close(fd);
+    }
+    return f;
+}
+
 bool
 write_file(const std::string &path, const std::vector<uint8_t> &data)
 {
-    FILE *f = fopen(path.c_str(), "wb");
+    FILE *f = create_file_0600(path);
     if (!f) {
         return false;
     }
@@ -250,7 +253,7 @@ TEST_F(rnp_tests, test_ffi_pkcs11_sign_soft_hsm)
     if (mkdir(tokendir.c_str(), 0700) && (errno != EEXIST)) {
         GTEST_SKIP() << "cannot create " << tokendir;
     }
-    FILE *f = fopen(conf.c_str(), "w");
+    FILE *f = create_file_0600(conf);
     if (!f) {
         GTEST_SKIP() << "cannot create " << conf;
     }
