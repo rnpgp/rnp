@@ -29,6 +29,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 #include "types.h"
@@ -71,6 +72,73 @@ rnp_result_t decrypt_session_key(const rnp::Key &               key,
                                  const pgp::EncMaterial &       encmaterial,
                                  const pgp_password_provider_t &password_provider,
                                  rnp::secure_bytes &            out);
+
+/* Access to an open card session, passed to AlgorithmHandler operations. */
+struct CardSession {
+    /* Raw command/response APDU exchange with the card; apdu_transact() from
+     * smartcard_internal.hpp can encode commands and collect responses. */
+    transceive_fn io;
+    CardInfo      info;
+    int           slot{0};
+};
+
+/* Extension point for card key algorithms that the built-in driver does not
+ * implement (for example post-quantum card applets). A handler is chosen by
+ * its algorithm attribute template (DO C1-C3) match and is consulted for
+ * slot matching and signing/decryption when the built-in algorithm is not
+ * supported. PIN verification is performed by the driver before the handler
+ * operation is called. */
+class AlgorithmHandler {
+  public:
+    virtual ~AlgorithmHandler() = default;
+
+    /* Whether this handler serves the card algorithm attribute template. */
+    virtual bool matches(const KeyAttr &attr) const = 0;
+
+    /* OpenPGP public key algorithm of keys held under the attribute, or
+     * PGP_PKA_NOTHING when the algorithm is not mapped. */
+    virtual pgp_pubkey_alg_t key_alg(const KeyAttr &attr) const = 0;
+
+    /* Compute a raw signature over digest; raw_sig uses the format documented
+     * for rnp_external_signer_cb() for the key algorithm. */
+    virtual rnp_result_t sign(const CardSession &         session,
+                              pgp_hash_alg_t              halg,
+                              const std::vector<uint8_t> &digest,
+                              std::vector<uint8_t> &      raw_sig) = 0;
+
+    /* Decrypt the session-key material from a PKESK; out receives the same
+     * bytes local public-key decryption produces. */
+    virtual rnp_result_t decrypt(const CardSession &     session,
+                                 const pgp_pk_sesskey_t &sesskey,
+                                 const pgp::EncMaterial &encmaterial,
+                                 rnp::secure_bytes &     out) = 0;
+};
+
+/* Register an algorithm handler. Handlers are consulted in registration
+ * order; the first handler matching the attribute is used. */
+void register_algorithm_handler(std::shared_ptr<AlgorithmHandler> handler);
+
+/* Remove all registered handlers (primarily for tests). */
+void clear_algorithm_handlers();
+
+/* The registered handler matching attr, or nullptr. */
+std::shared_ptr<AlgorithmHandler> algorithm_handler(const KeyAttr &attr);
+
+/* Dispatch signing to the registered handler for the slot attribute. Returns
+ * RNP_ERROR_NOT_SUPPORTED when no handler serves the attribute for alg. */
+rnp_result_t algorithm_handler_sign(const CardSession &         session,
+                                    pgp_pubkey_alg_t            alg,
+                                    pgp_hash_alg_t              halg,
+                                    const std::vector<uint8_t> &digest,
+                                    std::vector<uint8_t> &      raw_sig);
+
+/* Dispatch PKESK decryption to the registered handler for the slot attribute.
+ * Returns RNP_ERROR_NOT_SUPPORTED when no handler serves the attribute for alg. */
+rnp_result_t algorithm_handler_decrypt(const CardSession &     session,
+                                       pgp_pubkey_alg_t        alg,
+                                       const pgp_pk_sesskey_t &sesskey,
+                                       const pgp::EncMaterial &encmaterial,
+                                       rnp::secure_bytes &     out);
 
 /* Live information about an OpenPGP card, reported by rnp_token_get_info(). */
 struct TokenInfo {

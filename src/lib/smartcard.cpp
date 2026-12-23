@@ -31,6 +31,8 @@
 #include <cstdint>
 #include <cstring>
 #include <ctime>
+#include <memory>
+#include <mutex>
 #include <utility>
 #include <vector>
 #if defined(_WIN32)
@@ -727,26 +729,126 @@ serial_matches(const CardInfo &info, const std::vector<uint8_t> &serial)
     return false;
 }
 
+namespace {
+
+std::vector<std::shared_ptr<AlgorithmHandler>> &
+algorithm_handlers()
+{
+    static std::vector<std::shared_ptr<AlgorithmHandler>> list;
+    return list;
+}
+
+std::mutex &
+algorithm_handlers_mutex()
+{
+    static std::mutex mtx;
+    return mtx;
+}
+
+} // namespace
+
+void
+register_algorithm_handler(std::shared_ptr<AlgorithmHandler> handler)
+{
+    if (!handler) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(algorithm_handlers_mutex());
+    auto &                      list = algorithm_handlers();
+    if (std::find(list.begin(), list.end(), handler) == list.end()) {
+        list.push_back(std::move(handler));
+    }
+}
+
+void
+clear_algorithm_handlers()
+{
+    std::lock_guard<std::mutex> lock(algorithm_handlers_mutex());
+    algorithm_handlers().clear();
+}
+
+std::shared_ptr<AlgorithmHandler>
+algorithm_handler(const KeyAttr &attr)
+{
+    std::vector<std::shared_ptr<AlgorithmHandler>> list;
+    {
+        std::lock_guard<std::mutex> lock(algorithm_handlers_mutex());
+        list = algorithm_handlers();
+    }
+    for (const auto &handler : list) {
+        if (handler->matches(attr)) {
+            return handler;
+        }
+    }
+    return nullptr;
+}
+
+rnp_result_t
+algorithm_handler_sign(const CardSession &         session,
+                       pgp_pubkey_alg_t            alg,
+                       pgp_hash_alg_t              halg,
+                       const std::vector<uint8_t> &digest,
+                       std::vector<uint8_t> &      raw_sig)
+{
+    if ((session.slot < 0) || (session.slot > 2)) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    const auto &attr = session.info.attrs[session.slot];
+    auto        handler = algorithm_handler(attr);
+    if (!handler || (handler->key_alg(attr) != alg)) {
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
+    return handler->sign(session, halg, digest, raw_sig);
+}
+
+rnp_result_t
+algorithm_handler_decrypt(const CardSession &     session,
+                          pgp_pubkey_alg_t        alg,
+                          const pgp_pk_sesskey_t &sesskey,
+                          const pgp::EncMaterial &encmaterial,
+                          rnp::secure_bytes &     out)
+{
+    if ((session.slot < 0) || (session.slot > 2)) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    const auto &attr = session.info.attrs[session.slot];
+    auto        handler = algorithm_handler(attr);
+    if (!handler || (handler->key_alg(attr) != alg)) {
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
+    return handler->decrypt(session, sesskey, encmaterial, out);
+}
+
 bool
 attr_supports_key(const KeyAttr &attr, pgp_pubkey_alg_t alg)
 {
+    bool builtin = false;
     switch (alg) {
     case PGP_PKA_RSA:
     case PGP_PKA_RSA_ENCRYPT_ONLY:
     case PGP_PKA_RSA_SIGN_ONLY:
-        return attr.alg == 1;
+        builtin = attr.alg == 1;
+        break;
     case PGP_PKA_ECDH:
-        return attr.alg == 18;
+        builtin = attr.alg == 18;
+        break;
     case PGP_PKA_ECDSA:
-        return attr.alg == 19;
+        builtin = attr.alg == 19;
+        break;
     case PGP_PKA_EDDSA:
 #if defined(ENABLE_CRYPTO_REFRESH)
     case PGP_PKA_ED25519:
 #endif
-        return attr.alg == 22;
+        builtin = attr.alg == 22;
+        break;
     default:
-        return false;
+        break;
     }
+    if (builtin) {
+        return true;
+    }
+    auto handler = algorithm_handler(attr);
+    return handler && (handler->key_alg(attr) == alg);
 }
 
 std::vector<uint8_t>
@@ -2244,9 +2346,10 @@ sign(const rnp::Key &               key,
         return RNP_ERROR_KEY_ON_TOKEN;
     }
 
-    const auto           alg = key.alg();
-    std::vector<uint8_t> data;
-    size_t               le = 256;
+    const auto                        alg = key.alg();
+    std::shared_ptr<AlgorithmHandler> handler;
+    std::vector<uint8_t>              data;
+    size_t                            le = 256;
     if ((alg == PGP_PKA_RSA) || (alg == PGP_PKA_RSA_SIGN_ONLY)) {
         data = digest_info_prefix(halg);
         if (data.empty()) {
@@ -2265,13 +2368,27 @@ sign(const rnp::Key &               key,
     ) {
         data = digest;
     } else {
-        RNP_LOG("smartcard signing is not supported for algorithm %d", (int) alg);
-        return RNP_ERROR_NOT_SUPPORTED;
+        const auto &attr = info.attrs[slot];
+        handler = algorithm_handler(attr);
+        if (!handler || (handler->key_alg(attr) != alg)) {
+            RNP_LOG("smartcard signing is not supported for algorithm %d", (int) alg);
+            return RNP_ERROR_NOT_SUPPORTED;
+        }
     }
 
     rnp_result_t ret = verify_user_pin(card, 0x81, key, PGP_OP_SIGN, password_provider);
     if (ret) {
         return ret;
+    }
+
+    if (handler) {
+        CardSession session;
+        session.io = [&card](const std::vector<uint8_t> &cmd, std::vector<uint8_t> &resp) {
+            return transceive(card, cmd, resp);
+        };
+        session.info = info;
+        session.slot = slot;
+        return handler->sign(session, halg, digest, raw_sig);
     }
 
     ApduResult res;
@@ -2301,6 +2418,28 @@ decrypt_session_key(const rnp::Key &               key,
     CardInfo info;
     if (!find_key_card(key, PGP_OP_DECRYPT, card, slot, info)) {
         return RNP_ERROR_KEY_ON_TOKEN;
+    }
+
+    if ((sesskey.alg != PGP_PKA_RSA) && (sesskey.alg != PGP_PKA_RSA_ENCRYPT_ONLY) &&
+        (sesskey.alg != PGP_PKA_ECDH)) {
+        const auto &attr = info.attrs[slot];
+        auto        handler = algorithm_handler(attr);
+        if (!handler || (handler->key_alg(attr) != sesskey.alg)) {
+            RNP_LOG("smartcard decryption is not supported for algorithm %d",
+                    (int) sesskey.alg);
+            return RNP_ERROR_NOT_SUPPORTED;
+        }
+        rnp_result_t ret = verify_user_pin(card, 0x82, key, PGP_OP_DECRYPT, password_provider);
+        if (ret) {
+            return ret;
+        }
+        CardSession session;
+        session.io = [&card](const std::vector<uint8_t> &cmd, std::vector<uint8_t> &resp) {
+            return transceive(card, cmd, resp);
+        };
+        session.info = info;
+        session.slot = slot;
+        return algorithm_handler_decrypt(session, sesskey.alg, sesskey, encmaterial, out);
     }
 
     std::vector<uint8_t>        req;
