@@ -28,10 +28,10 @@
 #include "crypto/common.h"
 #include "key.hpp"
 #include "smartcard.hpp"
-#include "pkcs11.hpp"
 #include "userid.hpp"
 #include "entropy_encoding.hpp"
 #include "defaults.h"
+#include "pkcs11.hpp"
 #include <assert.h>
 #include <nlohmann/json.hpp>
 #include <librepgp/stream-ctx.h>
