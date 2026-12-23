@@ -198,8 +198,25 @@ target_link_libraries(fuzz_keymgmt
     librnp
 )
 
+# The smartcard parser fuzzer exercises internal parsing helpers that are not
+# exported from the shared library, so it links the static library.
+add_executable(fuzz_smartcard smartcard.cpp)
+
+set_target_properties(fuzz_smartcard PROPERTIES CXX_STANDARD 20)
+
+target_include_directories(fuzz_smartcard
+  PRIVATE
+    "${PROJECT_SOURCE_DIR}/src"
+    "${PROJECT_SOURCE_DIR}/src/lib"
+)
+
+target_link_libraries(fuzz_smartcard
+  PRIVATE
+    librnp-static
+)
+
 if (ENABLE_SANITIZERS)
-  set(RNP_FUZZ_TARGETS fuzz_dump fuzz_keyring fuzz_keyimport fuzz_sigimport fuzz_verify fuzz_verify_detached fuzz_ffi_ops fuzz_keyring_kbx fuzz_encrypt_roundtrip fuzz_keymgmt)
+  set(RNP_FUZZ_TARGETS fuzz_dump fuzz_keyring fuzz_keyimport fuzz_sigimport fuzz_verify fuzz_verify_detached fuzz_ffi_ops fuzz_keyring_kbx fuzz_encrypt_roundtrip fuzz_keymgmt fuzz_smartcard)
   if(ENABLE_G10)
     list(APPEND RNP_FUZZ_TARGETS fuzz_keyring_g10)
   endif()

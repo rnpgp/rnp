@@ -25,6 +25,7 @@
  */
 
 #include "smartcard.hpp"
+#include "smartcard_internal.hpp"
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -228,17 +229,6 @@ class Card {
     }
 };
 
-struct ApduResult {
-    std::vector<uint8_t> data;
-    uint16_t             sw{};
-
-    bool
-    ok() const
-    {
-        return sw == 0x9000;
-    }
-};
-
 bool
 transceive(Card &card, const std::vector<uint8_t> &cmd, std::vector<uint8_t> &resp)
 {
@@ -261,76 +251,7 @@ transceive(Card &card, const std::vector<uint8_t> &cmd, std::vector<uint8_t> &re
     return true;
 }
 
-/* Send an APDU, use extended length encoding when needed, and collect response
- * data from GET RESPONSE (61xx) statuses. */
-bool
-send_apdu(Card &                      card,
-          uint8_t                     ins,
-          uint8_t                     p1,
-          uint8_t                     p2,
-          const std::vector<uint8_t> &data,
-          size_t                      le,
-          ApduResult &                out)
-{
-    if (data.size() > 0xFFFF) {
-        return false;
-    }
-    std::vector<uint8_t> cmd;
-    const bool           extended = (data.size() > 254) || (le > 256);
-    cmd.reserve(data.size() + 12);
-    cmd.push_back(0x00);
-    cmd.push_back(ins);
-    cmd.push_back(p1);
-    cmd.push_back(p2);
-    if (!extended) {
-        if (!data.empty()) {
-            cmd.push_back(static_cast<uint8_t>(data.size()));
-            cmd.insert(cmd.end(), data.begin(), data.end());
-        }
-        if (le) {
-            cmd.push_back(le >= 256 ? 0x00 : static_cast<uint8_t>(le));
-        }
-    } else {
-        /* extended length is only used together with command data */
-        if (data.empty()) {
-            return false;
-        }
-        cmd.push_back(0x00);
-        cmd.push_back(static_cast<uint8_t>((data.size() >> 8) & 0xff));
-        cmd.push_back(static_cast<uint8_t>(data.size() & 0xff));
-        cmd.insert(cmd.end(), data.begin(), data.end());
-        const uint16_t le16 = le >= 65536 ? 0 : static_cast<uint16_t>(le);
-        cmd.push_back(static_cast<uint8_t>(le16 >> 8));
-        cmd.push_back(static_cast<uint8_t>(le16 & 0xff));
-    }
-
-    std::vector<uint8_t> resp;
-    if (!transceive(card, cmd, resp) || resp.size() < 2) {
-        return false;
-    }
-    /* fetch remaining response data */
-    while (resp.size() >= 2 && resp[resp.size() - 2] == 0x61) {
-        uint8_t              more = resp.back();
-        std::vector<uint8_t> r2;
-        resp.resize(resp.size() - 2);
-        std::vector<uint8_t> gr = {0x00, 0xC0, 0x00, 0x00, more};
-        if (!transceive(card, gr, r2) || r2.size() < 2) {
-            return false;
-        }
-        if (resp.size() + r2.size() > 65538) {
-            return false;
-        }
-        resp.insert(resp.end(), r2.begin(), r2.end());
-    }
-    out.sw = static_cast<uint16_t>((resp[resp.size() - 2] << 8) | resp.back());
-    out.data.assign(resp.begin(), resp.end() - 2);
-    return true;
-}
-
-struct Tlv {
-    uint16_t             tag{};
-    std::vector<uint8_t> value;
-};
+} // namespace
 
 bool
 parse_tlvs(const uint8_t *data, size_t len, std::vector<Tlv> &tlvs)
@@ -384,23 +305,6 @@ find_tlv(const std::vector<Tlv> &tlvs, uint16_t tag)
     return nullptr;
 }
 
-struct KeyAttr {
-    uint8_t              alg{};
-    uint16_t             rsa_bits{};
-    uint16_t             rsa_e_bits{};
-    uint8_t              rsa_format{};
-    std::vector<uint8_t> oid;
-};
-
-struct CardInfo {
-    std::vector<uint8_t> aid;
-    KeyAttr              attrs[3];
-    bool                 has_fprs[3]{};
-    std::vector<uint8_t> fprs[3];
-    bool                 cmd_chaining{false};
-    bool                 ext_lc_le{false};
-};
-
 void
 parse_key_attr(const std::vector<uint8_t> &val, KeyAttr &attr)
 {
@@ -444,26 +348,10 @@ parse_historical(const std::vector<uint8_t> &hb, CardInfo &info)
 }
 
 bool
-read_card_info(Card &card, CardInfo &info)
+parse_card_info(const std::vector<uint8_t> &data, CardInfo &info)
 {
-    ApduResult res;
-    if (!send_apdu(card, 0xCA, 0x00, 0x6E, {}, 256, res)) {
-        return false;
-    }
-    if (!res.ok() && (res.sw != 0x6A88)) {
-        return false;
-    }
-    if (!res.ok() && (res.sw == 0x6A88)) {
-        /* Some cards cannot return 6E directly, fall back to the AID */
-        if (!send_apdu(card, 0xCA, 0x00, 0x4F, {}, 256, res) || !res.ok()) {
-            return false;
-        }
-        info.aid = res.data;
-        return info.aid.size() >= 16;
-    }
-
     std::vector<Tlv> outer;
-    if (!parse_tlvs(res.data.data(), res.data.size(), outer)) {
+    if (!parse_tlvs(data.data(), data.size(), outer)) {
         return false;
     }
     const Tlv *t6e = find_tlv(outer, 0x6E);
@@ -529,42 +417,6 @@ read_card_info(Card &card, CardInfo &info)
 }
 
 bool
-select_application(Card &card)
-{
-    /* The OpenPGP AID prefix D27600012401; P2=0x00 is understood by OpenPGP cards
-     * (P2=0x0C also works on most of them). */
-    static const uint8_t aid[] = {0xD2, 0x76, 0x00, 0x01, 0x24, 0x01};
-    ApduResult           res;
-    if (send_apdu(
-          card, 0xA4, 0x04, 0x00, std::vector<uint8_t>(aid, aid + sizeof(aid)), 0, res)) {
-        if (res.ok()) {
-            return true;
-        }
-    }
-    return send_apdu(
-             card, 0xA4, 0x04, 0x0C, std::vector<uint8_t>(aid, aid + sizeof(aid)), 0, res) &&
-           res.ok();
-}
-
-bool
-stub_serial(const rnp::Key &key, std::vector<uint8_t> &serial)
-{
-    if (!key.is_on_token()) {
-        return false;
-    }
-    const pgp_s2k_t &s2k = key.pkt().sec_protection.s2k;
-    size_t           len = s2k.gpg_serial_len;
-    if (len > sizeof(s2k.gpg_serial)) {
-        len = sizeof(s2k.gpg_serial);
-    }
-    if (!len) {
-        return false;
-    }
-    serial.assign(s2k.gpg_serial, s2k.gpg_serial + len);
-    return true;
-}
-
-bool
 serial_matches(const CardInfo &info, const std::vector<uint8_t> &serial)
 {
     if (info.aid.size() != serial.size()) {
@@ -606,6 +458,206 @@ attr_supports_key(const KeyAttr &attr, pgp_pubkey_alg_t alg)
     default:
         return false;
     }
+}
+
+std::vector<uint8_t>
+digest_info_prefix(pgp_hash_alg_t halg)
+{
+    switch (halg) {
+    case PGP_HASH_SHA1:
+        return rnp::hex_to_bin("3021300906052b0e03021a05000414");
+    case PGP_HASH_RIPEMD:
+        return rnp::hex_to_bin("3021300906052b2403020105000414");
+    case PGP_HASH_SHA224:
+        return rnp::hex_to_bin("302d300d06096086480165030402040500041c");
+    case PGP_HASH_SHA256:
+        return rnp::hex_to_bin("3031300d060960864801650304020105000420");
+    case PGP_HASH_SHA384:
+        return rnp::hex_to_bin("3041300d060960864801650304020205000430");
+    case PGP_HASH_SHA512:
+        return rnp::hex_to_bin("3051300d060960864801650304020305000440");
+    default:
+        return {};
+    }
+}
+
+/* Upper bound on GET RESPONSE (61xx) continuation rounds for one APDU. */
+constexpr size_t MAX_GET_RESPONSE_ROUNDS = 256;
+
+bool
+apdu_encode(uint8_t                     ins,
+            uint8_t                     p1,
+            uint8_t                     p2,
+            const std::vector<uint8_t> &data,
+            size_t                      le,
+            std::vector<uint8_t> &      cmd)
+{
+    if (data.size() > 0xFFFF) {
+        return false;
+    }
+    cmd.clear();
+    const bool extended = (data.size() > 254) || (le > 256);
+    cmd.reserve(data.size() + 12);
+    cmd.push_back(0x00);
+    cmd.push_back(ins);
+    cmd.push_back(p1);
+    cmd.push_back(p2);
+    if (!extended) {
+        if (!data.empty()) {
+            cmd.push_back(static_cast<uint8_t>(data.size()));
+            cmd.insert(cmd.end(), data.begin(), data.end());
+        }
+        if (le) {
+            cmd.push_back(le >= 256 ? 0x00 : static_cast<uint8_t>(le));
+        }
+    } else {
+        /* extended length is only used together with command data */
+        if (data.empty()) {
+            return false;
+        }
+        cmd.push_back(0x00);
+        cmd.push_back(static_cast<uint8_t>((data.size() >> 8) & 0xff));
+        cmd.push_back(static_cast<uint8_t>(data.size() & 0xff));
+        cmd.insert(cmd.end(), data.begin(), data.end());
+        const uint16_t le16 = le >= 65536 ? 0 : static_cast<uint16_t>(le);
+        cmd.push_back(static_cast<uint8_t>(le16 >> 8));
+        cmd.push_back(static_cast<uint8_t>(le16 & 0xff));
+    }
+    return true;
+}
+
+bool
+apdu_transact(const transceive_fn &       io,
+              uint8_t                     ins,
+              uint8_t                     p1,
+              uint8_t                     p2,
+              const std::vector<uint8_t> &data,
+              size_t                      le,
+              ApduResult &                out)
+{
+    std::vector<uint8_t> cmd;
+    std::vector<uint8_t> resp;
+    size_t               cur_le = le;
+    /* A 6Cxx status reports the exact number of response bytes available for
+     * the wrong Le that was sent; retry once with that length. */
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (!apdu_encode(ins, p1, p2, data, cur_le, cmd)) {
+            return false;
+        }
+        resp.clear();
+        if (!io(cmd, resp) || resp.size() < 2) {
+            return false;
+        }
+        const uint16_t sw = static_cast<uint16_t>((resp[resp.size() - 2] << 8) | resp.back());
+        if (((sw & 0xFF00) == 0x6C00) && (attempt == 0)) {
+            const uint8_t exact = static_cast<uint8_t>(sw & 0xFF);
+            cur_le = exact ? exact : 256;
+            continue;
+        }
+        break;
+    }
+    /* fetch remaining response data */
+    size_t rounds = 0;
+    while ((resp.size() >= 2) && (resp[resp.size() - 2] == 0x61)) {
+        /* a broken or malicious card can keep answering 61xx without data */
+        if (++rounds > MAX_GET_RESPONSE_ROUNDS) {
+            return false;
+        }
+        uint8_t              more = resp.back();
+        std::vector<uint8_t> r2;
+        resp.resize(resp.size() - 2);
+        std::vector<uint8_t> gr = {0x00, 0xC0, 0x00, 0x00, more};
+        if (!io(gr, r2) || r2.size() < 2) {
+            return false;
+        }
+        if (resp.size() + r2.size() > 65538) {
+            return false;
+        }
+        resp.insert(resp.end(), r2.begin(), r2.end());
+    }
+    out.sw = static_cast<uint16_t>((resp[resp.size() - 2] << 8) | resp.back());
+    out.data.assign(resp.begin(), resp.end() - 2);
+    return true;
+}
+
+namespace {
+
+bool
+send_apdu(Card &                      card,
+          uint8_t                     ins,
+          uint8_t                     p1,
+          uint8_t                     p2,
+          const std::vector<uint8_t> &data,
+          size_t                      le,
+          ApduResult &                out)
+{
+    return apdu_transact(
+      [&card](const std::vector<uint8_t> &cmd, std::vector<uint8_t> &resp) {
+          return transceive(card, cmd, resp);
+      },
+      ins,
+      p1,
+      p2,
+      data,
+      le,
+      out);
+}
+
+bool
+read_card_info(Card &card, CardInfo &info)
+{
+    ApduResult res;
+    if (!send_apdu(card, 0xCA, 0x00, 0x6E, {}, 256, res)) {
+        return false;
+    }
+    if (!res.ok() && (res.sw != 0x6A88)) {
+        return false;
+    }
+    if (!res.ok() && (res.sw == 0x6A88)) {
+        /* Some cards cannot return 6E directly, fall back to the AID */
+        if (!send_apdu(card, 0xCA, 0x00, 0x4F, {}, 256, res) || !res.ok()) {
+            return false;
+        }
+        info.aid = res.data;
+        return info.aid.size() >= 16;
+    }
+    return parse_card_info(res.data, info);
+}
+
+bool
+select_application(Card &card)
+{
+    /* The OpenPGP AID prefix D27600012401; P2=0x00 is understood by OpenPGP cards
+     * (P2=0x0C also works on most of them). */
+    static const uint8_t aid[] = {0xD2, 0x76, 0x00, 0x01, 0x24, 0x01};
+    ApduResult           res;
+    if (send_apdu(
+          card, 0xA4, 0x04, 0x00, std::vector<uint8_t>(aid, aid + sizeof(aid)), 0, res)) {
+        if (res.ok()) {
+            return true;
+        }
+    }
+    return send_apdu(
+             card, 0xA4, 0x04, 0x0C, std::vector<uint8_t>(aid, aid + sizeof(aid)), 0, res) &&
+           res.ok();
+}
+
+bool
+stub_serial(const rnp::Key &key, std::vector<uint8_t> &serial)
+{
+    if (!key.is_on_token()) {
+        return false;
+    }
+    const pgp_s2k_t &s2k = key.pkt().sec_protection.s2k;
+    size_t           len = s2k.gpg_serial_len;
+    if (len > sizeof(s2k.gpg_serial)) {
+        len = sizeof(s2k.gpg_serial);
+    }
+    if (!len) {
+        return false;
+    }
+    serial.assign(s2k.gpg_serial, s2k.gpg_serial + len);
+    return true;
 }
 
 int
@@ -741,27 +793,6 @@ verify_user_pin(Card &                         card,
     }
     RNP_LOG("smartcard PIN verification failed: SW=%04X", (unsigned) res.sw);
     return RNP_ERROR_BAD_PASSWORD;
-}
-
-std::vector<uint8_t>
-digest_info_prefix(pgp_hash_alg_t halg)
-{
-    switch (halg) {
-    case PGP_HASH_SHA1:
-        return rnp::hex_to_bin("3021300906052b0e03021a05000414");
-    case PGP_HASH_RIPEMD:
-        return rnp::hex_to_bin("3021300906052b2403020105000414");
-    case PGP_HASH_SHA224:
-        return rnp::hex_to_bin("302d300d06096086480165030402040500041c");
-    case PGP_HASH_SHA256:
-        return rnp::hex_to_bin("3031300d060960864801650304020105000420");
-    case PGP_HASH_SHA384:
-        return rnp::hex_to_bin("3041300d060960864801650304020205000430");
-    case PGP_HASH_SHA512:
-        return rnp::hex_to_bin("3051300d060960864801650304020305000440");
-    default:
-        return {};
-    }
 }
 
 } // namespace

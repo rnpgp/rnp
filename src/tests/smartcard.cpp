@@ -1,0 +1,595 @@
+/*
+ * Copyright (c) 2026 [Ribose Inc](https://www.ribose.com).
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without modification,
+ * are permitted provided that the following conditions are met:
+ *
+ * 1.  Redistributions of source code must retain the above copyright notice,
+ *     this list of conditions and the following disclaimer.
+ *
+ * 2.  Redistributions in binary form must reproduce the above copyright notice,
+ *     this list of conditions and the following disclaimer in the
+ *     documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+ * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+ * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+#include <cstdint>
+#include <cstring>
+#include <vector>
+#include "rnp_tests.h"
+#include "support.h"
+#include "smartcard_internal.hpp"
+
+int smartcard_LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
+
+namespace {
+
+void
+tlv_append(std::vector<uint8_t> &out, uint16_t tag, const std::vector<uint8_t> &value)
+{
+    if (tag >= 0x100) {
+        out.push_back(static_cast<uint8_t>(tag >> 8));
+    }
+    out.push_back(static_cast<uint8_t>(tag & 0xff));
+    if (value.size() < 0x80) {
+        out.push_back(static_cast<uint8_t>(value.size()));
+    } else if (value.size() < 0x100) {
+        out.push_back(0x81);
+        out.push_back(static_cast<uint8_t>(value.size()));
+    } else {
+        out.push_back(0x82);
+        out.push_back(static_cast<uint8_t>(value.size() >> 8));
+        out.push_back(static_cast<uint8_t>(value.size() & 0xff));
+    }
+    out.insert(out.end(), value.begin(), value.end());
+}
+
+std::vector<uint8_t>
+make_tlv(uint16_t tag, const std::vector<uint8_t> &value)
+{
+    std::vector<uint8_t> out;
+    tlv_append(out, tag, value);
+    return out;
+}
+
+std::vector<uint8_t>
+test_card_aid()
+{
+    /* version 06 00, manufacturer 00 06, serial 38 53 11 63, RFU 00 00 */
+    return {0xD2,
+            0x76,
+            0x00,
+            0x01,
+            0x24,
+            0x01,
+            0x06,
+            0x00,
+            0x00,
+            0x06,
+            0x38,
+            0x53,
+            0x11,
+            0x63,
+            0x00,
+            0x00};
+}
+
+std::vector<uint8_t>
+test_card_application_data()
+{
+    std::vector<uint8_t> aid = test_card_aid();
+    std::vector<uint8_t> historical = {
+      0x00, 0x73, 0x03, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00};
+    std::vector<uint8_t> disc;
+    tlv_append(disc, 0xC1, {0x01, 0x08, 0x00, 0x00, 0x11, 0x00});
+    tlv_append(disc, 0xC2, {0x13, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07});
+    tlv_append(disc, 0xC3, {0x12, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07});
+    std::vector<uint8_t> fprs(60, 0);
+    memset(fprs.data(), 0x11, 20);
+    memset(fprs.data() + 40, 0x33, 20);
+    tlv_append(disc, 0xC5, fprs);
+
+    std::vector<uint8_t> top;
+    tlv_append(top, 0x4F, aid);
+    tlv_append(top, 0x5F52, historical);
+    tlv_append(top, 0x73, disc);
+    return make_tlv(0x6E, top);
+}
+
+} // namespace
+
+TEST_F(rnp_tests, test_smartcard_tlv_parse)
+{
+    std::vector<rnp::smartcard::Tlv> tlvs;
+
+    assert_true(rnp::smartcard::parse_tlvs(nullptr, 0, tlvs));
+    assert_int_equal(tlvs.size(), 0);
+
+    /* short length, single-byte tag */
+    std::vector<uint8_t> buf = {0x4F, 0x03, 0x01, 0x02, 0x03};
+    assert_true(rnp::smartcard::parse_tlvs(buf.data(), buf.size(), tlvs));
+    assert_int_equal(tlvs.size(), 1);
+    assert_int_equal(tlvs[0].tag, 0x4F);
+    assert_true(tlvs[0].value == std::vector<uint8_t>({0x01, 0x02, 0x03}));
+
+    /* two-byte tag, zero-length value */
+    tlvs.clear();
+    buf = {0x5F, 0x52, 0x00};
+    assert_true(rnp::smartcard::parse_tlvs(buf.data(), buf.size(), tlvs));
+    assert_int_equal(tlvs.size(), 1);
+    assert_int_equal(tlvs[0].tag, 0x5F52);
+    assert_true(tlvs[0].value.empty());
+
+    /* 0x81 length form */
+    tlvs.clear();
+    std::vector<uint8_t> value(200);
+    for (size_t i = 0; i < value.size(); i++) {
+        value[i] = static_cast<uint8_t>(i);
+    }
+    buf.clear();
+    tlv_append(buf, 0x73, value);
+    assert_true(rnp::smartcard::parse_tlvs(buf.data(), buf.size(), tlvs));
+    assert_int_equal(tlvs.size(), 1);
+    assert_int_equal(tlvs[0].tag, 0x73);
+    assert_true(tlvs[0].value == value);
+
+    /* 0x82 length form */
+    tlvs.clear();
+    value.resize(300);
+    buf.clear();
+    tlv_append(buf, 0x73, value);
+    assert_true(rnp::smartcard::parse_tlvs(buf.data(), buf.size(), tlvs));
+    assert_int_equal(tlvs.size(), 1);
+    assert_true(tlvs[0].value == value);
+
+    /* nested: parse the inner block of a container */
+    tlvs.clear();
+    std::vector<uint8_t> inner = make_tlv(0xC1, {0x01, 0x08, 0x00, 0x00, 0x11, 0x00});
+    buf = make_tlv(0x73, inner);
+    assert_true(rnp::smartcard::parse_tlvs(buf.data(), buf.size(), tlvs));
+    assert_int_equal(tlvs.size(), 1);
+    std::vector<rnp::smartcard::Tlv> nested;
+    assert_true(
+      rnp::smartcard::parse_tlvs(tlvs[0].value.data(), tlvs[0].value.size(), nested));
+    assert_int_equal(nested.size(), 1);
+    assert_int_equal(nested[0].tag, 0xC1);
+
+    /* malformed inputs */
+    tlvs.clear();
+    std::vector<std::vector<uint8_t>> bad = {
+      {0x4F},                         /* tag without length */
+      {0x4F, 0x02, 0x00},             /* value shorter than length */
+      {0x1F},                         /* two-byte tag without second byte */
+      {0x5F, 0x52},                   /* tag without length */
+      {0x4F, 0x80},                   /* indefinite length */
+      {0x4F, 0x83, 0x01, 0x02, 0x03}, /* more than two length octets */
+      {0x4F, 0x81},                   /* truncated length */
+      {0x4F, 0x82, 0x01},             /* truncated two-octet length */
+      {0x4F, 0x04, 0x00, 0x00},       /* truncated value */
+      {0x4F, 0x00, 0x99},             /* incomplete trailing TLV */
+      {0x4F, 0x01, 0xAA, 0x4F, 0x01}, /* trailing truncated value */
+      {0x4F, 0x82, 0xFF, 0xFF, 0x00}, /* length far past the end */
+    };
+    for (const auto &input : bad) {
+        assert_false(rnp::smartcard::parse_tlvs(input.data(), input.size(), tlvs));
+    }
+
+    /* find_tlv */
+    tlvs.clear();
+    buf = {0x4F, 0x01, 0xAA, 0xC5, 0x02, 0xBB, 0xCC, 0x4F, 0x01, 0xDD};
+    assert_true(rnp::smartcard::parse_tlvs(buf.data(), buf.size(), tlvs));
+    assert_int_equal(tlvs.size(), 3);
+    const auto *found = rnp::smartcard::find_tlv(tlvs, 0x4F);
+    assert_non_null(found);
+    assert_true(found->value == std::vector<uint8_t>({0xAA}));
+    assert_non_null(rnp::smartcard::find_tlv(tlvs, 0xC5));
+    assert_null(rnp::smartcard::find_tlv(tlvs, 0x5F52));
+}
+
+TEST_F(rnp_tests, test_smartcard_card_info_parse)
+{
+    rnp::smartcard::CardInfo info;
+    std::vector<uint8_t>     data = test_card_application_data();
+    assert_true(rnp::smartcard::parse_card_info(data, info));
+
+    assert_true(info.aid == test_card_aid());
+
+    /* RSA-2048, e = 17 bits, format 0 */
+    assert_int_equal(info.attrs[0].alg, 1);
+    assert_int_equal(info.attrs[0].rsa_bits, 2048);
+    assert_int_equal(info.attrs[0].rsa_e_bits, 17);
+    assert_int_equal(info.attrs[0].rsa_format, 0);
+    assert_true(info.attrs[0].oid.empty());
+
+    /* ECDSA / ECDH P-256 OID */
+    std::vector<uint8_t> p256 = {0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07};
+    assert_int_equal(info.attrs[1].alg, 19);
+    assert_true(info.attrs[1].oid == p256);
+    assert_int_equal(info.attrs[2].alg, 18);
+    assert_true(info.attrs[2].oid == p256);
+
+    /* fingerprint slots: 0 and 2 set, 1 empty */
+    assert_true(info.has_fprs[0]);
+    assert_false(info.has_fprs[1]);
+    assert_true(info.has_fprs[2]);
+    assert_int_equal(info.fprs[0].size(), 20);
+    assert_true(info.fprs[0] == std::vector<uint8_t>(20, 0x11));
+    assert_true(info.fprs[2] == std::vector<uint8_t>(20, 0x33));
+
+    /* historical bytes: command chaining and extended Lc/Le supported */
+    assert_true(info.cmd_chaining);
+    assert_true(info.ext_lc_le);
+
+    /* clean info */
+    rnp::smartcard::CardInfo empty;
+    assert_true(rnp::smartcard::parse_card_info(data, empty));
+    assert_true(empty.has_fprs[0]);
+
+    /* a C5 shorter than 60 bytes yields no fingerprints */
+    rnp::smartcard::CardInfo shortfpr;
+    std::vector<uint8_t>     top;
+    std::vector<uint8_t>     disc;
+    tlv_append(disc, 0xC5, std::vector<uint8_t>(20, 0x11));
+    tlv_append(top, 0x4F, test_card_aid());
+    tlv_append(top, 0x73, disc);
+    assert_true(rnp::smartcard::parse_card_info(make_tlv(0x6E, top), shortfpr));
+    assert_false(shortfpr.has_fprs[0]);
+
+    /* historical bytes without the capability bits */
+    rnp::smartcard::CardInfo nohist;
+    std::vector<uint8_t> hist = {0x00, 0x73, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    top.clear();
+    disc.clear();
+    tlv_append(disc, 0xC1, {0x01, 0x08, 0x00, 0x00, 0x11, 0x00});
+    tlv_append(top, 0x4F, test_card_aid());
+    tlv_append(top, 0x5F52, hist);
+    tlv_append(top, 0x73, disc);
+    assert_true(rnp::smartcard::parse_card_info(make_tlv(0x6E, top), nohist));
+    assert_false(nohist.cmd_chaining);
+    assert_false(nohist.ext_lc_le);
+
+    /* only command chaining */
+    rnp::smartcard::CardInfo chaining_only;
+    hist[4] = 0x80;
+    top.clear();
+    tlv_append(top, 0x4F, test_card_aid());
+    tlv_append(top, 0x5F52, hist);
+    tlv_append(top, 0x73, disc);
+    assert_true(rnp::smartcard::parse_card_info(make_tlv(0x6E, top), chaining_only));
+    assert_true(chaining_only.cmd_chaining);
+    assert_false(chaining_only.ext_lc_le);
+
+    /* malformed / incomplete application data */
+    rnp::smartcard::CardInfo bad;
+    assert_false(rnp::smartcard::parse_card_info({}, bad));
+    assert_false(rnp::smartcard::parse_card_info(make_tlv(0x4F, test_card_aid()), bad));
+    top.clear();
+    tlv_append(top, 0x4F, test_card_aid());
+    assert_false(rnp::smartcard::parse_card_info(make_tlv(0x6E, top), bad));
+    top.clear();
+    tlv_append(top, 0x4F, std::vector<uint8_t>(15, 0xAA));
+    tlv_append(top, 0x73, disc);
+    assert_false(rnp::smartcard::parse_card_info(make_tlv(0x6E, top), bad));
+    top.clear();
+    tlv_append(top, 0x4F, test_card_aid());
+    tlv_append(top, 0x73, std::vector<uint8_t>{0xC1, 0x05, 0x01});
+    assert_false(rnp::smartcard::parse_card_info(make_tlv(0x6E, top), bad));
+}
+
+TEST_F(rnp_tests, test_smartcard_serial_and_attributes)
+{
+    rnp::smartcard::CardInfo info;
+    info.aid = test_card_aid();
+
+    /* raw AID as serial */
+    assert_true(rnp::smartcard::serial_matches(info, test_card_aid()));
+
+    /* GnuPG form: version bytes 6 and 7 zeroed */
+    std::vector<uint8_t> gpg_serial = test_card_aid();
+    gpg_serial[6] = 0;
+    gpg_serial[7] = 0;
+    assert_true(rnp::smartcard::serial_matches(info, gpg_serial));
+
+    gpg_serial[15] ^= 1;
+    assert_false(rnp::smartcard::serial_matches(info, gpg_serial));
+    assert_false(rnp::smartcard::serial_matches(info, std::vector<uint8_t>(15, 0)));
+
+    /* algorithm attributes */
+    rnp::smartcard::KeyAttr rsa;
+    rnp::smartcard::parse_key_attr({0x01, 0x08, 0x00, 0x00, 0x11, 0x00}, rsa);
+    assert_true(rnp::smartcard::attr_supports_key(rsa, PGP_PKA_RSA));
+    assert_true(rnp::smartcard::attr_supports_key(rsa, PGP_PKA_RSA_ENCRYPT_ONLY));
+    assert_true(rnp::smartcard::attr_supports_key(rsa, PGP_PKA_RSA_SIGN_ONLY));
+    assert_false(rnp::smartcard::attr_supports_key(rsa, PGP_PKA_ECDSA));
+    assert_false(rnp::smartcard::attr_supports_key(rsa, PGP_PKA_ECDH));
+    assert_false(rnp::smartcard::attr_supports_key(rsa, PGP_PKA_ELGAMAL));
+
+    rnp::smartcard::KeyAttr ecdh;
+    rnp::smartcard::parse_key_attr({0x12, 0x2A, 0x86, 0x48}, ecdh);
+    assert_int_equal(ecdh.alg, 18);
+    assert_true(rnp::smartcard::attr_supports_key(ecdh, PGP_PKA_ECDH));
+    assert_false(rnp::smartcard::attr_supports_key(ecdh, PGP_PKA_ECDSA));
+
+    rnp::smartcard::KeyAttr ecdsa;
+    rnp::smartcard::parse_key_attr({0x13, 0x2A, 0x86, 0x48}, ecdsa);
+    assert_true(rnp::smartcard::attr_supports_key(ecdsa, PGP_PKA_ECDSA));
+    assert_false(rnp::smartcard::attr_supports_key(ecdsa, PGP_PKA_ECDH));
+
+    rnp::smartcard::KeyAttr eddsa;
+    rnp::smartcard::parse_key_attr(
+      {0x16, 0x2B, 0x06, 0x01, 0x04, 0x01, 0xDA, 0x47, 0x0F, 0x01}, eddsa);
+    assert_true(rnp::smartcard::attr_supports_key(eddsa, PGP_PKA_EDDSA));
+#if defined(ENABLE_CRYPTO_REFRESH)
+    assert_true(rnp::smartcard::attr_supports_key(eddsa, PGP_PKA_ED25519));
+#endif
+    assert_false(rnp::smartcard::attr_supports_key(eddsa, PGP_PKA_RSA));
+
+    /* unknown algorithm attributes never claim support */
+    rnp::smartcard::KeyAttr unknown;
+    rnp::smartcard::parse_key_attr({0x99, 0x01, 0x02}, unknown);
+    assert_int_equal(unknown.alg, 0x99);
+    assert_false(rnp::smartcard::attr_supports_key(unknown, PGP_PKA_RSA));
+    assert_false(rnp::smartcard::attr_supports_key(unknown, PGP_PKA_ECDSA));
+
+    /* empty attribute: no algorithm */
+    rnp::smartcard::KeyAttr none;
+    rnp::smartcard::parse_key_attr({}, none);
+    assert_int_equal(none.alg, 0);
+
+    /* DigestInfo prefixes */
+    std::vector<uint8_t> sha256 = rnp::smartcard::digest_info_prefix(PGP_HASH_SHA256);
+    assert_int_equal(sha256.size(), 19);
+    assert_memory_equal(sha256.data(),
+                        "\x30\x31\x30\x0d\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x01"
+                        "\x05\x00\x04\x20",
+                        sha256.size());
+    assert_int_equal(rnp::smartcard::digest_info_prefix(PGP_HASH_SHA1).size(), 15);
+    assert_int_equal(rnp::smartcard::digest_info_prefix(PGP_HASH_SHA512).size(), 19);
+    assert_true(rnp::smartcard::digest_info_prefix(PGP_HASH_UNKNOWN).empty());
+    assert_true(rnp::smartcard::digest_info_prefix(PGP_HASH_SHA3_256).empty());
+}
+
+TEST_F(rnp_tests, test_smartcard_apdu_encode)
+{
+    std::vector<uint8_t> cmd;
+
+    /* case 1: no data, no Le */
+    assert_true(rnp::smartcard::apdu_encode(0xCA, 0x00, 0x6E, {}, 0, cmd));
+    assert_true(cmd == std::vector<uint8_t>({0x00, 0xCA, 0x00, 0x6E}));
+
+    /* le 256 is encoded as 0x00 in the short form */
+    assert_true(rnp::smartcard::apdu_encode(0xCA, 0x00, 0x6E, {}, 256, cmd));
+    assert_true(cmd == std::vector<uint8_t>({0x00, 0xCA, 0x00, 0x6E, 0x00}));
+
+    /* case 3: data, no Le */
+    assert_true(rnp::smartcard::apdu_encode(0x2A, 0x9E, 0x9A, {0xAA, 0xBB}, 0, cmd));
+    assert_true(cmd == std::vector<uint8_t>({0x00, 0x2A, 0x9E, 0x9A, 0x02, 0xAA, 0xBB}));
+
+    /* case 4: data and Le */
+    assert_true(rnp::smartcard::apdu_encode(0x20, 0x00, 0x81, {0x31}, 4, cmd));
+    assert_true(cmd == std::vector<uint8_t>({0x00, 0x20, 0x00, 0x81, 0x01, 0x31, 0x04}));
+
+    /* extended length: data longer than 254 */
+    std::vector<uint8_t> data(255, 0x55);
+    assert_true(rnp::smartcard::apdu_encode(0x2A, 0x9E, 0x9A, data, 0, cmd));
+    assert_int_equal(cmd.size(), 4 + 3 + 255 + 2);
+    assert_int_equal(cmd[4], 0x00);
+    assert_int_equal(cmd[5], 0x00);
+    assert_int_equal(cmd[6], 0xFF);
+    assert_int_equal(cmd.back(), 0x00);
+    assert_int_equal(cmd[cmd.size() - 2], 0x00);
+
+    /* extended length with Le */
+    data.resize(300);
+    assert_true(rnp::smartcard::apdu_encode(0x2A, 0x9E, 0x9A, data, 256, cmd));
+    assert_int_equal(cmd[5], 0x01);
+    assert_int_equal(cmd[6], 0x2C);
+    assert_int_equal(cmd[cmd.size() - 2], 0x01);
+    assert_int_equal(cmd.back(), 0x00);
+
+    /* extended Le of exactly 65536 is encoded as 0x0000 */
+    assert_true(rnp::smartcard::apdu_encode(0x2A, 0x9E, 0x9A, {0x01}, 65536, cmd));
+    assert_int_equal(cmd[cmd.size() - 2], 0x00);
+    assert_int_equal(cmd.back(), 0x00);
+
+    /* extended length without data is rejected */
+    assert_false(rnp::smartcard::apdu_encode(0xCA, 0x00, 0x6E, {}, 300, cmd));
+
+    /* data exceeding the 16-bit length field is rejected */
+    std::vector<uint8_t> huge(0x10000, 0x01);
+    assert_false(rnp::smartcard::apdu_encode(0x2A, 0x9E, 0x9A, huge, 0, cmd));
+}
+
+TEST_F(rnp_tests, test_smartcard_apdu_transact)
+{
+    using rnp::smartcard::ApduResult;
+    using cmd_list = std::vector<std::vector<uint8_t>>;
+
+    /* simple successful response */
+    {
+        ApduResult out;
+        cmd_list   cmds;
+        bool       ok = rnp::smartcard::apdu_transact(
+          [&](const std::vector<uint8_t> &cmd, std::vector<uint8_t> &resp) {
+              cmds.push_back(cmd);
+              resp = {0xAA, 0xBB, 0x90, 0x00};
+              return true;
+          },
+          0xCA,
+          0x00,
+          0x6E,
+          {},
+          256,
+          out);
+        assert_true(ok);
+        assert_int_equal(cmds.size(), 1);
+        assert_true(cmds[0] == std::vector<uint8_t>({0x00, 0xCA, 0x00, 0x6E, 0x00}));
+        assert_true(out.ok());
+        assert_true(out.data == std::vector<uint8_t>({0xAA, 0xBB}));
+    }
+
+    /* GET RESPONSE continuation (61xx) */
+    {
+        ApduResult out;
+        cmd_list   cmds;
+        bool       ok = rnp::smartcard::apdu_transact(
+          [&](const std::vector<uint8_t> &cmd, std::vector<uint8_t> &resp) {
+              cmds.push_back(cmd);
+              if (cmds.size() == 1) {
+                  resp = {0xAA, 0xBB, 0x61, 0x02};
+              } else {
+                  resp = {0xCC, 0xDD, 0x90, 0x00};
+              }
+              return true;
+          },
+          0xCA,
+          0x00,
+          0x6E,
+          {},
+          256,
+          out);
+        assert_true(ok);
+        assert_int_equal(cmds.size(), 2);
+        assert_true(cmds[0] == std::vector<uint8_t>({0x00, 0xCA, 0x00, 0x6E, 0x00}));
+        assert_true(cmds[1] == std::vector<uint8_t>({0x00, 0xC0, 0x00, 0x00, 0x02}));
+        assert_true(out.ok());
+        assert_true(out.data == std::vector<uint8_t>({0xAA, 0xBB, 0xCC, 0xDD}));
+    }
+
+    /* 6Cxx: retry once with the exact Le reported by the card */
+    {
+        ApduResult out;
+        cmd_list   cmds;
+        bool       ok = rnp::smartcard::apdu_transact(
+          [&](const std::vector<uint8_t> &cmd, std::vector<uint8_t> &resp) {
+              cmds.push_back(cmd);
+              if (cmds.size() == 1) {
+                  resp = {0x6C, 0x04};
+              } else {
+                  resp = {0x11, 0x22, 0x33, 0x44, 0x90, 0x00};
+              }
+              return true;
+          },
+          0xCA,
+          0x00,
+          0x6E,
+          {},
+          256,
+          out);
+        assert_true(ok);
+        assert_int_equal(cmds.size(), 2);
+        assert_true(cmds[0] == std::vector<uint8_t>({0x00, 0xCA, 0x00, 0x6E, 0x00}));
+        assert_true(cmds[1] == std::vector<uint8_t>({0x00, 0xCA, 0x00, 0x6E, 0x04}));
+        assert_true(out.ok());
+        assert_true(out.data == std::vector<uint8_t>({0x11, 0x22, 0x33, 0x44}));
+    }
+
+    /* 6C00 means 256 and is retried only once */
+    {
+        ApduResult out;
+        cmd_list   cmds;
+        bool       ok = rnp::smartcard::apdu_transact(
+          [&](const std::vector<uint8_t> &cmd, std::vector<uint8_t> &resp) {
+              cmds.push_back(cmd);
+              resp = {0x6C, 0x00};
+              return true;
+          },
+          0xCA,
+          0x00,
+          0x6E,
+          {},
+          256,
+          out);
+        assert_true(ok);
+        assert_int_equal(cmds.size(), 2);
+        assert_true(cmds[0] == cmds[1]);
+        assert_int_equal(out.sw, 0x6C00);
+    }
+
+    /* transport errors and short responses fail */
+    {
+        ApduResult out;
+        assert_false(rnp::smartcard::apdu_transact(
+          [](const std::vector<uint8_t> &, std::vector<uint8_t> &) { return false; },
+          0xCA,
+          0x00,
+          0x6E,
+          {},
+          256,
+          out));
+        assert_false(rnp::smartcard::apdu_transact(
+          [](const std::vector<uint8_t> &, std::vector<uint8_t> &resp) {
+              resp = {0x90};
+              return true;
+          },
+          0xCA,
+          0x00,
+          0x6E,
+          {},
+          256,
+          out));
+    }
+
+    /* a card that keeps answering 61xx without data is bounded */
+    {
+        ApduResult out;
+        int        calls = 0;
+        bool       ok = rnp::smartcard::apdu_transact(
+          [&](const std::vector<uint8_t> &cmd, std::vector<uint8_t> &resp) {
+              calls++;
+              resp = {0x61, 0x10};
+              return true;
+          },
+          0xCA,
+          0x00,
+          0x6E,
+          {},
+          256,
+          out);
+        assert_false(ok);
+        assert_int_equal(calls, 257);
+    }
+
+    /* non-success status is passed through */
+    {
+        ApduResult out;
+        bool       ok = rnp::smartcard::apdu_transact(
+          [](const std::vector<uint8_t> &, std::vector<uint8_t> &resp) {
+              resp = {0x63, 0xC3};
+              return true;
+          },
+          0x20,
+          0x00,
+          0x81,
+          {0x31, 0x32},
+          0,
+          out);
+        assert_true(ok);
+        assert_int_equal(out.sw, 0x63C3);
+        assert_false(out.ok());
+        assert_true(out.data.empty());
+    }
+}
+
+TEST_F(rnp_tests, test_fuzz_smartcard)
+{
+    auto data = test_card_application_data();
+    assert_int_equal(smartcard_LLVMFuzzerTestOneInput(data.data(), data.size()), 0);
+
+    std::vector<uint8_t> bad = {0x6E, 0x82, 0xFF, 0xFF, 0x61, 0x00, 0x6C, 0x00};
+    assert_int_equal(smartcard_LLVMFuzzerTestOneInput(bad.data(), bad.size()), 0);
+
+    std::vector<uint8_t> empty;
+    assert_int_equal(smartcard_LLVMFuzzerTestOneInput(empty.data(), empty.size()), 0);
+}

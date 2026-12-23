@@ -106,6 +106,7 @@ set(RNP_TEST_SOURCES
   ../fuzzing/verify_detached.c
   ../fuzzing/verify.c
   ../fuzzing/ffi_ops.c
+  ../fuzzing/smartcard.cpp
   algorithm-registry.cpp
   cipher.cpp
   cipher_cxx.cpp
@@ -124,6 +125,7 @@ set(RNP_TEST_SOURCES
   ffi-key-prop.cpp
   ffi-key.cpp
   ffi-smartcard.cpp
+  smartcard.cpp
   file-utils.cpp
   dll-verify.cpp
   generatekey.cpp
