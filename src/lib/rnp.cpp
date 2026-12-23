@@ -27,6 +27,7 @@
 
 #include "crypto/common.h"
 #include "key.hpp"
+#include "smartcard.hpp"
 #include "userid.hpp"
 #include "entropy_encoding.hpp"
 #include "defaults.h"
@@ -4660,14 +4661,16 @@ rnp_key_get_revocation(rnp_ffi_t            ffi,
     if (!fill_revocation_reason(ffi, revinfo, code, reason)) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    /* unlock the secret key if needed */
+    /* unlock the secret key if needed; token keys are unlocked by the card */
     rnp::KeyLocker revlock(*revoker);
-    if (revoker->is_locked() && !revoker->unlock(ffi->pass_provider)) {
+    if (!revoker->is_on_token() && revoker->is_locked() &&
+        !revoker->unlock(ffi->pass_provider)) {
         FFI_LOG(ffi, "Failed to unlock secret key");
         return RNP_ERROR_BAD_PASSWORD;
     }
     try {
-        revoker->gen_revocation(revinfo, halg, key->pkt(), sig, ffi->context);
+        revoker->gen_revocation(
+          revinfo, halg, key->pkt(), sig, ffi->context, &ffi->pass_provider);
     } catch (const rnp::rnp_exception &e) {
         FFI_LOG(ffi, "Failed to generate revocation signature: %s", e.what());
         return e.code();
@@ -4692,7 +4695,8 @@ check_revocation_issuer(rnp_key_handle_t key, rnp::Key *exkey, rnp::Key *revoker
         return RNP_ERROR_BAD_PARAMETERS;
     }
 #endif
-    if (!((revoker->is_primary()) || (revoker->can_certify())) || !revoker->has_secret()) {
+    if (!((revoker->is_primary()) || (revoker->can_certify())) ||
+        (!revoker->has_secret() && !revoker->is_on_token())) {
         FFI_LOG(key->ffi, "Revoker key cannot issue certifications");
         return RNP_ERROR_BAD_PARAMETERS;
     }
@@ -6558,20 +6562,25 @@ try {
     info.key_expiration = expiration;
     info.primary = primary;
 
-    /* obtain and unlok secret key */
+    /* obtain and unlock secret key */
     auto *secret_key = get_key_require_secret(handle);
-    if (!secret_key || !secret_key->usable_for(PGP_OP_ADD_USERID)) {
-        if (secret_key && secret_key->is_on_token()) {
+    if (!secret_key) {
+        return RNP_ERROR_NO_SUITABLE_KEY;
+    }
+    if (!secret_key->usable_for(PGP_OP_ADD_USERID)) {
+        if (!secret_key->is_on_token()) {
+            return RNP_ERROR_NO_SUITABLE_KEY;
+        }
+        if (!rnp::smartcard::key_available(*secret_key, PGP_OP_CERTIFY)) {
             return RNP_ERROR_KEY_ON_TOKEN;
         }
-        return RNP_ERROR_NO_SUITABLE_KEY;
     }
     auto *public_key = get_key_prefer_public(handle);
     if (!public_key && secret_key->format == rnp::KeyFormat::G10) {
         return RNP_ERROR_NO_SUITABLE_KEY;
     }
     rnp::KeyLocker seclock(*secret_key);
-    if (secret_key->is_locked() &&
+    if (!secret_key->is_on_token() && secret_key->is_locked() &&
         !secret_key->unlock(handle->ffi->pass_provider, PGP_OP_ADD_USERID)) {
         return RNP_ERROR_BAD_PASSWORD;
     }
@@ -6590,7 +6599,8 @@ try {
         FFI_LOG(handle->ffi, "Refusing to certify userid with deprecated/disallowed key alg");
         return RNP_ERROR_DEPRECATED_ALGORITHM;
     }
-    secret_key->add_uid_cert(info, hash_alg, handle->ffi->context, public_key);
+    secret_key->add_uid_cert(
+      info, hash_alg, handle->ffi->context, public_key, &handle->ffi->pass_provider);
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -6626,21 +6636,27 @@ try {
 
     /* obtain and unlock secret key */
     auto *secret_key = get_key_require_secret(handle);
-    if (!secret_key || !secret_key->usable_for(PGP_OP_ADD_USERID)) {
-        if (secret_key && secret_key->is_on_token()) {
+    if (!secret_key) {
+        return RNP_ERROR_NO_SUITABLE_KEY;
+    }
+    if (!secret_key->usable_for(PGP_OP_ADD_USERID)) {
+        if (!secret_key->is_on_token()) {
+            return RNP_ERROR_NO_SUITABLE_KEY;
+        }
+        if (!rnp::smartcard::key_available(*secret_key, PGP_OP_CERTIFY)) {
             return RNP_ERROR_KEY_ON_TOKEN;
         }
-        return RNP_ERROR_NO_SUITABLE_KEY;
     }
     auto *public_key = get_key_prefer_public(handle);
     /* Note: add_photo_cert() rejects G10 and non-primary keys. */
     rnp::KeyLocker seclock(*secret_key);
-    if (secret_key->is_locked() &&
+    if (!secret_key->is_on_token() && secret_key->is_locked() &&
         !secret_key->unlock(handle->ffi->pass_provider, PGP_OP_ADD_USERID)) {
         return RNP_ERROR_BAD_PASSWORD;
     }
     std::vector<uint8_t> image((const uint8_t *) photo, (const uint8_t *) photo + photo_size);
-    secret_key->add_photo_cert(image, info, hash_alg, handle->ffi->context, public_key);
+    secret_key->add_photo_cert(
+      image, info, hash_alg, handle->ffi->context, public_key, &handle->ffi->pass_provider);
     return RNP_SUCCESS;
 }
 FFI_GUARD

@@ -98,10 +98,14 @@ TEST_F(rnp_tests, test_ffi_smartcard_pin_kdf)
 TEST_F(rnp_tests, test_ffi_smartcard_live)
 {
     /* Opt-in live test against a card provisioned with GnuPG. Copy an exported
-     * secret stub key to ./smartcard-stub.pgp in the test working directory and set
+     * secret stub key to ./smartcard-stub.pgp in the test working directory (or
+     * point RNP_TEST_SMARTCARD_STUB to it) and set
      *   RNP_TEST_SMARTCARD_FPR - fingerprint of its primary key
      *   RNP_TEST_SMARTCARD_PIN - user PIN (default: 123456) */
-    const char *stub = "smartcard-stub.pgp";
+    const char *stub = getenv("RNP_TEST_SMARTCARD_STUB");
+    if (!stub || !*stub) {
+        stub = "smartcard-stub.pgp";
+    }
     const char *fpr = getenv("RNP_TEST_SMARTCARD_FPR");
     if (!fpr) {
         GTEST_SKIP() << "RNP_TEST_SMARTCARD_FPR not set";
@@ -215,6 +219,27 @@ TEST_F(rnp_tests, test_ffi_smartcard_live)
     rnp_op_sign_destroy(op);
     rnp_input_destroy(min);
     rnp_output_destroy(sigout2);
+
+    /* certify a new user ID with the card primary key */
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) pin));
+    assert_rnp_success(
+      rnp_key_add_uid(key, "Card Live <card-live@rnp>", "SHA256", 0, 0, false));
+    size_t uidcount = 0;
+    assert_rnp_success(rnp_key_get_uid_count(key, &uidcount));
+    assert_int_equal(uidcount, 2);
+
+    /* change the key expiration by re-signing with the card */
+    assert_rnp_success(rnp_key_set_expiration(key, 86400));
+    uint32_t expiry = 0;
+    assert_rnp_success(rnp_key_get_expiration(key, &expiry));
+    assert_int_equal(expiry, 86400);
+
+    /* revoke the card key: the revocation is signed by the card */
+    assert_rnp_success(rnp_key_revoke(key, 0, "SHA256", NULL, NULL));
+    bool revoked = false;
+    assert_rnp_success(rnp_key_is_revoked(key, &revoked));
+    assert_true(revoked);
 
     rnp_key_handle_destroy(key);
     rnp_ffi_destroy(ffi);

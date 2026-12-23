@@ -1483,46 +1483,6 @@ cleartext_dst_write(pgp_dest_t *dst, const void *buf, size_t len)
     return RNP_SUCCESS;
 }
 
-struct smartcard_signer_ctx {
-    const rnp::Key *               key;
-    const pgp_password_provider_t *password_provider;
-};
-
-static rnp_result_t
-smartcard_signer_cb(void *         app_ctx,
-                    const uint8_t *fingerprint,
-                    size_t         fingerprint_len,
-                    uint8_t        key_alg,
-                    uint8_t        hash_alg,
-                    const uint8_t *hash,
-                    size_t         hash_len,
-                    uint8_t **     sig_out,
-                    size_t *       sig_len_out)
-{
-    (void) fingerprint;
-    (void) fingerprint_len;
-    (void) key_alg;
-    auto *               ctx = static_cast<smartcard_signer_ctx *>(app_ctx);
-    std::vector<uint8_t> digest(hash, hash + hash_len);
-    std::vector<uint8_t> raw;
-    auto                 ret = rnp::smartcard::sign(
-      *ctx->key, static_cast<pgp_hash_alg_t>(hash_alg), digest, *ctx->password_provider, raw);
-    if (ret) {
-        return ret;
-    }
-    if (raw.empty()) {
-        return RNP_ERROR_SIGNING_FAILED;
-    }
-    auto buf = static_cast<uint8_t *>(malloc(raw.size()));
-    if (!buf) {
-        return RNP_ERROR_OUT_OF_MEMORY;
-    }
-    memcpy(buf, raw.data(), raw.size());
-    *sig_out = buf;
-    *sig_len_out = raw.size();
-    return RNP_SUCCESS;
-}
-
 static void
 signed_fill_signature(pgp_dest_signed_param_t &param,
                       pgp::pkt::Signature &    sig,
@@ -1577,9 +1537,9 @@ signed_fill_signature(pgp_dest_signed_param_t &param,
     }
     if (signer.key->is_on_token()) {
         /* the private-key operation is delegated to the PC/SC smartcard driver */
-        smartcard_signer_ctx  token_ctx{signer.key, param.password_provider};
-        rnp_external_signer_t token_signer;
-        token_signer.cb = smartcard_signer_cb;
+        rnp::smartcard::SignerContext token_ctx{signer.key, param.password_provider};
+        rnp_external_signer_t         token_signer;
+        token_signer.cb = rnp::smartcard::signer_cb;
         token_signer.app_ctx = &token_ctx;
         signature_calculate_external(sig,
                                      signer.key->fp(),

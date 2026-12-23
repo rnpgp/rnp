@@ -80,6 +80,25 @@ bool pcsc_available();
 bool derive_pin_hash(
   const uint8_t *kdf, size_t kdf_len, uint8_t p2, const char *pin, std::vector<uint8_t> &out);
 
+/* Context for signer_cb(): the token key and the password provider used to
+ * obtain the card PIN. */
+struct SignerContext {
+    const rnp::Key *               key;
+    const pgp_password_provider_t *password_provider;
+};
+
+/* External-signer callback adapter that signs through the PC/SC smartcard
+ * driver. app_ctx must point to a SignerContext that outlives the call. */
+rnp_result_t signer_cb(void *         app_ctx,
+                       const uint8_t *fingerprint,
+                       size_t         fingerprint_len,
+                       uint8_t        key_alg,
+                       uint8_t        hash_alg,
+                       const uint8_t *hash,
+                       size_t         hash_len,
+                       uint8_t **     sig_out,
+                       size_t *       sig_len_out);
+
 } // namespace smartcard
 } // namespace rnp
 

@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <utility>
 #include <vector>
@@ -912,6 +913,41 @@ sign(const rnp::Key &               key,
         return RNP_ERROR_SIGNING_FAILED;
     }
     raw_sig = std::move(res.data);
+    return RNP_SUCCESS;
+}
+
+rnp_result_t
+signer_cb(void *         app_ctx,
+          const uint8_t *fingerprint,
+          size_t         fingerprint_len,
+          uint8_t        key_alg,
+          uint8_t        hash_alg,
+          const uint8_t *hash,
+          size_t         hash_len,
+          uint8_t **     sig_out,
+          size_t *       sig_len_out)
+{
+    (void) fingerprint;
+    (void) fingerprint_len;
+    (void) key_alg;
+    auto *               ctx = static_cast<SignerContext *>(app_ctx);
+    std::vector<uint8_t> digest(hash, hash + hash_len);
+    std::vector<uint8_t> raw;
+    auto                 ret = rnp::smartcard::sign(
+      *ctx->key, static_cast<pgp_hash_alg_t>(hash_alg), digest, *ctx->password_provider, raw);
+    if (ret) {
+        return ret;
+    }
+    if (raw.empty()) {
+        return RNP_ERROR_SIGNING_FAILED;
+    }
+    auto buf = static_cast<uint8_t *>(malloc(raw.size()));
+    if (!buf) {
+        return RNP_ERROR_OUT_OF_MEMORY;
+    }
+    memcpy(buf, raw.data(), raw.size());
+    *sig_out = buf;
+    *sig_len_out = raw.size();
     return RNP_SUCCESS;
 }
 
