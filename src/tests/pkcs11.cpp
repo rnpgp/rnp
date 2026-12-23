@@ -398,6 +398,11 @@ TEST_F(rnp_tests, test_ffi_pkcs11_sign_soft_hsm)
     rnp_op_generate_destroy(subop);
     rnp_key_handle_t ecdh_key = NULL;
     assert_rnp_success(rnp_key_get_subkey_at(key, 0, &ecdh_key));
+    assert_rnp_success(rnp_key_is_on_pkcs11(ecdh_key, &on_pkcs11));
+    assert_false(on_pkcs11);
+    char *pinfo_none = NULL;
+    assert_int_equal(rnp_key_get_pkcs11_info(ecdh_key, &pinfo_none),
+                     RNP_ERROR_NO_SUITABLE_KEY);
 
     auto *ecdh_mat = dynamic_cast<pgp::ECDHKeyMaterial *>(ecdh_key->sec->material());
     assert_non_null(ecdh_mat);
