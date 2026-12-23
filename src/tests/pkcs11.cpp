@@ -39,6 +39,7 @@
 #include "key.hpp"
 #include "key_material.hpp"
 #include "pkcs11.hpp"
+#include <nlohmann/json.hpp>
 
 #ifndef _WIN32
 #include <fcntl.h>
@@ -363,6 +364,25 @@ TEST_F(rnp_tests, test_ffi_pkcs11_sign_soft_hsm)
     assert_rnp_success(rnp_key_set_pkcs11(key, "pkcs11:token=rnp-test;object=rnp-ec;id=%01"));
     assert_rnp_success(
       rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "1234"));
+
+    bool on_pkcs11 = false;
+    assert_rnp_success(rnp_key_is_on_pkcs11(key, &on_pkcs11));
+    assert_true(on_pkcs11);
+    assert_int_equal(rnp_key_is_on_pkcs11(NULL, &on_pkcs11), RNP_ERROR_NULL_POINTER);
+    char *pinfo = NULL;
+    assert_rnp_success(rnp_key_get_pkcs11_info(key, &pinfo));
+    assert_non_null(pinfo);
+    {
+        auto jso = nlohmann::ordered_json::parse(pinfo);
+        assert_string_equal(jso.at("protection").get<std::string>().c_str(), "PKCS#11");
+        assert_string_equal(jso.at("uri").get<std::string>().c_str(),
+                            "pkcs11:token=rnp-test;object=rnp-ec;id=%01");
+        assert_string_equal(jso.at("token").get<std::string>().c_str(), "rnp-test");
+        assert_string_equal(jso.at("object").get<std::string>().c_str(), "rnp-ec");
+        assert_string_equal(jso.at("id").get<std::string>().c_str(), "01");
+    }
+    rnp_buffer_destroy(pinfo);
+    assert_int_equal(rnp_key_get_pkcs11_info(key, NULL), RNP_ERROR_NULL_POINTER);
 
     /* detached signature is computed on the token and verifies with rnp */
     const std::string msg = "pkcs11 signed message";
