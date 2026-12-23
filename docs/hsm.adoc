@@ -39,8 +39,10 @@ Passing `NULL` or an empty string removes the binding.
 
 == Operations
 
-Signing (RSA PKCS#1 v1.5 and ECDSA) and RSA PKESK decryption are performed
-on the token. The token PIN is requested through the password provider
+Signing (RSA PKCS#1 v1.5 and ECDSA) and PKESK decryption (RSA and ECDH;
+for ECDH the shared secret is derived on the token with `CKM_ECDH1_DERIVE`
+and rnp performs the RFC 6637 KDF and key unwrap) are performed on the
+token. The token PIN is requested through the password provider
 registered with `rnp_ffi_set_pass_provider()` with operation `"sign"` or
 `"decrypt"`. A wrong or cancelled PIN fails with
 `RNP_ERROR_BAD_PASSWORD`; a missing token or key object fails with

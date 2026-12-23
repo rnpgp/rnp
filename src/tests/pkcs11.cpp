@@ -340,6 +340,67 @@ TEST_F(rnp_tests, test_ffi_pkcs11_sign_soft_hsm)
     rnp_input_destroy(sigin);
     rnp_input_destroy(input);
 
+    /* ECDH subkey decryption through the token */
+    rnp_op_generate_t subop = NULL;
+    assert_rnp_success(rnp_op_generate_subkey_create(&subop, ffi, key, "ECDH"));
+    assert_rnp_success(rnp_op_generate_set_curve(subop, "NIST P-256"));
+    assert_rnp_success(rnp_op_generate_execute(subop));
+    rnp_op_generate_destroy(subop);
+    rnp_key_handle_t ecdh_key = NULL;
+    assert_rnp_success(rnp_key_get_subkey_at(key, 0, &ecdh_key));
+
+    auto *ecdh_mat = dynamic_cast<pgp::ECDHKeyMaterial *>(ecdh_key->sec->material());
+    assert_non_null(ecdh_mat);
+    const pgp::mpi &ecdh_x = ecdh_mat->x();
+    const pgp::mpi &ecdh_p = ecdh_mat->p();
+    assert_int_not_equal(ecdh_x.size(), 0);
+    assert_true(ecdh_x.size() <= 32);
+    assert_true(ecdh_p.size() == 65);
+    assert_int_equal(ecdh_p[0], 0x04);
+    std::vector<uint8_t> ecdh_scalar(32, 0);
+    memcpy(ecdh_scalar.data() + 32 - ecdh_x.size(), ecdh_x.data(), ecdh_x.size());
+    std::vector<uint8_t> ecdh_point(ecdh_p.data(), ecdh_p.data() + ecdh_p.size());
+    const std::string    ecdh_pem = pem_wrap_private_key(p256_pkcs8(ecdh_scalar, ecdh_point));
+    const std::string    ecdh_file = dir + "/ecdh-p256-key.pem";
+    assert_true(write_file(ecdh_file, std::vector<uint8_t>(ecdh_pem.begin(), ecdh_pem.end())));
+    cmd = util + " --import " + ecdh_file +
+          " --token rnp-test --label rnp-ecdh --id 02 --pin 1234";
+    assert_int_equal(system(cmd.c_str()), 0);
+    assert_rnp_success(
+      rnp_key_set_pkcs11(ecdh_key, "pkcs11:token=rnp-test;object=rnp-ecdh;id=%02"));
+
+    /* encrypt to the ECDH key and decrypt on the token */
+    const std::string emsg = "pkcs11 ecdh message";
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) emsg.data(), emsg.size(), false));
+    rnp_output_t encout = NULL;
+    assert_rnp_success(rnp_output_to_memory(&encout, 0));
+    rnp_op_encrypt_t eop = NULL;
+    assert_rnp_success(rnp_op_encrypt_create(&eop, ffi, input, encout));
+    assert_rnp_success(rnp_op_encrypt_add_recipient(eop, ecdh_key));
+    assert_rnp_success(rnp_op_encrypt_execute(eop));
+    rnp_op_encrypt_destroy(eop);
+    rnp_input_destroy(input);
+    uint8_t *encbuf = NULL;
+    size_t   enclen = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(encout, &encbuf, &enclen, false));
+    std::vector<uint8_t> enc(encbuf, encbuf + enclen);
+    rnp_output_destroy(encout);
+    assert_false(enc.empty());
+
+    rnp_input_t encin = NULL;
+    assert_rnp_success(rnp_input_from_memory(&encin, enc.data(), enc.size(), false));
+    rnp_output_t pout = NULL;
+    assert_rnp_success(rnp_output_to_memory(&pout, 0));
+    assert_rnp_success(rnp_decrypt(ffi, encin, pout));
+    rnp_input_destroy(encin);
+    uint8_t *plainbuf = NULL;
+    size_t   plainlen = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(pout, &plainbuf, &plainlen, false));
+    assert_true(std::string(plainbuf, plainbuf + plainlen) == emsg);
+    rnp_output_destroy(pout);
+    rnp_key_handle_destroy(ecdh_key);
+
     /* a wrong PIN fails the signing operation */
     assert_rnp_success(
       rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "9999"));

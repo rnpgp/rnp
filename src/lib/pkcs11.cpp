@@ -49,6 +49,8 @@
 #include "key.hpp"
 #include "key_material.hpp"
 #include "librepgp/stream-packet.h"
+#include "crypto/ec.h"
+#include "crypto/ecdh.h"
 #include "crypto/mem.h"
 #include "logging.h"
 
@@ -88,6 +90,14 @@ struct ck_attribute {
     ck_ulong          ulValueLen;
 };
 
+struct ck_ecdh1_derive_params {
+    ck_ulong kdf;
+    ck_ulong ul_shared_data_len;
+    ck_byte *p_shared_data;
+    ck_ulong ul_public_data_len;
+    ck_byte *p_public_data;
+};
+
 struct ck_token_info {
     char       label[32];
     char       manufacturer_id[32];
@@ -123,6 +133,9 @@ enum fn_index : size_t {
     FN_OPEN_SESSION = 12,
     FN_CLOSE_SESSION = 13,
     FN_LOGIN = 18,
+    FN_DESTROY_OBJECT = 22,
+    FN_GET_ATTRIBUTE_VALUE = 24,
+    FN_SET_ATTRIBUTE_VALUE = 25,
     FN_FIND_OBJECTS_INIT = 26,
     FN_FIND_OBJECTS = 27,
     FN_FIND_OBJECTS_FINAL = 28,
@@ -130,6 +143,7 @@ enum fn_index : size_t {
     FN_DECRYPT = 34,
     FN_SIGN_INIT = 42,
     FN_SIGN = 43,
+    FN_DERIVE_KEY = 62,
 };
 
 constexpr ck_rv CKR_OK = 0x00000000UL;
@@ -146,13 +160,27 @@ constexpr ck_flags CKF_SERIAL_SESSION = 0x00000004UL;
 
 constexpr ck_ulong CKO_PUBLIC_KEY = 2UL;
 constexpr ck_ulong CKO_PRIVATE_KEY = 3UL;
+constexpr ck_ulong CKO_SECRET_KEY = 4UL;
+constexpr ck_ulong CKK_GENERIC_SECRET = 0x00000010UL;
 
 constexpr ck_attribute_type CKA_CLASS = 0x00000000UL;
+constexpr ck_attribute_type CKA_TOKEN = 0x00000001UL;
 constexpr ck_attribute_type CKA_LABEL = 0x00000003UL;
+constexpr ck_attribute_type CKA_VALUE = 0x00000011UL;
+constexpr ck_attribute_type CKA_KEY_TYPE = 0x00000100UL;
 constexpr ck_attribute_type CKA_ID = 0x00000102UL;
+constexpr ck_attribute_type CKA_SENSITIVE = 0x00000103UL;
+constexpr ck_attribute_type CKA_DERIVE = 0x0000010CUL;
+constexpr ck_attribute_type CKA_VALUE_LEN = 0x00000161UL;
+constexpr ck_attribute_type CKA_EXTRACTABLE = 0x00000162UL;
+
+constexpr ck_byte  CK_FALSE = 0;
+constexpr ck_byte  CK_TRUE = 1;
+constexpr ck_ulong CKD_NULL = 0x00000001UL;
 
 constexpr ck_mechanism_type CKM_RSA_PKCS = 0x00000001UL;
 constexpr ck_mechanism_type CKM_ECDSA = 0x00001041UL;
+constexpr ck_mechanism_type CKM_ECDH1_DERIVE = 0x00001050UL;
 
 constexpr ck_user_type CKU_USER = 1UL;
 
@@ -174,6 +202,21 @@ typedef ck_rv (*ck_decrypt_init_fn)(ck_session_handle, ck_mechanism *, ck_object
 typedef ck_rv (*ck_decrypt_fn)(ck_session_handle, ck_byte *, ck_ulong, ck_byte *, ck_ulong *);
 typedef ck_rv (*ck_sign_init_fn)(ck_session_handle, ck_mechanism *, ck_object_handle);
 typedef ck_rv (*ck_sign_fn)(ck_session_handle, ck_byte *, ck_ulong, ck_byte *, ck_ulong *);
+typedef ck_rv (*ck_destroy_object_fn)(ck_session_handle, ck_object_handle);
+typedef ck_rv (*ck_set_attribute_value_fn)(ck_session_handle,
+                                           ck_object_handle,
+                                           ck_attribute *,
+                                           ck_ulong);
+typedef ck_rv (*ck_get_attribute_value_fn)(ck_session_handle,
+                                           ck_object_handle,
+                                           ck_attribute *,
+                                           ck_ulong);
+typedef ck_rv (*ck_derive_key_fn)(ck_session_handle,
+                                  ck_mechanism *,
+                                  ck_object_handle,
+                                  ck_attribute *,
+                                  ck_ulong,
+                                  ck_object_handle *);
 
 template <typename Fn>
 Fn
@@ -612,6 +655,98 @@ sign(const rnp::Key &               key,
     return RNP_SUCCESS;
 }
 
+/* Derive an ECDH shared secret on the token with CKM_ECDH1_DERIVE/CKD_NULL. */
+bool
+derive_ecdh_secret(ck_session_handle           session,
+                   ck_object_handle            priv,
+                   const std::vector<uint8_t> &peer_point,
+                   size_t                      field_size,
+                   rnp::secure_bytes &         secret)
+{
+    auto derive_key = fn_at<ck_derive_key_fn>(*g_fl, FN_DERIVE_KEY);
+    auto get_attr = fn_at<ck_get_attribute_value_fn>(*g_fl, FN_GET_ATTRIBUTE_VALUE);
+    auto destroy = fn_at<ck_destroy_object_fn>(*g_fl, FN_DESTROY_OBJECT);
+    auto set_attr = fn_at<ck_set_attribute_value_fn>(*g_fl, FN_SET_ATTRIBUTE_VALUE);
+    if (!derive_key || !get_attr || !destroy || peer_point.empty() || !field_size) {
+        return false;
+    }
+    /* Keys imported into a token often have CKA_DERIVE cleared; enable it for
+     * this object when the token permits changing the attribute. */
+    if (set_attr) {
+        ck_byte      derive = CK_TRUE;
+        ck_attribute da{};
+        da.type = CKA_DERIVE;
+        da.pValue = &derive;
+        da.ulValueLen = sizeof(derive);
+        set_attr(session, priv, &da, 1);
+    }
+    ck_ecdh1_derive_params params{};
+    params.kdf = CKD_NULL;
+    params.ul_public_data_len = peer_point.size();
+    params.p_public_data = const_cast<uint8_t *>(peer_point.data());
+    ck_mechanism mech{};
+    mech.mechanism = CKM_ECDH1_DERIVE;
+    mech.pParameter = &params;
+    mech.ulParameterLen = sizeof(params);
+
+    ck_ulong     class_value = CKO_SECRET_KEY;
+    ck_ulong     key_type = CKK_GENERIC_SECRET;
+    ck_ulong     value_len = field_size;
+    ck_byte      sensitive = CK_FALSE;
+    ck_byte      extractable = CK_TRUE;
+    ck_byte      token = CK_FALSE;
+    ck_attribute attrs[6];
+    size_t       n = 0;
+    attrs[n].type = CKA_CLASS;
+    attrs[n].pValue = &class_value;
+    attrs[n].ulValueLen = sizeof(class_value);
+    n++;
+    attrs[n].type = CKA_KEY_TYPE;
+    attrs[n].pValue = &key_type;
+    attrs[n].ulValueLen = sizeof(key_type);
+    n++;
+    attrs[n].type = CKA_VALUE_LEN;
+    attrs[n].pValue = &value_len;
+    attrs[n].ulValueLen = sizeof(value_len);
+    n++;
+    attrs[n].type = CKA_SENSITIVE;
+    attrs[n].pValue = &sensitive;
+    attrs[n].ulValueLen = sizeof(sensitive);
+    n++;
+    attrs[n].type = CKA_EXTRACTABLE;
+    attrs[n].pValue = &extractable;
+    attrs[n].ulValueLen = sizeof(extractable);
+    n++;
+    attrs[n].type = CKA_TOKEN;
+    attrs[n].pValue = &token;
+    attrs[n].ulValueLen = sizeof(token);
+    n++;
+
+    ck_object_handle derived = 0;
+    if ((derive_key(session, &mech, priv, attrs, n, &derived) != CKR_OK) || !derived) {
+        return false;
+    }
+    ck_attribute va{};
+    va.type = CKA_VALUE;
+    ck_rv rv = get_attr(session, derived, &va, 1);
+    if ((rv != CKR_OK) || !va.ulValueLen) {
+        destroy(session, derived);
+        return false;
+    }
+    std::vector<uint8_t> value(va.ulValueLen);
+    va.pValue = value.data();
+    rv = get_attr(session, derived, &va, 1);
+    destroy(session, derived);
+    if (rv != CKR_OK) {
+        secure_clear(value.data(), value.size());
+        return false;
+    }
+    value.resize(va.ulValueLen);
+    secret.assign(value.begin(), value.end());
+    secure_clear(value.data(), value.size());
+    return true;
+}
+
 rnp_result_t
 decrypt_session_key(const rnp::Key &               key,
                     const pgp_pk_sesskey_t &       sesskey,
@@ -619,6 +754,62 @@ decrypt_session_key(const rnp::Key &               key,
                     const pgp_password_provider_t &password_provider,
                     rnp::secure_bytes &            out)
 {
+    if (sesskey.alg == PGP_PKA_ECDH) {
+        auto ecdh_mat = dynamic_cast<const pgp::ECDHEncMaterial *>(&encmaterial);
+        auto km = dynamic_cast<const pgp::ECDHKeyMaterial *>(key.material());
+        if (!ecdh_mat || !km) {
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+        Session          session;
+        ck_object_handle priv = 0;
+        rnp_result_t     ret =
+          open_key_session(key, PGP_OP_DECRYPT, password_provider, session, priv);
+        if (ret) {
+            return ret;
+        }
+        pgp::ec::Key eckey{};
+        eckey.curve = key.curve();
+        eckey.kdf_hash_alg = km->kdf_hash_alg();
+        eckey.key_wrap_alg = km->key_wrap_alg();
+        auto curve = pgp::ec::Curve::get(eckey.curve);
+        if (!curve) {
+            return RNP_ERROR_NOT_SUPPORTED;
+        }
+        const size_t field = curve->bytes();
+        if (!field) {
+            return RNP_ERROR_NOT_SUPPORTED;
+        }
+        std::vector<uint8_t> point(ecdh_mat->enc.p.data(),
+                                   ecdh_mat->enc.p.data() + ecdh_mat->enc.p.size());
+        if (eckey.curve == PGP_CURVE_25519) {
+            if ((point.size() == 33) && (point[0] == 0x40)) {
+                point.erase(point.begin());
+            }
+            if (point.size() < field) {
+                point.insert(point.begin(), field - point.size(), 0x00);
+            }
+            if (point.size() != field) {
+                return RNP_ERROR_DECRYPT_FAILED;
+            }
+        } else if ((point.size() != field * 2 + 1) || (point[0] != 0x04)) {
+            return RNP_ERROR_DECRYPT_FAILED;
+        }
+        rnp::secure_bytes secret;
+        if (!derive_ecdh_secret(session.h, priv, point, field, secret)) {
+            RNP_LOG("PKCS#11 ECDH derivation failed");
+            return RNP_ERROR_DECRYPT_FAILED;
+        }
+        if (secret.size() > field) {
+            secure_clear(secret.data(), secret.size());
+            return RNP_ERROR_DECRYPT_FAILED;
+        }
+        if (secret.size() < field) {
+            secret.insert(secret.begin(), field - secret.size(), 0x00);
+        }
+        auto dret = pgp::ecdh::decrypt_pkcs5_with_secret(out, ecdh_mat->enc, eckey, secret);
+        secure_clear(secret.data(), secret.size());
+        return dret;
+    }
     if ((sesskey.alg != PGP_PKA_RSA) && (sesskey.alg != PGP_PKA_RSA_ENCRYPT_ONLY)) {
         RNP_LOG("PKCS#11 decryption is not supported for algorithm %d", (int) sesskey.alg);
         return RNP_ERROR_NOT_SUPPORTED;
