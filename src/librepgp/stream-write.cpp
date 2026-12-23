@@ -53,6 +53,7 @@
 #include "stream-sig.h"
 #include "key.hpp"
 #include "smartcard.hpp"
+#include "pkcs11.hpp"
 #include "fingerprint.hpp"
 #include "types.h"
 #include "crypto/signatures.h"
@@ -1550,6 +1551,21 @@ signed_fill_signature(pgp_dest_signed_param_t &param,
                                      hdr);
         return;
     }
+    if (signer.key->has_pkcs11()) {
+        /* the private-key operation is delegated to the PKCS#11 token */
+        rnp::pkcs11::SignerContext pkcs11_ctx{signer.key, param.password_provider};
+        rnp_external_signer_t      pkcs11_signer;
+        pkcs11_signer.cb = rnp::pkcs11::signer_cb;
+        pkcs11_signer.app_ctx = &pkcs11_ctx;
+        signature_calculate_external(sig,
+                                     signer.key->fp(),
+                                     *signer.key->material(),
+                                     pkcs11_signer,
+                                     *listh->clone(),
+                                     param.ctx->sec_ctx,
+                                     hdr);
+        return;
+    }
     /* decrypt the secret key if needed */
     rnp::KeyLocker keylock(*signer.key);
     if (signer.key->encrypted() &&
@@ -1776,7 +1792,8 @@ signed_add_signer(pgp_dest_signed_param_t &param,
 {
     pgp_dest_signer_info_t sinfo = {};
 
-    if (!signer.key->material() || (!signer.key->is_secret() && !signer.key->external())) {
+    if (!signer.key->material() ||
+        (!signer.key->is_secret() && !signer.key->external() && !signer.key->has_pkcs11())) {
         RNP_LOG("secret key required for signing");
         return RNP_ERROR_BAD_PARAMETERS;
     }

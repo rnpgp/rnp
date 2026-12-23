@@ -4,6 +4,7 @@ items:
 - { title: Command-line usage, path: cli-usage/ }
 - { title: C API usage, path: c-usage/ }
 - { title: "Hardware tokens", path: hardware-tokens/ }
+- { title: "HSM and PKCS#11 keys", path: hsm/ }
 - { title: "Consuming librnp", path: packaging/ }
 - title: Developing RNP
   path: develop/

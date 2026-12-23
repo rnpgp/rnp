@@ -51,6 +51,7 @@
 #include "fingerprint.hpp"
 #include "key.hpp"
 #include "smartcard.hpp"
+#include "pkcs11.hpp"
 #ifdef ENABLE_CRYPTO_REFRESH
 #include "crypto/hkdf.hpp"
 #include "v2_seipd.h"
@@ -2048,6 +2049,10 @@ encrypted_try_key(pgp_source_encrypted_param_t *  param,
         /* the private-key operation is performed by the PC/SC smartcard driver */
         err = rnp::smartcard::decrypt_session_key(
           seckey, sesskey, *encmaterial, password_provider, decbuf);
+    } else if (seckey.has_pkcs11()) {
+        /* the private-key operation is performed by the PKCS#11 token */
+        err = rnp::pkcs11::decrypt_session_key(
+          seckey, sesskey, *encmaterial, password_provider, decbuf);
     } else {
         err = seckey.material()->decrypt(ctx, decbuf, *encmaterial);
     }
@@ -2915,7 +2920,7 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
                  * loaded; try the public key in that case. */
                 auto pubkey =
                   handler->key_provider->request_key(*search, PGP_OP_DECRYPT, false);
-                if (pubkey && pubkey->external()) {
+                if (pubkey && (pubkey->external() || pubkey->has_pkcs11())) {
                     seckey = pubkey;
                 }
             }
@@ -2941,7 +2946,8 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
             if (hidden && seckey->alg() != pubenc.alg) {
                 continue;
             }
-            if (!seckey->has_secret() && !seckey->external() && !seckey->is_on_token()) {
+            if (!seckey->has_secret() && !seckey->external() && !seckey->is_on_token() &&
+                !seckey->has_pkcs11()) {
                 continue;
             }
             if (seckey->is_on_token() && !seckey->external() &&
@@ -2950,9 +2956,9 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
                 continue;
             }
             /* Decrypt key, unless the private-key operation is delegated externally or
-             * performed by a smartcard */
+             * performed by a smartcard or PKCS#11 token */
             std::unique_ptr<rnp::KeyLocker> seclock;
-            if (!seckey->external() && !seckey->is_on_token()) {
+            if (!seckey->external() && !seckey->is_on_token() && !seckey->has_pkcs11()) {
                 seclock.reset(new rnp::KeyLocker(*seckey));
                 if (!seckey->unlock(*handler->password_provider, PGP_OP_DECRYPT)) {
                     errcode = RNP_ERROR_BAD_PASSWORD;

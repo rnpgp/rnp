@@ -83,6 +83,7 @@ class Key {
     bool              primary_fp_set_{};
     pgp::Fingerprints subkey_fps_; /* array of subkey fingerprints (for primary keys) */
     bool              external_{}; /* private-key operations are delegated externally */
+    std::string       pkcs11_uri_; /* PKCS#11 URI when the key lives on a PKCS#11 token */
 
     void refresh_packet_projections();
     void invalidate_signature_projections();
@@ -253,6 +254,12 @@ class Key {
     bool external() const noexcept;
     /** @brief Mark or unmark the key as external. */
     void set_external(bool value) noexcept;
+    /** @brief Check whether the key is bound to a PKCS#11 token object. */
+    bool has_pkcs11() const noexcept;
+    /** @brief PKCS#11 URI of the token key object, or an empty string. */
+    const std::string &pkcs11_uri() const noexcept;
+    /** @brief Bind the key to a PKCS#11 token object (an empty string clears it). */
+    void set_pkcs11_uri(const std::string &uri) noexcept;
 #if defined(ENABLE_PQC)
     bool        is_pqc() const noexcept;
     static bool is_pqc_alg(pgp_pubkey_alg_t alg);

@@ -28,6 +28,7 @@
 #include "crypto/common.h"
 #include "key.hpp"
 #include "smartcard.hpp"
+#include "pkcs11.hpp"
 #include "userid.hpp"
 #include "entropy_encoding.hpp"
 #include "defaults.h"
@@ -9346,6 +9347,54 @@ try {
     }
     *result =
       (handle->pub && handle->pub->external()) || (handle->sec && handle->sec->external());
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_ffi_set_pkcs11_module(rnp_ffi_t ffi, const char *module_path)
+try {
+    if (ffi == NULL) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    if (!rnp::pkcs11::set_module(module_path)) {
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_key_set_pkcs11(rnp_key_handle_t handle, const char *pkcs11_uri)
+try {
+    if (handle == NULL) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    rnp::Key *key = handle->pub ? handle->pub : handle->sec;
+    if (!key) {
+        return RNP_ERROR_NO_SUITABLE_KEY;
+    }
+    std::string uri;
+    if (pkcs11_uri && *pkcs11_uri) {
+        rnp::pkcs11::Uri parsed;
+        if (!rnp::pkcs11::parse_uri(pkcs11_uri, parsed)) {
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+        uri = pkcs11_uri;
+    }
+    pgp::Fingerprint fp = key->fp();
+    if (handle->pub) {
+        handle->pub->set_pkcs11_uri(uri);
+    }
+    if (handle->sec) {
+        handle->sec->set_pkcs11_uri(uri);
+    }
+    if (auto *k = handle->ffi->pubring->get_key(fp)) {
+        k->set_pkcs11_uri(uri);
+    }
+    if (auto *k = handle->ffi->secring->get_key(fp)) {
+        k->set_pkcs11_uri(uri);
+    }
     return RNP_SUCCESS;
 }
 FFI_GUARD

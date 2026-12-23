@@ -1,0 +1,68 @@
+= HSM and PKCS#11 keys
+:toc:
+
+== Overview
+
+rnp can use private keys stored on a PKCS#11 token or HSM. The PKCS#11
+module is loaded at runtime, so no build-time dependency is needed: set it
+with `rnp_ffi_set_pkcs11_module()` and bind keys to token objects with
+`rnp_key_set_pkcs11()`.
+
+== Configuring the module
+
+[source,c]
+----
+rnp_ffi_t ffi;
+rnp_ffi_create(&ffi, "GPG", "GPG");
+rnp_ffi_set_pkcs11_module(ffi, "/usr/lib/softhsm/libsofthsm2.so");
+----
+
+The module setting is process-wide. Passing `NULL` or an empty path clears
+it. `rnp_ffi_set_pkcs11_module()` returns `RNP_ERROR_NOT_SUPPORTED` when the
+module cannot be loaded.
+
+== Binding a key
+
+The key's public material must be known to rnp (import the public key or
+certificate into the keyring). A PKCS#11 URI (RFC 7512) selects the token
+and key object; the `token`, `object` (CKA_LABEL) and `id` (CKA_ID) path
+attributes are recognised, and at least `object` or `id` must be present:
+
+[source,c]
+----
+rnp_key_set_pkcs11(key, "pkcs11:token=my-token;object=my-key;id=%01");
+----
+
+When a token label is given, the token with that label is used; otherwise
+the token is identified by a public key object matching `object`/`id`.
+Passing `NULL` or an empty string removes the binding.
+
+== Operations
+
+Signing (RSA PKCS#1 v1.5 and ECDSA) and RSA PKESK decryption are performed
+on the token. The token PIN is requested through the password provider
+registered with `rnp_ffi_set_pass_provider()` with operation `"sign"` or
+`"decrypt"`. A wrong or cancelled PIN fails with
+`RNP_ERROR_BAD_PASSWORD`; a missing token or key object fails with
+`RNP_ERROR_KEY_ON_TOKEN` or `RNP_ERROR_NO_SUITABLE_KEY`.
+
+The binding is kept in memory only: it is not stored in the key packets, is
+not exported, and is lost when the keyring is unloaded or the ffi object is
+destroyed. rnp does not generate keys on the token; use the token's own
+management tools (for example `softhsm2-util` or `pkcs11-tool`) or the
+vendor's software.
+
+== Testing with SoftHSM2
+
+The test suite includes a SoftHSM2 test (`test_ffi_pkcs11_sign_soft_hsm`):
+when `softhsm2-util` and a SoftHSM2 module are found (or set with
+`RNP_TEST_PKCS11_SOFTHSM_UTIL` and `RNP_TEST_PKCS11_MODULE`), it initialises
+a token in a temporary directory, imports a P-256 key and verifies a
+detached signature made on the token. The test is skipped when the tools are
+not available.
+
+== See also
+
+* `include/rnp/rnp.h` — FFI function reference.
+* link:hardware-tokens.adoc[Hardware tokens and smartcard keys] — OpenPGP
+  smartcard keys and external signer/decryptor callbacks.
