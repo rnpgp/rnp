@@ -688,6 +688,7 @@ Key::Key(const Key &src, bool pubonly)
     proj_ = src.proj_;
     format = src.format;
     external_ = src.external_;
+    pkcs11_uri_ = src.pkcs11_uri_;
 }
 
 Key::Key(const pgp_transferable_key_t &src) : Key(src.key)
@@ -1410,6 +1411,24 @@ Key::set_external(bool value) noexcept
 }
 
 bool
+Key::has_pkcs11() const noexcept
+{
+    return !pkcs11_uri_.empty();
+}
+
+const std::string &
+Key::pkcs11_uri() const noexcept
+{
+    return pkcs11_uri_;
+}
+
+void
+Key::set_pkcs11_uri(const std::string &uri) noexcept
+{
+    pkcs11_uri_ = uri;
+}
+
+bool
 Key::has_secret() const noexcept
 {
     if (!is_secret()) {
@@ -1480,13 +1499,14 @@ Key::usable_for(pgp_op_t op, bool if_secret) const
     case PGP_OP_ADD_SUBKEY:
         return is_primary() && (can_certify() || can_sign()) && (if_secret || has_secret());
     case PGP_OP_SIGN:
-        return can_sign() && valid() && (if_secret || has_secret() || external_);
+        return can_sign() && valid() &&
+               (if_secret || has_secret() || external_ || has_pkcs11());
     case PGP_OP_CERTIFY:
         /* A primary key can always certify, regardless of the certified
          * key flags -- matching GnuPG's behavior (issue #751). */
         return (is_primary() || can_certify()) && valid() && (if_secret || has_secret());
     case PGP_OP_DECRYPT:
-        return can_encrypt() && valid() && (if_secret || has_secret());
+        return can_encrypt() && valid() && (if_secret || has_secret() || has_pkcs11());
     case PGP_OP_UNLOCK:
     case PGP_OP_PROTECT:
     case PGP_OP_UNPROTECT:

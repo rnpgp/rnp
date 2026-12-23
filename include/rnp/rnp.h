@@ -3703,6 +3703,47 @@ RNP_API rnp_result_t rnp_key_set_external(rnp_key_handle_t key, bool external);
 RNP_API rnp_result_t rnp_key_is_external(rnp_key_handle_t key, bool *result);
 
 /**
+ * @brief Configure the PKCS#11 module used for PKCS#11-backed keys.
+ *
+ * The module is a PKCS#11 shared library loaded at runtime, so builds need no
+ * PKCS#11 development dependency. The setting is process-wide. Keys are bound
+ * to token objects with rnp_key_set_pkcs11(); private-key operations for those
+ * keys are then performed on the token after logging in with the PIN obtained
+ * from the password provider registered with rnp_ffi_set_pass_provider().
+ *
+ * @param ffi initialized FFI object, cannot be NULL.
+ * @param module_path path to the PKCS#11 module, or NULL (or an empty string) to
+ *        clear the configuration.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi is NULL, or
+ *         RNP_ERROR_NOT_SUPPORTED if the module could not be loaded.
+ */
+RNP_API rnp_result_t rnp_ffi_set_pkcs11_module(rnp_ffi_t ffi, const char *module_path);
+
+/**
+ * @brief Bind a key to a PKCS#11 token object.
+ *
+ * The key's public material must be known to rnp (for example, a public key
+ * imported into the keyring). The PKCS#11 URI (RFC 7512) selects the token and
+ * key object; the `token`, `object` (CKA_LABEL) and `id` (CKA_ID) attributes are
+ * recognised, and at least `object` or `id` must be present. Signing operations
+ * (RsaPKCS#1 v1.5 and ECDSA) and RSA PKESK decryption are delegated to the
+ * token. The PIN is requested through the password provider with operation
+ * "sign" or "decrypt".
+ *
+ * The binding is kept only in memory in this ffi keyring; it is not stored in
+ * the key packets, is not exported, and is lost when the keyring is unloaded or
+ * the ffi object is destroyed.
+ *
+ * @param key key handle, cannot be NULL.
+ * @param pkcs11_uri PKCS#11 URI ("pkcs11:..."), or NULL (or an empty string) to
+ *        remove the binding.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key is NULL,
+ *         RNP_ERROR_NO_SUITABLE_KEY if the handle does not reference a key, or
+ *         RNP_ERROR_BAD_PARAMETERS if the URI is not a valid PKCS#11 key URI.
+ */
+RNP_API rnp_result_t rnp_key_set_pkcs11(rnp_key_handle_t key, const char *pkcs11_uri);
+
+/**
  * @brief Check whether the key's secret material is stored on a smartcard or other
  *        hardware token.
  *

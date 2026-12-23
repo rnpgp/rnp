@@ -126,6 +126,7 @@ set(RNP_TEST_SOURCES
   ffi-key.cpp
   ffi-smartcard.cpp
   smartcard.cpp
+  pkcs11.cpp
   file-utils.cpp
   dll-verify.cpp
   generatekey.cpp

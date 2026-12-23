@@ -656,6 +656,7 @@ add_library(librnp-obj OBJECT
   keygen.cpp
   key.cpp
   smartcard.cpp
+  pkcs11.cpp
   ffi-operations.cpp
   rnp.cpp
 )
