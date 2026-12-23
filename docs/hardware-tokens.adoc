@@ -130,11 +130,14 @@ Post-quantum keys held by hardware can be used in two ways:
   the RFC 9980 ML-DSA composites, SLH-DSA and the ML-KEM composites (see
   `include/rnp/rnp.h`), so an application that drives a post-quantum token
   or key service can delegate its keys to rnp without a code change.
-* **PKCS#11** — ML-DSA key generation and signing and ML-KEM encapsulation
-  and decapsulation are standard `CK_MECHANISM` values, so once the PKCS#11
-  key source exists (#854, #855), PQC-capable HSMs and tokens work through
-  the same path. A new OpenPGP card algorithm would need a handler in the
-  card driver for its APDU format.
+* **PKCS#11** — the PKCS#11 key source delegates RSA, ECDSA, EdDSA and
+  ECDH operations to HSMs (`docs/hsm.adoc`). ML-DSA key generation and
+  signing and ML-KEM encapsulation and decapsulation are standard
+  `CK_MECHANISM` values (`CKM_ML_DSA`, `CKM_ML_KEM`), but OpenPGP
+  post-quantum keys are composites whose binding to PKCS#11 token objects
+  is not yet implemented; use the external callbacks above in the meantime.
+  A new OpenPGP card algorithm can be added with a handler in the card
+  driver for its APDU format (see Card algorithm handlers below).
 
 Algorithm identifiers for the post-quantum composites are tracked in the
 algorithm registry (`src/lib/crypto/alg_registry.h`): RFC 9980 assigns
