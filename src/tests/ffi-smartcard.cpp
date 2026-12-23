@@ -110,6 +110,9 @@ TEST_F(rnp_tests, test_ffi_smartcard_live)
     if (!fpr) {
         GTEST_SKIP() << "RNP_TEST_SMARTCARD_FPR not set";
     }
+    /* The stub path comes from the operator running this opt-in test, not from
+     * untrusted input. */
+    // codeql[cpp/path-injection]
     FILE *stubfile = fopen(stub, "rb");
     if (!stubfile) {
         GTEST_SKIP() << stub << " not found in the test working directory";
