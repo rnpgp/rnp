@@ -51,6 +51,10 @@ struct KeyAttr {
     uint16_t             rsa_e_bits{};
     uint8_t              rsa_format{};
     std::vector<uint8_t> oid;
+    /* Optional trailing ECC import format byte following the curve OID
+     * (0xFF = public key included in the private key template). */
+    bool    ecc_has_format{};
+    uint8_t ecc_format{};
     /* Complete algorithm attribute template as returned by the card, so that
      * attributes for unknown algorithms are preserved for reporting. */
     std::vector<uint8_t> raw;
@@ -150,6 +154,39 @@ bool build_kdf_data(const uint8_t         salt_user[8],
 
 /* KDF data object value that turns the PIN KDF off (81 01 00). */
 std::vector<uint8_t> kdf_disabled_data();
+
+/* OpenPGP public key algorithm for a card algorithm attribute, or
+ * PGP_PKA_NOTHING if the algorithm is not supported. */
+pgp_pubkey_alg_t attr_pubkey_alg(const KeyAttr &attr);
+
+/* Append a BER-TLV object (two-byte tags allowed, short/0x81/0x82 lengths). */
+void append_tlv(std::vector<uint8_t> &out, uint16_t tag, const std::vector<uint8_t> &value);
+
+/* Append the Control Reference Template of a key slot: 0 = sign (B6 00),
+ * 1 = decrypt (B8 00), 2 = auth (A4 00). Returns false for an invalid slot. */
+bool append_slot_crt(std::vector<uint8_t> &out, int slot);
+
+/* Build the Cardholder private key template for importing an RSA key: DO 4D
+ * containing the slot CRT, DO 7F48 (component lengths) and DO 5F48 (component
+ * values). format follows the algorithm attribute: 0 = standard (e, p, q),
+ * 1 = standard with n, 2 = CRT (e, p, q, iqmp, dmp1, dmq1), 3 = CRT with n. */
+bool build_rsa_import_template(int                         slot,
+                               uint8_t                     format,
+                               const std::vector<uint8_t> &e,
+                               const std::vector<uint8_t> &p,
+                               const std::vector<uint8_t> &q,
+                               const std::vector<uint8_t> &iqmp,
+                               const std::vector<uint8_t> &dmp1,
+                               const std::vector<uint8_t> &dmq1,
+                               const std::vector<uint8_t> &n,
+                               std::vector<uint8_t> &      out);
+
+/* Build the Cardholder private key template for importing an ECC key:
+ * DO 92 = private scalar d, and DO 99 = public point when pubkey is set. */
+bool build_ecc_import_template(int                         slot,
+                               const std::vector<uint8_t> &d,
+                               const std::vector<uint8_t> &pubkey,
+                               std::vector<uint8_t> &      out);
 
 /* Parse the card capabilities historical bytes (tag 5F52). */
 void parse_historical(const std::vector<uint8_t> &hb, CardInfo &info);

@@ -3892,6 +3892,80 @@ RNP_API rnp_result_t rnp_token_set_kdf(rnp_token_t token, const char *admin_pin,
  */
 RNP_API rnp_result_t rnp_token_erase(rnp_token_t token, bool confirm);
 
+/**
+ * @brief Generate a key pair on an OpenPGP card (GENERATE ASYMMETRIC KEY PAIR).
+ *
+ * The key pair is generated and stored on the card in the selected key slot.
+ * The card algorithm attributes (DO C1-C3) are used as configured, or are set
+ * first when the "algorithm" field is present. The generated public key is
+ * returned as a hex-encoded OpenPGP public key packet (a public key packet for
+ * the "sign" slot, a public subkey packet for "decrypt" and "auth"), and its
+ * v4 fingerprint is stored in the card fingerprint data object together with
+ * the generation time.
+ *
+ * @param token token handle, cannot be NULL.
+ * @param params JSON object with the key generation parameters:
+ *   - "slot": "sign" (default), "decrypt" or "auth"
+ *   - "algorithm": optional, "RSA", "ECDSA", "ECDH" or "EdDSA"; when omitted
+ *     the card's current algorithm attributes for the slot are used
+ *   - "bits": RSA modulus size in bits (RSA only, default 2048)
+ *   - "curve": curve name for ECDSA, ECDH and EdDSA (for example
+ *     "NIST P-256" or "Ed25519")
+ * @param admin_pin the admin PIN (PW3).
+ * @param result on success the JSON string will be stored here. Must be
+ *        freed by the caller via rnp_buffer_destroy(). Fields:
+ *   - "public key": hex-encoded OpenPGP public (sub)key packet
+ *   - "fingerprint": hex-encoded v4 fingerprint of the generated key
+ * @return RNP_SUCCESS on success; RNP_ERROR_NULL_POINTER if an argument is
+ *         NULL; RNP_ERROR_BAD_PARAMETERS for invalid parameters or an invalid
+ *         JSON object; RNP_ERROR_BAD_PASSWORD if the admin PIN is wrong or
+ *         blocked; RNP_ERROR_NOT_SUPPORTED if the card does not support the
+ *         requested algorithm or cannot change its algorithm attributes;
+ *         RNP_ERROR_NOT_FOUND if the card is not available; or
+ *         RNP_ERROR_GENERIC on card errors.
+ */
+RNP_API rnp_result_t rnp_token_generate_key(rnp_token_t token,
+                                            const char *params,
+                                            const char *admin_pin,
+                                            char **     result);
+
+/**
+ * @brief Import (move) a secret key onto an OpenPGP card.
+ *
+ * Uploads the secret key material of the key handle to the selected card key
+ * slot using PUT DATA ODD (Cardholder private key template, DO 4D). The card
+ * algorithm attributes are updated when required, and the key fingerprint and
+ * generation time are stored on the card. On success the key's secret packet
+ * in the keyring is replaced with a GnuPG smartcard stub for this card, so
+ * subsequent signing and decryption with the key handle use the card and the
+ * secret key can no longer be exported. Any key previously stored in the slot
+ * is overwritten.
+ *
+ * RSA keys are imported in the format advertised by the card algorithm
+ * attribute (standard or CRT); ECC keys support ECDSA, ECDH and EdDSA
+ * (Ed25519). If the key is password-protected it is unlocked through the
+ * password provider registered with rnp_ffi_set_pass_provider().
+ *
+ * @param token token handle, cannot be NULL.
+ * @param slot "sign", "decrypt" or "auth".
+ * @param admin_pin the admin PIN (PW3).
+ * @param key handle of the key whose secret material is imported; cannot be
+ *        NULL and must reference a key with locally available secret material.
+ * @return RNP_SUCCESS on success; RNP_ERROR_NULL_POINTER if an argument is
+ *         NULL; RNP_ERROR_BAD_PARAMETERS for an unknown slot;
+ *         RNP_ERROR_BAD_PASSWORD if the admin PIN is wrong/blocked or the key
+ *         password could not be provided; RNP_ERROR_KEY_ON_TOKEN if the key's
+ *         secret material is already on a token; RNP_ERROR_NO_SUITABLE_KEY if
+ *         the key has no local secret material; RNP_ERROR_NOT_SUPPORTED if
+ *         the key algorithm or key size is not supported by the card;
+ *         RNP_ERROR_NOT_FOUND if the card is not available; or
+ *         RNP_ERROR_GENERIC on card errors.
+ */
+RNP_API rnp_result_t rnp_token_import_key(rnp_token_t      token,
+                                          const char *     slot,
+                                          const char *     admin_pin,
+                                          rnp_key_handle_t key);
+
 /** Get the information about key packets in JSON string.
  *  Note: this will not work for G10 keys.
  *

@@ -200,6 +200,30 @@ wrong or blocked, and PIN lengths are validated before any APDU is sent
 so that invalid input never consumes a retry. Cards that use PIN block
 format 2 are rejected with `RNP_ERROR_NOT_SUPPORTED`.
 
+Key pairs are managed on the card with:
+
+- `rnp_token_generate_key(token, params, admin_pin, &result)` runs
+  `GENERATE ASYMMETRIC KEY PAIR` (`00 47`) in the `"sign"`, `"decrypt"`
+  or `"auth"` slot. The JSON `params` optionally set the slot algorithm
+  attributes (RSA bits or EC curve); otherwise the card's current
+  attributes are used. The result carries the generated key as an
+  OpenPGP public key packet (a public subkey packet for the decryption
+  and authentication slots) and its v4 fingerprint; the fingerprint and
+  generation time are also stored on the card.
+- `rnp_token_import_key(token, slot, admin_pin, key)` moves a key with
+  locally available secret material onto the card slot with `PUT DATA`
+  odd (`00 DB`, Cardholder private key template DO `4D`). The card
+  algorithm attribute is changed when needed (RSA standard or CRT
+  format, ECDSA/ECDH/EdDSA with NIST, Brainpool or Curve25519 curves),
+  the fingerprint and generation time are stored, and the key's secret
+  packet in the keyring is replaced with a GnuPG smartcard stub: the
+  key handle keeps working, with signing and decryption performed on the
+  card. Importing overwrites any key already in the slot.
+
+Card PINs and keys are also used transparently by the normal key
+operations once a key is a stub: the PIN is requested through the rnp
+password provider, and the KDF is applied automatically when enabled.
+
 == Post-quantum note
 
 OpenPGP cards, including the YubiKey 5 series (firmware 5.8x, OpenPGP
@@ -226,10 +250,15 @@ test working directory. `RNP_TEST_SMARTCARD_PIN` sets the user PIN
 `RNP_TEST_SMARTCARD_SERIAL` is set to the card serial; it changes the
 user and admin PINs to temporary values and back, resets the user PIN,
 and exercises the PIN KDF when the card permits it
-(`RNP_TEST_SMARTCARD_ADMIN_PIN`, default `12345678`). Because a card
-cannot be attached to hosted CI runners, run the live tests on a
-workstation with the card connected; CI only runs the hardware-free
-tests.
+(`RNP_TEST_SMARTCARD_ADMIN_PIN`, default `12345678`). Two further
+destructive live tests require explicit opt-in acknowledgement:
+`test_ffi_smartcard_live_erase` (`RNP_TEST_SMARTCARD_ERASE=1`) factory
+resets the card and verifies the PIN KDF on the factory-fresh card, and
+`test_ffi_smartcard_live_keys` (`RNP_TEST_SMARTCARD_WRITE=1`) overwrites
+the card key slots with an imported ECDSA/ECDH/RSA key and card
+generated keys. Because a card cannot be attached to hosted CI runners,
+run the live tests on a workstation with the card connected; CI only
+runs the hardware-free tests.
 
 == See also
 

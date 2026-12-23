@@ -26,6 +26,7 @@
  */
 
 #include "crypto/common.h"
+#include "crypto/ec.h"
 #include "key.hpp"
 #include "userid.hpp"
 #include "smartcard.hpp"
@@ -9499,6 +9500,135 @@ try {
         return RNP_ERROR_BAD_PARAMETERS;
     }
     return rnp::smartcard::token_erase(token->serial);
+}
+FFI_GUARD
+
+static bool
+token_slot_from_str(const char *slot, int &out)
+{
+    if (rnp::str_case_eq(slot, "sign")) {
+        out = 0;
+        return true;
+    }
+    if (rnp::str_case_eq(slot, "decrypt")) {
+        out = 1;
+        return true;
+    }
+    if (rnp::str_case_eq(slot, "auth")) {
+        out = 2;
+        return true;
+    }
+    return false;
+}
+
+rnp_result_t
+rnp_token_generate_key(rnp_token_t token,
+                       const char *params,
+                       const char *admin_pin,
+                       char **     result)
+try {
+    if (!token || !params || !admin_pin || !result) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    nlohmann::ordered_json jso;
+    try {
+        jso = nlohmann::ordered_json::parse(params);
+    } catch (const nlohmann::ordered_json::parse_error &e) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    if (!jso.is_object()) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    rnp::smartcard::TokenKeyGenParams kg;
+    std::string                       slot = "sign";
+    if (jso.contains("slot")) {
+        if (!jso["slot"].is_string()) {
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+        slot = jso["slot"].get<std::string>();
+    }
+    if (!token_slot_from_str(slot.c_str(), kg.slot)) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    if (jso.contains("algorithm")) {
+        if (!jso["algorithm"].is_string()) {
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+        const std::string alg = jso["algorithm"].get<std::string>();
+        if (rnp::str_case_eq(alg.c_str(), "RSA")) {
+            kg.algorithm = PGP_PKA_RSA;
+            int64_t bits = 2048;
+            if (jso.contains("bits")) {
+                if (!jso["bits"].is_number_integer()) {
+                    return RNP_ERROR_BAD_PARAMETERS;
+                }
+                bits = jso["bits"].get<int64_t>();
+            }
+            if ((bits < 1024) || (bits > 4096)) {
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+            kg.rsa_bits = static_cast<uint16_t>(bits);
+        } else {
+            if (rnp::str_case_eq(alg.c_str(), "ECDSA")) {
+                kg.algorithm = PGP_PKA_ECDSA;
+            } else if (rnp::str_case_eq(alg.c_str(), "ECDH")) {
+                kg.algorithm = PGP_PKA_ECDH;
+            } else if (rnp::str_case_eq(alg.c_str(), "EdDSA")) {
+                kg.algorithm = PGP_PKA_EDDSA;
+            } else {
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+            if (!jso.contains("curve") || !jso["curve"].is_string()) {
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+            std::string curve = jso["curve"].get<std::string>();
+            kg.curve = pgp::ec::Curve::by_name(curve.c_str());
+            if (kg.curve == PGP_CURVE_MAX) {
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+        }
+    }
+    std::vector<uint8_t> packet;
+    std::vector<uint8_t> fp;
+    rnp_result_t         ret =
+      rnp::smartcard::token_generate_key(token->serial, kg, admin_pin, packet, fp);
+    if (ret) {
+        return ret;
+    }
+    nlohmann::ordered_json out = nlohmann::ordered_json::object();
+    out["public key"] = rnp::bin_to_hex(packet);
+    out["fingerprint"] = rnp::bin_to_hex(fp);
+    return ret_str_value(rnp::json::dump_pretty(out).c_str(), result);
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_token_import_key(rnp_token_t      token,
+                     const char *     slot,
+                     const char *     admin_pin,
+                     rnp_key_handle_t key)
+try {
+    if (!token || !slot || !admin_pin || !key) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    int islot = 0;
+    if (!token_slot_from_str(slot, islot)) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    auto *sec = get_key_require_secret(key);
+    if (!sec || !sec->is_secret()) {
+        return RNP_ERROR_NO_SUITABLE_KEY;
+    }
+    if (sec->is_on_token()) {
+        return RNP_ERROR_KEY_ON_TOKEN;
+    }
+    if (sec->is_locked() && !sec->unlock(token->ffi->pass_provider)) {
+        return RNP_ERROR_BAD_PASSWORD;
+    }
+    if (!sec->material() || !sec->material()->secret()) {
+        return RNP_ERROR_NO_SUITABLE_KEY;
+    }
+    return rnp::smartcard::token_import_key(token->serial, islot, admin_pin, *sec);
 }
 FFI_GUARD
 

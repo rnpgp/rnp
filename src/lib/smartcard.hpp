@@ -123,6 +123,44 @@ rnp_result_t token_set_kdf(const std::vector<uint8_t> &serial,
  * reset to defaults. */
 rnp_result_t token_erase(const std::vector<uint8_t> &serial);
 
+/* Parameters for token_generate_key(): slot 0 = sign, 1 = decrypt, 2 = auth.
+ * When algorithm is PGP_PKA_NOTHING the card's current algorithm attributes
+ * for the slot are used; otherwise the attributes are set first (RSA uses
+ * rsa_bits, EC algorithms use curve). */
+struct TokenKeyGenParams {
+    int              slot{0};
+    pgp_pubkey_alg_t algorithm{PGP_PKA_NOTHING};
+    pgp_curve_t      curve{PGP_CURVE_UNKNOWN};
+    uint16_t         rsa_bits{0};
+};
+
+/* Generate a key pair on the card in the given slot (GENERATE ASYMMETRIC KEY
+ * PAIR, 00 47). On success packet holds the new key as a serialized OpenPGP
+ * public key packet (a public key packet for the sign slot, a public subkey
+ * packet otherwise) and fingerprint its v4 fingerprint. The card fingerprint
+ * (DO C7-C9) and generation time (DO CE-D0) objects are updated. */
+rnp_result_t token_generate_key(const std::vector<uint8_t> &serial,
+                                const TokenKeyGenParams &   params,
+                                const char *                admin_pin,
+                                std::vector<uint8_t> &      packet,
+                                std::vector<uint8_t> &      fingerprint);
+
+/* Import the secret key material of key into the given card slot (slot 0 =
+ * sign, 1 = decrypt, 2 = auth). The card algorithm attribute is updated when
+ * needed, the key is written with PUT DATA ODD (DO 4D, Cardholder private key
+ * template) and the card fingerprint and generation time objects are updated.
+ * On success the secret packet of key is replaced by a GnuPG smartcard stub
+ * for the card, so key continues to work through the card. */
+rnp_result_t token_import_key(const std::vector<uint8_t> &serial,
+                              int                         slot,
+                              const char *                admin_pin,
+                              rnp::Key &                  key);
+
+/* Replace the secret packet of key by a GnuPG smartcard stub for the given
+ * 16-byte serial (the application identifier with the version bytes zeroed),
+ * keeping the public key material and fingerprint. */
+bool make_token_stub(rnp::Key &key, const std::vector<uint8_t> &serial);
+
 /* Whether PC/SC support is available at runtime (the PC/SC library could be
  * loaded). Exposed for diagnostics and tests. */
 bool pcsc_available();

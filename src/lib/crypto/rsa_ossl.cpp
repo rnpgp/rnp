@@ -797,5 +797,39 @@ Key::generate(rnp::RNG &rng, size_t numbits) noexcept
     return RNP_SUCCESS;
 }
 
+bool
+card_crt_params(const Key &key, mpi &iqmp, mpi &dmp1, mpi &dmq1)
+{
+    rnp::bn bp(key.p);
+    rnp::bn bq(key.q);
+    rnp::bn bd(key.d);
+    if (!bp || !bq || !bd) {
+        return false;
+    }
+    rnp::ossl::BNCtx bnctx(BN_CTX_new());
+    if (!bnctx) {
+        return false;
+    }
+    BN_CTX_start(bnctx.get());
+    BIGNUM *pm1 = BN_CTX_get(bnctx.get());
+    BIGNUM *qm1 = BN_CTX_get(bnctx.get());
+    BIGNUM *iq = BN_CTX_get(bnctx.get());
+    BIGNUM *dp = BN_CTX_get(bnctx.get());
+    BIGNUM *dq = BN_CTX_get(bnctx.get());
+    bool    ok = pm1 && qm1 && iq && dp && dq;
+    if (ok &&
+        (!BN_copy(pm1, bp.c_get()) || !BN_sub_word(pm1, 1) || !BN_copy(qm1, bq.c_get()) ||
+         !BN_sub_word(qm1, 1) || !BN_mod_inverse(iq, bq.c_get(), bp.c_get(), bnctx.get()) ||
+         !BN_mod(dp, bd.c_get(), pm1, bnctx.get()) ||
+         !BN_mod(dq, bd.c_get(), qm1, bnctx.get()))) {
+        ok = false;
+    }
+    if (ok) {
+        ok = rnp::bn::mpi(iq, iqmp) && rnp::bn::mpi(dp, dmp1) && rnp::bn::mpi(dq, dmq1);
+    }
+    BN_CTX_end(bnctx.get());
+    return ok;
+}
+
 } // namespace rsa
 } // namespace pgp

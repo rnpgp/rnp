@@ -274,5 +274,30 @@ Key::generate(rnp::RNG &rng, size_t numbits) noexcept
     return RNP_SUCCESS;
 }
 
+bool
+card_crt_params(const Key &key, mpi &iqmp, mpi &dmp1, mpi &dmq1)
+{
+    rnp::bn bp(key.p);
+    rnp::bn bq(key.q);
+    rnp::bn bd(key.d);
+    rnp::bn biqmp;
+    rnp::bn bquot;
+    rnp::bn bdmp1;
+    rnp::bn bdmq1;
+    rnp::bn bpm1;
+    rnp::bn bqm1;
+    if (!bp || !bq || !bd || !biqmp || !bquot || !bdmp1 || !bdmq1 || !bpm1 || !bqm1) {
+        return false;
+    }
+    if (botan_mp_mod_inverse(biqmp.get(), bq.get(), bp.get()) ||
+        botan_mp_sub_u32(bpm1.get(), bp.get(), 1) ||
+        botan_mp_sub_u32(bqm1.get(), bq.get(), 1) ||
+        botan_mp_div(bquot.get(), bdmp1.get(), bd.get(), bpm1.get()) ||
+        botan_mp_div(bquot.get(), bdmq1.get(), bd.get(), bqm1.get())) {
+        return false;
+    }
+    return biqmp.mpi(iqmp) && bdmp1.mpi(dmp1) && bdmq1.mpi(dmq1);
+}
+
 } // namespace rsa
 } // namespace pgp
