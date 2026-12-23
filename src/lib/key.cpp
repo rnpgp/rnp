@@ -317,8 +317,8 @@ pgp_key_set_expiration(Key *                          key,
             continue;
         }
 
-        /* unlock secret key if needed */
-        if (seckey->is_locked() && !seckey->unlock(prov)) {
+        /* unlock secret key if needed; token keys are unlocked by the card */
+        if (!seckey->is_on_token() && seckey->is_locked() && !seckey->unlock(prov)) {
             RNP_LOG("Failed to unlock secret key");
             return RNP_ERROR_BAD_PASSWORD;
         }
@@ -334,10 +334,10 @@ pgp_key_set_expiration(Key *                          key,
                     RNP_LOG("uid not found");
                     return RNP_ERROR_BAD_STATE;
                 }
-                seckey->sign_cert(key->pkt(), key->get_uid(sig.uid).pkt, newsig, ctx);
+                seckey->sign_cert(key->pkt(), key->get_uid(sig.uid).pkt, newsig, ctx, &prov);
             } else {
                 /* direct-key signature case */
-                seckey->sign_direct(key->pkt(), newsig, ctx);
+                seckey->sign_direct(key->pkt(), newsig, ctx, &prov);
             }
             /* replace signature, first for secret key since it may be replaced in public */
             if (seckey->has_sig(oldsigid)) {
@@ -391,13 +391,13 @@ pgp_subkey_set_expiration(Key *                          sub,
     }
 
     KeyLocker primlock(*primsec);
-    if (primsec->is_locked() && !primsec->unlock(prov)) {
+    if (!primsec->is_on_token() && primsec->is_locked() && !primsec->unlock(prov)) {
         RNP_LOG("Failed to unlock primary key");
         return RNP_ERROR_BAD_PASSWORD;
     }
     bool      subsign = secsub->can_sign();
     KeyLocker sublock(*secsub);
-    if (subsign && secsub->is_locked() && !secsub->unlock(prov)) {
+    if (subsign && !secsub->is_on_token() && secsub->is_locked() && !secsub->unlock(prov)) {
         RNP_LOG("Failed to unlock subkey");
         return RNP_ERROR_BAD_PASSWORD;
     }
@@ -409,7 +409,7 @@ pgp_subkey_set_expiration(Key *                          sub,
         if (!update_sig_expiration(&newsig, &subsig->sig, ctx.time(), expiry, ctx)) {
             return RNP_ERROR_GENERIC;
         }
-        primsec->sign_subkey_binding(*secsub, newsig, ctx);
+        primsec->sign_subkey_binding(*secsub, newsig, ctx, false, &prov);
         /* replace signature, first for the secret key since it may be replaced in public */
         if (secsub->has_sig(oldsigid)) {
             secsub->replace_sig(oldsigid, newsig);
@@ -2798,78 +2798,110 @@ check_key_sign_policy(const Key &signer, pgp_hash_alg_t halg, const SecurityCont
     }
 }
 
+static void
+calculate_key_signature(Key &                          signer,
+                        pgp::pkt::Signature &          sig,
+                        rnp::Hash &                    hash,
+                        SecurityContext &              ctx,
+                        const pgp_password_provider_t *provider)
+{
+    if (signer.is_on_token() && provider) {
+        rnp::smartcard::SignerContext token_ctx{&signer, provider};
+        rnp_external_signer_t         token_signer;
+        token_signer.cb = rnp::smartcard::signer_cb;
+        token_signer.app_ctx = &token_ctx;
+        signature_calculate_external(
+          sig, signer.fp(), *signer.material(), token_signer, hash, ctx);
+        return;
+    }
+    signature_calculate(sig, *signer.material(), hash, ctx);
+}
+
 void
-Key::sign_cert(const pgp_key_pkt_t &   key,
-               const pgp_userid_pkt_t &uid,
-               pgp::pkt::Signature &   sig,
-               SecurityContext &       ctx)
+Key::sign_cert(const pgp_key_pkt_t &          key,
+               const pgp_userid_pkt_t &       uid,
+               pgp::pkt::Signature &          sig,
+               SecurityContext &              ctx,
+               const pgp_password_provider_t *provider)
 {
     check_key_sign_policy(*this, sig.halg, ctx);
     sig.fill_hashed_data();
     auto hash = signature_hash_certification(sig, key, uid);
-    signature_calculate(sig, *pkt_.material, *hash, ctx);
+    calculate_key_signature(*this, sig, *hash, ctx, provider);
 }
 
 void
-Key::sign_direct(const pgp_key_pkt_t &key, pgp::pkt::Signature &sig, SecurityContext &ctx)
+Key::sign_direct(const pgp_key_pkt_t &          key,
+                 pgp::pkt::Signature &          sig,
+                 SecurityContext &              ctx,
+                 const pgp_password_provider_t *provider)
 {
     check_key_sign_policy(*this, sig.halg, ctx);
     sig.fill_hashed_data();
     auto hash = signature_hash_direct(sig, key);
-    signature_calculate(sig, *pkt_.material, *hash, ctx);
+    calculate_key_signature(*this, sig, *hash, ctx, provider);
 }
 
 void
-Key::sign_binding(const pgp_key_pkt_t &key, pgp::pkt::Signature &sig, SecurityContext &ctx)
+Key::sign_binding(const pgp_key_pkt_t &          key,
+                  pgp::pkt::Signature &          sig,
+                  SecurityContext &              ctx,
+                  const pgp_password_provider_t *provider)
 {
     check_key_sign_policy(*this, sig.halg, ctx);
     sig.fill_hashed_data();
     auto hash = is_primary() ? signature_hash_binding(sig, pkt(), key) :
                                signature_hash_binding(sig, key, pkt());
-    signature_calculate(sig, *pkt_.material, *hash, ctx);
+    calculate_key_signature(*this, sig, *hash, ctx, provider);
 }
 
 void
-Key::gen_revocation(const Revocation &   rev,
-                    pgp_hash_alg_t       hash,
-                    const pgp_key_pkt_t &key,
-                    pgp::pkt::Signature &sig,
-                    SecurityContext &    ctx)
+Key::gen_revocation(const Revocation &             rev,
+                    pgp_hash_alg_t                 hash,
+                    const pgp_key_pkt_t &          key,
+                    pgp::pkt::Signature &          sig,
+                    SecurityContext &              ctx,
+                    const pgp_password_provider_t *provider)
 {
     sign_init(ctx.rng, sig, hash, ctx.time(), key.version);
     sig.set_type(is_primary_key_pkt(key.tag) ? PGP_SIG_REV_KEY : PGP_SIG_REV_SUBKEY);
     sig.set_revocation_reason(rev.code, rev.reason);
 
     if (is_primary_key_pkt(key.tag)) {
-        sign_direct(key, sig, ctx);
+        sign_direct(key, sig, ctx, provider);
     } else {
-        sign_binding(key, sig, ctx);
+        sign_binding(key, sig, ctx, provider);
     }
 }
 
 void
-Key::sign_subkey_binding(Key &                sub,
-                         pgp::pkt::Signature &sig,
-                         SecurityContext &    ctx,
-                         bool                 subsign)
+Key::sign_subkey_binding(Key &                          sub,
+                         pgp::pkt::Signature &          sig,
+                         SecurityContext &              ctx,
+                         bool                           subsign,
+                         const pgp_password_provider_t *provider)
 {
     if (!is_primary()) {
         throw rnp_exception(RNP_ERROR_BAD_PARAMETERS);
     }
-    sign_binding(sub.pkt(), sig, ctx);
+    sign_binding(sub.pkt(), sig, ctx, provider);
     /* add primary key binding subpacket if requested */
     if (subsign) {
         pgp::pkt::Signature embsig;
         sub.sign_init(ctx.rng, embsig, sig.halg, ctx.time(), sub.version());
         embsig.set_type(PGP_SIG_PRIMARY);
-        sub.sign_binding(pkt(), embsig, ctx);
+        sub.sign_binding(pkt(), embsig, ctx, provider);
         sig.set_embedded_sig(embsig);
     }
 }
 
 #if defined(ENABLE_CRYPTO_REFRESH)
 void
-Key::add_direct_sig(CertParams &cert, pgp_hash_alg_t hash, SecurityContext &ctx, Key *pubkey)
+Key::add_direct_sig(CertParams &                   cert,
+                    pgp_hash_alg_t                 hash,
+                    SecurityContext &              ctx,
+                    Key *                          pubkey,
+                    const pgp_password_provider_t *provider)
 {
     // We only support modifying v4 and newer keys
     if (pkt().version < PGP_V4) {
@@ -2881,7 +2913,7 @@ Key::add_direct_sig(CertParams &cert, pgp_hash_alg_t hash, SecurityContext &ctx,
     sign_init(ctx.rng, sig, hash, ctx.time(), pkt().version);
     sig.set_type(PGP_SIG_DIRECT);
     cert.populate(sig);
-    sign_direct(pkt_, sig, ctx);
+    sign_direct(pkt_, sig, ctx, provider);
 
     add_sig(sig, UserID::None);
     refresh_data(ctx);
@@ -2894,18 +2926,19 @@ Key::add_direct_sig(CertParams &cert, pgp_hash_alg_t hash, SecurityContext &ctx,
 #endif
 
 void
-Key::add_uid_pkt_cert(pgp_userid_pkt_t &uid,
-                      CertParams &      cert,
-                      pgp_hash_alg_t    hash,
-                      SecurityContext & ctx,
-                      Key *             pubkey)
+Key::add_uid_pkt_cert(pgp_userid_pkt_t &             uid,
+                      CertParams &                   cert,
+                      pgp_hash_alg_t                 hash,
+                      SecurityContext &              ctx,
+                      Key *                          pubkey,
+                      const pgp_password_provider_t *provider)
 {
     pgp::pkt::Signature sig;
     sign_init(ctx.rng, sig, hash, ctx.time(), pkt().version);
     sig.set_type(PGP_CERT_POSITIVE);
     cert.populate(sig);
     try {
-        sign_cert(pkt_, uid, sig, ctx);
+        sign_cert(pkt_, uid, sig, ctx, provider);
     } catch (const std::exception &e) {
         RNP_LOG("Failed to certify: %s", e.what());
         throw;
@@ -2925,7 +2958,11 @@ Key::add_uid_pkt_cert(pgp_userid_pkt_t &uid,
 }
 
 void
-Key::add_uid_cert(CertParams &cert, pgp_hash_alg_t hash, SecurityContext &ctx, Key *pubkey)
+Key::add_uid_cert(CertParams &                   cert,
+                  pgp_hash_alg_t                 hash,
+                  SecurityContext &              ctx,
+                  Key *                          pubkey,
+                  const pgp_password_provider_t *provider)
 {
     if (cert.userid.empty()) {
         /* todo: why not to allow empty uid? */
@@ -2961,15 +2998,16 @@ Key::add_uid_cert(CertParams &cert, pgp_hash_alg_t hash, SecurityContext &ctx, K
     /* Fill the transferable userid */
     pgp_userid_pkt_t uid;
     cert.populate(uid);
-    add_uid_pkt_cert(uid, cert, hash, ctx, pubkey);
+    add_uid_pkt_cert(uid, cert, hash, ctx, pubkey, provider);
 }
 
 void
-Key::add_photo_cert(const std::vector<uint8_t> &photo,
-                    CertParams &                cert,
-                    pgp_hash_alg_t              hash,
-                    SecurityContext &           ctx,
-                    Key *                       pubkey)
+Key::add_photo_cert(const std::vector<uint8_t> &   photo,
+                    CertParams &                   cert,
+                    pgp_hash_alg_t                 hash,
+                    SecurityContext &              ctx,
+                    Key *                          pubkey,
+                    const pgp_password_provider_t *provider)
 {
     if (photo.empty()) {
         RNP_LOG("wrong parameters");
@@ -3005,7 +3043,7 @@ Key::add_photo_cert(const std::vector<uint8_t> &photo,
         RNP_LOG("key already has this photo");
         throw rnp_exception(RNP_ERROR_BAD_PARAMETERS);
     }
-    add_uid_pkt_cert(uid, cert, hash, ctx, pubkey);
+    add_uid_pkt_cert(uid, cert, hash, ctx, pubkey, provider);
 }
 
 void

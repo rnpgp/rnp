@@ -50,8 +50,10 @@ that no key exists:
   stub key (`rnp_decrypt()` and `rnp_op_verify_*()`);
 - `rnp_key_unlock()`, `rnp_key_protect()`, `rnp_key_protect_ex()` and
   `rnp_key_unprotect()` on a stub key;
-- certifying a user ID or photo with a stub primary key
-  (`rnp_key_add_uid()`, `rnp_key_add_photo()`).
+- certifying a user ID or photo, changing the expiration, or revoking a
+  key with a stub key (`rnp_key_add_uid()`, `rnp_key_add_photo()`,
+  `rnp_key_set_expiration()`, `rnp_key_revoke()`,
+  `rnp_key_export_revocation()`).
 
 When a usable local key exists (for example a signing subkey that is not
 on the card), rnp continues to select and use it as usual; the error is
@@ -59,9 +61,9 @@ returned only when no local key can perform the operation. The key
 remains available for verification, encryption and public key export.
 
 When a matching card is present, signing and decryption are performed on
-the card (see the next section). Key certification and other key
-management operations (expiration, revocation, PIN management) are not
-yet delegated to the card and still fail for stub keys.
+the card (see the next section), and so are key certifications, expiration
+updates and revocations signed by a card-resident key. On-card key
+generation/import and PIN management are not implemented yet.
 
 == Using the key on the token
 

@@ -5154,6 +5154,9 @@ TEST_F(rnp_tests, test_ffi_key_on_token_signing)
                      RNP_ERROR_KEY_ON_TOKEN);
     assert_int_equal(rnp_key_add_photo(primary, "x", 1, "SHA256", 0, 0, false),
                      RNP_ERROR_KEY_ON_TOKEN);
+    /* expiration updates and revocation are signed by the token key as well */
+    assert_int_equal(rnp_key_set_expiration(primary, 86400), RNP_ERROR_KEY_ON_TOKEN);
+    assert_int_equal(rnp_key_revoke(primary, 0, "SHA256", NULL, NULL), RNP_ERROR_KEY_ON_TOKEN);
     /* signing with the token key reports a specific error */
     rnp_input_t input = NULL;
     assert_rnp_success(rnp_input_from_memory(&input, (const uint8_t *) "data", 4, false));

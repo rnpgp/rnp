@@ -88,11 +88,12 @@ class Key {
     void invalidate_signature_projections();
 
     Signature *latest_uid_selfcert(uint32_t uid);
-    void       add_uid_pkt_cert(pgp_userid_pkt_t &uid,
-                                CertParams &      cert,
-                                pgp_hash_alg_t    hash,
-                                SecurityContext & ctx,
-                                Key *             pubkey);
+    void       add_uid_pkt_cert(pgp_userid_pkt_t &             uid,
+                                CertParams &                   cert,
+                                pgp_hash_alg_t                 hash,
+                                SecurityContext &              ctx,
+                                Key *                          pubkey,
+                                const pgp_password_provider_t *provider = nullptr);
     void       validate_primary(KeyStore &keyring);
     void       merge_validity(const pgp_validity_t &src);
     uint64_t   valid_till_common(bool expiry) const;
@@ -554,10 +555,11 @@ class Key {
      * @param sig signature, pre-populated with all of the required data, except the
      *            signature material.
      */
-    void sign_cert(const pgp_key_pkt_t &   key,
-                   const pgp_userid_pkt_t &uid,
-                   pgp::pkt::Signature &   sig,
-                   SecurityContext &       ctx);
+    void sign_cert(const pgp_key_pkt_t &          key,
+                   const pgp_userid_pkt_t &       uid,
+                   pgp::pkt::Signature &          sig,
+                   SecurityContext &              ctx,
+                   const pgp_password_provider_t *provider = nullptr);
 
     /**
      * @brief Calculate direct-key signature.
@@ -567,7 +569,10 @@ class Key {
      * @param sig signature, pre-populated with all of the required data, except the
      *            signature material.
      */
-    void sign_direct(const pgp_key_pkt_t &key, pgp::pkt::Signature &sig, SecurityContext &ctx);
+    void sign_direct(const pgp_key_pkt_t &          key,
+                     pgp::pkt::Signature &          sig,
+                     SecurityContext &              ctx,
+                     const pgp_password_provider_t *provider = nullptr);
 
     /**
      * @brief Calculate subkey or primary key binding.
@@ -578,9 +583,10 @@ class Key {
      * @param sig signature, pre-populated with all of the required data, except the
      *            signature material.
      */
-    void sign_binding(const pgp_key_pkt_t &key,
-                      pgp::pkt::Signature &sig,
-                      SecurityContext &    ctx);
+    void sign_binding(const pgp_key_pkt_t &          key,
+                      pgp::pkt::Signature &          sig,
+                      SecurityContext &              ctx,
+                      const pgp_password_provider_t *provider = nullptr);
 
     /**
      * @brief Calculate subkey binding.
@@ -593,10 +599,11 @@ class Key {
      * @param sig signature, pre-populated with all of the required data, except the
      *            signature material.
      */
-    void sign_subkey_binding(Key &                sub,
-                             pgp::pkt::Signature &sig,
-                             SecurityContext &    ctx,
-                             bool                 subsign = false);
+    void sign_subkey_binding(Key &                          sub,
+                             pgp::pkt::Signature &          sig,
+                             SecurityContext &              ctx,
+                             bool                           subsign = false,
+                             const pgp_password_provider_t *provider = nullptr);
 
     /**
      * @brief Generate key or subkey revocation signature.
@@ -605,11 +612,12 @@ class Key {
      * @param key key or subkey packet to revoke.
      * @param sig object to store revocation signature. Will be populated in method call.
      */
-    void gen_revocation(const Revocation &   rev,
-                        pgp_hash_alg_t       hash,
-                        const pgp_key_pkt_t &key,
-                        pgp::pkt::Signature &sig,
-                        SecurityContext &    ctx);
+    void gen_revocation(const Revocation &             rev,
+                        pgp_hash_alg_t                 hash,
+                        const pgp_key_pkt_t &          key,
+                        pgp::pkt::Signature &          sig,
+                        SecurityContext &              ctx,
+                        const pgp_password_provider_t *provider = nullptr);
 
 #if defined(ENABLE_CRYPTO_REFRESH)
     /**
@@ -622,10 +630,11 @@ class Key {
      * @param pubkey if non-NULL then the direct-key signature will be added to this key as
      *               well.
      */
-    void add_direct_sig(CertParams &     cert,
-                        pgp_hash_alg_t   hash,
-                        SecurityContext &ctx,
-                        Key *            pubkey = nullptr);
+    void add_direct_sig(CertParams &                   cert,
+                        pgp_hash_alg_t                 hash,
+                        SecurityContext &              ctx,
+                        Key *                          pubkey = nullptr,
+                        const pgp_password_provider_t *provider = nullptr);
 #endif
 
     /**
@@ -638,10 +647,11 @@ class Key {
      * @param pubkey if non-NULL then userid and certification will be added to this key as
      *               well.
      */
-    void add_uid_cert(CertParams &     cert,
-                      pgp_hash_alg_t   hash,
-                      SecurityContext &ctx,
-                      Key *            pubkey = nullptr);
+    void add_uid_cert(CertParams &                   cert,
+                      pgp_hash_alg_t                 hash,
+                      SecurityContext &              ctx,
+                      Key *                          pubkey = nullptr,
+                      const pgp_password_provider_t *provider = nullptr);
 
     /**
      * @brief Add and certify a photo ID (User Attribute packet with an Image
@@ -655,11 +665,12 @@ class Key {
      * @param pubkey if non-NULL then the photo and certification will be added to this key
      *               as well.
      */
-    void add_photo_cert(const std::vector<uint8_t> &photo,
-                        CertParams &                cert,
-                        pgp_hash_alg_t              hash,
-                        SecurityContext &           ctx,
-                        Key *                       pubkey = nullptr);
+    void add_photo_cert(const std::vector<uint8_t> &   photo,
+                        CertParams &                   cert,
+                        pgp_hash_alg_t                 hash,
+                        SecurityContext &              ctx,
+                        Key *                          pubkey = nullptr,
+                        const pgp_password_provider_t *provider = nullptr);
 
     /**
      * @brief Calculate and add subkey binding signature.
