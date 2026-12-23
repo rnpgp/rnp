@@ -3726,9 +3726,9 @@ RNP_API rnp_result_t rnp_ffi_set_pkcs11_module(rnp_ffi_t ffi, const char *module
  * imported into the keyring). The PKCS#11 URI (RFC 7512) selects the token and
  * key object; the `token`, `object` (CKA_LABEL) and `id` (CKA_ID) attributes are
  * recognised, and at least `object` or `id` must be present. Signing operations
- * (RsaPKCS#1 v1.5 and ECDSA) and PKESK decryption (RSA and ECDH) are delegated
- * to the token. The PIN is requested through the password provider with
- * operation "sign" or "decrypt".
+ * (RSA PKCS#1 v1.5, ECDSA and EdDSA) and PKESK decryption (RSA and ECDH) are
+ * delegated to the token. The PIN is requested through the password provider
+ * with operation "sign" or "decrypt".
  *
  * The binding is kept only in memory in this ffi keyring; it is not stored in
  * the key packets, is not exported, and is lost when the keyring is unloaded or
@@ -3742,6 +3742,34 @@ RNP_API rnp_result_t rnp_ffi_set_pkcs11_module(rnp_ffi_t ffi, const char *module
  *         RNP_ERROR_BAD_PARAMETERS if the URI is not a valid PKCS#11 key URI.
  */
 RNP_API rnp_result_t rnp_key_set_pkcs11(rnp_key_handle_t key, const char *pkcs11_uri);
+
+/**
+ * @brief Check whether a key is bound to a PKCS#11 token object.
+ *
+ * @param key key handle, cannot be NULL.
+ * @param result true if the key is bound with rnp_key_set_pkcs11(), false
+ *        otherwise.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key or result is
+ *         NULL, or RNP_ERROR_NO_SUITABLE_KEY if the handle does not reference a
+ *         key.
+ */
+RNP_API rnp_result_t rnp_key_is_on_pkcs11(rnp_key_handle_t key, bool *result);
+
+/**
+ * @brief Return the PKCS#11 binding of a key as JSON.
+ *
+ * The JSON object has the fields "protection" ("PKCS#11"), "uri" (the bound
+ * PKCS#11 URI), "token", "object" and "id" (the URI path attributes; empty
+ * strings when the URI does not set them; "id" is lowercase hex).
+ *
+ * @param key key handle, cannot be NULL.
+ * @param result pointer to the allocated JSON string; the caller must free it
+ *        with rnp_buffer_destroy().
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key or result is
+ *         NULL, or RNP_ERROR_NO_SUITABLE_KEY if the key is not bound to a
+ *         PKCS#11 token.
+ */
+RNP_API rnp_result_t rnp_key_get_pkcs11_info(rnp_key_handle_t key, char **result);
 
 /**
  * @brief Check whether the key's secret material is stored on a smartcard or other

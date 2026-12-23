@@ -36,6 +36,9 @@ rnp_key_set_pkcs11(key, "pkcs11:token=my-token;object=my-key;id=%01");
 When a token label is given, the token with that label is used; otherwise
 the token is identified by a public key object matching `object`/`id`.
 Passing `NULL` or an empty string removes the binding.
+`rnp_key_is_on_pkcs11()` reports whether a key is bound, and
+`rnp_key_get_pkcs11_info()` returns the binding as JSON (the `protection`,
+`uri`, `token`, `object` and `id` fields).
 
 == Operations
 

@@ -9402,6 +9402,46 @@ try {
 FFI_GUARD
 
 rnp_result_t
+rnp_key_is_on_pkcs11(rnp_key_handle_t handle, bool *result)
+try {
+    if (handle == NULL || result == NULL) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    if (!handle->pub && !handle->sec) {
+        return RNP_ERROR_NO_SUITABLE_KEY;
+    }
+    *result =
+      (handle->pub && handle->pub->has_pkcs11()) || (handle->sec && handle->sec->has_pkcs11());
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_key_get_pkcs11_info(rnp_key_handle_t handle, char **result)
+try {
+    if (handle == NULL || result == NULL) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    rnp::Key *key = handle->sec ? handle->sec : handle->pub;
+    if (!key || !key->has_pkcs11()) {
+        return RNP_ERROR_NO_SUITABLE_KEY;
+    }
+    rnp::pkcs11::Uri uri;
+    if (!rnp::pkcs11::parse_uri(key->pkcs11_uri(), uri)) {
+        return RNP_ERROR_GENERIC; // LCOV_EXCL_LINE
+    }
+    nlohmann::ordered_json jso = nlohmann::ordered_json::object();
+    if (!rnp::json::add(jso, "protection", "PKCS#11") ||
+        !rnp::json::add(jso, "uri", key->pkcs11_uri()) ||
+        !rnp::json::add(jso, "token", uri.token) ||
+        !rnp::json::add(jso, "object", uri.object) || !rnp::json::add_hex(jso, "id", uri.id)) {
+        return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+    }
+    return ret_str_value(rnp::json::dump_pretty(jso).c_str(), result);
+}
+FFI_GUARD
+
+rnp_result_t
 rnp_key_is_on_token(rnp_key_handle_t handle, bool *result)
 try {
     if (handle == NULL || result == NULL) {
