@@ -3938,9 +3938,9 @@ RNP_API rnp_result_t rnp_token_generate_key(rnp_token_t token,
  * algorithm attributes are updated when required, and the key fingerprint and
  * generation time are stored on the card. On success the key's secret packet
  * in the keyring is replaced with a GnuPG smartcard stub for this card, so
- * subsequent signing and decryption with the key handle use the card and the
- * secret key can no longer be exported. Any key previously stored in the slot
- * is overwritten.
+ * subsequent signing and decryption with the key handle use the card, and
+ * exporting the secret key yields the stub packet rather than the secret
+ * material. Any key previously stored in the slot is overwritten.
  *
  * RSA keys are imported in the format advertised by the card algorithm
  * attribute (standard or CRT); ECC keys support ECDSA, ECDH and EdDSA
