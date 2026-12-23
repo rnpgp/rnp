@@ -51,6 +51,9 @@ struct KeyAttr {
     uint16_t             rsa_e_bits{};
     uint8_t              rsa_format{};
     std::vector<uint8_t> oid;
+    /* Complete algorithm attribute template as returned by the card, so that
+     * attributes for unknown algorithms are preserved for reporting. */
+    std::vector<uint8_t> raw;
 };
 
 struct CardInfo {

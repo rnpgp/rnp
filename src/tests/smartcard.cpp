@@ -308,6 +308,7 @@ TEST_F(rnp_tests, test_smartcard_serial_and_attributes)
     /* algorithm attributes */
     rnp::smartcard::KeyAttr rsa;
     rnp::smartcard::parse_key_attr({0x01, 0x08, 0x00, 0x00, 0x11, 0x00}, rsa);
+    assert_true(rsa.raw == std::vector<uint8_t>({0x01, 0x08, 0x00, 0x00, 0x11, 0x00}));
     assert_true(rnp::smartcard::attr_supports_key(rsa, PGP_PKA_RSA));
     assert_true(rnp::smartcard::attr_supports_key(rsa, PGP_PKA_RSA_ENCRYPT_ONLY));
     assert_true(rnp::smartcard::attr_supports_key(rsa, PGP_PKA_RSA_SIGN_ONLY));
@@ -335,10 +336,13 @@ TEST_F(rnp_tests, test_smartcard_serial_and_attributes)
 #endif
     assert_false(rnp::smartcard::attr_supports_key(eddsa, PGP_PKA_RSA));
 
-    /* unknown algorithm attributes never claim support */
+    /* unknown algorithm attributes never claim support, but their template is
+     * preserved for reporting */
     rnp::smartcard::KeyAttr unknown;
     rnp::smartcard::parse_key_attr({0x99, 0x01, 0x02}, unknown);
     assert_int_equal(unknown.alg, 0x99);
+    assert_true(unknown.oid == std::vector<uint8_t>({0x01, 0x02}));
+    assert_true(unknown.raw == std::vector<uint8_t>({0x99, 0x01, 0x02}));
     assert_false(rnp::smartcard::attr_supports_key(unknown, PGP_PKA_RSA));
     assert_false(rnp::smartcard::attr_supports_key(unknown, PGP_PKA_ECDSA));
 
@@ -346,6 +350,7 @@ TEST_F(rnp_tests, test_smartcard_serial_and_attributes)
     rnp::smartcard::KeyAttr none;
     rnp::smartcard::parse_key_attr({}, none);
     assert_int_equal(none.alg, 0);
+    assert_true(none.raw.empty());
 
     /* DigestInfo prefixes */
     std::vector<uint8_t> sha256 = rnp::smartcard::digest_info_prefix(PGP_HASH_SHA256);

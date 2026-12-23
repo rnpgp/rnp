@@ -113,6 +113,34 @@ signing and/or decryption (sub)key as external with
 See link:develop/workflows.adoc[Common workflow patterns] for the
 callback contracts and wire formats.
 
+== Future post-quantum tokens
+
+An OpenPGP card advertises the algorithm of each key slot in its algorithm
+attribute templates (DO `C1`–`C3`). rnp parses the templates for the
+classical algorithms it supports and preserves the complete raw template
+(algorithm identifier, curve OID or parameters and any trailing bytes) for
+every slot, so a card advertising an unknown or newer algorithm can be
+recognised and described rather than misread.
+
+Post-quantum keys held by hardware can be used in two ways:
+
+* **External callbacks** — mark the public key (or stub) as external with
+  `rnp_key_set_external()` and register `rnp_ffi_set_external_signer()` /
+  `rnp_ffi_set_external_decryptor()`. The callback contracts already cover
+  the RFC 9980 ML-DSA composites, SLH-DSA and the ML-KEM composites (see
+  `include/rnp/rnp.h`), so an application that drives a post-quantum token
+  or key service can delegate its keys to rnp without a code change.
+* **PKCS#11** — ML-DSA key generation and signing and ML-KEM encapsulation
+  and decapsulation are standard `CK_MECHANISM` values, so once the PKCS#11
+  key source exists (#854, #855), PQC-capable HSMs and tokens work through
+  the same path. A new OpenPGP card algorithm would need a handler in the
+  card driver for its APDU format.
+
+Algorithm identifiers for the post-quantum composites are tracked in the
+algorithm registry (`src/lib/crypto/alg_registry.h`): RFC 9980 assigns
+30–36, while the additional ML-KEM and ML-DSA composites (37–44) come from
+the current Internet-Draft and are not yet assigned by IANA.
+
 == Post-quantum note
 
 OpenPGP cards, including the YubiKey 5 series (firmware 5.8x, OpenPGP
