@@ -823,30 +823,24 @@ algorithm_handler_decrypt(const CardSession &     session,
 bool
 attr_supports_key(const KeyAttr &attr, pgp_pubkey_alg_t alg)
 {
-    bool builtin = false;
-    switch (alg) {
-    case PGP_PKA_RSA:
-    case PGP_PKA_RSA_ENCRYPT_ONLY:
-    case PGP_PKA_RSA_SIGN_ONLY:
-        builtin = attr.alg == 1;
-        break;
-    case PGP_PKA_ECDH:
-        builtin = attr.alg == 18;
-        break;
-    case PGP_PKA_ECDSA:
-        builtin = attr.alg == 19;
-        break;
-    case PGP_PKA_EDDSA:
+    /* Built-in attribute identifiers are always handled by the built-in
+     * driver; registered handlers serve unknown algorithm attributes. */
+    switch (attr.alg) {
+    case 1:
+        return (alg == PGP_PKA_RSA) || (alg == PGP_PKA_RSA_ENCRYPT_ONLY) ||
+               (alg == PGP_PKA_RSA_SIGN_ONLY);
+    case 18:
+        return alg == PGP_PKA_ECDH;
+    case 19:
+        return alg == PGP_PKA_ECDSA;
+    case 22:
+        return (alg == PGP_PKA_EDDSA)
 #if defined(ENABLE_CRYPTO_REFRESH)
-    case PGP_PKA_ED25519:
+               || (alg == PGP_PKA_ED25519)
 #endif
-        builtin = attr.alg == 22;
-        break;
+          ;
     default:
         break;
-    }
-    if (builtin) {
-        return true;
     }
     auto handler = algorithm_handler(attr);
     return handler && (handler->key_alg(attr) == alg);
