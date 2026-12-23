@@ -153,6 +153,28 @@ p256_pkcs8(const std::vector<uint8_t> &scalar, const std::vector<uint8_t> &point
     return out;
 }
 
+/* Build a PKCS#8 PrivateKeyInfo for an Ed25519 key from the 32-byte seed. */
+std::vector<uint8_t>
+ed25519_pkcs8(const std::vector<uint8_t> &seed)
+{
+    static const uint8_t oid_ed25519[] = {0x06, 0x03, 0x2B, 0x65, 0x70};
+    std::vector<uint8_t> algid;
+    der_tlv(algid, 0x30, std::vector<uint8_t>(oid_ed25519, oid_ed25519 + sizeof(oid_ed25519)));
+    std::vector<uint8_t> key;
+    der_tlv(key, 0x04, seed);
+    std::vector<uint8_t> priv;
+    der_tlv(priv, 0x04, key);
+    std::vector<uint8_t> p8;
+    p8.push_back(0x02);
+    p8.push_back(0x01);
+    p8.push_back(0x00);
+    p8.insert(p8.end(), algid.begin(), algid.end());
+    p8.insert(p8.end(), priv.begin(), priv.end());
+    std::vector<uint8_t> out;
+    der_tlv(out, 0x30, p8);
+    return out;
+}
+
 FILE *
 create_file_0600(const std::string &path)
 {
@@ -205,6 +227,42 @@ pem_wrap_private_key(const std::vector<uint8_t> &der)
     }
     out += "-----END PRIVATE KEY-----\n";
     return out;
+}
+
+void
+sign_verify_detached(rnp_ffi_t ffi, rnp_key_handle_t key, const std::string &msg)
+{
+    rnp_input_t input = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) msg.data(), msg.size(), false));
+    rnp_output_t output = NULL;
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    rnp_op_sign_t sop = NULL;
+    assert_rnp_success(rnp_op_sign_detached_create(&sop, ffi, input, output));
+    assert_rnp_success(rnp_op_sign_add_signature(sop, key, NULL));
+    assert_rnp_success(rnp_op_sign_execute(sop));
+    rnp_op_sign_destroy(sop);
+    rnp_input_destroy(input);
+    uint8_t *sigbuf = NULL;
+    size_t   siglen = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &sigbuf, &siglen, false));
+    std::vector<uint8_t> sig(sigbuf, sigbuf + siglen);
+    rnp_output_destroy(output);
+    assert_false(sig.empty());
+
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) msg.data(), msg.size(), false));
+    rnp_input_t sigin = NULL;
+    assert_rnp_success(rnp_input_from_memory(&sigin, sig.data(), sig.size(), false));
+    rnp_op_verify_t vop = NULL;
+    assert_rnp_success(rnp_op_verify_detached_create(&vop, ffi, input, sigin));
+    assert_rnp_success(rnp_op_verify_execute(vop));
+    rnp_op_verify_signature_t vsig = NULL;
+    assert_rnp_success(rnp_op_verify_get_signature_at(vop, 0, &vsig));
+    assert_rnp_success(rnp_op_verify_signature_get_status(vsig));
+    rnp_op_verify_destroy(vop);
+    rnp_input_destroy(sigin);
+    rnp_input_destroy(input);
 }
 
 } // namespace
@@ -309,36 +367,8 @@ TEST_F(rnp_tests, test_ffi_pkcs11_sign_soft_hsm)
     /* detached signature is computed on the token and verifies with rnp */
     const std::string msg = "pkcs11 signed message";
     rnp_input_t       input = NULL;
-    assert_rnp_success(
-      rnp_input_from_memory(&input, (const uint8_t *) msg.data(), msg.size(), false));
-    rnp_output_t output = NULL;
-    assert_rnp_success(rnp_output_to_memory(&output, 0));
-    rnp_op_sign_t sop = NULL;
-    assert_rnp_success(rnp_op_sign_detached_create(&sop, ffi, input, output));
-    assert_rnp_success(rnp_op_sign_add_signature(sop, key, NULL));
-    assert_rnp_success(rnp_op_sign_execute(sop));
-    rnp_op_sign_destroy(sop);
-    rnp_input_destroy(input);
-    uint8_t *sigbuf = NULL;
-    size_t   siglen = 0;
-    assert_rnp_success(rnp_output_memory_get_buf(output, &sigbuf, &siglen, false));
-    std::vector<uint8_t> sig(sigbuf, sigbuf + siglen);
-    rnp_output_destroy(output);
-    assert_false(sig.empty());
-
-    assert_rnp_success(
-      rnp_input_from_memory(&input, (const uint8_t *) msg.data(), msg.size(), false));
-    rnp_input_t sigin = NULL;
-    assert_rnp_success(rnp_input_from_memory(&sigin, sig.data(), sig.size(), false));
-    rnp_op_verify_t vop = NULL;
-    assert_rnp_success(rnp_op_verify_detached_create(&vop, ffi, input, sigin));
-    assert_rnp_success(rnp_op_verify_execute(vop));
-    rnp_op_verify_signature_t vsig = NULL;
-    assert_rnp_success(rnp_op_verify_get_signature_at(vop, 0, &vsig));
-    assert_rnp_success(rnp_op_verify_signature_get_status(vsig));
-    rnp_op_verify_destroy(vop);
-    rnp_input_destroy(sigin);
-    rnp_input_destroy(input);
+    rnp_output_t      output = NULL;
+    sign_verify_detached(ffi, key, msg);
 
     /* ECDH subkey decryption through the token */
     rnp_op_generate_t subop = NULL;
@@ -401,12 +431,39 @@ TEST_F(rnp_tests, test_ffi_pkcs11_sign_soft_hsm)
     rnp_output_destroy(pout);
     rnp_key_handle_destroy(ecdh_key);
 
+    /* EdDSA signing through CKM_EDDSA */
+    rnp_op_generate_t edop = NULL;
+    assert_rnp_success(rnp_op_generate_create(&edop, ffi, "EDDSA"));
+    assert_rnp_success(rnp_op_generate_set_userid(edop, "pkcs11-eddsa <pkcs11-ed@rnp>"));
+    assert_rnp_success(rnp_op_generate_execute(edop));
+    rnp_key_handle_t edkey = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(edop, &edkey));
+    rnp_op_generate_destroy(edop);
+    auto *edmat = dynamic_cast<pgp::EDDSAKeyMaterial *>(edkey->sec->material());
+    assert_non_null(edmat);
+    const pgp::mpi &ed_x = edmat->x();
+    assert_int_not_equal(ed_x.size(), 0);
+    assert_true(ed_x.size() <= 32);
+    std::vector<uint8_t> seed(32, 0);
+    memcpy(seed.data() + 32 - ed_x.size(), ed_x.data(), ed_x.size());
+    const std::string ed_pem = pem_wrap_private_key(ed25519_pkcs8(seed));
+    const std::string ed_file = dir + "/ed25519-key.pem";
+    assert_true(write_file(ed_file, std::vector<uint8_t>(ed_pem.begin(), ed_pem.end())));
+    cmd =
+      util + " --import " + ed_file + " --token rnp-test --label rnp-ed --id 03 --pin 1234";
+    assert_int_equal(system(cmd.c_str()), 0);
+    assert_rnp_success(
+      rnp_key_set_pkcs11(edkey, "pkcs11:token=rnp-test;object=rnp-ed;id=%03"));
+    sign_verify_detached(ffi, edkey, "pkcs11 eddsa message");
+    rnp_key_handle_destroy(edkey);
+
     /* a wrong PIN fails the signing operation */
     assert_rnp_success(
       rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "9999"));
     assert_rnp_success(
       rnp_input_from_memory(&input, (const uint8_t *) msg.data(), msg.size(), false));
     assert_rnp_success(rnp_output_to_memory(&output, 0));
+    rnp_op_sign_t sop = NULL;
     assert_rnp_success(rnp_op_sign_detached_create(&sop, ffi, input, output));
     assert_rnp_success(rnp_op_sign_add_signature(sop, key, NULL));
     assert_int_equal(rnp_op_sign_execute(sop), RNP_ERROR_BAD_PASSWORD);

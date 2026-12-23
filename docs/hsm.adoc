@@ -39,12 +39,12 @@ Passing `NULL` or an empty string removes the binding.
 
 == Operations
 
-Signing (RSA PKCS#1 v1.5 and ECDSA) and PKESK decryption (RSA and ECDH;
-for ECDH the shared secret is derived on the token with `CKM_ECDH1_DERIVE`
-and rnp performs the RFC 6637 KDF and key unwrap) are performed on the
-token. The token PIN is requested through the password provider
-registered with `rnp_ffi_set_pass_provider()` with operation `"sign"` or
-`"decrypt"`. A wrong or cancelled PIN fails with
+Signing (RSA PKCS#1 v1.5, ECDSA and EdDSA through `CKM_EDDSA`) and PKESK
+decryption (RSA and ECDH; for ECDH the shared secret is derived on the token
+with `CKM_ECDH1_DERIVE` and rnp performs the RFC 6637 KDF and key unwrap)
+are performed on the token. The token PIN is requested through the password
+provider registered with `rnp_ffi_set_pass_provider()` with operation
+`"sign"` or `"decrypt"`. A wrong or cancelled PIN fails with
 `RNP_ERROR_BAD_PASSWORD`; a missing token or key object fails with
 `RNP_ERROR_KEY_ON_TOKEN` or `RNP_ERROR_NO_SUITABLE_KEY`.
 
@@ -58,9 +58,10 @@ vendor's software.
 
 The test suite includes a SoftHSM2 test (`test_ffi_pkcs11_sign_soft_hsm`):
 when `softhsm2-util` and a SoftHSM2 module are found in the standard
-locations, it initialises a token in a temporary directory, imports a P-256
-key and verifies a detached signature made on the token. The test is skipped
-when the tools are not available.
+locations, it initialises a token in a temporary directory, imports P-256
+and Ed25519 keys and verifies detached signatures made on the token, and
+imports an ECDH key to encrypt and decrypt a message through the token. The
+test is skipped when the tools are not available.
 
 == See also
 
