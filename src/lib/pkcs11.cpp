@@ -527,8 +527,8 @@ parse_uri(const std::string &uri, Uri &out)
                 return false;
             }
             std::string name = item.substr(0, eq);
-            for (char &c : name) {
-                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            for (size_t i = 0; i < name.size(); i++) {
+                name[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(name[i])));
             }
             std::vector<uint8_t> value;
             if (!percent_decode(item.substr(eq + 1), value)) {
