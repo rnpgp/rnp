@@ -511,6 +511,28 @@ TEST_F(rnp_tests, test_ffi_smartcard_live_keys)
     detached_sign_verify(ffi, primary, "card imported key");
     encrypt_decrypt_roundtrip(ffi, subkey, "card imported ecdh key");
 
+    /* import an EdDSA (Ed25519) primary key and an ECDH Curve25519 subkey */
+    rnp_op_generate_t edop = NULL;
+    assert_rnp_success(rnp_op_generate_create(&edop, ffi, "EdDSA"));
+    assert_rnp_success(rnp_op_generate_set_userid(edop, "Card EdDSA <card-eddsa@rnp>"));
+    assert_rnp_success(rnp_op_generate_execute(edop));
+    rnp_key_handle_t edkey = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(edop, &edkey));
+    rnp_op_generate_destroy(edop);
+    rnp_op_generate_t edsubop = NULL;
+    assert_rnp_success(rnp_op_generate_subkey_create(&edsubop, ffi, edkey, "ECDH"));
+    assert_rnp_success(rnp_op_generate_set_curve(edsubop, "Curve25519"));
+    assert_rnp_success(rnp_op_generate_execute(edsubop));
+    rnp_op_generate_destroy(edsubop);
+    rnp_key_handle_t edsub = NULL;
+    assert_rnp_success(rnp_key_get_subkey_at(edkey, 0, &edsub));
+    assert_rnp_success(rnp_token_import_key(token, "sign", admin, edkey));
+    assert_rnp_success(rnp_token_import_key(token, "decrypt", admin, edsub));
+    detached_sign_verify(ffi, edkey, "card imported ed25519 key");
+    encrypt_decrypt_roundtrip(ffi, edsub, "card imported curve25519 key");
+    rnp_key_handle_destroy(edsub);
+    rnp_key_handle_destroy(edkey);
+
     /* import an RSA-2048 key (the Cardholder private key template exceeds 254
      * bytes and uses extended length) into the signature slot */
     rnp_op_generate_t rop = NULL;
