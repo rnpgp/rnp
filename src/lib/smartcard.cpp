@@ -421,7 +421,7 @@ parse_historical(const std::vector<uint8_t> &hb, CardInfo &info)
 bool
 kdf_enabled(const std::vector<uint8_t> &kdf)
 {
-    /* The KDF algorithm identifer is the first TLV (81 01 xx) of the data
+    /* The KDF algorithm identifier is the first TLV (81 01 xx) of the data
      * object; 0x03 means iterated+salted S2K. */
     return ((kdf.size() == KDF_DATA_LENGTH_MIN) || (kdf.size() == KDF_DATA_LENGTH_MAX)) &&
            (kdf[0] == 0x81) && (kdf[1] == 0x01) && (kdf[2] == 0x03);
@@ -2141,7 +2141,10 @@ token_import_key(const std::vector<uint8_t> &serial,
         auto *ec = dynamic_cast<const pgp::ECKeyMaterial *>(mat);
         auto  curve = key.curve();
         auto  desc = pgp::ec::Curve::get(curve);
-        auto  d = mpi_vec(ec->x());
+        if (!ec || !desc) {
+            return RNP_ERROR_NO_SUITABLE_KEY;
+        }
+        auto d = mpi_vec(ec->x());
         if (d.empty() || !pad_left(d, desc->bytes())) {
             return RNP_ERROR_BAD_PARAMETERS;
         }
