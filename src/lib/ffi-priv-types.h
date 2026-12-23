@@ -30,6 +30,8 @@
 #include "utils.h"
 #include <list>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 #include <crypto/mem.h>
 #include "sec_profile.hpp"
 #include "keygen.hpp"
@@ -42,6 +44,16 @@ struct rnp_key_handle_st {
 
     rnp_key_handle_st(rnp_ffi_t affi, rnp::Key *apub = nullptr, rnp::Key *asec = nullptr)
         : ffi(affi), pub(apub), sec(asec)
+    {
+    }
+};
+
+struct rnp_token_st {
+    rnp_ffi_t            ffi;
+    std::vector<uint8_t> serial; /* full 16-byte card AID */
+
+    rnp_token_st(rnp_ffi_t affi, std::vector<uint8_t> aserial)
+        : ffi(affi), serial(std::move(aserial))
     {
     }
 };

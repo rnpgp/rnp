@@ -29,6 +29,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <nlohmann/json.hpp>
 #include <rnp/rnp.h>
 #include "rnp_tests.h"
 #include "support.h"
@@ -93,6 +94,134 @@ TEST_F(rnp_tests, test_ffi_smartcard_pin_kdf)
     kdf[2] = 0x03;
     kdf[8] = kdf[9] = kdf[10] = kdf[11] = 0;
     assert_false(rnp::smartcard::derive_pin_hash(kdf.data(), kdf.size(), 0x81, "123456", out));
+}
+
+TEST_F(rnp_tests, test_ffi_token_args)
+{
+    rnp_ffi_t   ffi = NULL;
+    rnp_token_t token = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_int_equal(rnp_token_open(NULL, NULL, &token), RNP_ERROR_NULL_POINTER);
+    assert_int_equal(rnp_token_open(ffi, NULL, NULL), RNP_ERROR_NULL_POINTER);
+    assert_int_equal(rnp_token_open(ffi, "xyz", &token), RNP_ERROR_BAD_PARAMETERS);
+    assert_int_equal(rnp_token_open(ffi, "00112233445566778899aabbccddee", &token),
+                     RNP_ERROR_BAD_PARAMETERS);
+    /* a well-formed serial that is not connected */
+    rnp_result_t ret = rnp_token_open(ffi, "00112233445566778899aabbccddeeff", &token);
+    assert_null(token);
+    assert_true((ret == RNP_ERROR_NOT_FOUND) || (ret == RNP_ERROR_NOT_SUPPORTED));
+    assert_rnp_success(rnp_token_destroy(NULL));
+    assert_int_equal(rnp_token_get_info(NULL, NULL), RNP_ERROR_NULL_POINTER);
+    assert_int_equal(rnp_token_change_pin(NULL, "user", "a", "b"), RNP_ERROR_NULL_POINTER);
+    assert_int_equal(rnp_token_reset_pin(NULL, "a", "b"), RNP_ERROR_NULL_POINTER);
+    assert_int_equal(rnp_token_set_kdf(NULL, "a", true), RNP_ERROR_NULL_POINTER);
+    assert_int_equal(rnp_token_erase(NULL, true), RNP_ERROR_NULL_POINTER);
+    rnp_ffi_destroy(ffi);
+}
+
+static void
+token_info_json(rnp_token_t token, nlohmann::ordered_json &out)
+{
+    char *json = NULL;
+    assert_rnp_success(rnp_token_get_info(token, &json));
+    assert_non_null(json);
+    out = nlohmann::ordered_json::parse(json);
+    rnp_buffer_destroy(json);
+}
+
+TEST_F(rnp_tests, test_ffi_smartcard_live_management)
+{
+    /* Opt-in live test for the token management FFI. Set
+     *   RNP_TEST_SMARTCARD_SERIAL    - card serial (hex, as in token info)
+     *   RNP_TEST_SMARTCARD_PIN       - user PIN (default: 123456)
+     *   RNP_TEST_SMARTCARD_ADMIN_PIN - admin PIN (default: 12345678)
+     * The test changes the PINs to temporary values and back, resets the user
+     * PIN with the admin PIN and enables and disables the PIN KDF. The KDF
+     * part requires the PINs to be at their default values. */
+    const char *serial = getenv("RNP_TEST_SMARTCARD_SERIAL");
+    if (!serial) {
+        GTEST_SKIP() << "RNP_TEST_SMARTCARD_SERIAL not set";
+    }
+    const char *pin = getenv("RNP_TEST_SMARTCARD_PIN");
+    if (!pin) {
+        pin = "123456";
+    }
+    const char *admin = getenv("RNP_TEST_SMARTCARD_ADMIN_PIN");
+    if (!admin) {
+        admin = "12345678";
+    }
+
+    rnp_ffi_t   ffi = NULL;
+    rnp_token_t token = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(rnp_token_open(ffi, serial, &token));
+    assert_non_null(token);
+
+    nlohmann::ordered_json info;
+    token_info_json(token, info);
+    assert_string_equal(info["serial"].get<std::string>().c_str(), serial);
+    assert_false(info["version"].get<std::string>().empty());
+    assert_int_equal(info["pin retries"]["user"].get<int>(), 3);
+    assert_int_equal(info["pin retries"]["admin"].get<int>(), 3);
+    assert_false(info["pin kdf"].get<bool>());
+    assert_true(info["key import"].get<bool>());
+    assert_true(info["lifecycle"].get<bool>());
+    assert_true(info["algorithm attributes"]["sign"].get<std::string>().size() >= 2);
+    assert_true(info["algorithm attributes"]["decrypt"].get<std::string>().size() >= 2);
+    assert_true(info["algorithm attributes"]["auth"].get<std::string>().size() >= 2);
+    assert_true(info.contains("fingerprints"));
+
+    /* invalid arguments never touch the card state */
+    assert_int_equal(rnp_token_change_pin(token, "bogus", pin, "654321"),
+                     RNP_ERROR_BAD_PARAMETERS);
+    assert_int_equal(rnp_token_change_pin(token, "user", pin, "123"),
+                     RNP_ERROR_BAD_PARAMETERS);
+    assert_int_equal(rnp_token_change_pin(token, "admin", admin, "1234567"),
+                     RNP_ERROR_BAD_PARAMETERS);
+    assert_int_equal(rnp_token_erase(token, false), RNP_ERROR_BAD_PARAMETERS);
+    /* a wrong old PIN consumes one retry, which the reset below restores */
+    assert_int_equal(rnp_token_change_pin(token, "user", "000000", pin),
+                     RNP_ERROR_BAD_PASSWORD);
+    assert_rnp_success(rnp_token_reset_pin(token, admin, pin));
+
+    /* change the PINs to temporary values and back */
+    rnp_result_t r1 = rnp_token_change_pin(token, "user", pin, "654321");
+    rnp_result_t r2 = rnp_token_change_pin(token, "user", "654321", pin);
+    assert_rnp_success(r1);
+    assert_rnp_success(r2);
+    r1 = rnp_token_change_pin(token, "admin", admin, "87654321");
+    r2 = rnp_token_change_pin(token, "admin", "87654321", admin);
+    assert_rnp_success(r1);
+    assert_rnp_success(r2);
+    assert_rnp_success(rnp_token_reset_pin(token, admin, pin));
+    token_info_json(token, info);
+    assert_int_equal(info["pin retries"]["user"].get<int>(), 3);
+
+    /* Enable the KDF, change the PIN through the hashed path, reset and disable.
+     * Cards such as the YubiKey only allow KDF setup on a factory-fresh card;
+     * on a provisioned card the refusal must leave the KDF off. */
+    rnp_result_t kdfret = rnp_token_set_kdf(token, admin, true);
+    if (kdfret == RNP_ERROR_BAD_STATE) {
+        token_info_json(token, info);
+        assert_false(info["pin kdf"].get<bool>());
+    } else {
+        assert_rnp_success(kdfret);
+        token_info_json(token, info);
+        assert_true(info["pin kdf"].get<bool>());
+        r1 = rnp_token_change_pin(token, "user", pin, "654321");
+        r2 = rnp_token_change_pin(token, "user", "654321", pin);
+        assert_rnp_success(r1);
+        assert_rnp_success(r2);
+        assert_rnp_success(rnp_token_reset_pin(token, admin, pin));
+        assert_rnp_success(rnp_token_set_kdf(token, admin, false));
+        token_info_json(token, info);
+        assert_false(info["pin kdf"].get<bool>());
+    }
+    /* disabling the KDF resets the PINs to their default values */
+    assert_rnp_success(rnp_token_reset_pin(token, admin, pin));
+
+    assert_rnp_success(rnp_token_destroy(token));
+    rnp_ffi_destroy(ffi);
 }
 
 TEST_F(rnp_tests, test_ffi_smartcard_live)

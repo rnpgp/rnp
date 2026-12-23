@@ -29,6 +29,7 @@
 #include "key.hpp"
 #include "smartcard.hpp"
 #include "userid.hpp"
+#include "smartcard.hpp"
 #include "entropy_encoding.hpp"
 #include "defaults.h"
 #include <assert.h>
@@ -9391,6 +9392,129 @@ try {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
     return ret_str_value(rnp::json::dump_pretty(jso).c_str(), result);
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_token_open(rnp_ffi_t ffi, const char *serial, rnp_token_t *token)
+try {
+    if (!ffi || !token) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    *token = NULL;
+    std::vector<uint8_t> want;
+    if (serial && *serial) {
+        want = rnp::hex_to_bin(serial);
+        if (want.size() != 16) {
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+    }
+    std::vector<uint8_t> aid;
+    rnp_result_t         ret = rnp::smartcard::token_find(want, aid);
+    if (ret) {
+        return ret;
+    }
+    *token = new rnp_token_st(ffi, std::move(aid));
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_token_destroy(rnp_token_t token)
+try {
+    delete token;
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_token_get_info(rnp_token_t token, char **result)
+try {
+    if (!token || !result) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    rnp::smartcard::TokenInfo info;
+    rnp_result_t              ret = rnp::smartcard::token_info(token->serial, info);
+    if (ret) {
+        return ret;
+    }
+    nlohmann::ordered_json jso = nlohmann::ordered_json::object();
+    jso["serial"] = rnp::bin_to_hex(info.serial);
+    jso["version"] = info.version;
+    nlohmann::ordered_json retries = nlohmann::ordered_json::object();
+    retries["user"] = static_cast<int>(info.pins.retry_pw1);
+    retries["reset"] = static_cast<int>(info.pins.retry_rc);
+    retries["admin"] = static_cast<int>(info.pins.retry_pw3);
+    jso["pin retries"] = retries;
+    jso["pin kdf"] = info.pin_kdf;
+    jso["key import"] = info.caps.key_import;
+    jso["algorithm attributes changeable"] = info.caps.algo_attr_change;
+    jso["lifecycle"] = info.lifecycle;
+    nlohmann::ordered_json attrs = nlohmann::ordered_json::object();
+    attrs["sign"] = rnp::bin_to_hex(info.attrs[0]);
+    attrs["decrypt"] = rnp::bin_to_hex(info.attrs[1]);
+    attrs["auth"] = rnp::bin_to_hex(info.attrs[2]);
+    jso["algorithm attributes"] = attrs;
+    nlohmann::ordered_json fprs = nlohmann::ordered_json::object();
+    fprs["sign"] = rnp::bin_to_hex(info.fprs[0]);
+    fprs["decrypt"] = rnp::bin_to_hex(info.fprs[1]);
+    fprs["auth"] = rnp::bin_to_hex(info.fprs[2]);
+    jso["fingerprints"] = fprs;
+    return ret_str_value(rnp::json::dump_pretty(jso).c_str(), result);
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_token_change_pin(rnp_token_t token,
+                     const char *pin,
+                     const char *old_pin,
+                     const char *new_pin)
+try {
+    if (!token || !pin || !old_pin || !new_pin) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    bool admin = false;
+    if (rnp::str_case_eq(pin, "user")) {
+        admin = false;
+    } else if (rnp::str_case_eq(pin, "admin")) {
+        admin = true;
+    } else {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    return rnp::smartcard::token_change_pin(token->serial, admin, old_pin, new_pin);
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_token_reset_pin(rnp_token_t token, const char *admin_pin, const char *new_pin)
+try {
+    if (!token || !admin_pin || !new_pin) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    return rnp::smartcard::token_reset_pin(token->serial, admin_pin, new_pin);
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_token_set_kdf(rnp_token_t token, const char *admin_pin, bool enable)
+try {
+    if (!token || !admin_pin) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    return rnp::smartcard::token_set_kdf(token->serial, admin_pin, enable);
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_token_erase(rnp_token_t token, bool confirm)
+try {
+    if (!token) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    if (!confirm) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    return rnp::smartcard::token_erase(token->serial);
 }
 FFI_GUARD
 

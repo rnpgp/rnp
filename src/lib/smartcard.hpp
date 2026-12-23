@@ -27,11 +27,14 @@
 #ifndef RNP_SMARTCARD_HPP_
 #define RNP_SMARTCARD_HPP_
 
+#include <array>
 #include <cstdint>
+#include <string>
 #include <vector>
 #include "types.h"
 #include "pass-provider.h"
 #include "crypto/mem.h"
+#include "smartcard_internal.hpp"
 
 namespace rnp {
 class Key;
@@ -68,6 +71,57 @@ rnp_result_t decrypt_session_key(const rnp::Key &               key,
                                  const pgp::EncMaterial &       encmaterial,
                                  const pgp_password_provider_t &password_provider,
                                  rnp::secure_bytes &            out);
+
+/* Live information about an OpenPGP card, reported by rnp_token_get_info(). */
+struct TokenInfo {
+    /* Serial in GnuPG form: 16-byte AID with the application version bytes
+     * (6 and 7) zeroed, matching the stub serial of rnp_key_get_token_info(). */
+    std::vector<uint8_t>                serial;
+    std::string                         version;
+    PinStatus                           pins;
+    bool                                has_pins{false};
+    bool                                pin_kdf{false};
+    ExtCaps                             caps;
+    bool                                lifecycle{false};
+    std::array<std::vector<uint8_t>, 3> attrs;
+    std::array<std::vector<uint8_t>, 3> fprs;
+};
+
+/* Locate the OpenPGP card with the given serial (full 16-byte AID or the
+ * GnuPG serial with zeroed version bytes); an empty serial selects the first
+ * card with a usable OpenPGP application. On success actual_aid receives the
+ * card's 16-byte application identifier. Returns RNP_ERROR_NOT_FOUND when no
+ * matching card is present and RNP_ERROR_NOT_SUPPORTED when PC/SC cannot be
+ * loaded. */
+rnp_result_t token_find(const std::vector<uint8_t> &serial, std::vector<uint8_t> &actual_aid);
+
+/* Query the live card status (PW status bytes, KDF state, capabilities,
+ * algorithm attributes and fingerprints). */
+rnp_result_t token_info(const std::vector<uint8_t> &serial, TokenInfo &out);
+
+/* Change the user or admin PIN with CHANGE REFERENCE DATA (00 24). The card
+ * PIN KDF is taken into account. */
+rnp_result_t token_change_pin(const std::vector<uint8_t> &serial,
+                              bool                        admin,
+                              const char *                old_pin,
+                              const char *                new_pin);
+
+/* Reset the user PIN and its retry counter with RESET RETRY COUNTER (00 2C,
+ * P1 = 02) after verifying the admin PIN. */
+rnp_result_t token_reset_pin(const std::vector<uint8_t> &serial,
+                             const char *                admin_pin,
+                             const char *                new_pin);
+
+/* Enable or disable the card PIN KDF by writing DO 00F9. Requires the admin
+ * PIN; enabling uses random salts and hashes of the default PINs. */
+rnp_result_t token_set_kdf(const std::vector<uint8_t> &serial,
+                           const char *                admin_pin,
+                           bool                        enable);
+
+/* Factory reset the card: block PW1 and PW3, then send TERMINATE DF (E6)
+ * and ACTIVATE FILE (44). All keys, certificates and PINs are destroyed and
+ * reset to defaults. */
+rnp_result_t token_erase(const std::vector<uint8_t> &serial);
 
 /* Whether PC/SC support is available at runtime (the PC/SC library could be
  * loaded). Exposed for diagnostics and tests. */
