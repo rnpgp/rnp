@@ -7913,6 +7913,98 @@ TEST_F(rnp_tests, test_ffi_security_profile)
     rnp_ffi_destroy(ffi);
 }
 
+TEST_F(rnp_tests, test_ffi_security_preset)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    uint32_t flags = 0;
+    uint64_t from = 0;
+    uint32_t level = 0;
+
+    /* invalid arguments */
+    assert_rnp_failure(rnp_ffi_set_security_preset(NULL, RNP_SECURITY_PRESET_CLASSICAL));
+    assert_int_equal(rnp_ffi_set_security_preset(ffi, 42), RNP_ERROR_BAD_PARAMETERS);
+
+    /* hybrid is the default policy: classical and post-quantum algorithms allowed */
+    assert_rnp_success(rnp_ffi_set_security_preset(ffi, RNP_SECURITY_PRESET_HYBRID));
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_PK_ALG, "ECDSA", 0, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_DEFAULT);
+    assert_rnp_success(rnp_get_security_rule(
+      ffi, RNP_FEATURE_PK_ALG, RNP_ALGNAME_DILITHIUM3_ED25519, 0, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_DEFAULT);
+
+    /* classical: post-quantum algorithms disabled, classical ones unaffected */
+    assert_rnp_success(rnp_ffi_set_security_preset(ffi, RNP_SECURITY_PRESET_CLASSICAL));
+    assert_rnp_success(rnp_get_security_rule(
+      ffi, RNP_FEATURE_PK_ALG, RNP_ALGNAME_DILITHIUM3_ED25519, 0, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+    assert_rnp_success(rnp_get_security_rule(
+      ffi, RNP_FEATURE_PK_ALG, RNP_ALGNAME_SPHINCSPLUS_SHAKE_128f, 0, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+    assert_rnp_success(rnp_get_security_rule(
+      ffi, RNP_FEATURE_PK_ALG, RNP_ALGNAME_KYBER768_X25519, 0, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_PK_ALG, "ECDSA", 0, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_DEFAULT);
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_HASH_ALG, "SHA256", 0, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_DEFAULT);
+
+    /* pq-only: classical public-key algorithms disabled, post-quantum allowed */
+    assert_rnp_success(rnp_ffi_set_security_preset(ffi, RNP_SECURITY_PRESET_PQ_ONLY));
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_PK_ALG, "ECDSA", 0, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_PK_ALG, "ECDH", 0, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+    assert_rnp_success(rnp_get_security_rule(
+      ffi, RNP_FEATURE_PK_ALG, RNP_ALGNAME_DILITHIUM3_ED25519, 0, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_DEFAULT);
+    assert_rnp_success(rnp_get_security_rule(
+      ffi, RNP_FEATURE_PK_ALG, RNP_ALGNAME_KYBER768_X25519, 0, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_DEFAULT);
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_SYMM_ALG, "AES256", 0, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_DEFAULT);
+
+    /* enforcement: key generation follows the active preset */
+    rnp_op_generate_t op = NULL;
+    assert_rnp_success(rnp_op_generate_create(&op, ffi, "ECDSA"));
+    assert_rnp_success(rnp_op_generate_set_curve(op, "NIST P-256"));
+    assert_rnp_success(rnp_op_generate_set_userid(op, "preset@rnp"));
+    assert_int_equal(rnp_op_generate_execute(op), RNP_ERROR_DEPRECATED_ALGORITHM);
+    rnp_op_generate_destroy(op);
+
+    /* switching back to hybrid removes the preset rules */
+    assert_rnp_success(rnp_ffi_set_security_preset(ffi, RNP_SECURITY_PRESET_HYBRID));
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_PK_ALG, "ECDSA", 0, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_DEFAULT);
+    assert_rnp_success(rnp_op_generate_create(&op, ffi, "ECDSA"));
+    assert_rnp_success(rnp_op_generate_set_curve(op, "NIST P-256"));
+    assert_rnp_success(rnp_op_generate_set_userid(op, "preset@rnp"));
+    assert_rnp_success(rnp_op_generate_execute(op));
+    rnp_op_generate_destroy(op);
+
+    /* a user rule added directly survives preset changes */
+    assert_rnp_success(rnp_add_security_rule(
+      ffi, RNP_FEATURE_PK_ALG, "ECDSA", RNP_SECURITY_OVERRIDE, 0, RNP_SECURITY_DEFAULT));
+    assert_rnp_success(rnp_ffi_set_security_preset(ffi, RNP_SECURITY_PRESET_PQ_ONLY));
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_PK_ALG, "ECDSA", 0, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_DEFAULT);
+    assert_int_equal(flags, RNP_SECURITY_OVERRIDE);
+    assert_rnp_success(rnp_ffi_set_security_preset(ffi, RNP_SECURITY_PRESET_CLASSICAL));
+    assert_rnp_success(rnp_get_security_rule(
+      ffi, RNP_FEATURE_PK_ALG, RNP_ALGNAME_DILITHIUM3_ED25519, 0, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+
+    rnp_ffi_destroy(ffi);
+}
+
 TEST_F(rnp_tests, test_ffi_security_rule_enumeration)
 {
     rnp_ffi_t ffi = NULL;

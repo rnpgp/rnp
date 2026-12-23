@@ -68,6 +68,52 @@ finally the most recently added rule. Without an override, a `Disabled` rule
 wins over rules at other levels; otherwise the latest `from` applies and the
 stricter level breaks ties.
 
+=== Post-quantum security presets
+
+Three named presets classify public-key algorithms by the algorithm
+registry's NIST quantum security level and can be applied with
+`rnp_ffi_set_security_preset()` or the `rnp --security-profile=<preset>`
+option:
+
+`classical`::
+  Post-quantum public-key algorithms (the ML-KEM, ML-DSA and SLH-DSA
+  composites) are disabled; classical algorithms remain governed by the
+  other rules.
+`hybrid`::
+  Classical and post-quantum public-key algorithms are both allowed. This
+  is the default policy; selecting it removes any rules added by an
+  earlier preset.
+`pq-only`::
+  Classical public-key algorithms are disabled; only post-quantum
+  algorithms are allowed.
+
+The presets leave symmetric algorithms and hashes untouched. Rules added
+by a preset are replaced by the next preset call, while rules added with
+`rnp_add_security_rule()` are preserved. As with other security rules,
+apply the preset before loading keyrings (or reload the keyrings
+afterwards), because signature validation results are cached.
+
+=== Hybrid deployment with classical hardware
+
+OpenPGP smartcards (including the YubiKey 5 series) and some HSMs can hold
+only classical keys. For post-quantum protection, combine a classical
+hardware key with post-quantum keys in the same certificate:
+
+* keep the classical primary key on the card or token and add an
+  ML-DSA-65+Ed25519 signing subkey and an ML-KEM-768+X25519 encryption
+  subkey (the `rfc9980`/`security` `rnpsop` profiles generate this key
+  shape);
+* sign with both signing keys (multiple signatures in one message) and
+  encrypt to both encryption keys (multiple recipients), so the message
+  stays protected as long as either algorithm stands;
+* the ML-DSA and ML-KEM composites are already hybrid (a classical and a
+  post-quantum component in one algorithm identifier), and the external
+  signer and decryptor callbacks can delegate their operations to a
+  post-quantum device or key service (see link:hardware-tokens.adoc[Hardware
+  tokens]);
+* the `hybrid` preset accepts such a deployment, `classical` disables its
+  post-quantum half, and `pq-only` disables the classical half.
+
 == FIPS-compliant mode
 
 `rnp` can be built with a FIPS-compliant default security profile. This is a

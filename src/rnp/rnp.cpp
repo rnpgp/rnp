@@ -439,6 +439,9 @@ handle_rnp_option(cli::RnpOptions &opts, const cli::ParsedOption &parsed)
     case cli::RNP_OPT_ALLOW_UNPROTECTED:
         opts.allow_unprotected = true;
         return 0;
+    case cli::RNP_OPT_SECURITY_PROFILE:
+        opts.security_profile = parsed.value;
+        return 0;
     case cli::RNP_OPT_S2K_ITER:
         opts.s2k_iter = parsed.int_value;
         return 0;
@@ -608,6 +611,9 @@ rnp_options_to_cfg(const cli::RnpOptions &opts, rnp_cfg &cfg)
     }
     if (opts.allow_unprotected) {
         cfg.set_bool(CFG_ALLOW_UNPROTECTED, true);
+    }
+    if (opts.security_profile.present()) {
+        cfg.set_str(CFG_SECURITY_PROFILE, opts.security_profile.value());
     }
     if (opts.coredumps) {
         cfg.set_bool(CFG_COREDUMPS, true);

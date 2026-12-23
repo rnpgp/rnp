@@ -61,15 +61,24 @@ struct SecurityRule {
                  SecurityAction faction) const noexcept;
 };
 
+/** Named algorithm-policy presets applied through rnp_ffi_set_security_preset(). */
+enum class SecurityPreset : uint8_t {
+    Classical = 0, /* post-quantum public-key algorithms disabled */
+    Hybrid = 1,    /* classical and post-quantum algorithms allowed */
+    PqOnly = 2,    /* classical public-key algorithms disabled */
+};
+
 class SecurityProfile {
   private:
     std::vector<SecurityRule> rules_;
+    std::vector<SecurityRule> preset_rules_;
 
   public:
     size_t        size() const noexcept;
     SecurityRule &add_rule(const SecurityRule &rule);
     SecurityRule &add_rule(SecurityRule &&rule);
     bool          del_rule(const SecurityRule &rule);
+    bool          set_preset(SecurityPreset preset);
     void          clear_rules(FeatureType type, int feature);
     void          clear_rules(FeatureType type);
     void          clear_rules();

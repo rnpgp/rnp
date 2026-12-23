@@ -742,6 +742,25 @@ cli_rnp_t::init(const rnp_cfg &cfg)
         }
     }
 
+    if (cfg_.has(CFG_SECURITY_PROFILE)) {
+        const std::string &preset = cfg_.get_str(CFG_SECURITY_PROFILE);
+        uint32_t           value = 0;
+        if (preset == "classical") {
+            value = RNP_SECURITY_PRESET_CLASSICAL;
+        } else if (preset == "hybrid") {
+            value = RNP_SECURITY_PRESET_HYBRID;
+        } else if (preset == "pq-only") {
+            value = RNP_SECURITY_PRESET_PQ_ONLY;
+        } else {
+            ERR_MSG("Unknown security profile preset: %s", preset.c_str());
+            goto done;
+        }
+        if (rnp_ffi_set_security_preset(ffi, value)) {
+            ERR_MSG("Failed to apply security profile preset: %s", preset.c_str());
+            goto done;
+        }
+    }
+
     // by default use stdin password provider
     if (rnp_ffi_set_pass_provider(ffi, ffi_pass_callback_stdin, this)) {
         goto done;

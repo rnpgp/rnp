@@ -122,6 +122,48 @@ SecurityProfile::del_rule(const SecurityRule &rule)
     return old_size != rules_.size();
 }
 
+bool
+SecurityProfile::set_preset(SecurityPreset preset)
+{
+    /* Remove the rules added by the previous preset call (if any). */
+    for (const auto &old : preset_rules_) {
+        auto it = std::find(rules_.begin(), rules_.end(), old);
+        if (it != rules_.end()) {
+            rules_.erase(it);
+        }
+    }
+    preset_rules_.clear();
+    if (preset == SecurityPreset::Hybrid) {
+        return true;
+    }
+    if ((preset != SecurityPreset::Classical) && (preset != SecurityPreset::PqOnly)) {
+        return false;
+    }
+    /* The classical preset disables the post-quantum algorithms; the post-quantum
+     * preset disables the classical ones. Classification uses the algorithm
+     * registry's NIST quantum security level (0 for classical algorithms). */
+    const bool               disable_pqc = preset == SecurityPreset::Classical;
+    size_t                   count = 0;
+    const registry::AlgInfo *algs = registry::algorithms(&count);
+    for (size_t i = 0; i < count; i++) {
+        const auto &info = algs[i];
+        if (!registry::is_public_key(info.type)) {
+            continue;
+        }
+        const bool pqc = info.quantum_level != 0;
+        if (pqc != disable_pqc) {
+            continue;
+        }
+        for (size_t c = 0; (c < registry::MAX_CODES) && info.codes[c].spec; c++) {
+            SecurityRule rule(
+              FeatureType::PublicKey, info.codes[c].id, SecurityLevel::Disabled);
+            rules_.push_back(rule);
+            preset_rules_.push_back(rule);
+        }
+    }
+    return true;
+}
+
 void
 SecurityProfile::clear_rules(FeatureType type, int feature)
 {

@@ -118,7 +118,7 @@ software_external_decryptor(void *         app_ctx,
     return RNP_SUCCESS;
 }
 
-enum class decryptor_key_kind { rsa, ecdh_p256, mlkem768_x25519 };
+enum class decryptor_key_kind { rsa, ecdh_p256, mlkem768_x25519, mlkem1024_x448 };
 
 static void
 setup_external_decryptor_key(rnp_ffi_t *             ffi,
@@ -148,14 +148,22 @@ setup_external_decryptor_key(rnp_ffi_t *             ffi,
     } else {
         /* ECDSA primary key with an ECDH or ML-KEM encryption subkey */
         assert_rnp_success(rnp_op_generate_create(&op, src, "ECDSA"));
+        if (kind == decryptor_key_kind::mlkem1024_x448) {
+            /* ML-KEM-1024+X448 may only be used in v6 keys */
+            assert_rnp_success(rnp_op_generate_set_v6_key(op));
+        }
         assert_rnp_success(rnp_op_generate_set_curve(op, "NIST P-256"));
         assert_rnp_success(rnp_op_generate_set_userid(op, uid));
         assert_rnp_success(rnp_op_generate_execute(op));
         assert_rnp_success(rnp_op_generate_get_key(op, &srckey));
         rnp_op_generate_destroy(op);
         op = NULL;
-        const char *subalg =
-          kind == decryptor_key_kind::mlkem768_x25519 ? "ML-KEM-768+X25519" : "ECDH";
+        const char *subalg = "ECDH";
+        if (kind == decryptor_key_kind::mlkem768_x25519) {
+            subalg = "ML-KEM-768+X25519";
+        } else if (kind == decryptor_key_kind::mlkem1024_x448) {
+            subalg = "ML-KEM-1024+X448";
+        }
         assert_rnp_success(rnp_op_generate_subkey_create(&op, src, srckey, subalg));
         if (kind == decryptor_key_kind::ecdh_p256) {
             assert_rnp_success(rnp_op_generate_set_curve(op, "NIST P-256"));
@@ -278,12 +286,13 @@ run_external_decryptor_test(const char *          uid,
     assert_true(std::string(dec.begin(), dec.end()) == plaintext);
 
     /* a wrong fingerprint, algorithm or PKESK version fails the callback */
+    const uint8_t orig_version = env.expected_version;
     env.expected_fp[0] ^= 0xff;
     assert_int_equal(decrypt_with_ffi(ffi, enc, dec), RNP_ERROR_DECRYPT_FAILED);
     env.expected_fp[0] ^= 0xff;
     env.expected_version = 99;
     assert_int_equal(decrypt_with_ffi(ffi, enc, dec), RNP_ERROR_DECRYPT_FAILED);
-    env.expected_version = (uint8_t) PGP_PKSK_V3;
+    env.expected_version = orig_version;
 
     /* a callback error fails the decryption */
     env.override_result = RNP_ERROR_BAD_STATE;
@@ -339,5 +348,14 @@ TEST_F(rnp_tests, test_ffi_external_decryptor_mlkem768_x25519)
 {
     run_external_decryptor_test(
       "external-decrypt-mlkem <mlkem@rnp>", decryptor_key_kind::mlkem768_x25519, global_ctx);
+}
+#endif
+
+#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
+TEST_F(rnp_tests, test_ffi_external_decryptor_mlkem1024_x448)
+{
+    run_external_decryptor_test("external-decrypt-mlkem-x448 <mlkem@rnp>",
+                                decryptor_key_kind::mlkem1024_x448,
+                                global_ctx);
 }
 #endif

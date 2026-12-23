@@ -244,6 +244,7 @@ struct RnpOptions {
     Optional<int>         s2k_msec;
     Optional<int>         zlevel;
     Optional<std::string> zalg;
+    Optional<std::string> security_profile;
 };
 
 /* Typed options for the rnpsop command, shared by all subcommands. */

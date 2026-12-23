@@ -584,7 +584,9 @@ TEST_F(rnp_tests, test_ffi_external_signer_v6_composite)
       {"ML-DSA-87+ED448", PGP_HASH_SHA512, "SHA512"},
       {"ML-DSA-65+ECDSA-P384", PGP_HASH_SHA384, "SHA384"},
       {"ML-DSA-87+ECDSA-P521", PGP_HASH_SHA512, "SHA512"},
+      {"SLH-DSA-SHAKE-128s", PGP_HASH_SHA256, "SHA256"},
       {"SLH-DSA-SHAKE-128f", PGP_HASH_SHA256, "SHA256"},
+      {"SLH-DSA-SHAKE-256s", PGP_HASH_SHA512, "SHA512"},
     };
     for (const auto &a : algs) {
         test_external_signer_alg(a.alg,
