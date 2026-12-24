@@ -754,6 +754,15 @@ foreach (prop LINK_LIBRARIES INTERFACE_LINK_LIBRARIES INCLUDE_DIRECTORIES INTERF
   # property is unset; forwarding that would inject -Dval-NOTFOUND via
   # INTERFACE_COMPILE_DEFINITIONS and poison every TU naming a parameter 'val'.
   if (NOT val MATCHES "-NOTFOUND$")
+    # dlopen lives in libc on modern glibc and musl, so the separate dl
+    # library does not exist there. Keep CMAKE_DL_LIBS out of the
+    # consumer-facing interface: it would otherwise surface as a bare `dl`
+    # token in Libs.private of librnp.pc and in the exported CMake target.
+    if (prop STREQUAL "INTERFACE_LINK_LIBRARIES" AND CMAKE_DL_LIBS)
+      foreach (_dl_lib ${CMAKE_DL_LIBS})
+        list(REMOVE_ITEM val "$<LINK_ONLY:${_dl_lib}>" "${_dl_lib}")
+      endforeach ()
+    endif ()
     if (BUILD_SHARED_LIBS)
       set_property(TARGET librnp-static PROPERTY ${prop} ${val})
       if(ENABLE_G10)
