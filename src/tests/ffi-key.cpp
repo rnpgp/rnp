@@ -6219,11 +6219,14 @@ TEST_F(rnp_tests, test_v5_keys_g23)
 {
     rnp_ffi_t ffi = NULL;
     assert_rnp_success(rnp_ffi_create(&ffi, "KBX", "KBX"));
-    /* GnuPG v5 keybox uses version 2 PGP blobs with 32-byte fingerprints */
+    /* GnuPG v5 keybox uses version 2 PGP blobs with 32-byte fingerprints. It
+     * also holds an Ed448 key, which is unsupported without crypto refresh, so
+     * load permissively to check the remaining blobs in such builds. */
     rnp_input_t input = NULL;
     assert_rnp_success(
       rnp_input_from_path(&input, "data/test_stream_key_load/g23-v5/pubring.kbx"));
-    assert_rnp_success(rnp_load_keys(ffi, "KBX", input, RNP_LOAD_SAVE_PUBLIC_KEYS));
+    assert_rnp_success(
+      rnp_load_keys(ffi, "KBX", input, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_PERMISSIVE));
     rnp_input_destroy(input);
 
     /* v5 rsa */
@@ -6238,6 +6241,18 @@ TEST_F(rnp_tests, test_v5_keys_g23)
     /* v5 p256 */
     assert_true(check_has_key(ffi, "de96db9d6198a7a0", false, true));
     assert_true(check_has_key(ffi, "da25a0907380d168", false, true));
+#if defined(ENABLE_CRYPTO_REFRESH)
+    /* v5 Ed448 key from the fixture (its signatures are not valid for the
+     * current time, but the key must have been parsed from the blob) */
+    rnp_key_handle_t ed448 = NULL;
+    assert_rnp_success(
+      rnp_locate_key(ffi,
+                     "fingerprint",
+                     "c7dfb036a7204530d7922b535f18e83d87c1fb1bd42d0da1cd3eac256561a2b4",
+                     &ed448));
+    assert_non_null(ed448);
+    rnp_key_handle_destroy(ed448);
+#endif
 
     rnp_ffi_destroy(ffi);
 }
