@@ -6197,6 +6197,15 @@ gpg_run(const std::string &homedir, const std::string &args, std::string &output
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
+static int
+gpg_export(const std::string &homedir, const std::string &fpr, const std::string &outpath)
+{
+    const std::string cmd = "gpg --homedir \"" + homedir + "\" --batch --no-tty --export " +
+                            fpr + " > \"" + outpath + "\" 2>/dev/null";
+    int status = system(cmd.c_str());
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
 static void
 gpg_kill_agents(const std::string &homedir)
 {
@@ -6260,6 +6269,20 @@ TEST_F(rnp_tests, test_ffi_kbx_v5_v6_roundtrip)
         rnp_output_destroy(output);
     }
     assert_false(pubkbx.empty());
+#if defined(ENABLE_CRYPTO_REFRESH)
+    std::vector<uint8_t> seckbx6;
+    {
+        rnp_output_t output = NULL;
+        assert_rnp_success(rnp_output_to_memory(&output, 0));
+        assert_rnp_success(rnp_save_keys(ffi, "KBX", output, RNP_LOAD_SAVE_SECRET_KEYS));
+        uint8_t *buf = NULL;
+        size_t   len = 0;
+        assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+        seckbx6.assign(buf, buf + len);
+        rnp_output_destroy(output);
+    }
+    assert_false(seckbx6.empty());
+#endif
 
     rnp_ffi_t reload = NULL;
     assert_rnp_success(rnp_ffi_create(&reload, "KBX", "KBX"));
@@ -6278,6 +6301,21 @@ TEST_F(rnp_tests, test_ffi_kbx_v5_v6_roundtrip)
     assert_rnp_success(rnp_key_get_version(v6key, &version));
     assert_int_equal(version, 6);
     rnp_key_handle_destroy(v6key);
+
+    /* v6 secret KBX roundtrip */
+    rnp_ffi_t v6reload = NULL;
+    assert_rnp_success(rnp_ffi_create(&v6reload, "KBX", "KBX"));
+    assert_rnp_success(rnp_input_from_memory(&input, pubkbx.data(), pubkbx.size(), false));
+    assert_rnp_success(rnp_load_keys(v6reload, "KBX", input, RNP_LOAD_SAVE_PUBLIC_KEYS));
+    rnp_input_destroy(input);
+    assert_rnp_success(rnp_input_from_memory(&input, seckbx6.data(), seckbx6.size(), false));
+    assert_rnp_success(rnp_load_keys(v6reload, "KBX", input, RNP_LOAD_SAVE_SECRET_KEYS));
+    rnp_input_destroy(input);
+    size_t v6seccount = 0;
+    assert_rnp_success(rnp_get_secret_key_count(v6reload, &v6seccount));
+    assert_int_equal(v6seccount, 1);
+    assert_true(check_has_key(v6reload, "v6-kbx", true, true));
+    rnp_ffi_destroy(v6reload);
 #endif
     rnp_ffi_destroy(reload);
     rnp_ffi_destroy(ffi);
@@ -6379,6 +6417,23 @@ TEST_F(rnp_tests, test_kbx_v2_gpg_interop)
     assert_true(out.find("21FC68274AAE3B5DE39A4277CC786278981B0728") != std::string::npos);
     assert_true(out.find("817F60336BB9D133B59F1B91FDEBE36796C1B2F47907BAB49A7EB981DC719DC0") !=
                 std::string::npos);
+
+    /* gpg can also export the v5 key from the rnp-written keybox */
+    const std::string exported = "kbx-gpg-interop/exported-v5.pgp";
+    assert_int_equal(
+      gpg_export(
+        home, "817F60336BB9D133B59F1B91FDEBE36796C1B2F47907BAB49A7EB981DC719DC0", exported),
+      0);
+    gpg_kill_agents(home);
+    rnp_ffi_t rffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&rffi, "GPG", "GPG"));
+    rnp_input_t ein = NULL;
+    assert_rnp_success(rnp_input_from_path(&ein, exported.c_str()));
+    assert_rnp_success(rnp_load_keys(rffi, "GPG", ein, RNP_LOAD_SAVE_PUBLIC_KEYS));
+    rnp_input_destroy(ein);
+    assert_true(check_has_key(rffi, "817f60336bb9d133", false, true));
+    assert_true(check_has_key(rffi, "08b67c2205cfd75b", false, true));
+    rnp_ffi_destroy(rffi);
 }
 
 TEST_F(rnp_tests, test_kbx_v2_gpg_imported_keyring)
