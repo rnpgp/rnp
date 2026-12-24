@@ -2,9 +2,10 @@
 /* SPDX-License-Identifier: CC0-1.0 */
 /* Vendored from the draft-dkg-openpgp-stateless-cli-16 sopv.h (equivalent to
  * Appendix B); local edits: reworded a FIXME note, normalized the sop_ctx_new
- * prototype, added extern "C" guards for C++ consumers, and omitted the
- * unshipped sopv 1.2 validate-userid declarations (this library implements
- * interface 1.1). */
+ * prototype, added extern "C" guards for C++ consumers, and added the sopv
+ * 1.2 validate-userid declarations.  The published 1.2 header omits a setter
+ * for the certificates to validate (the CLI's standard-input CERTS), so
+ * sop_op_validate_userid_add_certs is provided for that purpose. */
 #ifndef __SOPV_H__
 #define __SOPV_H__
 
@@ -402,6 +403,43 @@ sop_op_verify_inline_execute (sop_op_verify *verify,
                               const sop_inlinesigned *msg,
                               sop_verifications **verifications_out,
                               sop_buf **msg_out);
+
+/* sop validate-userid
+ *
+ * sopv: 1.2
+ */
+struct sop_op_validate_userid_st;
+typedef struct sop_op_validate_userid_st sop_op_validate_userid;
+
+sop_err
+sop_op_validate_userid_new (sop_ctx *sop,
+                            sop_op_validate_userid **out);
+
+void
+sop_op_validate_userid_free (sop_op_validate_userid *validate);
+
+sop_err
+sop_op_validate_userid_add_authority (sop_op_validate_userid *validate,
+                                      const sop_certs *authority);
+
+/* Supply the certificates to validate (the CLI's standard-input CERTS).
+ * The published sopv 1.2 C API declarations omit this input. */
+sop_err
+sop_op_validate_userid_add_certs (sop_op_validate_userid *validate,
+                                  const sop_certs *certs);
+
+sop_err
+sop_op_validate_userid_at (sop_op_validate_userid *validate,
+                           sop_time when);
+
+sop_err
+sop_op_validate_userid_addr_spec_only (sop_op_validate_userid *validate,
+                                       bool addr_spec_only);
+
+sop_err
+sop_op_validate_userid_execute (sop_op_validate_userid *validate,
+                                const char *userid,
+                                bool *out);
 
 #ifdef __cplusplus
 }

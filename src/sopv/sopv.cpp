@@ -103,6 +103,15 @@ struct sop_op_verify_st {
     bool                           executed = false;
 };
 
+struct sop_op_validate_userid_st {
+    sop_ctx *                      ctx = NULL;
+    sop_time                       at = sop_time_now;
+    bool                           addr_spec_only = false;
+    std::vector<const sop_certs *> authorities;
+    std::vector<const sop_certs *> targets;
+    bool                           executed = false;
+};
+
 namespace {
 
 struct RnpFfi {
@@ -170,6 +179,31 @@ struct RnpKey {
         if (key) {
             rnp_key_handle_destroy(key);
         }
+    }
+};
+
+struct RnpUid {
+    rnp_uid_handle_t uid = NULL;
+    ~RnpUid()
+    {
+        if (uid) {
+            rnp_uid_handle_destroy(uid);
+        }
+    }
+};
+
+struct RnpKeyList {
+    std::vector<rnp_key_handle_t> keys;
+    ~RnpKeyList()
+    {
+        for (auto key : keys) {
+            rnp_key_handle_destroy(key);
+        }
+    }
+    void
+    add(rnp_key_handle_t key)
+    {
+        keys.push_back(key);
     }
 };
 
@@ -999,6 +1033,224 @@ valid_sop_time(sop_time t)
     return (t == sop_time_none) || (t == sop_time_now) || (t >= 0);
 }
 
+static bool
+uid_addr_spec(const std::string &uid, std::string &addr)
+{
+    size_t end = uid.size();
+    while (end && isspace((unsigned char) uid[end - 1])) {
+        end--;
+    }
+    if (!end || (uid[end - 1] != '>')) {
+        return false;
+    }
+    size_t lt = uid.rfind('<', end - 1);
+    if ((lt == std::string::npos) || (lt + 1 >= end - 1)) {
+        return false;
+    }
+    std::string candidate = uid.substr(lt + 1, end - 1 - (lt + 1));
+    size_t      at = candidate.find('@');
+    if ((at == std::string::npos) || !at || (at + 1 >= candidate.size()) ||
+        (candidate.find('@', at + 1) != std::string::npos)) {
+        return false;
+    }
+    for (unsigned char c : candidate) {
+        if (isspace(c) || (c == '<') || (c == '>') || (c < 0x20) || (c == 0x7f)) {
+            return false;
+        }
+    }
+    addr = candidate;
+    return true;
+}
+
+static bool
+is_certification_type(const char *type)
+{
+    return type && (!strcmp(type, "certification (generic)") ||
+                    !strcmp(type, "certification (persona)") ||
+                    !strcmp(type, "certification (casual)") ||
+                    !strcmp(type, "certification (positive)"));
+}
+
+static void
+append_unique_fpr(std::vector<std::string> &fprs, const char *fpr)
+{
+    for (const auto &existing : fprs) {
+        if (ci_equal(existing.c_str(), fpr)) {
+            return;
+        }
+    }
+    fprs.emplace_back(fpr);
+}
+
+static bool
+collect_key_fprs(rnp_ffi_t ffi, bool include_subkeys, std::vector<std::string> &fprs)
+{
+    rnp_identifier_iterator_t it = NULL;
+    if (rnp_identifier_iterator_create(ffi, &it, "fingerprint")) {
+        return false;
+    }
+    bool ok = true;
+    while (true) {
+        const char *id = NULL;
+        if (rnp_identifier_iterator_next(it, &id)) {
+            ok = false;
+            break;
+        }
+        if (!id) {
+            break;
+        }
+        RnpKey key;
+        if (rnp_locate_key(ffi, "fingerprint", id, &key.key) || !key.key) {
+            ok = false;
+            break;
+        }
+        bool is_sub = false;
+        if (rnp_key_is_sub(key.key, &is_sub)) {
+            ok = false;
+            break;
+        }
+        if (!include_subkeys && is_sub) {
+            continue;
+        }
+        append_unique_fpr(fprs, id);
+    }
+    rnp_identifier_iterator_destroy(it);
+    return ok;
+}
+
+static sop_err
+import_validate_inputs(sop_op_validate_userid *validate, rnp_ffi_t ffi)
+{
+    for (const sop_certs *certs : validate->authorities) {
+        if (!certs || (certs->ctx != validate->ctx)) {
+            return SOP_INVALID_ARG;
+        }
+        bool    new_public = false;
+        sop_err err =
+          import_certs_blob(ffi, certs->bytes.data(), certs->bytes.size(), new_public);
+        if (err != SOP_OK) {
+            return err;
+        }
+    }
+    for (const sop_certs *certs : validate->targets) {
+        if (!certs || (certs->ctx != validate->ctx)) {
+            return SOP_INVALID_ARG;
+        }
+        bool    new_public = false;
+        sop_err err =
+          import_certs_blob(ffi, certs->bytes.data(), certs->bytes.size(), new_public);
+        if (err != SOP_OK) {
+            return err;
+        }
+    }
+    return SOP_OK;
+}
+
+static bool
+signer_in_authorities(rnp_signature_handle_t          sig,
+                      const std::vector<std::string> &authority_fprs)
+{
+    RnpKey signer;
+    if (rnp_signature_get_signer(sig, &signer.key) || !signer.key) {
+        return false;
+    }
+    /* The authority key must itself be valid at the evaluation time. */
+    bool valid = false;
+    if (rnp_key_is_valid(signer.key, &valid) || !valid) {
+        return false;
+    }
+    RnpBuffer fpr;
+    if (rnp_key_get_fprint(signer.key, fpr.out()) || !fpr.buf) {
+        return false;
+    }
+    for (const auto &authority : authority_fprs) {
+        if (ci_equal(authority.c_str(), fpr.buf)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool
+target_key_matches_userid(rnp_key_handle_t                key,
+                          const std::string &             userid,
+                          bool                            addr_spec_only,
+                          const std::vector<std::string> &authority_fprs)
+{
+    bool key_valid = false;
+    if (rnp_key_is_valid(key, &key_valid) || !key_valid) {
+        return false;
+    }
+    size_t uid_count = 0;
+    if (rnp_key_get_uid_count(key, &uid_count)) {
+        return false;
+    }
+    for (size_t ui = 0; ui < uid_count; ui++) {
+        RnpUid uid;
+        if (rnp_key_get_uid_handle_at(key, ui, &uid.uid) || !uid.uid) {
+            continue;
+        }
+        uint32_t type = 0;
+        if (rnp_uid_get_type(uid.uid, &type) || (type != RNP_USER_ID)) {
+            continue;
+        }
+        bool revoked = false;
+        if (rnp_uid_is_revoked(uid.uid, &revoked) && revoked) {
+            continue;
+        }
+        bool uid_valid = false;
+        if (rnp_uid_is_valid(uid.uid, &uid_valid) || !uid_valid) {
+            continue;
+        }
+        void * data = NULL;
+        size_t size = 0;
+        if (rnp_uid_get_data(uid.uid, &data, &size)) {
+            continue;
+        }
+        std::string uid_str;
+        if (size && data) {
+            uid_str.assign((const char *) data, size);
+        }
+        rnp_buffer_destroy(data);
+        bool uid_match = false;
+        if (!addr_spec_only) {
+            uid_match = (uid_str == userid);
+        } else {
+            std::string addr;
+            if (uid_addr_spec(uid_str, addr)) {
+                uid_match = (addr == userid);
+            }
+        }
+        if (!uid_match) {
+            continue;
+        }
+        size_t sig_count = 0;
+        if (rnp_uid_get_signature_count(uid.uid, &sig_count)) {
+            continue;
+        }
+        for (size_t si = 0; si < sig_count; si++) {
+            RnpSigHandle sig;
+            if (rnp_uid_get_signature_at(uid.uid, si, &sig.sig) || !sig.sig) {
+                continue;
+            }
+            RnpBuffer type_buf;
+            if (rnp_signature_get_type(sig.sig, type_buf.out()) || !type_buf.buf) {
+                continue;
+            }
+            if (!is_certification_type(type_buf.buf)) {
+                continue;
+            }
+            if (rnp_signature_is_valid(sig.sig, RNP_SIGNATURE_REVALIDATE) != RNP_SUCCESS) {
+                continue;
+            }
+            if (signer_in_authorities(sig.sig, authority_fprs)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 static sop_err
 make_verifications(sop_op_verify_st *  verify,
                    rnp_ffi_t           ffi,
@@ -1082,7 +1334,7 @@ sop_ctx_new()
         ctx->version = std::string("RNP ") + rnp_version_string();
         ctx->version_backend = std::string(rnp_backend_string()) + " " + rnp_backend_version();
         ctx->version_extended =
-          std::string("librnp ") + rnp_version_string_full() + "\nsopv interface version: 1.1";
+          std::string("librnp ") + rnp_version_string_full() + "\nsopv interface version: 1.2";
         return ctx.release();
     } catch (...) {
         return NULL;
@@ -1688,6 +1940,239 @@ sop_op_verify_inline_execute(sop_op_verify *         verify,
         }
         *verifications_out = verif_guard.release();
         *msg_out = body_out.release();
+        return SOP_OK;
+    } catch (...) {
+        return SOP_INTERNAL_ERROR;
+    }
+}
+
+sop_err
+sop_op_validate_userid_new(sop_ctx *sop, sop_op_validate_userid **out)
+{
+    if (!sop || !out) {
+        return SOP_INVALID_ARG;
+    }
+    *out = NULL;
+    sop_op_validate_userid *validate = new (std::nothrow) sop_op_validate_userid();
+    if (!validate) {
+        return SOP_INTERNAL_ERROR;
+    }
+    validate->ctx = sop;
+    validate->at = sop_time_now;
+    *out = validate;
+    return SOP_OK;
+}
+
+void
+sop_op_validate_userid_free(sop_op_validate_userid *validate)
+{
+    if (validate) {
+        for (const sop_certs *certs : validate->authorities) {
+            certs_release(certs);
+        }
+        for (const sop_certs *certs : validate->targets) {
+            certs_release(certs);
+        }
+        delete validate;
+    }
+}
+
+static sop_err
+validate_userid_add_certs(sop_op_validate_userid *        validate,
+                          const sop_certs *               certs,
+                          std::vector<const sop_certs *> &list)
+{
+    if (!validate || !certs) {
+        return SOP_INVALID_ARG;
+    }
+    if (validate->executed) {
+        return SOP_OPERATION_ALREADY_EXECUTED;
+    }
+    if (certs->ctx != validate->ctx) {
+        return SOP_INVALID_ARG;
+    }
+    try {
+        list.push_back(certs);
+        certs_retain(certs);
+        return SOP_OK;
+    } catch (...) {
+        return SOP_INTERNAL_ERROR;
+    }
+}
+
+sop_err
+sop_op_validate_userid_add_authority(sop_op_validate_userid *validate,
+                                     const sop_certs *       authority)
+{
+    if (!validate) {
+        return SOP_INVALID_ARG;
+    }
+    return validate_userid_add_certs(validate, authority, validate->authorities);
+}
+
+sop_err
+sop_op_validate_userid_add_certs(sop_op_validate_userid *validate, const sop_certs *certs)
+{
+    if (!validate) {
+        return SOP_INVALID_ARG;
+    }
+    return validate_userid_add_certs(validate, certs, validate->targets);
+}
+
+sop_err
+sop_op_validate_userid_at(sop_op_validate_userid *validate, sop_time when)
+{
+    if (!validate) {
+        return SOP_INVALID_ARG;
+    }
+    if (validate->executed) {
+        return SOP_OPERATION_ALREADY_EXECUTED;
+    }
+    if ((when != sop_time_now) && (when < 0)) {
+        return SOP_INVALID_ARG;
+    }
+    validate->at = when;
+    return SOP_OK;
+}
+
+sop_err
+sop_op_validate_userid_addr_spec_only(sop_op_validate_userid *validate, bool addr_spec_only)
+{
+    if (!validate) {
+        return SOP_INVALID_ARG;
+    }
+    if (validate->executed) {
+        return SOP_OPERATION_ALREADY_EXECUTED;
+    }
+    validate->addr_spec_only = addr_spec_only;
+    return SOP_OK;
+}
+
+sop_err
+sop_op_validate_userid_execute(sop_op_validate_userid *validate, const char *userid, bool *out)
+{
+    try {
+        if (!validate || !userid || !out) {
+            return SOP_INVALID_ARG;
+        }
+        if (validate->executed) {
+            return SOP_OPERATION_ALREADY_EXECUTED;
+        }
+        *out = false;
+        if (validate->authorities.empty()) {
+            log_msg(validate->ctx, SOP_LOG_WARNING, "No authorities supplied for validation");
+            return SOP_MISSING_ARG;
+        }
+        if (validate->targets.empty()) {
+            log_msg(validate->ctx, SOP_LOG_WARNING, "No certificates supplied for validation");
+            return SOP_MISSING_ARG;
+        }
+        uint64_t at = 0;
+        bool     has_at = false;
+        if (!resolve_sop_time(validate->at, at, has_at) || !has_at) {
+            log_msg(validate->ctx, SOP_LOG_ERROR, "invalid validation time");
+            return SOP_INVALID_ARG;
+        }
+        RnpFfi ffi;
+        if (!ffi.ok()) {
+            return SOP_INTERNAL_ERROR;
+        }
+        if (!configure_verification_policy(ffi.get())) {
+            return SOP_INTERNAL_ERROR;
+        }
+        if (rnp_set_timestamp(ffi.get(), at)) {
+            return SOP_INTERNAL_ERROR;
+        }
+        sop_err err = import_validate_inputs(validate, ffi.get());
+        if (err != SOP_OK) {
+            return err;
+        }
+        std::vector<std::string> authority_fprs;
+        for (const sop_certs *certs : validate->authorities) {
+            if (!collect_key_fprs(certs->ffi, true, authority_fprs)) {
+                return SOP_INTERNAL_ERROR;
+            }
+        }
+        std::vector<std::string> target_fprs;
+        for (const sop_certs *certs : validate->targets) {
+            if (!collect_key_fprs(certs->ffi, false, target_fprs)) {
+                return SOP_INTERNAL_ERROR;
+            }
+        }
+        if (authority_fprs.empty() || target_fprs.empty()) {
+            return SOP_BAD_DATA;
+        }
+        validate->executed = true;
+        RnpKeyList target_keys;
+        for (const auto &fpr : target_fprs) {
+            rnp_key_handle_t key = NULL;
+            if (rnp_locate_key(ffi.get(), "fingerprint", fpr.c_str(), &key) || !key) {
+                return SOP_INTERNAL_ERROR;
+            }
+            target_keys.add(key);
+        }
+        const std::string userid_str(userid);
+        const size_t      target_count = target_keys.keys.size();
+        std::vector<bool> matched(target_count, false);
+        for (size_t i = 0; i < target_count; i++) {
+            matched[i] = target_key_matches_userid(
+              target_keys.keys[i], userid_str, validate->addr_spec_only, authority_fprs);
+        }
+        std::vector<size_t> parent(target_count);
+        for (size_t i = 0; i < target_count; i++) {
+            parent[i] = i;
+        }
+        auto find_root = [&](size_t i) {
+            size_t root = i;
+            while (parent[root] != root) {
+                root = parent[root];
+            }
+            while (parent[i] != i) {
+                size_t next = parent[i];
+                parent[i] = root;
+                i = next;
+            }
+            return root;
+        };
+        for (size_t i = 0; i < target_count; i++) {
+            for (size_t j = i + 1; j < target_count; j++) {
+                bool equivalent = false;
+                if (!rnp_key_is_identity_equivalent(
+                      target_keys.keys[i], target_keys.keys[j], &equivalent) &&
+                    equivalent) {
+                    size_t ri = find_root(i);
+                    size_t rj = find_root(j);
+                    if (ri != rj) {
+                        parent[ri] = rj;
+                    }
+                }
+            }
+        }
+        std::vector<bool> satisfied(target_count, false);
+        for (size_t i = 0; i < target_count; i++) {
+            if (!matched[i]) {
+                continue;
+            }
+            size_t root = find_root(i);
+            for (size_t j = 0; j < target_count; j++) {
+                if (find_root(j) == root) {
+                    satisfied[j] = true;
+                }
+            }
+        }
+        bool all_matched = true;
+        for (bool ok : satisfied) {
+            if (!ok) {
+                all_matched = false;
+                break;
+            }
+        }
+        *out = all_matched;
+        if (!all_matched) {
+            log_msg(validate->ctx,
+                    SOP_LOG_WARNING,
+                    "Not all certificates have a matching valid user id");
+        }
         return SOP_OK;
     } catch (...) {
         return SOP_INTERNAL_ERROR;

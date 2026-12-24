@@ -139,7 +139,10 @@ above — with vcpkg's CMake toolchain, adding the rnp installation prefix to
 == libsopv (verification-only C API)
 
 `libsopv` implements the verification-only Stateless OpenPGP C API
-(`<sopv.h>`, interface 1.0 plus the 1.1 accessors). It is built by default
+(`<sopv.h>`, interface 1.0 plus the 1.1 accessors and 1.2 `validate-userid`).
+The certificates to validate are supplied with the local
+`sop_op_validate_userid_add_certs` extension, since the published 1.2 C API
+declarations omit that input. It is built by default
 when `ENABLE_SOPV` is on, as a shared library independently of
 `BUILD_SHARED_LIBS`; static-only builds should pass `-DENABLE_SOPV=OFF` (the
 prebuilt static tarballs do this). On Linux/MacOS it is installed as

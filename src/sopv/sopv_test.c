@@ -105,6 +105,279 @@ capture_log(sop_log_level level, void *passthrough, const char *message)
     log_events++;
 }
 
+static int
+load_cert(sop_ctx *ctx, const char *data_dir, const char *rel, sop_certs **out)
+{
+    uint8_t *data = NULL;
+    size_t   len = 0;
+    if (!read_file(data_dir, rel, &data, &len)) {
+        fprintf(stderr, "cannot read %s\n", rel);
+        return 0;
+    }
+    sop_err err = sop_certs_from_bytes(ctx, data, len, rel, out);
+    free(data);
+    return err == SOP_OK;
+}
+
+static int
+test_validate_userid(const char *data_dir)
+{
+    sop_ctx *               ctx = NULL;
+    sop_ctx *               ctx2 = NULL;
+    sop_certs *             alice = NULL;
+    sop_certs *             bob = NULL;
+    sop_certs *             carol = NULL;
+    sop_certs *             alice_exp = NULL;
+    sop_certs *             bob_exp = NULL;
+    sop_certs *             other = NULL;
+    sop_certs *             combined = NULL;
+    sop_certs *             eq_pair = NULL;
+    sop_op_validate_userid *v = NULL;
+    const char *            uid = "Alice Lovelace <alice@openpgp.example>";
+    bool                    ok = false;
+
+    ctx = sop_ctx_new();
+    CHECK(ctx != NULL);
+    CHECK(load_cert(ctx, data_dir, "rnpsop/alice_certified.asc", &alice));
+    CHECK(load_cert(ctx, data_dir, "rnpsop/bob_authority.asc", &bob));
+    CHECK(load_cert(ctx, data_dir, "rnpsop/carol_authority.asc", &carol));
+    CHECK(load_cert(ctx, data_dir, "rnpsop/alice_expiring.asc", &alice_exp));
+    CHECK(load_cert(ctx, data_dir, "rnpsop/bob_expiring.asc", &bob_exp));
+
+    /* argument checking */
+    CHECK(sop_op_validate_userid_new(NULL, &v) == SOP_INVALID_ARG);
+    CHECK(sop_op_validate_userid_new(ctx, NULL) == SOP_INVALID_ARG);
+    CHECK(sop_op_validate_userid_new(ctx, &v) == SOP_OK);
+    CHECK(v != NULL);
+    CHECK(sop_op_validate_userid_add_authority(NULL, bob) == SOP_INVALID_ARG);
+    CHECK(sop_op_validate_userid_add_authority(v, NULL) == SOP_INVALID_ARG);
+    CHECK(sop_op_validate_userid_add_certs(NULL, alice) == SOP_INVALID_ARG);
+    CHECK(sop_op_validate_userid_add_certs(v, NULL) == SOP_INVALID_ARG);
+    CHECK(sop_op_validate_userid_at(v, (sop_time) -5) == SOP_INVALID_ARG);
+    CHECK(sop_op_validate_userid_at(NULL, (sop_time) 1767225600) == SOP_INVALID_ARG);
+    CHECK(sop_op_validate_userid_addr_spec_only(NULL, true) == SOP_INVALID_ARG);
+    CHECK(sop_op_validate_userid_execute(NULL, uid, &ok) == SOP_INVALID_ARG);
+    CHECK(sop_op_validate_userid_execute(v, NULL, &ok) == SOP_INVALID_ARG);
+    CHECK(sop_op_validate_userid_execute(v, uid, NULL) == SOP_INVALID_ARG);
+    CHECK(sop_op_validate_userid_add_certs(v, alice) == SOP_OK);
+    CHECK(sop_op_validate_userid_execute(v, uid, &ok) == SOP_MISSING_ARG);
+    sop_op_validate_userid_free(v);
+    v = NULL;
+    CHECK(sop_op_validate_userid_new(ctx, &v) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_authority(v, bob) == SOP_OK);
+    CHECK(sop_op_validate_userid_execute(v, uid, &ok) == SOP_MISSING_ARG);
+    sop_op_validate_userid_free(v);
+    v = NULL;
+
+    /* a valid authority certification */
+    CHECK(sop_op_validate_userid_new(ctx, &v) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_authority(v, bob) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_certs(v, alice) == SOP_OK);
+    CHECK(sop_op_validate_userid_execute(v, uid, &ok) == SOP_OK);
+    CHECK(ok);
+    CHECK(sop_op_validate_userid_execute(v, uid, &ok) == SOP_OPERATION_ALREADY_EXECUTED);
+    CHECK(sop_op_validate_userid_add_authority(v, carol) == SOP_OPERATION_ALREADY_EXECUTED);
+    CHECK(sop_op_validate_userid_add_certs(v, alice) == SOP_OPERATION_ALREADY_EXECUTED);
+    CHECK(sop_op_validate_userid_at(v, (sop_time) 1767225600) ==
+          SOP_OPERATION_ALREADY_EXECUTED);
+    CHECK(sop_op_validate_userid_addr_spec_only(v, true) == SOP_OPERATION_ALREADY_EXECUTED);
+    sop_op_validate_userid_free(v);
+    v = NULL;
+
+    /* any one of multiple authorities is enough */
+    CHECK(sop_op_validate_userid_new(ctx, &v) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_authority(v, bob) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_authority(v, carol) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_certs(v, alice) == SOP_OK);
+    CHECK(sop_op_validate_userid_execute(v, uid, &ok) == SOP_OK);
+    CHECK(ok);
+    sop_op_validate_userid_free(v);
+    v = NULL;
+
+    /* second UID with a comment, exact match */
+    CHECK(sop_op_validate_userid_new(ctx, &v) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_authority(v, bob) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_certs(v, alice) == SOP_OK);
+    CHECK(sop_op_validate_userid_execute(v, "Alice Work (team) <alice@work.example>", &ok) ==
+          SOP_OK);
+    CHECK(ok);
+    sop_op_validate_userid_free(v);
+    v = NULL;
+
+    /* non-conventional UID matches literally */
+    CHECK(sop_op_validate_userid_new(ctx, &v) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_authority(v, bob) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_certs(v, alice) == SOP_OK);
+    CHECK(sop_op_validate_userid_execute(v, "Alice NonConventional", &ok) == SOP_OK);
+    CHECK(ok);
+    sop_op_validate_userid_free(v);
+    v = NULL;
+
+    /* --addr-spec-only extracts the e-mail address part */
+    CHECK(sop_op_validate_userid_new(ctx, &v) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_authority(v, bob) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_certs(v, alice) == SOP_OK);
+    CHECK(sop_op_validate_userid_addr_spec_only(v, true) == SOP_OK);
+    CHECK(sop_op_validate_userid_execute(v, "alice@work.example", &ok) == SOP_OK);
+    CHECK(ok);
+    sop_op_validate_userid_free(v);
+    v = NULL;
+    CHECK(sop_op_validate_userid_new(ctx, &v) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_authority(v, bob) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_certs(v, alice) == SOP_OK);
+    CHECK(sop_op_validate_userid_addr_spec_only(v, true) == SOP_OK);
+    CHECK(sop_op_validate_userid_execute(v, "Alice NonConventional", &ok) == SOP_OK);
+    CHECK(!ok);
+    sop_op_validate_userid_free(v);
+    v = NULL;
+
+    /* evaluation time */
+    CHECK(sop_op_validate_userid_new(ctx, &v) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_authority(v, bob) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_certs(v, alice) == SOP_OK);
+    CHECK(sop_op_validate_userid_at(v, (sop_time) 1735689600) == SOP_OK);
+    CHECK(sop_op_validate_userid_execute(v, uid, &ok) == SOP_OK);
+    CHECK(!ok);
+    sop_op_validate_userid_free(v);
+    v = NULL;
+    CHECK(sop_op_validate_userid_new(ctx, &v) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_authority(v, bob) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_certs(v, alice) == SOP_OK);
+    CHECK(sop_op_validate_userid_at(v, (sop_time) 1767225600) == SOP_OK);
+    CHECK(sop_op_validate_userid_execute(v, uid, &ok) == SOP_OK);
+    CHECK(ok);
+    sop_op_validate_userid_free(v);
+    v = NULL;
+
+    /* uncertified UID and wrong authority */
+    CHECK(sop_op_validate_userid_new(ctx, &v) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_authority(v, bob) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_certs(v, alice) == SOP_OK);
+    CHECK(sop_op_validate_userid_execute(v, "Unbound Alice <unbound@openpgp.example>", &ok) ==
+          SOP_OK);
+    CHECK(!ok);
+    sop_op_validate_userid_free(v);
+    v = NULL;
+    CHECK(sop_op_validate_userid_new(ctx, &v) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_authority(v, carol) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_certs(v, alice) == SOP_OK);
+    CHECK(sop_op_validate_userid_execute(v, uid, &ok) == SOP_OK);
+    CHECK(!ok);
+    sop_op_validate_userid_free(v);
+    v = NULL;
+
+    /* expiring authority */
+    CHECK(sop_op_validate_userid_new(ctx, &v) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_authority(v, bob_exp) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_certs(v, alice_exp) == SOP_OK);
+    CHECK(sop_op_validate_userid_at(v, (sop_time) 1780272000) == SOP_OK);
+    CHECK(sop_op_validate_userid_execute(
+            v, "Alice Expiring <alice.expiring@openpgp.example>", &ok) == SOP_OK);
+    CHECK(ok);
+    sop_op_validate_userid_free(v);
+    v = NULL;
+    CHECK(sop_op_validate_userid_new(ctx, &v) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_authority(v, bob_exp) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_certs(v, alice_exp) == SOP_OK);
+    CHECK(sop_op_validate_userid_at(v, (sop_time) 1811808000) == SOP_OK);
+    CHECK(sop_op_validate_userid_execute(
+            v, "Alice Expiring <alice.expiring@openpgp.example>", &ok) == SOP_OK);
+    CHECK(!ok);
+    sop_op_validate_userid_free(v);
+    v = NULL;
+
+    /* every certificate added as a target must match */
+    {
+        uint8_t *alice_data = NULL, *bob_data = NULL;
+        size_t   alice_len = 0, bob_len = 0;
+        CHECK(read_file(data_dir, "rnpsop/alice_certified.asc", &alice_data, &alice_len));
+        CHECK(read_file(data_dir, "rnpsop/bob_authority.asc", &bob_data, &bob_len));
+        uint8_t *both = (uint8_t *) malloc(alice_len + bob_len);
+        CHECK(both != NULL);
+        memcpy(both, alice_data, alice_len);
+        memcpy(both + alice_len, bob_data, bob_len);
+        CHECK(sop_certs_from_bytes(ctx, both, alice_len + bob_len, "both", &combined) ==
+              SOP_OK);
+        free(both);
+        free(alice_data);
+        free(bob_data);
+    }
+    CHECK(sop_op_validate_userid_new(ctx, &v) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_authority(v, bob) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_certs(v, combined) == SOP_OK);
+    CHECK(sop_op_validate_userid_execute(v, uid, &ok) == SOP_OK);
+    CHECK(!ok);
+    sop_op_validate_userid_free(v);
+    v = NULL;
+    CHECK(sop_op_validate_userid_new(ctx, &v) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_authority(v, bob) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_certs(v, alice) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_certs(v, bob) == SOP_OK);
+    CHECK(sop_op_validate_userid_execute(v, uid, &ok) == SOP_OK);
+    CHECK(!ok);
+    sop_op_validate_userid_free(v);
+    v = NULL;
+
+    /* operation objects are bound to their context */
+    ctx2 = sop_ctx_new();
+    CHECK(ctx2 != NULL);
+    CHECK(sop_op_validate_userid_new(ctx, &v) == SOP_OK);
+    {
+        uint8_t *data = NULL;
+        size_t   len = 0;
+        CHECK(read_file(data_dir, "rnpsop/bob_authority.asc", &data, &len));
+        CHECK(sop_certs_from_bytes(ctx2, data, len, NULL, &other) == SOP_OK);
+        free(data);
+    }
+    CHECK(sop_op_validate_userid_add_authority(v, other) == SOP_INVALID_ARG);
+    CHECK(sop_op_validate_userid_add_certs(v, other) == SOP_INVALID_ARG);
+    sop_op_validate_userid_free(v);
+    v = NULL;
+    sop_certs_free(other);
+    other = NULL;
+    sop_ctx_free(ctx2);
+    ctx2 = NULL;
+
+    /* Identity Equivalence Set support */
+#if defined(SOPV_TEST_CRYPTO_REFRESH)
+    CHECK(load_cert(ctx, data_dir, "rnpsop/equiv_authority.asc", &other));
+    CHECK(load_cert(ctx, data_dir, "rnpsop/equiv_targets.asc", &eq_pair));
+    CHECK(sop_op_validate_userid_new(ctx, &v) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_authority(v, other) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_certs(v, eq_pair) == SOP_OK);
+    CHECK(sop_op_validate_userid_at(v, (sop_time) 1798761600) == SOP_OK);
+    CHECK(sop_op_validate_userid_execute(v, "Bob Babbage <bob@openpgp.example>", &ok) ==
+          SOP_OK);
+    CHECK(ok);
+    sop_op_validate_userid_free(v);
+    v = NULL;
+    sop_certs_free(eq_pair);
+    eq_pair = NULL;
+    /* an equivalent certificate alone does not have the UID */
+    CHECK(load_cert(ctx, data_dir, "rnpsop/equiv_david.asc", &eq_pair));
+    CHECK(sop_op_validate_userid_new(ctx, &v) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_authority(v, other) == SOP_OK);
+    CHECK(sop_op_validate_userid_add_certs(v, eq_pair) == SOP_OK);
+    CHECK(sop_op_validate_userid_at(v, (sop_time) 1798761600) == SOP_OK);
+    CHECK(sop_op_validate_userid_execute(v, "Bob Babbage <bob@openpgp.example>", &ok) ==
+          SOP_OK);
+    CHECK(!ok);
+    sop_op_validate_userid_free(v);
+    v = NULL;
+#endif
+
+    sop_certs_free(alice);
+    sop_certs_free(bob);
+    sop_certs_free(carol);
+    sop_certs_free(alice_exp);
+    sop_certs_free(bob_exp);
+    sop_certs_free(other);
+    sop_certs_free(combined);
+    sop_certs_free(eq_pair);
+    sop_ctx_free(ctx);
+    return 0;
+}
+
 #ifndef SOPV_TEST_DATA_DIR
 #define SOPV_TEST_DATA_DIR "."
 #endif
@@ -167,7 +440,7 @@ main(void)
     CHECK(strstr(sop_version(ctx), "RNP") != NULL);
     CHECK(sop_version_backend(ctx) != NULL);
     CHECK(sop_version_extended(ctx) != NULL);
-    CHECK(strstr(sop_version_extended(ctx), "sopv interface version: 1.1") != NULL);
+    CHECK(strstr(sop_version_extended(ctx), "sopv interface version: 1.2") != NULL);
     CHECK(sop_set_log_function(ctx, capture_log, NULL) == SOP_OK);
     CHECK(sop_set_log_level(ctx, SOP_LOG_DEBUG) == SOP_OK);
 
@@ -557,6 +830,8 @@ main(void)
         CHECK(sec_certs == NULL);
         free(seckey);
     }
+
+    CHECK(test_validate_userid(data_dir) == 0);
 
     sop_buf_free(body);
     body = NULL;

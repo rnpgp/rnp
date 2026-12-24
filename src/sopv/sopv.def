@@ -31,3 +31,10 @@ EXPORTS
   sop_inlinesigned_from_bytes
   sop_inlinesigned_free
   sop_op_verify_inline_execute
+  sop_op_validate_userid_new
+  sop_op_validate_userid_free
+  sop_op_validate_userid_add_authority
+  sop_op_validate_userid_add_certs
+  sop_op_validate_userid_at
+  sop_op_validate_userid_addr_spec_only
+  sop_op_validate_userid_execute
