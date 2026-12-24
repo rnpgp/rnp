@@ -176,6 +176,7 @@ ed25519_pkcs8(const std::vector<uint8_t> &seed)
     return out;
 }
 
+#if defined(ENABLE_CRYPTO_REFRESH)
 /* Build a PKCS#8 PrivateKeyInfo for an Ed448 key from the 57-byte seed. */
 std::vector<uint8_t>
 ed448_pkcs8(const std::vector<uint8_t> &seed)
@@ -197,6 +198,7 @@ ed448_pkcs8(const std::vector<uint8_t> &seed)
     der_tlv(out, 0x30, p8);
     return out;
 }
+#endif
 
 FILE *
 create_file_0600(const std::string &path)
@@ -504,6 +506,7 @@ TEST_F(rnp_tests, test_ffi_pkcs11_sign_soft_hsm)
     sign_verify_detached(ffi, edkey, "pkcs11 eddsa message");
     rnp_key_handle_destroy(edkey);
 
+#if defined(ENABLE_CRYPTO_REFRESH)
     /* Ed448 signing through CKM_EDDSA */
     rnp_op_generate_t ed448op = NULL;
     assert_rnp_success(rnp_op_generate_create(&ed448op, ffi, "ED448"));
@@ -527,6 +530,7 @@ TEST_F(rnp_tests, test_ffi_pkcs11_sign_soft_hsm)
       rnp_key_set_pkcs11(ed448key, "pkcs11:token=rnp-test;object=rnp-ed448;id=%04"));
     sign_verify_detached(ffi, ed448key, "pkcs11 ed448 message");
     rnp_key_handle_destroy(ed448key);
+#endif
 
     /* a wrong PIN fails the signing operation */
     assert_rnp_success(
