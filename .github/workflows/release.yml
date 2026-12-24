@@ -97,11 +97,19 @@ jobs:
           if [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.]+$ ]]; then
             prerelease_args=(--prerelease --latest=false)
           fi
-          gh release create "${RELEASE_TAG}" \
-            artifacts/rnp-*.tar.gz artifacts/rnp-*.sha256 \
-            --title "${RELEASE_TAG}" \
-            --notes-file release-notes.md \
-            ${prerelease_args[@]+"${prerelease_args[@]}"}
+          if gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "Release ${RELEASE_TAG} already exists; refreshing the source tarball assets."
+            gh release upload "${RELEASE_TAG}" \
+              artifacts/rnp-*.tar.gz artifacts/rnp-*.sha256 \
+              --repo "${GITHUB_REPOSITORY}" \
+              --clobber
+          else
+            gh release create "${RELEASE_TAG}" \
+              artifacts/rnp-*.tar.gz artifacts/rnp-*.sha256 \
+              --title "${RELEASE_TAG}" \
+              --notes-file release-notes.md \
+              ${prerelease_args[@]+"${prerelease_args[@]}"}
+          fi
 
   # Build per-target static-library tarballs and attach them to the
   # release. Delegated to the reusable prebuilt.yml workflow so the
