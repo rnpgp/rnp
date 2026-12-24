@@ -52,6 +52,7 @@
 #define BLOB_HEADER_SIZE 0x5
 #define BLOB_FIRST_SIZE 0x20
 #define BLOB_KEY_SIZE 0x1C
+#define BLOB_KEY_SIZE_V2 0x38
 #define BLOB_UID_SIZE 0x0C
 #define BLOB_SIG_SIZE 0x04
 #define BLOB_VALIDITY_SIZE 0x10
@@ -146,7 +147,7 @@ kbx_pgp_blob_t::parse()
     size_t idx = BLOB_HEADER_SIZE;
     /* version */
     version_ = ru8(idx++);
-    if (version_ != 1) {
+    if ((version_ != 1) && (version_ != 2)) {
         RNP_LOG("Wrong version: %" PRIu8, version_);
         return false;
     }
@@ -185,9 +186,9 @@ kbx_pgp_blob_t::parse()
     /* Size of the single key record */
     size_t keys_len = ru16(idx);
     idx += 2;
-    if (keys_len < BLOB_KEY_SIZE) {
-        RNP_LOG(
-          "Key record needs %d bytes, but contains: %zu bytes", (int) BLOB_KEY_SIZE, keys_len);
+    const size_t key_size = (version_ == 2) ? BLOB_KEY_SIZE_V2 : BLOB_KEY_SIZE;
+    if (keys_len < key_size) {
+        RNP_LOG("Key record needs %zu bytes, but contains: %zu bytes", key_size, keys_len);
         return false;
     }
 
@@ -198,19 +199,32 @@ kbx_pgp_blob_t::parse()
         }
 
         kbx_pgp_key_t nkey = {};
-        /* copy fingerprint */
-        memcpy(nkey.fp, &image_[idx], 20);
-        idx += 20;
-        /* keyid offset */
-        nkey.keyid_offset = ru32(idx);
-        idx += 4;
-        /* flags */
-        nkey.flags = ru16(idx);
-        idx += 2;
-        /* RFU */
-        idx += 2;
+        if (version_ == 2) {
+            /* 32 byte fingerprint, right padded with zeroes for 20 byte fingerprints */
+            memcpy(nkey.fp, &image_[idx], 32);
+            idx += 32;
+            /* flags */
+            nkey.flags = ru16(idx);
+            idx += 2;
+            /* RFU */
+            idx += 2;
+            /* keygrip */
+            idx += 20;
+        } else {
+            /* copy fingerprint */
+            memcpy(nkey.fp, &image_[idx], 20);
+            idx += 20;
+            /* keyid offset */
+            nkey.keyid_offset = ru32(idx);
+            idx += 4;
+            /* flags */
+            nkey.flags = ru16(idx);
+            idx += 2;
+            /* RFU */
+            idx += 2;
+        }
         /* skip padding bytes if it existed */
-        idx += keys_len - BLOB_KEY_SIZE;
+        idx += keys_len - key_size;
         keys_.push_back(std::move(nkey));
     }
 
@@ -489,7 +503,7 @@ pu32(pgp_dest_t &dst, uint32_t f)
 bool
 kbx_write_header(const KeyStore &key_store, pgp_dest_t &dst)
 {
-    uint16_t flags = 0;
+    uint16_t flags = 2; /* OpenPGP blobs */
     uint32_t file_created_at = key_store.secctx.time();
 
     if (!key_store.blobs.empty() && (key_store.blobs[0]->type() == KBX_HEADER_BLOB)) {
@@ -510,11 +524,22 @@ kbx_write_pgp(const KeyStore &key_store, const Key &key, pgp_dest_t &dst)
 {
     MemoryDest mem(NULL, BLOB_SIZE_LIMIT);
 
+    std::vector<const Key *> subkeys;
+    bool                     fpr32 = key.fp().size() > 20;
+    for (auto &sfp : key.subkey_fps()) {
+        auto *subkey = key_store.get_key(sfp);
+        if (!subkey) {
+            return false;
+        }
+        subkeys.push_back(subkey);
+        fpr32 = fpr32 || (subkey->fp().size() > 20);
+    }
+
     if (!pu32(mem.dst(), 0)) { // length, we don't know length of blob yet, so it's 0
         return false;
     }
 
-    if (!pu8(mem.dst(), KBX_PGP_BLOB) || !pu8(mem.dst(), 1)) { // type, version
+    if (!pu8(mem.dst(), KBX_PGP_BLOB) || !pu8(mem.dst(), fpr32 ? 2 : 1)) { // type, version
         return false;
     }
 
@@ -527,28 +552,45 @@ kbx_write_pgp(const KeyStore &key_store, const Key &key, pgp_dest_t &dst)
         return false;
     }
 
-    if (!pu16(mem.dst(), 1 + key.subkey_count())) { // number of keys in keyblock
+    if (!pu16(mem.dst(), 1 + subkeys.size())) { // number of keys in keyblock
         return false;
     }
-    if (!pu16(mem.dst(), 28)) { // size of key info structure)
+    if (!pu16(mem.dst(), fpr32 ? BLOB_KEY_SIZE_V2 : BLOB_KEY_SIZE)) {
         return false;
     }
 
-    if (!pbuf(mem.dst(), key.fp().data(), key.fp().size()) ||
-        !pu32(mem.dst(), mem.writeb() - 8) || // offset to keyid (part of fpr for V4)
-        !pu16(mem.dst(), 0) ||                // flags, not used by GnuPG
-        !pu16(mem.dst(), 0)) {                // RFU
+    auto write_key_info = [&](const Key &k) -> bool {
+        if (fpr32) {
+            if (k.fp().size() > 32) {
+                return false;
+            }
+            uint8_t fp[32] = {};
+            uint8_t grip[20] = {}; /* GnuPG currently leaves the keygrip zeroed in v2 blobs */
+            memcpy(fp, k.fp().data(), k.fp().size());
+            if (!pbuf(mem.dst(), fp, sizeof(fp)) ||
+                !pu16(mem.dst(), k.fp().size() == 32 ? 0x0080 : 0) || !pu16(mem.dst(), 0) ||
+                !pbuf(mem.dst(), grip, sizeof(grip))) {
+                return false;
+            }
+            return true;
+        }
+        if (k.fp().size() != 20) {
+            return false;
+        }
+        return pbuf(mem.dst(), k.fp().data(), k.fp().size()) &&
+               pu32(mem.dst(), mem.writeb() - 8) && // offset to keyid (part of fpr for V4)
+               pu16(mem.dst(), 0) &&                // flags, not used by GnuPG
+               pu16(mem.dst(), 0);                  // RFU
+    };
+
+    if (!write_key_info(key)) {
         return false;
     }
 
     // same as above, for each subkey
     std::vector<uint32_t> subkey_sig_expirations;
-    for (auto &sfp : key.subkey_fps()) {
-        auto *subkey = key_store.get_key(sfp);
-        if (!subkey || !pbuf(mem.dst(), subkey->fp().data(), subkey->fp().size()) ||
-            !pu32(mem.dst(), mem.writeb() - 8) || // offset to keyid (part of fpr for V4)
-            !pu16(mem.dst(), 0) ||                // flags, not used by GnuPG
-            !pu16(mem.dst(), 0)) {                // RFU
+    for (auto *subkey : subkeys) {
+        if (!write_key_info(*subkey)) {
             return false;
         }
         // load signature expirations while we're at it
@@ -644,11 +686,7 @@ kbx_write_pgp(const KeyStore &key_store, const Key &key, pgp_dest_t &dst)
         return false;
     }
 
-    for (auto &sfp : key.subkey_fps()) {
-        auto *subkey = key_store.get_key(sfp);
-        if (!subkey) {
-            return false;
-        }
+    for (auto *subkey : subkeys) {
         subkey->write(mem.dst());
         if (mem.werr()) {
             return false;
