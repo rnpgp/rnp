@@ -263,7 +263,12 @@ A handler:
 - performs signing (`sign()`, receiving the OpenPGP digest and returning the
   raw signature in the format documented for `rnp_external_signer_cb()`) and
   PKESK decryption (`decrypt()`) through the `CardSession` APDU transport,
-  after the driver has verified the user PIN.
+  after the driver has verified the user PIN;
+- optionally generates a key pair (`generate()`) or imports key material
+  (`import_key()`) in the slot through the same `CardSession` transport,
+  after the driver has verified the admin PIN. After a successful import the
+  driver stores the key fingerprint and generation time objects and converts
+  the key in the keyring to a smartcard stub.
 
 Handlers are tried only when the built-in algorithm paths do not apply; they
 are consulted in registration order and the first matching handler is used.

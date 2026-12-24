@@ -33,6 +33,7 @@
 #include "smartcard_internal.hpp"
 #include "crypto/rsa.h"
 #include "enc_material.hpp"
+#include "key.hpp"
 #include "librepgp/stream-packet.h"
 
 int smartcard_LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
@@ -902,8 +903,12 @@ TEST_F(rnp_tests, test_smartcard_algorithm_handlers)
       public:
         pgp_pubkey_alg_t     alg{PGP_PKA_EDDSA};
         std::vector<uint8_t> sig{0xAA, 0xBB, 0xCC};
+        std::vector<uint8_t> packet{0x99, 0x01, 0x02};
+        std::vector<uint8_t> fingerprint{20, 0xAB};
         bool                 sign_called{};
         bool                 decrypt_called{};
+        bool                 generate_called{};
+        bool                 import_called{};
         int                  last_slot{-1};
 
         bool
@@ -938,6 +943,27 @@ TEST_F(rnp_tests, test_smartcard_algorithm_handlers)
         {
             decrypt_called = true;
             out.assign(sig.begin(), sig.end());
+            return RNP_SUCCESS;
+        }
+
+        rnp_result_t
+        generate(const CardSession &session,
+                 const TokenKeyGenParams &,
+                 std::vector<uint8_t> &out_packet,
+                 std::vector<uint8_t> &out_fingerprint) override
+        {
+            generate_called = true;
+            last_slot = session.slot;
+            out_packet = packet;
+            out_fingerprint = fingerprint;
+            return RNP_SUCCESS;
+        }
+
+        rnp_result_t
+        import_key(const CardSession &session, rnp::Key &) override
+        {
+            import_called = true;
+            last_slot = session.slot;
             return RNP_SUCCESS;
         }
     };
@@ -1009,6 +1035,62 @@ TEST_F(rnp_tests, test_smartcard_algorithm_handlers)
     assert_int_equal(out[0], 0xAA);
     assert_int_equal(algorithm_handler_decrypt(session, PGP_PKA_ECDSA, sesskey, enc, out),
                      RNP_ERROR_NOT_SUPPORTED);
+
+    TokenKeyGenParams gen_params;
+    gen_params.slot = 1;
+    std::vector<uint8_t> gen_packet;
+    std::vector<uint8_t> gen_fpr;
+    assert_rnp_success(algorithm_handler_generate(session, gen_params, gen_packet, gen_fpr));
+    assert_true(handler->generate_called);
+    assert_int_equal(handler->last_slot, 1);
+    assert_true(gen_packet == handler->packet);
+    assert_true(gen_fpr == handler->fingerprint);
+    assert_int_equal(algorithm_handler_generate(bad, gen_params, gen_packet, gen_fpr),
+                     RNP_ERROR_BAD_PARAMETERS);
+
+    rnp::Key key;
+    assert_rnp_success(algorithm_handler_import_key(session, PGP_PKA_EDDSA, key));
+    assert_true(handler->import_called);
+    assert_int_equal(handler->last_slot, 1);
+    assert_int_equal(algorithm_handler_import_key(session, PGP_PKA_ECDSA, key),
+                     RNP_ERROR_NOT_SUPPORTED);
+    assert_int_equal(algorithm_handler_import_key(bad, PGP_PKA_EDDSA, key),
+                     RNP_ERROR_BAD_PARAMETERS);
+
+    /* the optional operations default to not supported */
+    class MinimalHandler : public AlgorithmHandler {
+      public:
+        bool
+        matches(const KeyAttr &) const override
+        {
+            return false;
+        }
+        pgp_pubkey_alg_t
+        key_alg(const KeyAttr &) const override
+        {
+            return PGP_PKA_NOTHING;
+        }
+        rnp_result_t
+        sign(const CardSession &,
+             pgp_hash_alg_t,
+             const std::vector<uint8_t> &,
+             std::vector<uint8_t> &) override
+        {
+            return RNP_ERROR_NOT_SUPPORTED;
+        }
+        rnp_result_t
+        decrypt(const CardSession &,
+                const pgp_pk_sesskey_t &,
+                const pgp::EncMaterial &,
+                rnp::secure_bytes &) override
+        {
+            return RNP_ERROR_NOT_SUPPORTED;
+        }
+    };
+    MinimalHandler minimal;
+    assert_int_equal(minimal.generate(session, gen_params, gen_packet, gen_fpr),
+                     RNP_ERROR_NOT_SUPPORTED);
+    assert_int_equal(minimal.import_key(session, key), RNP_ERROR_NOT_SUPPORTED);
 
     clear_algorithm_handlers();
     assert_true(algorithm_handler(attr) == nullptr);

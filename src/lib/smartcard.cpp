@@ -820,6 +820,52 @@ algorithm_handler_decrypt(const CardSession &     session,
     return handler->decrypt(session, sesskey, encmaterial, out);
 }
 
+rnp_result_t
+AlgorithmHandler::generate(const CardSession &,
+                           const TokenKeyGenParams &,
+                           std::vector<uint8_t> &,
+                           std::vector<uint8_t> &)
+{
+    return RNP_ERROR_NOT_SUPPORTED;
+}
+
+rnp_result_t
+AlgorithmHandler::import_key(const CardSession &, rnp::Key &)
+{
+    return RNP_ERROR_NOT_SUPPORTED;
+}
+
+rnp_result_t
+algorithm_handler_generate(const CardSession &      session,
+                           const TokenKeyGenParams &params,
+                           std::vector<uint8_t> &   packet,
+                           std::vector<uint8_t> &   fingerprint)
+{
+    if ((session.slot < 0) || (session.slot > 2)) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    const auto &attr = session.info.attrs[session.slot];
+    auto        handler = algorithm_handler(attr);
+    if (!handler || (handler->key_alg(attr) == PGP_PKA_NOTHING)) {
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
+    return handler->generate(session, params, packet, fingerprint);
+}
+
+rnp_result_t
+algorithm_handler_import_key(const CardSession &session, pgp_pubkey_alg_t alg, rnp::Key &key)
+{
+    if ((session.slot < 0) || (session.slot > 2)) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    const auto &attr = session.info.attrs[session.slot];
+    auto        handler = algorithm_handler(attr);
+    if (!handler || (handler->key_alg(attr) != alg)) {
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
+    return handler->import_key(session, key);
+}
+
 bool
 attr_supports_key(const KeyAttr &attr, pgp_pubkey_alg_t alg)
 {
@@ -2018,7 +2064,27 @@ token_generate_key(const std::vector<uint8_t> &serial,
     }
 
     auto alg = attr_pubkey_alg(attr);
-    if ((alg == PGP_PKA_NOTHING) || !slot_supports_alg(params.slot, alg)) {
+    if (alg == PGP_PKA_NOTHING) {
+        if (!algorithm_handler(attr)) {
+            RNP_LOG(
+              "smartcard GENERATE ASYMMETRIC KEY PAIR is not supported for the attribute");
+            return RNP_ERROR_NOT_SUPPORTED;
+        }
+        if (!admin_verified) {
+            ret = verify_token_pin(card, kdf, has_kdf, 0x83, admin_pin);
+            if (ret) {
+                return ret;
+            }
+        }
+        CardSession session;
+        session.io = [&card](const std::vector<uint8_t> &cmd, std::vector<uint8_t> &resp) {
+            return transceive(card, cmd, resp);
+        };
+        session.info = info;
+        session.slot = params.slot;
+        return algorithm_handler_generate(session, params, packet, fingerprint);
+    }
+    if (!slot_supports_alg(params.slot, alg)) {
         return RNP_ERROR_NOT_SUPPORTED;
     }
     if (!admin_verified) {
@@ -2085,7 +2151,7 @@ token_import_key(const std::vector<uint8_t> &serial,
         return RNP_ERROR_NO_SUITABLE_KEY;
     }
     const auto alg = key.alg();
-    if (!slot_supports_alg(slot, alg) || (key.fp().size() != 20)) {
+    if (key.fp().size() != 20) {
         return RNP_ERROR_NOT_SUPPORTED;
     }
 
@@ -2097,6 +2163,44 @@ token_import_key(const std::vector<uint8_t> &serial,
     }
     load_caps(card, info);
     load_key_attr(card, info, slot);
+
+    if (!slot_supports_alg(slot, alg)) {
+        const auto &attr = info.attrs[slot];
+        auto        handler = algorithm_handler(attr);
+        if (!handler || (handler->key_alg(attr) != alg)) {
+            return RNP_ERROR_NOT_SUPPORTED;
+        }
+        std::vector<uint8_t> kdf;
+        const bool           has_kdf = read_kdf_do(card, kdf);
+        ret = verify_token_pin(card, kdf, has_kdf, 0x83, admin_pin);
+        if (ret) {
+            return ret;
+        }
+        CardSession session;
+        session.io = [&card](const std::vector<uint8_t> &cmd, std::vector<uint8_t> &resp) {
+            return transceive(card, cmd, resp);
+        };
+        session.info = info;
+        session.slot = slot;
+        ret = algorithm_handler_import_key(session, alg, key);
+        if (ret) {
+            return ret;
+        }
+        std::vector<uint8_t> fpv(key.fp().data(), key.fp().data() + key.fp().size());
+        ret = write_key_metadata(card, slot, fpv, key.creation());
+        if (ret) {
+            return ret;
+        }
+        std::vector<uint8_t> gpgserial = info.aid;
+        if (gpgserial.size() >= 8) {
+            gpgserial[6] = 0;
+            gpgserial[7] = 0;
+        }
+        if (!make_token_stub(key, gpgserial)) {
+            return RNP_ERROR_GENERIC;
+        }
+        return RNP_SUCCESS;
+    }
 
     const bool is_rsa = (alg == PGP_PKA_RSA) || (alg == PGP_PKA_RSA_ENCRYPT_ONLY) ||
                         (alg == PGP_PKA_RSA_SIGN_ONLY);

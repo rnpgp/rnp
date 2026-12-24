@@ -82,12 +82,14 @@ struct CardSession {
     int           slot{0};
 };
 
+struct TokenKeyGenParams;
+
 /* Extension point for card key algorithms that the built-in driver does not
  * implement (for example post-quantum card applets). A handler is chosen by
  * its algorithm attribute template (DO C1-C3) match and is consulted for
- * slot matching and signing/decryption when the built-in algorithm is not
- * supported. PIN verification is performed by the driver before the handler
- * operation is called. */
+ * slot matching, signing/decryption and key generation/import when the
+ * built-in algorithm is not supported. PIN verification is performed by the
+ * driver before the handler operation is called. */
 class AlgorithmHandler {
   public:
     virtual ~AlgorithmHandler() = default;
@@ -112,6 +114,20 @@ class AlgorithmHandler {
                                  const pgp_pk_sesskey_t &sesskey,
                                  const pgp::EncMaterial &encmaterial,
                                  rnp::secure_bytes &     out) = 0;
+    /* Optional: generate a key pair in the slot and return the public key as
+     * a serialized OpenPGP public (sub)key packet and its v4 fingerprint.
+     * The handler is responsible for card metadata specific to its applet;
+     * the default returns RNP_ERROR_NOT_SUPPORTED. */
+    virtual rnp_result_t generate(const CardSession &      session,
+                                  const TokenKeyGenParams &params,
+                                  std::vector<uint8_t> &   packet,
+                                  std::vector<uint8_t> &   fingerprint);
+
+    /* Optional: import key material into the slot. The driver verifies the
+     * admin PIN, then stores the fingerprint and generation time objects and
+     * converts the key to a smartcard stub after success; the default returns
+     * RNP_ERROR_NOT_SUPPORTED. */
+    virtual rnp_result_t import_key(const CardSession &session, rnp::Key &key);
 };
 
 /* Register an algorithm handler. Handlers are consulted in registration
@@ -139,6 +155,19 @@ rnp_result_t algorithm_handler_decrypt(const CardSession &     session,
                                        const pgp_pk_sesskey_t &sesskey,
                                        const pgp::EncMaterial &encmaterial,
                                        rnp::secure_bytes &     out);
+
+/* Dispatch key generation to the registered handler for the slot attribute.
+ * Returns RNP_ERROR_NOT_SUPPORTED when no handler serves the attribute. */
+rnp_result_t algorithm_handler_generate(const CardSession &      session,
+                                        const TokenKeyGenParams &params,
+                                        std::vector<uint8_t> &   packet,
+                                        std::vector<uint8_t> &   fingerprint);
+
+/* Dispatch key import to the registered handler for the slot attribute.
+ * Returns RNP_ERROR_NOT_SUPPORTED when no handler serves the attribute for alg. */
+rnp_result_t algorithm_handler_import_key(const CardSession &session,
+                                          pgp_pubkey_alg_t   alg,
+                                          rnp::Key &         key);
 
 /* Live information about an OpenPGP card, reported by rnp_token_get_info(). */
 struct TokenInfo {
