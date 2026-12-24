@@ -151,7 +151,9 @@ int main(void) {
 Must compile, link, and run successfully against the tarball, using
 only the headers in `include/` and the static archives in `lib/`,
 plus the standard system runtime libraries (`-lc++` on macOS,
-`-lpthread -ldl` on Linux, MSVC runtime on Windows).
+`-lpthread` on Linux, MSVC runtime on Windows). On glibc older than
+2.34, add `-ldl` as well because the dynamic-loader functions are not
+yet part of libc there.
 
 == Out of scope
 
