@@ -513,7 +513,7 @@ jobs:
       - name: Upload artifacts to release (production)
         if: >-
           github.event_name != 'pull_request' &&
-          !(matrix.target.container != '' && matrix.target.triple == 'aarch64-unknown-linux-musl')
+          matrix.target.container == ''
         # zizmor: ignore[superfluous-actions] the action tolerates unmatched globs per target
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
@@ -523,17 +523,17 @@ jobs:
             ${{ env.RNP_ARTIFACT_DIR }}/rnp-*.sha256
             ${{ env.RNP_ARTIFACT_DIR }}/rnp-*.asc
             ${{ env.RNP_ARTIFACT_DIR }}/rnp-*.pq.asc
-          fail_on_unmatched-files: false
+          fail_on_unmatched_files: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # alpine+ARM64 refuses JS actions (including softprops/action-gh-release);
-      # upload via gh CLI installed from Alpine packages instead.
-      - name: Upload artifacts to release (production, aarch64-musl)
+      # Container jobs upload via the gh CLI from inside the container: JS
+      # actions do not see the files written there, and alpine+ARM64 refuses
+      # them outright.
+      - name: Upload artifacts to release (production, container)
         if: >-
           github.event_name != 'pull_request' &&
-          matrix.target.container != '' &&
-          matrix.target.triple == 'aarch64-unknown-linux-musl'
+          matrix.target.container != ''
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
