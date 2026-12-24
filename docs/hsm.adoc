@@ -72,10 +72,10 @@ remain the way to delegate those operations to a PQC device or key service
 
 The test suite includes a SoftHSM2 test (`test_ffi_pkcs11_sign_soft_hsm`):
 when `softhsm2-util` and a SoftHSM2 module are found in the standard
-locations, it initialises a token in a temporary directory, imports P-256
-and Ed25519 keys and verifies detached signatures made on the token, and
-imports an ECDH key to encrypt and decrypt a message through the token. The
-test is skipped when the tools are not available.
+locations, it initialises a token in a temporary directory, imports P-256,
+Ed25519 and Ed448 keys and verifies detached signatures made on the token,
+and imports an ECDH key to encrypt and decrypt a message through the token.
+The test is skipped when the tools are not available.
 
 == See also
 
