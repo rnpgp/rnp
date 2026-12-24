@@ -43,23 +43,25 @@
 #include "crypto/mem.h"
 #include "stream-packet.h"
 #include "stream-key.h"
+#include "packet_metadata.hpp"
 #include <algorithm>
 
 size_t
 write_packet_len(uint8_t *buf, size_t len)
 {
     if (len < 192) {
-        buf[0] = len;
+        buf[0] = static_cast<uint8_t>(len);
         return 1;
-    } else if (len < 8192 + 192) {
-        buf[0] = ((len - 192) >> 8) + 192;
-        buf[1] = (len - 192) & 0xff;
-        return 2;
-    } else {
-        buf[0] = 0xff;
-        write_uint32(&buf[1], len);
-        return 5;
     }
+    const size_t encoded = len - 192;
+    if (encoded < 8192) {
+        buf[0] = static_cast<uint8_t>(192 + (encoded >> 8));
+        buf[1] = static_cast<uint8_t>(encoded & 0xff);
+        return 2;
+    }
+    buf[0] = 0xff;
+    write_uint32(&buf[1], len);
+    return 5;
 }
 
 int
@@ -396,63 +398,52 @@ stream_parse_marker(pgp_source_t &src)
     }
 }
 
+static bool
+packet_has_flag(int tag, uint32_t flag)
+{
+    if ((tag < 0) || (tag > 0xff)) {
+        return false;
+    }
+    return pgp::packet_spec(static_cast<pgp_pkt_type_t>(tag)).has_flag(flag);
+}
+
 bool
 is_key_pkt(int tag)
 {
-    switch (tag) {
-    case PGP_PKT_PUBLIC_KEY:
-    case PGP_PKT_PUBLIC_SUBKEY:
-    case PGP_PKT_SECRET_KEY:
-    case PGP_PKT_SECRET_SUBKEY:
-        return true;
-    default:
-        return false;
-    }
+    return packet_has_flag(tag, pgp::PACKET_KEY);
 }
 
 bool
 is_subkey_pkt(int tag)
 {
-    return (tag == PGP_PKT_PUBLIC_SUBKEY) || (tag == PGP_PKT_SECRET_SUBKEY);
+    return packet_has_flag(tag, pgp::PACKET_SUBKEY);
 }
 
 bool
 is_primary_key_pkt(int tag)
 {
-    return (tag == PGP_PKT_PUBLIC_KEY) || (tag == PGP_PKT_SECRET_KEY);
+    return packet_has_flag(tag, pgp::PACKET_PRIMARY);
 }
 
 bool
 is_public_key_pkt(int tag)
 {
-    switch (tag) {
-    case PGP_PKT_PUBLIC_KEY:
-    case PGP_PKT_PUBLIC_SUBKEY:
-        return true;
-    default:
-        return false;
-    }
+    return packet_has_flag(tag, pgp::PACKET_PUBLIC);
 }
 
 bool
 is_secret_key_pkt(int tag)
 {
-    switch (tag) {
-    case PGP_PKT_SECRET_KEY:
-    case PGP_PKT_SECRET_SUBKEY:
-        return true;
-    default:
-        return false;
-    }
+    return packet_has_flag(tag, pgp::PACKET_SECRET);
 }
 
 bool
 is_rsa_key_alg(pgp_pubkey_alg_t alg)
 {
     switch (alg) {
-    case PGP_PKA_RSA:
-    case PGP_PKA_RSA_ENCRYPT_ONLY:
     case PGP_PKA_RSA_SIGN_ONLY:
+    case PGP_PKA_RSA_ENCRYPT_ONLY:
+    case PGP_PKA_RSA:
         return true;
     default:
         return false;
@@ -1135,17 +1126,17 @@ pgp_sk_sesskey_t::parse(pgp_source_t &src)
     }
 
     /* version */
-    uint8_t bt;
-    if (!pkt.get(bt) || ((bt != PGP_SKSK_V4) && (bt != PGP_SKSK_V5))) {
-#if defined(ENABLE_CRYPTO_REFRESH)
-        if (bt == PGP_SKSK_V6) {
-            version = bt;
-            return parse_v6(pkt);
-        }
-#endif
+    uint8_t bt = 0;
+    if (!pkt.get(bt) || !pgp::packet_spec(PGP_PKT_SK_SESSION_KEY).supports_version(bt)) {
         RNP_LOG("wrong packet version");
         return RNP_ERROR_BAD_FORMAT;
     }
+#if defined(ENABLE_CRYPTO_REFRESH)
+    if (bt == PGP_SKSK_V6) {
+        version = bt;
+        return parse_v6(pkt);
+    }
+#endif
     version = bt;
     /* symmetric algorithm */
     if (!pkt.get(bt)) {
@@ -1248,7 +1239,11 @@ pgp_pk_sesskey_t::write(pgp_dest_t &dst) const
         }
     }
 #endif
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    pktbody.add_byte(alg == PGP_PKA_PERSISTENT_SYMMETRIC ? 0 : alg);
+#else
     pktbody.add_byte(alg);
+#endif
     pktbody.add(material_buf.data(), material_buf.size());
     pktbody.write(dst);
 }
@@ -1267,11 +1262,7 @@ pgp_pk_sesskey_t::parse(pgp_source_t &src)
         RNP_LOG("Error when reading packet version");
         return RNP_ERROR_BAD_FORMAT;
     }
-#if defined(ENABLE_CRYPTO_REFRESH)
-    if ((bt != PGP_PKSK_V3) && (bt != PGP_PKSK_V6)) {
-#else
-    if ((bt != PGP_PKSK_V3)) {
-#endif
+    if (!pgp::packet_spec(PGP_PKT_PK_SESSION_KEY).supports_version(bt)) {
         RNP_LOG("wrong packet version");
         return RNP_ERROR_BAD_FORMAT;
     }
@@ -1351,6 +1342,14 @@ pgp_pk_sesskey_t::parse(pgp_source_t &src)
         return RNP_ERROR_BAD_FORMAT;
     }
     alg = (pgp_pubkey_alg_t) bt;
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* The persistent symmetric algorithm has wire ID 0
+     * (draft-ietf-openpgp-persistent-symmetric-keys); rnp represents it with
+     * the internal PGP_PKA_PERSISTENT_SYMMETRIC value. */
+    if (alg == PGP_PKA_NOTHING) {
+        alg = PGP_PKA_PERSISTENT_SYMMETRIC;
+    }
+#endif
 
     /* symmetric algorithm */
     salg = PGP_SA_UNKNOWN;
@@ -1411,7 +1410,12 @@ pgp_one_pass_sig_t::write(pgp_dest_t &dst) const
     pktbody.add_byte(version);
     pktbody.add_byte(type);
     pktbody.add_byte(halg);
+    /* the persistent symmetric algorithm has wire ID 0 */
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    pktbody.add_byte(palg == PGP_PKA_PERSISTENT_SYMMETRIC ? 0 : palg);
+#else
     pktbody.add_byte(palg);
+#endif
 #if defined(ENABLE_CRYPTO_REFRESH)
     if (version == PGP_OPS_V6) {
         pktbody.add_byte(salt.size());
@@ -1444,17 +1448,19 @@ pgp_one_pass_sig_t::parse(pgp_source_t &src)
     if ((pkt.size() < 1) || !pkt.get(version)) {
         return RNP_ERROR_BAD_FORMAT;
     }
-    switch ((pgp_ops_version_t) version) {
-    case PGP_OPS_V3:
-        return parse_v3(pkt);
-#if defined(ENABLE_CRYPTO_REFRESH)
-    case PGP_OPS_V6:
-        return parse_v6(pkt);
-#endif
-    default:
+    if (!pgp::packet_spec(PGP_PKT_ONE_PASS_SIG).supports_version(version)) {
         RNP_LOG("wrong packet version");
         return RNP_ERROR_BAD_FORMAT;
     }
+    if (version == PGP_OPS_V3) {
+        return parse_v3(pkt);
+    }
+#if defined(ENABLE_CRYPTO_REFRESH)
+    return parse_v6(pkt);
+#else
+    RNP_LOG("wrong packet version");
+    return RNP_ERROR_BAD_FORMAT;
+#endif
 }
 
 #if defined(ENABLE_CRYPTO_REFRESH)
@@ -1480,6 +1486,14 @@ pgp_one_pass_sig_t::parse_v6(pgp_packet_body_t &pkt)
     halg = (pgp_hash_alg_t) buf[1];
     /* pk algorithm */
     palg = (pgp_pubkey_alg_t) buf[2];
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* The persistent symmetric algorithm has wire ID 0
+     * (draft-ietf-openpgp-persistent-symmetric-keys); rnp represents it
+     * with the internal PGP_PKA_PERSISTENT_SYMMETRIC value. */
+    if (palg == PGP_PKA_NOTHING) {
+        palg = PGP_PKA_PERSISTENT_SYMMETRIC;
+    }
+#endif
 
     /* salt */
     salt_size = buf[3];
@@ -1535,6 +1549,15 @@ pgp_one_pass_sig_t::parse_v3(pgp_packet_body_t &pkt)
     halg = (pgp_hash_alg_t) buf[1];
     /* pk algorithm */
     palg = (pgp_pubkey_alg_t) buf[2];
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* The persistent symmetric algorithm has wire ID 0
+     * (draft-ietf-openpgp-persistent-symmetric-keys); rnp represents it
+     * with the internal PGP_PKA_PERSISTENT_SYMMETRIC value. */
+    if (palg == PGP_PKA_NOTHING) {
+        palg = PGP_PKA_PERSISTENT_SYMMETRIC;
+    }
+#endif
+
     /* key id */
     static_assert(std::tuple_size<decltype(keyid)>::value == PGP_KEY_ID_SIZE,
                   "pgp_one_pass_sig_t.keyid size mismatch");

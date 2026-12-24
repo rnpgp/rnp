@@ -1,9 +1,15 @@
 name: nix
 
 on:
+  # Tiered CI (integration gate): the full matrix runs on the merge queue
+  # (integrated state), on release branches, and nightly (where scheduled).
+  # Direct pushes to main are validated by the smoke tier (ubuntu/macos/
+  # windows-native fast legs). INERT until the owner enables the merge
+  # queue in branch protection - see merge-queue.yml setup checklist.
+  merge_group:
+    types: [checks_requested]
   push:
     branches:
-      - main
       - 'release/**'
     paths-ignore:
       - '/*.sh'
@@ -16,16 +22,10 @@ on:
       - 'ci/**'
       - '.github/workflows/*.yml'
       - '!.github/workflows/nix.yml'
-  pull_request:
-    paths-ignore:
-      - '/*.sh'
-      - '/.*'
-      - '/_*'
-      - 'docs/**'
-      - 'include/**'
-      - '**.adoc'
-      - '**.md'
-      - 'ci/**'
+  # The Nix build runs on the merge queue and on release branches.
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -37,20 +37,21 @@ jobs:
     if: "!contains(github.event.head_commit.message, 'skip ci')"
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
           submodules: true
+          persist-credentials: false
 
       - name: Install Nix (Linux)
         if: runner.os == 'Linux'
-        uses: cachix/install-nix-action@v31
+        uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
         with:
           nix_path: nixpkgs=channel:nixos-unstable
 
       - name: Install Nix (macOS)
         if: runner.os == 'macOS'
-        uses: cachix/install-nix-action@v31
+        uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
         with:
           nix_path: nixpkgs=channel:nixos-unstable
 

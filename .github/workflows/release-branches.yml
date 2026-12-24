@@ -1,0 +1,91 @@
+# Nightly build and test of the active release branches against the current
+# runner image and dependency versions. Scheduled workflows always run
+# against the default branch, and the release branches have no
+# workflow_dispatch trigger of their own (their workflow files predate it),
+# so this workflow checks out each release/* branch directly and builds and
+# tests it.
+name: release-branches
+
+on:
+  schedule:
+    # Nightly, staggered from the other scheduled workflows
+    - cron: '59 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-branches-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  discover:
+    name: Discover active release branches
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      branches: ${{ steps.list.outputs.branches }}
+    steps:
+      - id: list
+        name: List release/* branches
+        run: |
+          set -euo pipefail
+          branches=$(git ls-remote --heads "https://github.com/${GITHUB_REPOSITORY}.git" \
+            'refs/heads/release/*' | sed -e 's#^.*refs/heads/##' | sort | \
+            python3 -c 'import json, sys; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')
+          echo "branches=${branches}" >> "$GITHUB_OUTPUT"
+
+  tests:
+    name: ${{ matrix.branch }} [${{ matrix.cc }} / ${{ matrix.backend }}]
+    needs: discover
+    if: needs.discover.outputs.branches != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CC: ${{ matrix.cc == 'clang' && 'clang' || 'gcc' }}
+      CXX: ${{ matrix.cc == 'clang' && 'clang++' || 'g++' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: ${{ fromJSON(needs.discover.outputs.branches) }}
+        backend: [openssl, botan]
+        cc: [gcc, clang]
+    steps:
+      - name: Checkout ${{ matrix.branch }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ matrix.branch }}
+          fetch-depth: 1
+          submodules: true
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: |
+          if [ "${{ matrix.backend }}" = "botan" ]; then
+            backend_dev=libbotan-2-dev
+          else
+            backend_dev=libssl-dev
+          fi
+          sudo apt-get -y update
+          sudo apt-get -y install cmake libbz2-dev libjson-c-dev "$backend_dev" clang asciidoctor
+
+      - name: Configure
+        run: |
+          echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
+          cmake -B build \
+            -DBUILD_SHARED_LIBS=ON \
+            -DCRYPTO_BACKEND=${{ matrix.backend }} \
+            -DENABLE_PERSISTENT_SYMMETRIC_KEYS=ON \
+            -DDOWNLOAD_GTEST=ON \
+            -DCMAKE_BUILD_TYPE=Release .
+
+      - name: Build
+        run: cmake --build build --parallel "${CORES}"
+
+      - name: Test
+        run: |
+          mkdir -p "build/Testing/Temporary"
+          cp "cmake/CTestCostData.txt" "build/Testing/Temporary" || true
+          export PATH="$PWD/build/src/lib:$PATH"
+          ctest --parallel 1 --test-dir build --output-on-failure -E '_slow$'

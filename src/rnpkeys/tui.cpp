@@ -94,7 +94,9 @@ check_attempts(int &attempts)
 static bool
 is_rsa_keysize_supported(uint32_t keysize)
 {
-    return ((keysize >= 1024) && (keysize <= 4096) && !(keysize % 8));
+    int min = rnp::registry::keygen_min_bits(PGP_PKA_RSA);
+    int max = rnp::registry::keygen_max_bits(PGP_PKA_RSA);
+    return ((int) keysize >= min) && ((int) keysize <= max) && !(keysize % 8);
 }
 
 static const char *
@@ -161,7 +163,9 @@ ask_rsa_bitlen(FILE *input_fp)
         if (!check_attempts(attempts)) {
             return -1;
         }
-        printf("Please provide bit length of the key (between 1024 and 4096):\n(default %d)> ",
+        printf("Please provide bit length of the key (between %d and %d):\n(default %d)> ",
+               rnp::registry::keygen_min_bits(PGP_PKA_RSA),
+               rnp::registry::keygen_max_bits(PGP_PKA_RSA),
                DEFAULT_RSA_NUMBITS);
     } while (!rnp_secure_get_long_from_fd(input_fp, result) ||
              !is_rsa_keysize_supported(result));
@@ -223,6 +227,30 @@ ask_dsa_bitlen(FILE *input_fp)
     return -1;
 }
 
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+static long
+ask_psk_bitlen(FILE *input_fp)
+{
+    int attempts = 0;
+    do {
+        if (!check_attempts(attempts)) {
+            return -1;
+        }
+        printf("Please provide the size of the persistent symmetric key (128, 192 or 256):\n"
+               "(default 256) > ");
+        long result = 256;
+        if (!rnp_secure_get_long_from_fd(input_fp, result)) {
+            continue;
+        }
+        if ((result == 128) || (result == 192) || (result == 256)) {
+            return result;
+        }
+    } while (1);
+
+    return -1;
+}
+#endif
+
 static bool
 rnpkeys_ask_generate_params(rnp_cfg &cfg, FILE *input_fp)
 {
@@ -236,8 +264,10 @@ rnpkeys_ask_generate_params(rnp_cfg &cfg, FILE *input_fp)
           "Please select what kind of key you want:\n"
           "\t(1)  RSA (Encrypt or Sign)\n"
           "\t(16) DSA + ElGamal\n"
-          "\t(17) DSA + RSA\n" // TODO: See #584
+          "\t(17) DSA + RSA\n"
+          "\t(18) ECDSA (sign only)\n"
           "\t(19) ECDSA + ECDH\n"
+          "\t(20) EDDSA (sign only)\n"
 #if defined(ENABLE_CRYPTO_REFRESH)
           "\t(21) EDDSA + ECDH (v6 key) \n"
           "\t(22) EDDSA + ECDH (v4 key) \n"
@@ -261,6 +291,9 @@ rnpkeys_ask_generate_params(rnp_cfg &cfg, FILE *input_fp)
 #endif
 #if defined(ENABLE_PQC)
           "\t(34) EDDSA + ECDH + (ML-KEM-768 + X25519)\n"
+#endif
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+          "\t(40) Persistent Symmetric Key\n"
 #endif
           "\t(99) SM2\n"
           "> ");
@@ -302,6 +335,15 @@ rnpkeys_ask_generate_params(rnp_cfg &cfg, FILE *input_fp)
             cfg.set_int(CFG_KG_SUBKEY_BITS, bits);
             break;
         }
+        case 18: {
+            const char *curve = ask_curve_name(input_fp);
+            if (!curve) {
+                return false;
+            }
+            cfg.set_str(CFG_KG_PRIMARY_ALG, RNP_ALGNAME_ECDSA);
+            cfg.set_str(CFG_KG_PRIMARY_CURVE, curve);
+            break;
+        }
         case 19: {
             const char *curve = ask_curve_name(input_fp);
             if (!curve) {
@@ -311,6 +353,10 @@ rnpkeys_ask_generate_params(rnp_cfg &cfg, FILE *input_fp)
             cfg.set_str(CFG_KG_SUBKEY_ALG, RNP_ALGNAME_ECDH);
             cfg.set_str(CFG_KG_PRIMARY_CURVE, curve);
             cfg.set_str(CFG_KG_SUBKEY_CURVE, curve);
+            break;
+        }
+        case 20: {
+            cfg.set_str(CFG_KG_PRIMARY_ALG, RNP_ALGNAME_EDDSA);
             break;
         }
 #if defined(ENABLE_CRYPTO_REFRESH)
@@ -404,6 +450,17 @@ rnpkeys_ask_generate_params(rnp_cfg &cfg, FILE *input_fp)
             cfg.set_str(CFG_KG_SUBKEY_ALG, RNP_ALGNAME_ECDH);
             cfg.set_str(CFG_KG_SUBKEY_CURVE, "Curve25519");
             cfg.set_str(CFG_KG_SUBKEY_2_ALG, RNP_ALGNAME_KYBER768_X25519);
+            break;
+        }
+#endif
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+        case 40: {
+            long bits = ask_psk_bitlen(input_fp);
+            if (bits < 0) {
+                return false;
+            }
+            cfg.set_str(CFG_KG_PRIMARY_ALG, RNP_ALGNAME_PERSISTENT_SYMMETRIC);
+            cfg.set_int(CFG_KG_PRIMARY_BITS, (int) bits);
             break;
         }
 #endif
@@ -547,8 +604,27 @@ rnpkeys_ask_generate_params_subkey(rnp_cfg &cfg, FILE *input_fp)
 static bool
 key_alg_uses_bits(const std::string &alg)
 {
-    return (alg == RNP_ALGNAME_RSA) || (alg == RNP_ALGNAME_DSA) ||
-           (alg == RNP_ALGNAME_ELGAMAL);
+    const auto *info = rnp::registry::find_pk_by_name(alg.c_str());
+    return info && info->keygen.default_bits && !info->keygen.default_curve;
+}
+
+static bool
+key_alg_bits_valid(const std::string &alg, int bits)
+{
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    if (alg == RNP_ALGNAME_PERSISTENT_SYMMETRIC) {
+        if ((bits == 128) || (bits == 192) || (bits == 256)) {
+            return true;
+        }
+        ERR_MSG("wrong bits value: %d", bits);
+        return false;
+    }
+#endif
+    if ((bits >= 1024) && (bits <= 16384)) {
+        return true;
+    }
+    ERR_MSG("wrong bits value: %d", bits);
+    return false;
 }
 
 #if defined(ENABLE_CRYPTO_REFRESH)
@@ -556,6 +632,11 @@ key_alg_uses_bits(const std::string &alg)
 static bool
 key_alg_requires_v6(const std::string &alg)
 {
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    if (alg == RNP_ALGNAME_PERSISTENT_SYMMETRIC) {
+        return true;
+    }
+#endif
 #if defined(ENABLE_PQC)
     return (alg == RNP_ALGNAME_KYBER1024_X448) || (alg == RNP_ALGNAME_KYBER768_P384) ||
            (alg == RNP_ALGNAME_KYBER1024_P521) || (alg == RNP_ALGNAME_KYBER768_BP384) ||
@@ -587,20 +668,38 @@ cli_rnp_set_generate_params(rnp_cfg &cfg, bool subkey)
     if (!cfg.get_bool(CFG_EXPERT)) {
         bool primary_preset = cfg.has(CFG_KG_PRIMARY_ALG);
         if (primary_preset) {
-            if (key_alg_uses_bits(cfg.get_str(CFG_KG_PRIMARY_ALG))) {
-                cfg.set_int(CFG_KG_PRIMARY_BITS, cfg.get_int(CFG_NUMBITS));
+            const std::string &alg = cfg.get_str(CFG_KG_PRIMARY_ALG);
+            if (key_alg_uses_bits(alg)) {
+                int bits = cfg.get_int(CFG_NUMBITS);
+                if (!key_alg_bits_valid(alg, bits)) {
+                    return false;
+                }
+                cfg.set_int(CFG_KG_PRIMARY_BITS, bits);
             }
         } else {
             cfg.set_str(CFG_KG_PRIMARY_ALG, RNP_ALGNAME_RSA);
-            cfg.set_int(CFG_KG_PRIMARY_BITS, cfg.get_int(CFG_NUMBITS));
+            int bits = cfg.get_int(CFG_NUMBITS);
+            if (!key_alg_bits_valid(RNP_ALGNAME_RSA, bits)) {
+                return false;
+            }
+            cfg.set_int(CFG_KG_PRIMARY_BITS, bits);
         }
         if (cfg.has(CFG_KG_SUBKEY_ALG)) {
-            if (key_alg_uses_bits(cfg.get_str(CFG_KG_SUBKEY_ALG))) {
-                cfg.set_int(CFG_KG_SUBKEY_BITS, cfg.get_int(CFG_NUMBITS));
+            const std::string &alg = cfg.get_str(CFG_KG_SUBKEY_ALG);
+            if (key_alg_uses_bits(alg)) {
+                int bits = cfg.get_int(CFG_NUMBITS);
+                if (!key_alg_bits_valid(alg, bits)) {
+                    return false;
+                }
+                cfg.set_int(CFG_KG_SUBKEY_BITS, bits);
             }
         } else if (!primary_preset) {
             cfg.set_str(CFG_KG_SUBKEY_ALG, RNP_ALGNAME_RSA);
-            cfg.set_int(CFG_KG_SUBKEY_BITS, cfg.get_int(CFG_NUMBITS));
+            int bits = cfg.get_int(CFG_NUMBITS);
+            if (!key_alg_bits_valid(RNP_ALGNAME_RSA, bits)) {
+                return false;
+            }
+            cfg.set_int(CFG_KG_SUBKEY_BITS, bits);
         }
 #if defined(ENABLE_CRYPTO_REFRESH)
         if (!cfg.get_bool(CFG_KG_V6_KEY) &&

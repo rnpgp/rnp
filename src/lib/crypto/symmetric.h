@@ -1,26 +1,23 @@
 /*
- * Copyright (c) 2017, 2021 [Ribose Inc](https://www.ribose.com).
- * Copyright (c) 2009 The NetBSD Foundation, Inc.
+ * Copyright (c) 2017-2026, Ribose Inc.
  * All rights reserved.
- *
- * This code is originally derived from software contributed to
- * The NetBSD Foundation by Alistair Crooks (agc@netbsd.org), and
- * carried further by Ribose Inc (https://www.ribose.com).
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
  * are met:
+ *
  * 1. Redistributions of source code must retain the above copyright
  *    notice, this list of conditions and the following disclaimer.
+ *
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
  *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
- * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
- * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS
- * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+ * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
  * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
  * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
  * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
@@ -28,66 +25,45 @@
  * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
  * POSSIBILITY OF SUCH DAMAGE.
  */
-/*
- * Copyright (c) 2005-2008 Nominet UK (www.nic.uk)
- * All rights reserved.
- * Contributors: Ben Laurie, Rachel Willmer. The Contributors have asserted
- * their moral rights under the UK Copyright Design and Patents Act 1988 to
- * be recorded as the authors of this copyright work.
- *
- * Licensed under the Apache License, Version 2.0 (the "License"); you may not
- * use this file except in compliance with the License.
- *
- * You may obtain a copy of the License at
- *     http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *
- * See the License for the specific language governing permissions and
- * limitations under the License.
- */
 
-#ifndef SYMMETRIC_CRYPTO_H_
-#define SYMMETRIC_CRYPTO_H_
+#ifndef RNP_CRYPTO_SYMMETRIC_H
+#define RNP_CRYPTO_SYMMETRIC_H
 
+#include <stddef.h>
+#include <stdint.h>
 #include <repgp/repgp_def.h>
-#include "crypto/rng.h"
 #include "config.h"
 #ifdef CRYPTO_BACKEND_OPENSSL
 #include <openssl/evp.h>
 #include "mem.h"
 #endif
 
-/* Nonce len for AEAD/EAX */
+/* Nonce sizes, in bytes, for the supported AEAD modes. */
 #define PGP_AEAD_EAX_NONCE_LEN 16
-
-/* Nonce len for AEAD/OCB */
 #define PGP_AEAD_OCB_NONCE_LEN 15
 #define PGP_AEAD_GCM_NONCE_LEN 12
 
-/* Maximum AEAD nonce length */
+/* Upper bound for an AEAD nonce, or for a nonce/salt field when crypto refresh
+ * is enabled. */
 #define PGP_AEAD_MAX_NONCE_LEN 16
-
 #ifdef ENABLE_CRYPTO_REFRESH
 #define PGP_AEAD_MAX_NONCE_OR_SALT_LEN PGP_SEIPDV2_SALT_LEN
 #else
 #define PGP_AEAD_MAX_NONCE_OR_SALT_LEN PGP_AEAD_MAX_NONCE_LEN
 #endif
 
-/* Authentication tag len for AEAD/EAX and AEAD/OCB */
+/* Authentication tag and associated data limits for AEAD. */
 #define PGP_AEAD_EAX_OCB_TAG_LEN 16
-
-/* Maximal size of symmetric key */
-#define MAX_SYMM_KEY_SIZE 32
-
-/* Maximum AEAD tag length */
 #define PGP_AEAD_MAX_TAG_LEN 16
-
-/* Maximum authenticated data length for AEAD */
 #define PGP_AEAD_MAX_AD_LEN 32
 
+/* Largest key size among the supported symmetric ciphers. */
+#define MAX_SYMM_KEY_SIZE 32
+
+/* State of a CFB cipher object. When `remaining` is zero, `iv` holds the
+ * feedback block to be encrypted for the next keystream block; while
+ * `remaining` is non-zero, `iv` holds the current keystream block, with the
+ * already used positions replaced by the feedback bytes. */
 struct pgp_crypt_cfb_param_t {
 #ifdef CRYPTO_BACKEND_BOTAN
     struct botan_block_cipher_struct *obj;
@@ -95,10 +71,11 @@ struct pgp_crypt_cfb_param_t {
 #ifdef CRYPTO_BACKEND_OPENSSL
     EVP_CIPHER_CTX *obj;
 #endif
-    size_t  remaining;
     uint8_t iv[PGP_MAX_BLOCK_SIZE];
+    size_t  remaining;
 };
 
+/* State of an AEAD cipher object. */
 struct pgp_crypt_aead_param_t {
 #ifdef CRYPTO_BACKEND_BOTAN
     struct botan_cipher_struct *obj;
@@ -107,8 +84,8 @@ struct pgp_crypt_aead_param_t {
     EVP_CIPHER_CTX *   obj;
     const EVP_CIPHER * cipher;
     rnp::secure_bytes *key;
-    /* associated data, dynamically sized: v6 secret-key AEAD uses the whole public key
-     * material as AD, exceeding any fixed bound */
+    /* Associated data may hold a whole public key for v6 secret-key
+     * protection, so keep it dynamically sized. */
     rnp::secure_bytes *ad;
     size_t             ad_len;
     size_t             n_len;
@@ -119,7 +96,7 @@ struct pgp_crypt_aead_param_t {
     size_t         taglen;
 };
 
-/** pgp_crypt_t */
+/** Symmetric cipher context, shared by the CFB and AEAD code paths. */
 typedef struct pgp_crypt_t {
     union {
         struct pgp_crypt_cfb_param_t cfb;
@@ -130,137 +107,100 @@ typedef struct pgp_crypt_t {
 
     pgp_symm_alg_t alg;
     size_t         blocksize;
-    rnp::RNG *     rng;
 } pgp_crypt_t;
 
-size_t pgp_block_size(pgp_symm_alg_t);
-size_t pgp_key_size(pgp_symm_alg_t);
-bool   pgp_is_sa_supported(int alg, bool silent = false);
-bool   pgp_is_sa_aes(pgp_symm_alg_t alg);
+/* Return the block size and key size in bytes of a symmetric cipher, or 0 if
+ * the algorithm is unknown. */
+size_t pgp_block_size(pgp_symm_alg_t alg);
+size_t pgp_key_size(pgp_symm_alg_t alg);
+
+/* Check whether the available crypto backend supports this symmetric cipher. */
+bool pgp_is_sa_supported(int alg, bool silent = false);
+
+/* Check whether the algorithm is one of the AES variants. */
+bool pgp_is_sa_aes(pgp_symm_alg_t alg);
+
+/* Return the block size of an initialized cipher context. */
 size_t pgp_cipher_block_size(pgp_crypt_t *crypt);
 
-/**
- * Initialize a cipher object.
- * @param iv if null an all-zero IV is assumed
- */
+/* Initialize a CFB cipher context. A null iv means an all-zero IV. */
 bool pgp_cipher_cfb_start(pgp_crypt_t *  crypt,
                           pgp_symm_alg_t alg,
                           const uint8_t *key,
                           const uint8_t *iv);
 
-// Deallocate all storage
+/* Release the resources of a CFB cipher context and wipe its state. */
 int pgp_cipher_cfb_finish(pgp_crypt_t *crypt);
-// CFB encryption/decryption
-int pgp_cipher_cfb_encrypt(pgp_crypt_t *crypt, uint8_t *out, const uint8_t *in, size_t len);
-int pgp_cipher_cfb_decrypt(pgp_crypt_t *crypt, uint8_t *out, const uint8_t *in, size_t len);
 
+/* Encrypt or decrypt data in CFB mode. The input and output buffers may be
+ * the same. Both functions return 0. */
+int pgp_cipher_cfb_encrypt(pgp_crypt_t *  crypt,
+                           uint8_t *      output,
+                           const uint8_t *input,
+                           size_t         len);
+int pgp_cipher_cfb_decrypt(pgp_crypt_t *  crypt,
+                           uint8_t *      output,
+                           const uint8_t *input,
+                           size_t         len);
+
+/* Replace the CFB feedback block, discarding any partially consumed keystream
+ * block. */
 void pgp_cipher_cfb_resync(pgp_crypt_t *crypt, const uint8_t *buf);
 
-int pgp_cipher_encrypt_block(pgp_crypt_t *crypt, uint8_t *iv, size_t blsize);
+/* Encrypt one block in place using the block cipher of a CFB context. */
+int pgp_cipher_encrypt_block(pgp_crypt_t *crypt, uint8_t *block, size_t blsize);
 
 #if defined(ENABLE_AEAD)
-/** @brief Initialize AEAD cipher instance
- *  @param crypt pgp crypto object
- *  @param ealg symmetric encryption algorithm to use together with AEAD cipher mode
- *  @param aalg AEAD cipher mode. Only EAX is supported now
- *  @param key key buffer. Number of key bytes is determined by ealg.
- *  @param decrypt true for decryption, or false for encryption
- *  @return true on success or false otherwise.
- */
+/* Initialize an AEAD cipher context for encryption or decryption. */
 bool pgp_cipher_aead_init(pgp_crypt_t *  crypt,
                           pgp_symm_alg_t ealg,
                           pgp_aead_alg_t aalg,
                           const uint8_t *key,
                           bool           decrypt);
 
-/** @brief Return the AEAD cipher update granularity. Botan FFI will consume chunks which are
- *         multiple of this value. See the description of pgp_cipher_aead_update()
- *  @param crypt initialized AEAD crypto
- *  @return Update granularity value in bytes
- */
+/* Size in bytes of the chunks accepted by pgp_cipher_aead_update(). */
 size_t pgp_cipher_aead_granularity(pgp_crypt_t *crypt);
 #endif
 
-/** @brief Return the AEAD cipher tag length
- *  @param aalg OpenPGP AEAD algorithm
- *  @return length of authentication tag in bytes, or 0 for unknown algorithm
- */
+/* Nonce length and tag length of an AEAD algorithm, or 0 when unknown. */
+size_t pgp_cipher_aead_nonce_len(pgp_aead_alg_t aalg);
 size_t pgp_cipher_aead_tag_len(pgp_aead_alg_t aalg);
 
-/** @brief Return the AEAD cipher nonce and IV length
- *  @param aalg OpenPGP AEAD algorithm
- *  @return length of nonce in bytes, or 0 for unknown algorithm
- */
-size_t pgp_cipher_aead_nonce_len(pgp_aead_alg_t aalg);
+/* Default AEAD algorithm of this build: OCB if available, then GCM, EAX, or
+ * PGP_AEAD_NONE. */
+pgp_aead_alg_t pgp_cipher_aead_default(void);
 
 #if defined(ENABLE_AEAD)
-/** @brief Set associated data
- *  @param crypt initialized AEAD crypto
- *  @param ad buffer with data. Cannot be NULL.
- *  @param len number of bytes in ad
- *  @return true on success or false otherwise.
- */
+/* Provide the associated data for the next message. */
 bool pgp_cipher_aead_set_ad(pgp_crypt_t *crypt, const uint8_t *ad, size_t len);
 
-/** @brief Start the cipher operation, using the given nonce
- *  @param crypt initialized AEAD crypto
- *  @param nonce buffer with nonce, cannot be NULL.
- *  @param len number of bytes in nonce. Must conform to the cipher properties.
- *  @return true on success or false otherwise.
- */
+/* Start a message with the given nonce. */
 bool pgp_cipher_aead_start(pgp_crypt_t *crypt, const uint8_t *nonce, size_t len);
 
-/** @brief Update the cipher. This should be called for non-final data, respecting the
- *         update granularity of underlying botan cipher. Now it is 256 bytes.
- *  @param crypt initialized AEAD crypto
- *  @param out buffer to put processed data. Cannot be NULL, and should be large enough to put
- *             len bytes
- *  @param in buffer with input, cannot be NULL
- *  @param len number of bytes to process. Should be multiple of update granularity.
- *  @param read number of bytes read and processed, in rare cases could be less then len.
- *  @return true on success or false otherwise. On success exactly len processed bytes will be
- *          stored in out buffer
- */
+/* Process a non-final chunk. Its size must be a multiple of the update
+ * granularity. `read` receives the number of bytes consumed. */
 bool pgp_cipher_aead_update(
-  pgp_crypt_t &crypt, uint8_t *out, const uint8_t *in, size_t len, size_t &read);
+  pgp_crypt_t &crypt, uint8_t *output, const uint8_t *input, size_t len, size_t &read);
 
-/** @brief Do final update on the cipher. For decryption final chunk should contain at least
- *         authentication tag, for encryption input could be zero-size.
- *  @param crypt initialized AEAD crypto
- *  @param out buffer to put processed data. For decryption it should be large enough to put
- *             len bytes minus authentication tag, for encryption it should be large enough to
- *             put len byts plus a tag.
- *  @param in buffer with input, if any. May be NULL for encryption, then len should be zero.
- *            For decryption it should contain at least authentication tag.
- *  @param len number of input bytes bytes
- *  @return true on success or false otherwise. On success for decryption len minus tag size
- *               bytes will be stored in out, for encryption out will contain len bytes plus
- *               tag size.
- */
-bool pgp_cipher_aead_finish(pgp_crypt_t *crypt, uint8_t *out, const uint8_t *in, size_t len);
+/* Process the final chunk. For decryption the input must end with the
+ * authentication tag; for encryption the output receives the generated tag. */
+bool pgp_cipher_aead_finish(pgp_crypt_t *  crypt,
+                            uint8_t *      output,
+                            const uint8_t *input,
+                            size_t         len);
 
-/** @brief Reset the AEAD cipher's state, calling the finish() and ignoring the result
- *  @param crypt initialized AEAD crypto
- */
+/* Reset the AEAD context after a completed message. */
 void pgp_cipher_aead_reset(pgp_crypt_t *crypt);
 
-/** @brief Destroy the cipher object, deallocating all the memory.
- *  @param crypt initialized AEAD crypto
- */
+/* Destroy the AEAD context and wipe its state. */
 void pgp_cipher_aead_destroy(pgp_crypt_t *crypt);
 
-/** @brief Helper function to set AEAD nonce for the chunk by its index.
- *         iv and nonce should be large enough to hold max nonce bytes
- *  @param aalg AEAD algorithm used
- *  @param iv Initial vector for the message, must have 16 bytes of data
- *  @param nonce Nonce to fill up, should have space for 16 bytes of data
- *  @param index Chunk's index
- *  @return Length of the nonce, or 0 if algorithm is unknown
- */
+/* Derive the nonce of a chunk from the message IV and the chunk index.
+ * Returns the nonce length, or 0 for an unknown algorithm. */
 size_t pgp_cipher_aead_nonce(pgp_aead_alg_t aalg,
                              const uint8_t *iv,
                              uint8_t *      nonce,
                              size_t         index);
 #endif // ENABLE_AEAD
 
-#endif
+#endif // RNP_CRYPTO_SYMMETRIC_H

@@ -39,20 +39,9 @@ name: prebuilt
 #                   cleanly splittable via artifacts).
 
 on:
-  pull_request:
-    paths:
-      - 'ci/build_prebuilt.sh'
-      - 'ci/build_prebuilt.ps1'
-      - 'ci/lib/*.sh'
-      - 'ci/lib/*.ps1'
-      - 'ci/test_signing.sh'
-      - 'ci/botan3-modules'
-      - 'ci/botan3-pqc-modules'
-      - 'ci/prebuilt-versions.env'
-      - 'ci/write_sbom_manifests.sh'
-      - 'ci/backends/*.env'
-      - 'ci/targets/*.env'
-      - '.github/workflows/prebuilt.yml'
+  # Tiered CI: the pull_request trigger was removed. The prebuilt jobs stay
+  # reachable via workflow_call (release.yml) and workflow_dispatch, which
+  # remain the supported ways to exercise them before a release.
   workflow_call:
     inputs:
       tag:
@@ -67,7 +56,7 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   # Cancel in-progress runs when a new push lands on the same PR or
@@ -197,10 +186,12 @@ jobs:
         working-directory: ${{ github.workspace }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          CHECKOUT_REF: ${{ inputs.tag || github.event.pull_request.head.sha || github.ref }}
+          CLONE_URL: ${{ github.event.repository.clone_url }}
         run: |
           set -eux
           git config --global --add safe.directory '*'
-          ref="${{ inputs.tag || github.event.pull_request.head.sha || github.ref }}"
+          ref="${CHECKOUT_REF}"
           ref="${ref#refs/tags/}"
           ref="${ref#refs/heads/}"
           shopt -s nullglob dotglob
@@ -212,7 +203,7 @@ jobs:
               exit 1
           fi
           git init .
-          git remote add origin "${{ github.event.repository.clone_url }}"
+          git remote add origin "${CLONE_URL}"
           # The credential helper that actions/checkout installs does not reach the container,
           # and a private repository cannot be fetched anonymously. Pass the token as the
           # Authorization header instead, the way actions/checkout does, without tracing it.
@@ -228,17 +219,18 @@ jobs:
 
       - name: Checkout rnp (no container)
         if: matrix.target.container == ''
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.tag || github.event.pull_request.head.sha || github.ref }}
           submodules: recursive
+          persist-credentials: false
 
       # Dep cache keyed by target only (not target+backend) so both
       # backends' rnp jobs benefit from the same dep build. The cache
       # also speeds up re-runs of this build-deps job itself.
       - name: Restore dep cache
         if: matrix.target.container == '' || matrix.target.triple != 'aarch64-unknown-linux-musl'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ github.workspace }}/work/prefix
           key: deps-${{ matrix.target.triple }}-${{ hashFiles('ci/prebuilt-versions.env') }}
@@ -277,7 +269,7 @@ jobs:
       # path.
       - name: Upload deps artifact
         if: matrix.target.container == '' || matrix.target.triple != 'aarch64-unknown-linux-musl'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: deps-${{ matrix.target.triple }}
           path: ${{ github.workspace }}/work/prefix/
@@ -301,7 +293,12 @@ jobs:
       matrix:
         include: ${{ fromJson(needs.config.outputs.rnp_matrix) }}
     runs-on: ${{ matrix.target.runner }}
-    container: ${{ matrix.target.container }}
+    # First-party rnpgp image that tracks the rebuilt toolchains.
+    container: ${{ matrix.target.container }} # zizmor: ignore[unpinned-images]
+    # Release-asset upload (softprops/action-gh-release, gh release upload)
+    # in production runs needs contents: write; everything else stays read.
+    permissions:
+      contents: write
     env:
       # Job-level default; bash steps override to $GITHUB_WORKSPACE
       # for container-correctness. JS actions read this (host path)
@@ -331,7 +328,7 @@ jobs:
       - name: Install build dependencies (Windows)
         if: runner.os == 'Windows'
         run: |
-          echo "VCPKG_ROOT=C:\vcpkg" >> "$GITHUB_ENV"
+          printf 'VCPKG_ROOT=C:\\vcpkg\n' >> "$GITHUB_ENV"
 
       - name: Pre-checkout setup (alpine containers only)
         if: matrix.target.container != ''
@@ -343,10 +340,12 @@ jobs:
         working-directory: ${{ github.workspace }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          CHECKOUT_REF: ${{ inputs.tag || github.event.pull_request.head.sha || github.ref }}
+          CLONE_URL: ${{ github.event.repository.clone_url }}
         run: |
           set -eux
           git config --global --add safe.directory '*'
-          ref="${{ inputs.tag || github.event.pull_request.head.sha || github.ref }}"
+          ref="${CHECKOUT_REF}"
           ref="${ref#refs/tags/}"
           ref="${ref#refs/heads/}"
           shopt -s nullglob dotglob
@@ -358,7 +357,7 @@ jobs:
               exit 1
           fi
           git init .
-          git remote add origin "${{ github.event.repository.clone_url }}"
+          git remote add origin "${CLONE_URL}"
           # The credential helper that actions/checkout installs does not reach the container,
           # and a private repository cannot be fetched anonymously. Pass the token as the
           # Authorization header instead, the way actions/checkout does, without tracing it.
@@ -374,16 +373,18 @@ jobs:
 
       - name: Checkout rnp (no container)
         if: matrix.target.container == ''
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.tag || github.event.pull_request.head.sha || github.ref }}
           submodules: recursive
+          persist-credentials: false
 
       # Restore the ccache dir for the rnp build (the deps are already
       # built; ccache only covers the rnp sources now).
       - name: Restore ccache (Linux/macOS)
         if: runner.os != 'Windows' && !(matrix.target.container != '' && matrix.target.triple == 'aarch64-unknown-linux-musl')
-        uses: actions/cache@v6
+        # zizmor: ignore[cache-poisoning] ccache/vcpkg state from this repository, kept warm on purpose
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ github.workspace }}/.ccache
           key: ccache-${{ matrix.target.triple }}-${{ matrix.backend }}-${{ github.sha }}
@@ -394,7 +395,8 @@ jobs:
       # because the backend dep (botan vs openssl) is different.
       - name: Restore vcpkg cache (Windows)
         if: runner.os == 'Windows'
-        uses: actions/cache@v6
+        # zizmor: ignore[cache-poisoning] ccache/vcpkg state from this repository, kept warm on purpose
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             C:\vcpkg\installed
@@ -412,7 +414,7 @@ jobs:
       # inline for that one target.
       - name: Download deps artifact (Unix)
         if: runner.os != 'Windows' && (matrix.target.container == '' || matrix.target.triple != 'aarch64-unknown-linux-musl')
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: deps-${{ matrix.target.triple }}
           path: ${{ github.workspace }}/work/prefix
@@ -436,7 +438,7 @@ jobs:
 
       - name: Setup MSVC (Windows)
         if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         with:
           arch: x64
 
@@ -492,7 +494,7 @@ jobs:
         if: >-
           github.event_name == 'pull_request' &&
           !(matrix.target.container != '' && matrix.target.triple == 'aarch64-unknown-linux-musl')
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: prebuilt-${{ matrix.target.triple }}-${{ matrix.backend }}
           path: |
@@ -512,7 +514,8 @@ jobs:
         if: >-
           github.event_name != 'pull_request' &&
           !(matrix.target.container != '' && matrix.target.triple == 'aarch64-unknown-linux-musl')
-        uses: softprops/action-gh-release@v3
+        # zizmor: ignore[superfluous-actions] the action tolerates unmatched globs per target
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           files: |
@@ -558,9 +561,10 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.ref }}
           submodules: recursive
+          persist-credentials: false
       - run: brew install cmake pkg-config python@3.12 xz
       - run: bash ci/check_reproducibility.sh openssl "${RELEASE_TAG}" aarch64-apple-darwin

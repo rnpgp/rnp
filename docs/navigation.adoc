@@ -3,6 +3,8 @@ items:
 - { title: Installation, path: installation/ }
 - { title: Command-line usage, path: cli-usage/ }
 - { title: C API usage, path: c-usage/ }
+- { title: "Hardware tokens", path: hardware-tokens/ }
+- { title: "HSM and PKCS#11 keys", path: hsm/ }
 - { title: "Consuming librnp", path: packaging/ }
 - title: Developing RNP
   path: develop/
@@ -10,7 +12,6 @@ items:
   - { title: "C++ usage", path: develop/cpp-usage/ }
   - { title: "Common workflow patterns", path: develop/workflows/ }
   - { title: "Backup archive format", path: develop/backup-format/ }
->>>>>>> 99dd640b (ffi: add entropy encoding and backup archive building blocks)
   - { title: "Packaging", path: develop/packaging/ }
   - { title: "Release workflow", path: develop/release-workflow/ }
   # - title: "Acceptance tests"

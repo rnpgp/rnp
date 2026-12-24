@@ -1,21 +1,23 @@
-/*-
- * Copyright (c) 2021-2024 Ribose Inc.
+/*
+ * Copyright (c) 2017-2026, Ribose Inc.
  * All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
  * are met:
+ *
  * 1. Redistributions of source code must retain the above copyright
  *    notice, this list of conditions and the following disclaimer.
+ *
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
  *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
- * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
- * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS
- * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+ * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
  * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
  * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
  * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
@@ -27,13 +29,15 @@
 #include "config.h"
 #include "defaults.h"
 #include "symmetric.h"
+#include "crypto/alg_registry.h"
+
+#include <algorithm>
 #include <cstring>
 
 void
 pgp_cipher_cfb_resync(pgp_crypt_t *crypt, const uint8_t *buf)
 {
-    /* iv will be encrypted in the upcoming call to encrypt/decrypt */
-    memcpy(crypt->cfb.iv, buf, crypt->blocksize);
+    std::memcpy(crypt->cfb.iv, buf, crypt->blocksize);
     crypt->cfb.remaining = 0;
 }
 
@@ -43,234 +47,83 @@ pgp_cipher_block_size(pgp_crypt_t *crypt)
     return crypt->blocksize;
 }
 
-/* we rely on fact that in and out could be the same */
-int
-pgp_cipher_cfb_encrypt(pgp_crypt_t *crypt, uint8_t *out, const uint8_t *in, size_t bytes)
+namespace {
+
+void
+cfb_process(pgp_crypt_t *crypt, uint8_t *out, const uint8_t *in, size_t len, bool encrypt)
 {
-    uint64_t *in64;
-    uint64_t  buf64[512]; // 4KB - page size
-    uint64_t  iv64[2];
-    size_t    blocks, blockb;
-    size_t    blsize = crypt->blocksize;
-
-    /* encrypting till the block boundary */
-    while (bytes && crypt->cfb.remaining) {
-        *out = *in++ ^ crypt->cfb.iv[blsize - crypt->cfb.remaining];
-        crypt->cfb.iv[blsize - crypt->cfb.remaining] = *out++;
-        crypt->cfb.remaining--;
-        bytes--;
+    const size_t blsize = crypt->blocksize;
+    if (!blsize) {
+        return;
     }
 
-    if (!bytes) {
-        return 0;
-    }
-
-    /* encrypting full blocks */
-    if (bytes > blsize) {
-        memcpy(iv64, crypt->cfb.iv, blsize);
-        while ((blocks = bytes & ~(blsize - 1)) > 0) {
-            if (blocks > sizeof(buf64)) {
-                blocks = sizeof(buf64);
-            }
-            bytes -= blocks;
-            blockb = blocks;
-            memcpy(buf64, in, blockb);
-            in64 = buf64;
-
-            if (blsize == 16) {
-                blocks >>= 4;
-                while (blocks--) {
-                    pgp_cipher_encrypt_block(crypt, (uint8_t *) iv64, 16);
-                    *in64 ^= iv64[0];
-                    iv64[0] = *in64++;
-                    *in64 ^= iv64[1];
-                    iv64[1] = *in64++;
-                }
-            } else {
-                blocks >>= 3;
-                while (blocks--) {
-                    pgp_cipher_encrypt_block(crypt, (uint8_t *) iv64, 8);
-                    *in64 ^= iv64[0];
-                    iv64[0] = *in64++;
-                }
-            }
-
-            memcpy(out, buf64, blockb);
-            out += blockb;
-            in += blockb;
+    while (len) {
+        if (!crypt->cfb.remaining) {
+            pgp_cipher_encrypt_block(crypt, crypt->cfb.iv, blsize);
+            crypt->cfb.remaining = blsize;
         }
 
-        memcpy(crypt->cfb.iv, iv64, blsize);
+        const size_t offset = blsize - crypt->cfb.remaining;
+        const size_t count = std::min(len, crypt->cfb.remaining);
+        if (encrypt) {
+            for (size_t i = 0; i < count; i++) {
+                const uint8_t cipher_byte = in[i] ^ crypt->cfb.iv[offset + i];
+                out[i] = cipher_byte;
+                crypt->cfb.iv[offset + i] = cipher_byte;
+            }
+        } else {
+            for (size_t i = 0; i < count; i++) {
+                const uint8_t cipher_byte = in[i];
+                out[i] = cipher_byte ^ crypt->cfb.iv[offset + i];
+                crypt->cfb.iv[offset + i] = cipher_byte;
+            }
+        }
+
+        in += count;
+        out += count;
+        len -= count;
+        crypt->cfb.remaining -= count;
     }
+}
 
-    if (!bytes) {
-        return 0;
-    }
+} // namespace
 
-    pgp_cipher_encrypt_block(crypt, crypt->cfb.iv, blsize);
-    crypt->cfb.remaining = blsize;
-
-    /* encrypting tail */
-    while (bytes) {
-        *out = *in++ ^ crypt->cfb.iv[blsize - crypt->cfb.remaining];
-        crypt->cfb.iv[blsize - crypt->cfb.remaining] = *out++;
-        crypt->cfb.remaining--;
-        bytes--;
-    }
-
+int
+pgp_cipher_cfb_encrypt(pgp_crypt_t *crypt, uint8_t *output, const uint8_t *input, size_t len)
+{
+    cfb_process(crypt, output, input, len, true);
     return 0;
 }
 
-/* we rely on fact that in and out could be the same */
 int
-pgp_cipher_cfb_decrypt(pgp_crypt_t *crypt, uint8_t *out, const uint8_t *in, size_t bytes)
+pgp_cipher_cfb_decrypt(pgp_crypt_t *crypt, uint8_t *output, const uint8_t *input, size_t len)
 {
-    /* for better code readability */
-    uint64_t *out64, *in64;
-    uint64_t  inbuf64[512]; // 4KB - page size
-    uint64_t  outbuf64[512];
-    uint64_t  iv64[2];
-    size_t    blocks, blockb;
-    size_t    blsize = crypt->blocksize;
-
-    /* decrypting till the block boundary */
-    while (bytes && crypt->cfb.remaining) {
-        uint8_t c = *in++;
-        *out++ = c ^ crypt->cfb.iv[blsize - crypt->cfb.remaining];
-        crypt->cfb.iv[blsize - crypt->cfb.remaining] = c;
-        crypt->cfb.remaining--;
-        bytes--;
-    }
-
-    if (!bytes) {
-        return 0;
-    }
-
-    /* decrypting full blocks */
-    if (bytes > blsize) {
-        memcpy(iv64, crypt->cfb.iv, blsize);
-
-        while ((blocks = bytes & ~(blsize - 1)) > 0) {
-            if (blocks > sizeof(inbuf64)) {
-                blocks = sizeof(inbuf64);
-            }
-            bytes -= blocks;
-            blockb = blocks;
-            memcpy(inbuf64, in, blockb);
-            out64 = outbuf64;
-            in64 = inbuf64;
-
-            if (blsize == 16) {
-                blocks >>= 4;
-                while (blocks--) {
-                    pgp_cipher_encrypt_block(crypt, (uint8_t *) iv64, 16);
-                    *out64++ = *in64 ^ iv64[0];
-                    iv64[0] = *in64++;
-                    *out64++ = *in64 ^ iv64[1];
-                    iv64[1] = *in64++;
-                }
-            } else {
-                blocks >>= 3;
-                while (blocks--) {
-                    pgp_cipher_encrypt_block(crypt, (uint8_t *) iv64, 8);
-                    *out64++ = *in64 ^ iv64[0];
-                    iv64[0] = *in64++;
-                }
-            }
-
-            memcpy(out, outbuf64, blockb);
-            out += blockb;
-            in += blockb;
-        }
-
-        memcpy(crypt->cfb.iv, iv64, blsize);
-    }
-
-    if (!bytes) {
-        return 0;
-    }
-
-    pgp_cipher_encrypt_block(crypt, crypt->cfb.iv, blsize);
-    crypt->cfb.remaining = blsize;
-
-    /* decrypting tail */
-    while (bytes) {
-        uint8_t c = *in++;
-        *out++ = c ^ crypt->cfb.iv[blsize - crypt->cfb.remaining];
-        crypt->cfb.iv[blsize - crypt->cfb.remaining] = c;
-        crypt->cfb.remaining--;
-        bytes--;
-    }
-
+    cfb_process(crypt, output, input, len, false);
     return 0;
 }
 
 size_t
 pgp_block_size(pgp_symm_alg_t alg)
 {
-    switch (alg) {
-    case PGP_SA_IDEA:
-    case PGP_SA_TRIPLEDES:
-    case PGP_SA_CAST5:
-    case PGP_SA_BLOWFISH:
-        return 8;
-    case PGP_SA_AES_128:
-    case PGP_SA_AES_192:
-    case PGP_SA_AES_256:
-    case PGP_SA_TWOFISH:
-    case PGP_SA_CAMELLIA_128:
-    case PGP_SA_CAMELLIA_192:
-    case PGP_SA_CAMELLIA_256:
-    case PGP_SA_SM4:
-        return 16;
-    default:
-        return 0;
-    }
+    const rnp::registry::AlgInfo *info = rnp::registry::find_by_id(
+      rnp::registry::AlgType::SymmetricCipher, static_cast<unsigned>(alg));
+    return info ? info->params.block_size : 0;
 }
 
 size_t
 pgp_key_size(pgp_symm_alg_t alg)
 {
-    /* Update MAX_SYMM_KEY_SIZE after adding algorithm
-     * with bigger key size.
-     */
-    static_assert(32 == MAX_SYMM_KEY_SIZE, "MAX_SYMM_KEY_SIZE must be updated");
+    static_assert(MAX_SYMM_KEY_SIZE == 32, "MAX_SYMM_KEY_SIZE must match the largest key");
 
-    switch (alg) {
-    case PGP_SA_IDEA:
-    case PGP_SA_CAST5:
-    case PGP_SA_BLOWFISH:
-    case PGP_SA_AES_128:
-    case PGP_SA_CAMELLIA_128:
-    case PGP_SA_SM4:
-        return 16;
-
-    case PGP_SA_TRIPLEDES:
-    case PGP_SA_AES_192:
-    case PGP_SA_CAMELLIA_192:
-        return 24;
-
-    case PGP_SA_TWOFISH:
-    case PGP_SA_AES_256:
-    case PGP_SA_CAMELLIA_256:
-        return 32;
-
-    default:
-        return 0;
-    }
+    const rnp::registry::AlgInfo *info = rnp::registry::find_by_id(
+      rnp::registry::AlgType::SymmetricCipher, static_cast<unsigned>(alg));
+    return info ? info->params.key_size : 0;
 }
 
 bool
 pgp_is_sa_aes(pgp_symm_alg_t alg)
 {
-    switch (alg) {
-    case PGP_SA_AES_128:
-    case PGP_SA_AES_192:
-    case PGP_SA_AES_256:
-        return true;
-    default:
-        return false;
-    }
+    return alg == PGP_SA_AES_128 || alg == PGP_SA_AES_192 || alg == PGP_SA_AES_256;
 }
 
 #if defined(ENABLE_AEAD)
@@ -279,47 +132,23 @@ pgp_cipher_aead_granularity(pgp_crypt_t *crypt)
 {
     return crypt->aead.granularity;
 }
+#endif
 
-size_t
-pgp_cipher_aead_nonce(pgp_aead_alg_t aalg, const uint8_t *iv, uint8_t *nonce, size_t index)
+#if defined(ENABLE_AEAD)
+namespace {
+
+/* XOR the chunk index, as a big-endian number, into the last `width` bytes of
+ * the nonce starting at `offset`. */
+void
+xor_chunk_index(uint8_t *nonce, size_t offset, size_t width, size_t index)
 {
-    switch (aalg) {
-    case PGP_AEAD_EAX:
-        /* The nonce for EAX mode is computed by treating the starting
-        initialization vector as a 16-octet, big-endian value and
-        exclusive-oring the low eight octets of it with the chunk index.
-        */
-        memcpy(nonce, iv, PGP_AEAD_EAX_NONCE_LEN);
-        for (int i = 15; (i > 7) && index; i--) {
-            nonce[i] ^= index & 0xff;
-            index = index >> 8;
-        }
-        return PGP_AEAD_EAX_NONCE_LEN;
-    case PGP_AEAD_OCB:
-        /* The nonce for a chunk of chunk index "i" in OCB processing is defined as:
-           OCB-Nonce_{i} = IV[1..120] xor i
-        */
-        memcpy(nonce, iv, PGP_AEAD_OCB_NONCE_LEN);
-        for (int i = 14; (i >= 0) && index; i--) {
-            nonce[i] ^= index & 0xff;
-            index = index >> 8;
-        }
-        return PGP_AEAD_OCB_NONCE_LEN;
-    case PGP_AEAD_GCM:
-        /* RFC 9580, 5.13.2: the leftmost N - 64 bits are the IV and the
-         * rightmost 64 bits are the chunk index, big-endian. */
-        memcpy(nonce, iv, PGP_AEAD_GCM_NONCE_LEN);
-        for (int i = PGP_AEAD_GCM_NONCE_LEN - 1; (i >= PGP_AEAD_GCM_NONCE_LEN - 8) && index;
-             i--) {
-            nonce[i] ^= index & 0xff;
-            index = index >> 8;
-        }
-        return PGP_AEAD_GCM_NONCE_LEN;
-    default:
-        return 0;
+    for (size_t i = offset + width; i-- > offset && index;) {
+        nonce[i] ^= static_cast<uint8_t>(index);
+        index >>= 8;
     }
 }
 
+} // namespace
 #endif
 
 size_t
@@ -349,3 +178,38 @@ pgp_cipher_aead_tag_len(pgp_aead_alg_t aalg)
         return 0;
     }
 }
+
+pgp_aead_alg_t
+pgp_cipher_aead_default(void)
+{
+    return static_cast<pgp_aead_alg_t>(rnp::registry::fallback_algorithm_id(
+      rnp::registry::AlgType::Aead, static_cast<unsigned>(PGP_AEAD_NONE)));
+}
+
+#if defined(ENABLE_AEAD)
+size_t
+pgp_cipher_aead_nonce(pgp_aead_alg_t aalg, const uint8_t *iv, uint8_t *nonce, size_t index)
+{
+    switch (aalg) {
+    case PGP_AEAD_EAX:
+        /* RFC 4880bis: XOR the chunk index into the last eight octets of the
+         * 16-octet IV. */
+        std::memcpy(nonce, iv, PGP_AEAD_EAX_NONCE_LEN);
+        xor_chunk_index(nonce, PGP_AEAD_EAX_NONCE_LEN - 8, 8, index);
+        return PGP_AEAD_EAX_NONCE_LEN;
+    case PGP_AEAD_OCB:
+        /* The OCB nonce is the 15-octet IV XOR the chunk index. */
+        std::memcpy(nonce, iv, PGP_AEAD_OCB_NONCE_LEN);
+        xor_chunk_index(nonce, 0, PGP_AEAD_OCB_NONCE_LEN, index);
+        return PGP_AEAD_OCB_NONCE_LEN;
+    case PGP_AEAD_GCM:
+        /* RFC 9580: the rightmost 64 bits of the 12-octet nonce carry the
+         * chunk index. */
+        std::memcpy(nonce, iv, PGP_AEAD_GCM_NONCE_LEN);
+        xor_chunk_index(nonce, PGP_AEAD_GCM_NONCE_LEN - 8, 8, index);
+        return PGP_AEAD_GCM_NONCE_LEN;
+    default:
+        return 0;
+    }
+}
+#endif

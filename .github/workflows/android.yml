@@ -31,9 +31,15 @@
 name: android
 
 on:
+  # Tiered CI (integration gate): the full matrix runs on the merge queue
+  # (integrated state), on release branches, and nightly (where scheduled).
+  # Direct pushes to main are validated by the smoke tier (ubuntu/macos/
+  # windows-native fast legs). INERT until the owner enables the merge
+  # queue in branch protection - see merge-queue.yml setup checklist.
+  merge_group:
+    types: [checks_requested]
   push:
     branches:
-      - main
       - 'release/**'
     paths-ignore:
       - '/*.sh'
@@ -47,16 +53,28 @@ on:
       - 'flake.lock'
       - '.github/workflows/*.yml'
       - '!.github/workflows/android.yml'
+  # Tiered CI (Tier 3 nightly + optional tier): runs on the merge queue, on
+  # release branches, and nightly on a schedule. The original positive-path pull_request
+  # trigger is kept: build-system changes are the risk surface for the
+  # Android cross-compile, and this workflow is OPTIONAL (never a merge
+  # gate). On demand:
+  #   gh workflow run android.yml --ref <pr-branch>
+  schedule:
+    # Nightly, staggered from the other Tier 3 workflows
+    - cron: '43 2 * * *'
+  workflow_dispatch:
   pull_request:
     paths:
       - 'CMakeLists.txt'
       - 'cmake/**'
       - 'src/lib/CMakeLists.txt'
-      - '.github/workflows/android.yml'
 
 concurrency:
   group: '${{ github.workflow }}-${{ github.job }}-${{ github.head_ref || github.ref_name }}'
   cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   aarch64-android-cross:
@@ -81,10 +99,11 @@ jobs:
 
     steps:
       - name: Checkout rnp
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 1
           submodules: true
+          persist-credentials: false
 
       - name: Install host build deps
         run: |
@@ -95,7 +114,7 @@ jobs:
           sudo apt-get -y install qemu-user-static || sudo apt-get -y install qemu-user-binfmt
 
       - name: Setup Android NDK
-        uses: nttld/setup-ndk@v1
+        uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1
         id: setup-ndk
         with:
           ndk-version: ${{ env.ANDROID_NDK_VERSION }}
@@ -103,19 +122,24 @@ jobs:
 
       - name: Cache cross-built ${{ matrix.backend }}
         id: cache-deps
-        uses: actions/cache@v4
+        # zizmor: ignore[cache-poisoning] only write-access triggers can write these caches
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/android-deps/${{ matrix.backend }}
           key: android-${{ matrix.backend }}-${{ env.ANDROID_NDK_VERSION }}
 
       - name: Locate Android toolchain & sysroot
+        env:
+          NDK_PATH: ${{ steps.setup-ndk.outputs.ndk-path }}
         run: |
-          NDK="${{ steps.setup-ndk.outputs.ndk-path }}"
+          NDK="${NDK_PATH}"
           TOOLCHAIN="${NDK}/build/cmake/android.toolchain.cmake"
           test -f "$TOOLCHAIN"
-          echo "TOOLCHAIN=$TOOLCHAIN" >> $GITHUB_ENV
-          echo "SYSROOT=${NDK}/toolchains/llvm/prebuilt/linux-x86_64/sysroot" >> $GITHUB_ENV
-          echo "ANDROID_NDK_HOME=$NDK" >> $GITHUB_ENV
+          {
+            echo "TOOLCHAIN=$TOOLCHAIN"
+            echo "SYSROOT=${NDK}/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+            echo "ANDROID_NDK_HOME=$NDK"
+          } >> "$GITHUB_ENV"
 
       # ── OpenSSL cross-build (for the openssl backend) ──
       - name: Cross-build OpenSSL for aarch64-linux-android
@@ -155,7 +179,7 @@ jobs:
             --without-documentation \
             --disable-shared-library \
             --minimized-build \
-            --enable-modules="$(cat "$GITHUB_WORKSPACE/ci/botan3-pqc-modules" | tr '\n' ',')" \
+            --enable-modules="$(tr '\n' ',' < "$GITHUB_WORKSPACE/ci/botan3-pqc-modules")" \
             --prefix="$HOME/android-deps/botan"
           make -j"$(nproc)"
           make install
@@ -180,11 +204,12 @@ jobs:
             -DCMAKE_CROSSCOMPILING_EMULATOR="${QEMU_AARCH64}" \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_SHARED_LIBS=OFF \
+            -DENABLE_SOPV=OFF \
             -DBUILD_TESTING=OFF \
             -DENABLE_DOC=OFF \
             -DDOWNLOAD_GTEST=OFF \
             -DCRYPTO_BACKEND=${{ matrix.backend }} \
-            $EXTRA_FLAGS \
+            "$EXTRA_FLAGS" \
             .
 
       - name: Build librnp.a
@@ -198,7 +223,7 @@ jobs:
           file "$OBJ" | tee /dev/stderr | grep -q 'ELF 64-bit LSB.*aarch64'
 
       - name: Upload librnp artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: librnp-aarch64-linux-android-${{ matrix.backend }}
           path: |

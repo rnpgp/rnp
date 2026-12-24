@@ -31,6 +31,7 @@
 #include <utility>
 #include <algorithm>
 #include <cctype>
+#include <clocale>
 #include <cstdint>
 
 #include <rnp/rnp.h>
@@ -42,6 +43,7 @@
 #include <nlohmann/json.hpp>
 #include "file-utils.h"
 #include "str-utils.h"
+#include "env-utils.h"
 #include <librepgp/stream-ctx.h>
 #include "key.hpp"
 #include "ffi-priv-types.h"
@@ -146,53 +148,60 @@ TEST_F(rnp_tests, test_ffi_homedir)
     // check formats
     assert_string_equal(pub_format, "KBX");
     assert_string_equal(sec_format, "G10");
-    // setup FFI
-    assert_rnp_success(rnp_ffi_create(&ffi, pub_format, sec_format));
-    // load our keyrings
-    assert_true(load_keys_kbx_g10(ffi, pub_path, sec_path));
-    // free formats+paths
+    // the keyrings cannot be used in a build without the G10 key store
+    if (g10_enabled()) {
+        // setup FFI
+        assert_rnp_success(rnp_ffi_create(&ffi, pub_format, sec_format));
+        // load our keyrings
+        assert_true(load_keys_kbx_g10(ffi, pub_path, sec_path));
+        // free formats+paths
+        rnp_buffer_destroy(pub_format);
+        pub_format = NULL;
+        rnp_buffer_destroy(pub_path);
+        pub_path = NULL;
+        rnp_buffer_destroy(sec_format);
+        sec_format = NULL;
+        rnp_buffer_destroy(sec_path);
+        sec_path = NULL;
+        // check key counts
+        assert_rnp_success(rnp_get_public_key_count(ffi, &count));
+        assert_int_equal(2, count);
+        assert_rnp_success(rnp_get_secret_key_count(ffi, &count));
+        assert_int_equal(2, count);
+        // check grip (1)
+        rnp_key_handle_t key = NULL;
+        assert_int_equal(
+          RNP_SUCCESS,
+          rnp_locate_key(ffi, "grip", "63E59092E4B1AE9F8E675B2F98AA2B8BD9F4EA59", &key));
+        assert_non_null(key);
+        char *grip = NULL;
+        assert_rnp_success(rnp_key_get_grip(key, &grip));
+        assert_non_null(grip);
+        assert_string_equal(grip, "63E59092E4B1AE9F8E675B2F98AA2B8BD9F4EA59");
+        rnp_buffer_destroy(grip);
+        grip = NULL;
+        rnp_key_handle_destroy(key);
+        key = NULL;
+        // check grip (2)
+        assert_int_equal(
+          RNP_SUCCESS,
+          rnp_locate_key(ffi, "grip", "7EAB41A2F46257C36F2892696F5A2F0432499AD3", &key));
+        assert_non_null(key);
+        grip = NULL;
+        assert_rnp_success(rnp_key_get_grip(key, &grip));
+        assert_non_null(grip);
+        assert_string_equal(grip, "7EAB41A2F46257C36F2892696F5A2F0432499AD3");
+        rnp_buffer_destroy(grip);
+        grip = NULL;
+        assert_rnp_success(rnp_key_handle_destroy(key));
+        key = NULL;
+        // cleanup
+        rnp_ffi_destroy(ffi);
+    }
     rnp_buffer_destroy(pub_format);
-    pub_format = NULL;
     rnp_buffer_destroy(pub_path);
-    pub_path = NULL;
     rnp_buffer_destroy(sec_format);
-    sec_format = NULL;
     rnp_buffer_destroy(sec_path);
-    sec_path = NULL;
-    // check key counts
-    assert_rnp_success(rnp_get_public_key_count(ffi, &count));
-    assert_int_equal(2, count);
-    assert_rnp_success(rnp_get_secret_key_count(ffi, &count));
-    assert_int_equal(2, count);
-    // check grip (1)
-    rnp_key_handle_t key = NULL;
-    assert_int_equal(
-      RNP_SUCCESS,
-      rnp_locate_key(ffi, "grip", "63E59092E4B1AE9F8E675B2F98AA2B8BD9F4EA59", &key));
-    assert_non_null(key);
-    char *grip = NULL;
-    assert_rnp_success(rnp_key_get_grip(key, &grip));
-    assert_non_null(grip);
-    assert_string_equal(grip, "63E59092E4B1AE9F8E675B2F98AA2B8BD9F4EA59");
-    rnp_buffer_destroy(grip);
-    grip = NULL;
-    rnp_key_handle_destroy(key);
-    key = NULL;
-    // check grip (2)
-    assert_int_equal(
-      RNP_SUCCESS,
-      rnp_locate_key(ffi, "grip", "7EAB41A2F46257C36F2892696F5A2F0432499AD3", &key));
-    assert_non_null(key);
-    grip = NULL;
-    assert_rnp_success(rnp_key_get_grip(key, &grip));
-    assert_non_null(grip);
-    assert_string_equal(grip, "7EAB41A2F46257C36F2892696F5A2F0432499AD3");
-    rnp_buffer_destroy(grip);
-    grip = NULL;
-    assert_rnp_success(rnp_key_handle_destroy(key));
-    key = NULL;
-    // cleanup
-    rnp_ffi_destroy(ffi);
 }
 
 TEST_F(rnp_tests, test_ffi_detect_key_format)
@@ -486,53 +495,82 @@ TEST_F(rnp_tests, test_ffi_save_keys)
     rnp_ffi_destroy(ffi);
     ffi = NULL;
 
-    // setup FFI
-    assert_rnp_success(rnp_ffi_create(&ffi, "KBX", "G10"));
-    // load pubring & secring
-    assert_true(load_keys_kbx_g10(
-      ffi, "data/keyrings/3/pubring.kbx", "data/keyrings/3/private-keys-v1.d"));
-    // save pubring
-    pub_path = rnp::path::append(temp_dir, "pubring.kbx");
-    assert_rnp_success(rnp_output_to_path(&output, pub_path.c_str()));
-    assert_rnp_success(rnp_save_keys(ffi, "KBX", output, RNP_LOAD_SAVE_PUBLIC_KEYS));
-    assert_rnp_success(rnp_output_destroy(output));
-    output = NULL;
-    assert_true(rnp::path::exists(pub_path));
-    // save secring to file - will fail for G10
-    sec_path = rnp::path::append(temp_dir, "secring.file");
-    assert_rnp_success(rnp_output_to_path(&output, sec_path.c_str()));
-    assert_rnp_failure(rnp_save_keys(ffi, "G10", output, RNP_LOAD_SAVE_SECRET_KEYS));
-    assert_rnp_success(rnp_output_destroy(output));
-    output = NULL;
-    // save secring
-    sec_path = rnp::path::append(temp_dir, "private-keys-v1.d");
-    assert_false(rnp::path::exists(sec_path, true));
-    assert_int_equal(0, RNP_MKDIR(sec_path.c_str(), S_IRWXU));
-    assert_rnp_success(rnp_output_to_path(&output, sec_path.c_str()));
-    assert_rnp_success(rnp_save_keys(ffi, "G10", output, RNP_LOAD_SAVE_SECRET_KEYS));
-    assert_rnp_success(rnp_output_destroy(output));
-    output = NULL;
-    assert_true(rnp::path::exists(sec_path, true));
-    // cleanup
-    rnp_ffi_destroy(ffi);
-    ffi = NULL;
-    // start over (read from the saved locations)
-    assert_rnp_success(rnp_ffi_create(&ffi, "KBX", "G10"));
-    // load pubring & secring
-    assert_true(load_keys_kbx_g10(ffi, pub_path, sec_path));
-    // check the counts
-    count = 0;
-    assert_rnp_success(rnp_get_public_key_count(ffi, &count));
-    assert_int_equal(2, count);
-    count = 0;
-    assert_rnp_success(rnp_get_secret_key_count(ffi, &count));
-    assert_int_equal(2, count);
-    // cleanup
-    rnp_ffi_destroy(ffi);
+    // the G10 save/load roundtrip needs the G10 key store
+    if (g10_enabled()) {
+        // setup FFI
+        assert_rnp_success(rnp_ffi_create(&ffi, "KBX", "G10"));
+        // load pubring & secring
+        assert_true(load_keys_kbx_g10(
+          ffi, "data/keyrings/3/pubring.kbx", "data/keyrings/3/private-keys-v1.d"));
+        // save pubring
+        pub_path = rnp::path::append(temp_dir, "pubring.kbx");
+        assert_rnp_success(rnp_output_to_path(&output, pub_path.c_str()));
+        assert_rnp_success(rnp_save_keys(ffi, "KBX", output, RNP_LOAD_SAVE_PUBLIC_KEYS));
+        assert_rnp_success(rnp_output_destroy(output));
+        output = NULL;
+        assert_true(rnp::path::exists(pub_path));
+        // save secring to file - will fail for G10
+        sec_path = rnp::path::append(temp_dir, "secring.file");
+        assert_rnp_success(rnp_output_to_path(&output, sec_path.c_str()));
+        assert_rnp_failure(rnp_save_keys(ffi, "G10", output, RNP_LOAD_SAVE_SECRET_KEYS));
+        assert_rnp_success(rnp_output_destroy(output));
+        output = NULL;
+        // save secring
+        sec_path = rnp::path::append(temp_dir, "private-keys-v1.d");
+        assert_false(rnp::path::exists(sec_path, true));
+        assert_int_equal(0, RNP_MKDIR(sec_path.c_str(), S_IRWXU));
+        assert_rnp_success(rnp_output_to_path(&output, sec_path.c_str()));
+        assert_rnp_success(rnp_save_keys(ffi, "G10", output, RNP_LOAD_SAVE_SECRET_KEYS));
+        assert_rnp_success(rnp_output_destroy(output));
+        output = NULL;
+        assert_true(rnp::path::exists(sec_path, true));
+        // cleanup
+        rnp_ffi_destroy(ffi);
+        ffi = NULL;
+        // start over (read from the saved locations)
+        assert_rnp_success(rnp_ffi_create(&ffi, "KBX", "G10"));
+        // load pubring & secring
+        assert_true(load_keys_kbx_g10(ffi, pub_path, sec_path));
+        // check the counts
+        count = 0;
+        assert_rnp_success(rnp_get_public_key_count(ffi, &count));
+        assert_int_equal(2, count);
+        count = 0;
+        assert_rnp_success(rnp_get_secret_key_count(ffi, &count));
+        assert_int_equal(2, count);
+        // cleanup
+        rnp_ffi_destroy(ffi);
+    }
 
     // final cleanup
     clean_temp_dir(temp_dir);
     free(temp_dir);
+}
+
+TEST_F(rnp_tests, test_ffi_keystore_gpg21)
+{
+    /* The combined GPG21 keystore format resolves to KBX for the public
+     * keyring and G10 for the secret one, see issue #1894. */
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, RNP_KEYSTORE_GPG21, RNP_KEYSTORE_GPG21));
+    if (g10_enabled()) {
+        assert_true(load_keys_kbx_g10(
+          ffi, "data/keyrings/3/pubring.kbx", "data/keyrings/3/private-keys-v1.d"));
+        size_t count = 0;
+        assert_rnp_success(rnp_get_secret_key_count(ffi, &count));
+        assert_int_equal(2, count);
+        count = 0;
+        assert_rnp_success(rnp_get_public_key_count(ffi, &count));
+        assert_int_equal(2, count);
+    }
+    rnp_ffi_destroy(ffi);
+    ffi = NULL;
+
+    /* GPG21 mixes with the plain formats in either position */
+    assert_rnp_success(rnp_ffi_create(&ffi, RNP_KEYSTORE_GPG21, RNP_KEYSTORE_GPG));
+    rnp_ffi_destroy(ffi);
+    assert_rnp_success(rnp_ffi_create(&ffi, RNP_KEYSTORE_GPG, RNP_KEYSTORE_GPG21));
+    rnp_ffi_destroy(ffi);
 }
 
 TEST_F(rnp_tests, test_ffi_load_save_keys_to_utf8_path)
@@ -540,6 +578,10 @@ TEST_F(rnp_tests, test_ffi_load_save_keys_to_utf8_path)
     const char kbx_pubring_utf8_filename[] = "pubring_\xC2\xA2.kbx";
     const char g10_secring_utf8_dirname[] = "private-keys-\xC2\xA2.d";
     const char utf8_filename[] = "bothring_\xC2\xA2.gpg";
+
+    if (!g10_enabled()) {
+        GTEST_SKIP() << "G10 key store support is disabled in this build";
+    }
 
     // setup FFI
     rnp_ffi_t ffi = NULL;
@@ -731,6 +773,14 @@ TEST_F(rnp_tests, test_ffi_add_userid)
       RNP_SUCCESS, rnp_key_add_uid(key_handle, new_userid, "SHA256", 2147317200, 0x00, false));
 
     int uid_count_expected = 3;
+    if (ripemd160_enabled()) {
+        assert_rnp_success(rnp_add_security_rule(ffi,
+                                                 RNP_FEATURE_HASH_ALG,
+                                                 "RIPEMD160",
+                                                 RNP_SECURITY_OVERRIDE | RNP_SECURITY_SIGN_KEY,
+                                                 0,
+                                                 RNP_SECURITY_DEFAULT));
+    }
     int res =
       rnp_key_add_uid(key_handle, ripemd_hash_userid, "RIPEMD160", 2147317200, 0, false);
     if (ripemd160_enabled()) {
@@ -1056,6 +1106,212 @@ TEST_F(rnp_tests, test_ffi_signatures_detached_memory)
     assert_rnp_success(rnp_ffi_destroy(ffi));
 }
 
+TEST_F(rnp_tests, test_ffi_verify_malformed_detached_signature)
+{
+    /* issue #1045: a malformed detached signature file is a malformed-input
+     * condition and must surface as RNP_ERROR_BAD_FORMAT, not
+     * RNP_ERROR_BAD_PARAMETERS */
+    rnp_ffi_t       ffi = NULL;
+    rnp_input_t     data = NULL;
+    rnp_input_t     sig = NULL;
+    rnp_op_verify_t verify = NULL;
+
+    test_ffi_init(&ffi);
+    const char msg[] = "data\n";
+    assert_rnp_success(rnp_input_from_memory(&data, (const uint8_t *) msg, strlen(msg), true));
+    /* a v4 signature packet which declares 15 octets of hashed subpackets but
+     * ends right after the length field: the signature parse itself fails */
+    static const uint8_t badsig[] = {0xc2, 0x06, 0x04, 0x00, 0x01, 0x08, 0x00, 0x0f};
+    assert_rnp_success(rnp_input_from_memory(&sig, badsig, sizeof(badsig), true));
+    assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, data, sig));
+    assert_int_equal(rnp_op_verify_execute(verify), RNP_ERROR_BAD_FORMAT);
+    /* the malformed signature is still reported to the caller */
+    size_t                    count = 0;
+    rnp_op_verify_signature_t sinfo = NULL;
+    assert_rnp_success(rnp_op_verify_get_signature_count(verify, &count));
+    assert_int_equal(count, 1);
+    assert_rnp_success(rnp_op_verify_get_signature_at(verify, 0, &sinfo));
+    assert_int_equal(rnp_op_verify_signature_get_status(sinfo), RNP_ERROR_SIGNATURE_UNKNOWN);
+
+    assert_rnp_success(rnp_op_verify_destroy(verify));
+    assert_rnp_success(rnp_input_destroy(data));
+    assert_rnp_success(rnp_input_destroy(sig));
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}
+
+/* Verify the detached signature `sig` of the data "data\n", checking the operation
+ * result and that exactly `sigcount` unparsed signature infos are reported. */
+static void
+test_ffi_verify_detached_input(const uint8_t *sig,
+                               size_t         siglen,
+                               rnp_result_t   status,
+                               size_t         sigcount)
+{
+    rnp_ffi_t       ffi = NULL;
+    rnp_input_t     data = NULL;
+    rnp_input_t     sigsrc = NULL;
+    rnp_op_verify_t verify = NULL;
+    const char      msg[] = "data\n";
+
+    test_ffi_init(&ffi);
+    assert_rnp_success(rnp_input_from_memory(&data, (const uint8_t *) msg, strlen(msg), true));
+    assert_rnp_success(rnp_input_from_memory(&sigsrc, sig, siglen, true));
+    assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, data, sigsrc));
+    assert_int_equal(rnp_op_verify_execute(verify), status);
+    /* whatever was read from the signature file is reported to the caller */
+    size_t                    count = 0;
+    rnp_op_verify_signature_t sinfo = NULL;
+    assert_rnp_success(rnp_op_verify_get_signature_count(verify, &count));
+    assert_int_equal(count, sigcount);
+    for (size_t i = 0; i < count; i++) {
+        assert_rnp_success(rnp_op_verify_get_signature_at(verify, i, &sinfo));
+        assert_int_equal(rnp_op_verify_signature_get_status(sinfo),
+                         RNP_ERROR_SIGNATURE_UNKNOWN);
+    }
+
+    assert_rnp_success(rnp_op_verify_destroy(verify));
+    assert_rnp_success(rnp_input_destroy(data));
+    assert_rnp_success(rnp_input_destroy(sigsrc));
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}
+
+TEST_F(rnp_tests, test_ffi_verify_malformed_detached_signature_types)
+{
+    /* issue #1045: a detached signature file may be damaged in many ways, and each of
+     * them is a malformed-input condition, i.e. must surface as RNP_ERROR_BAD_FORMAT
+     * and not as a read, state or missing-parameter error */
+    /* an empty file */
+    const uint8_t *empty = (const uint8_t *) "";
+    /* an armored signature without a single packet inside the armor */
+    static const char empty_armor[] =
+      "-----BEGIN PGP SIGNATURE-----\n\n-----END PGP SIGNATURE-----\n";
+    /* a literal data packet instead of the signature, i.e. not a signature file */
+    static const uint8_t literal_first[] = {
+      0xcb, 0x0b, 't', 0x00, 0x00, 0x00, 0x00, 0x00, 'd', 'a', 't', 'a', '\n'};
+    /* the malformed signature packet of the test above, followed by an unrelated
+     * packet, so the signature file does not end with its signature list */
+    static const uint8_t badsig_junk[] = {0xc2, 0x06, 0x04, 0x00, 0x01, 0x08, 0x00,
+                                          0x0f, 0xcb, 0x0b, 't',  0x00, 0x00, 0x00,
+                                          0x00, 0x00, 'd',  'a',  't',  'a',  '\n'};
+    /* a v3 one-pass signature packet which declares 13 octets of the body but is cut
+     * after the third one */
+    static const uint8_t cut_onepass[] = {0xc4, 0x0d, 0x03, 0x00, 0x01};
+    /* a well-formed v3 one-pass signature packet, but not a single signature after it */
+    static const uint8_t onepass_only[] = {0xc4,
+                                           0x0d,
+                                           0x03,
+                                           0x00,
+                                           0x08,
+                                           0x01,
+                                           0x00,
+                                           0x01,
+                                           0x02,
+                                           0x03,
+                                           0x04,
+                                           0x05,
+                                           0x06,
+                                           0x07,
+                                           0x01};
+
+    test_ffi_verify_detached_input(empty, 0, RNP_ERROR_BAD_FORMAT, 0);
+    test_ffi_verify_detached_input(
+      (const uint8_t *) empty_armor, sizeof(empty_armor) - 1, RNP_ERROR_BAD_FORMAT, 0);
+    test_ffi_verify_detached_input(
+      literal_first, sizeof(literal_first), RNP_ERROR_BAD_FORMAT, 0);
+    test_ffi_verify_detached_input(cut_onepass, sizeof(cut_onepass), RNP_ERROR_BAD_FORMAT, 0);
+    test_ffi_verify_detached_input(
+      onepass_only, sizeof(onepass_only), RNP_ERROR_BAD_FORMAT, 0);
+    /* the malformed signature is reported, together with its parse failure */
+    test_ffi_verify_detached_input(badsig_junk, sizeof(badsig_junk), RNP_ERROR_BAD_FORMAT, 1);
+
+    /* control: an undamaged detached signature is still verified */
+    rnp_ffi_t       ffi = NULL;
+    rnp_input_t     data = NULL;
+    rnp_input_t     sig = NULL;
+    rnp_output_t    output = NULL;
+    rnp_op_sign_t   op = NULL;
+    rnp_op_verify_t verify = NULL;
+    uint8_t *       signed_buf = NULL;
+    size_t          signed_len = 0;
+
+    test_ffi_init(&ffi);
+    test_ffi_init_sign_memory_input(&data, &output);
+    assert_rnp_success(rnp_op_sign_detached_create(&op, ffi, data, output));
+    test_ffi_setup_signatures(&ffi, &op);
+    /* the signature is binary, so the packets appended below reach the parser: the
+     * armored source drops everything which follows the armor tail */
+    assert_rnp_success(rnp_op_sign_set_armor(op, false));
+    assert_rnp_success(rnp_op_sign_execute(op));
+    assert_rnp_success(rnp_output_memory_get_buf(output, &signed_buf, &signed_len, true));
+    assert_non_null(signed_buf);
+    assert_true(signed_len > 0);
+    assert_rnp_success(rnp_input_destroy(data));
+    data = NULL;
+    assert_rnp_success(rnp_output_destroy(output));
+    assert_rnp_success(rnp_op_sign_destroy(op));
+
+    test_ffi_init_sign_memory_input(&data, NULL);
+    assert_rnp_success(rnp_input_from_memory(&sig, signed_buf, signed_len, true));
+    assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, data, sig));
+    assert_rnp_success(rnp_op_verify_execute(verify));
+    test_ffi_check_signatures(&verify);
+    assert_rnp_success(rnp_op_verify_destroy(verify));
+    assert_rnp_success(rnp_input_destroy(sig));
+    sig = NULL;
+    assert_rnp_success(rnp_input_destroy(data));
+    data = NULL;
+
+    /* the packets which may appear anywhere in the sequence (RFC 9580, 10 and 10.4)
+     * do not prevent the signature from being verified: the padding, the marker and an
+     * unknown non-critical one are skipped. Each verification runs with the fresh
+     * inputs, since the previous operation has consumed its ones. */
+    static const uint8_t padding[] = {0xd5, 0x02, 0x01, 0x02};
+    static const uint8_t marker[] = {0xca, 0x03, 'P', 'G', 'P'};
+    static const uint8_t unknown[] = {0xe8, 0x02, 0x01, 0x02};
+    std::vector<uint8_t> padded(signed_buf, signed_buf + signed_len);
+    padded.insert(padded.end(), padding, padding + sizeof(padding));
+    padded.insert(padded.end(), marker, marker + sizeof(marker));
+    padded.insert(padded.end(), unknown, unknown + sizeof(unknown));
+    test_ffi_init_sign_memory_input(&data, NULL);
+    assert_rnp_success(rnp_input_from_memory(&sig, padded.data(), padded.size(), true));
+    assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, data, sig));
+    assert_rnp_success(rnp_op_verify_execute(verify));
+    test_ffi_check_signatures(&verify);
+    assert_rnp_success(rnp_op_verify_destroy(verify));
+    assert_rnp_success(rnp_input_destroy(sig));
+    sig = NULL;
+    assert_rnp_success(rnp_input_destroy(data));
+    data = NULL;
+
+    /* a packet which may not appear in the detached signature sequence, like the
+     * compressed data one, makes the file a format error, with the signature still
+     * reported to the caller */
+    static const uint8_t compressed[] = {0xc8, 0x02, 0x00, 0x41};
+    std::vector<uint8_t> withcomp(signed_buf, signed_buf + signed_len);
+    withcomp.insert(withcomp.end(), compressed, compressed + sizeof(compressed));
+    test_ffi_init_sign_memory_input(&data, NULL);
+    assert_rnp_success(rnp_input_from_memory(&sig, withcomp.data(), withcomp.size(), true));
+    assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, data, sig));
+    assert_int_equal(rnp_op_verify_execute(verify), RNP_ERROR_BAD_FORMAT);
+    size_t                    count = 0;
+    rnp_op_verify_signature_t sinfo = NULL;
+    assert_rnp_success(rnp_op_verify_get_signature_count(verify, &count));
+    /* both signatures of the file are reported: they parsed fine, but the file was
+     * rejected before the verification, so they are unverified */
+    assert_int_equal(count, 2);
+    for (size_t i = 0; i < count; i++) {
+        assert_rnp_success(rnp_op_verify_get_signature_at(verify, i, &sinfo));
+        assert_int_equal(rnp_op_verify_signature_get_status(sinfo),
+                         RNP_ERROR_SIGNATURE_INVALID);
+    }
+    assert_rnp_success(rnp_op_verify_destroy(verify));
+    assert_rnp_success(rnp_input_destroy(sig));
+    assert_rnp_success(rnp_input_destroy(data));
+
+    rnp_buffer_destroy(signed_buf);
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}
+
 TEST_F(rnp_tests, test_ffi_signatures_detached)
 {
     rnp_ffi_t       ffi = NULL;
@@ -1101,6 +1357,100 @@ TEST_F(rnp_tests, test_ffi_signatures_detached)
     input = NULL;
     assert_rnp_success(rnp_input_destroy(signature));
     signature = NULL;
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}
+
+/* Verify the attached signed message and check that exactly `count` signatures are
+ * reported, all of them valid. */
+static void
+test_ffi_verify_signatures_count(rnp_ffi_t      ffi,
+                                 const uint8_t *msg,
+                                 size_t         msglen,
+                                 size_t         count)
+{
+    rnp_input_t     input = NULL;
+    rnp_output_t    output = NULL;
+    rnp_op_verify_t verify = NULL;
+    size_t          sigcount = 0;
+
+    assert_rnp_success(rnp_input_from_memory(&input, msg, msglen, false));
+    assert_rnp_success(rnp_output_to_null(&output));
+    assert_rnp_success(rnp_op_verify_create(&verify, ffi, input, output));
+    assert_rnp_success(rnp_op_verify_execute(verify));
+    assert_rnp_success(rnp_op_verify_get_signature_count(verify, &sigcount));
+    assert_int_equal(sigcount, count);
+    for (size_t i = 0; i < sigcount; i++) {
+        rnp_op_verify_signature_t sig = NULL;
+        assert_rnp_success(rnp_op_verify_get_signature_at(verify, i, &sig));
+        assert_rnp_success(rnp_op_verify_signature_get_status(sig));
+    }
+
+    assert_rnp_success(rnp_op_verify_destroy(verify));
+    assert_rnp_success(rnp_input_destroy(input));
+    assert_rnp_success(rnp_output_destroy(output));
+}
+
+TEST_F(rnp_tests, test_ffi_signatures_onepass_nested)
+{
+    /* issue #1806: despite its name, a non-zero nested flag of a one-pass signature
+     * packet marks the last one-pass of a message (RFC 9580, 5.4). Some producers set it
+     * on every one-pass packet of a multi-signature message, and GnuPG reads those as
+     * well, so all of the signatures must be read and verified. */
+    const char *  userids[] = {"key0-uid2", "key1-uid1", "key1-uid2"};
+    const size_t  sigcount = 3;
+    rnp_ffi_t     ffi = NULL;
+    rnp_input_t   input = NULL;
+    rnp_output_t  output = NULL;
+    rnp_op_sign_t op = NULL;
+    uint8_t *     msgbuf = NULL;
+    size_t        msglen = 0;
+
+    /* sign with three signers, without armor and compression so the one-pass signature
+     * packets lay out at the beginning of the message */
+    test_ffi_init(&ffi);
+    test_ffi_init_sign_memory_input(&input, &output);
+    assert_rnp_success(rnp_op_sign_create(&op, ffi, input, output));
+    assert_rnp_success(rnp_op_sign_set_armor(op, false));
+    assert_rnp_success(rnp_op_sign_set_compression(op, "zip", 0));
+    assert_rnp_success(rnp_op_sign_set_hash(op, "SHA256"));
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password"));
+    for (size_t i = 0; i < sigcount; i++) {
+        rnp_key_handle_t key = NULL;
+        assert_rnp_success(rnp_locate_key(ffi, "userid", userids[i], &key));
+        assert_rnp_success(rnp_op_sign_add_signature(op, key, NULL));
+        assert_rnp_success(rnp_key_handle_destroy(key));
+    }
+    assert_rnp_success(rnp_op_sign_execute(op));
+    assert_rnp_success(rnp_output_memory_get_buf(output, &msgbuf, &msglen, true));
+    assert_non_null(msgbuf);
+    assert_true(msglen > 0);
+
+    assert_rnp_success(rnp_input_destroy(input));
+    assert_rnp_success(rnp_output_destroy(output));
+    assert_rnp_success(rnp_op_sign_destroy(op));
+
+    /* the compliant message: only the last one-pass signature has the flag set */
+    std::vector<uint8_t> msg(msgbuf, msgbuf + msglen);
+    rnp_buffer_destroy(msgbuf);
+    test_ffi_verify_signatures_count(ffi, msg.data(), msg.size(), sigcount);
+
+    /* mark every one-pass signature as the last one */
+    size_t off = 0;
+    for (size_t i = 0; i < sigcount; i++) {
+        /* v3 one-pass signature packet: 13 octets of the body, i.e. version, signature
+         * type, hash and public key algorithms, 8 octets of the key id and the flag */
+        assert_int_equal(msg[off], 0xc4);
+        assert_int_equal(msg[off + 1], 13);
+        /* rnp writes the one-pass signatures in reverse order, so only the last of them
+         * has the flag set */
+        assert_int_equal(msg[off + 2 + 12], (i == sigcount - 1) ? 1 : 0);
+        msg[off + 2 + 12] = 1;
+        off += 2 + 13;
+    }
+    /* all three signatures are read and verified anyway */
+    test_ffi_verify_signatures_count(ffi, msg.data(), msg.size(), sigcount);
+
     assert_rnp_success(rnp_ffi_destroy(ffi));
 }
 
@@ -1615,6 +1965,10 @@ TEST_F(rnp_tests, test_ffi_signatures_detached_memory_g10)
     const char *     data = "my data";
     uint8_t *        sig = NULL;
     size_t           sig_len = 0;
+
+    if (!g10_enabled()) {
+        GTEST_SKIP() << "G10 key store support is disabled in this build";
+    }
 
     // setup FFI
     assert_rnp_success(rnp_ffi_create(&ffi, "KBX", "G10"));
@@ -2422,6 +2776,39 @@ TEST_F(rnp_tests, test_ffi_key_dump_edge_cases)
     rnp_ffi_destroy(ffi);
 }
 
+TEST_F(rnp_tests, test_ffi_dump_raw_ascii)
+{
+    // A binary literal data packet with a two-byte payload.
+    const uint8_t packet[] = {0xcb, 8, 'b', 0, 0, 0, 0, 0, 0xe9, ' '};
+    rnp_input_t   input = NULL;
+    assert_rnp_success(rnp_input_from_memory(&input, packet, sizeof(packet), false));
+    rnp_output_t output = NULL;
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+
+#ifdef _WIN32
+    const char *locale = ".1252";
+#else
+    const char *locale = "en_US.ISO8859-1";
+#endif
+    const std::string previous_locale = std::setlocale(LC_CTYPE, nullptr);
+    if (!std::setlocale(LC_CTYPE, locale)) {
+        rnp_input_destroy(input);
+        rnp_output_destroy(output);
+        GTEST_SKIP() << locale << " is unavailable";
+    }
+    const auto result = rnp_dump_packets_to_output(input, output, RNP_DUMP_RAW);
+    assert_non_null(std::setlocale(LC_CTYPE, previous_locale.c_str()));
+    rnp_input_destroy(input);
+    assert_rnp_success(result);
+
+    uint8_t *buf = NULL;
+    size_t   len = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+    const std::string dump(buf, buf + len);
+    rnp_output_destroy(output);
+    assert_true(dump.find(" | b...... ") != std::string::npos) << dump;
+}
+
 TEST_F(rnp_tests, test_ffi_dump_multiple_armored_messages)
 {
     /* Regression for issue #2036: a single input file containing multiple
@@ -2812,6 +3199,134 @@ TEST_F(rnp_tests, test_ffi_load_userattr)
 
     assert_rnp_success(rnp_key_handle_destroy(key));
     // cleanup
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, test_ffi_add_photo)
+{
+    rnp_ffi_t ffi = NULL;
+    char *    results = NULL;
+
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(rnp_ffi_set_key_provider(ffi, unused_getkeycb, NULL));
+
+    auto json = file_to_str("data/test_ffi_json/generate-primary.json");
+    assert_rnp_success(rnp_generate_key_json(ffi, json.c_str(), &results));
+    assert_non_null(results);
+    rnp_buffer_destroy(results);
+    results = NULL;
+
+    rnp_key_handle_t key = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "userid", "test0", &key));
+    assert_non_null(key);
+
+    const uint8_t jpeg[] = {
+      0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01, 0xFF, 0xD9};
+    const uint8_t png[] = {
+      0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D};
+
+    size_t count = 0;
+    assert_rnp_success(rnp_key_get_uid_count(key, &count));
+    assert_int_equal(count, 1);
+
+    // null/invalid parameters
+    assert_rnp_failure(rnp_key_add_photo(NULL, jpeg, sizeof(jpeg), NULL, 0, 0, false));
+    assert_rnp_failure(rnp_key_add_photo(key, NULL, sizeof(jpeg), NULL, 0, 0, false));
+    assert_rnp_failure(rnp_key_add_photo(key, jpeg, 0, NULL, 0, 0, false));
+    assert_int_equal(rnp_key_add_photo(key, jpeg, sizeof(jpeg), "NOSUCHHASH", 0, 0, false),
+                     RNP_ERROR_BAD_PARAMETERS);
+    // unknown image format must be rejected with BAD_PARAMETERS
+    const uint8_t bmp[] = {0x42, 0x4D, 0x00, 0x00, 'B', 'M'};
+    assert_int_equal(rnp_key_add_photo(key, bmp, sizeof(bmp), "SHA256", 0, 0, false),
+                     RNP_ERROR_BAD_PARAMETERS);
+
+    // add a JPEG photo
+    assert_rnp_success(rnp_key_add_photo(key, jpeg, sizeof(jpeg), "SHA256", 0, 0, false));
+    assert_rnp_success(rnp_key_get_uid_count(key, &count));
+    assert_int_equal(count, 2);
+    char *uid = NULL;
+    assert_rnp_success(rnp_key_get_uid_at(key, 1, &uid));
+    assert_non_null(uid);
+    assert_string_equal(uid, "(photo)");
+    rnp_buffer_destroy(uid);
+
+    rnp_uid_handle_t uid_handle = NULL;
+    assert_rnp_success(rnp_key_get_uid_handle_at(key, 1, &uid_handle));
+    uint32_t type = 0;
+    assert_rnp_success(rnp_uid_get_type(uid_handle, &type));
+    assert_int_equal(type, RNP_USER_ATTR);
+    bool valid = false;
+    assert_rnp_success(rnp_uid_is_valid(uid_handle, &valid));
+    assert_true(valid);
+    uint32_t format = 0;
+    void *   photo = NULL;
+    size_t   photo_size = 0;
+    assert_rnp_success(rnp_uid_get_photo(uid_handle, &format, &photo, &photo_size));
+    assert_int_equal(format, RNP_PHOTO_FORMAT_JPEG);
+    assert_int_equal(photo_size, sizeof(jpeg));
+    assert_memory_equal(photo, jpeg, sizeof(jpeg));
+    rnp_buffer_destroy(photo);
+    assert_rnp_success(rnp_uid_handle_destroy(uid_handle));
+
+    // adding the same photo again must fail
+    assert_rnp_failure(rnp_key_add_photo(key, jpeg, sizeof(jpeg), "SHA256", 0, 0, false));
+
+    // add a PNG photo with the default hash
+    assert_rnp_success(rnp_key_add_photo(key, png, sizeof(png), NULL, 0, 0, false));
+    assert_rnp_success(rnp_key_get_uid_count(key, &count));
+    assert_int_equal(count, 3);
+    assert_rnp_success(rnp_key_get_uid_handle_at(key, 2, &uid_handle));
+    format = 0;
+    photo = NULL;
+    photo_size = 0;
+    assert_rnp_success(rnp_uid_get_photo(uid_handle, &format, &photo, &photo_size));
+    assert_int_equal(format, RNP_PHOTO_FORMAT_PNG);
+    assert_int_equal(photo_size, sizeof(png));
+    assert_memory_equal(photo, png, sizeof(png));
+    rnp_buffer_destroy(photo);
+    assert_rnp_success(rnp_uid_handle_destroy(uid_handle));
+
+    // regression: with only the secret key loaded (no public key counterpart),
+    // get_key_prefer_public() returns the secret key itself; the photo and its
+    // self-certification must still be added exactly once.
+    assert_rnp_success(rnp_ffi_set_key_provider(ffi, NULL, NULL));
+    assert_rnp_success(rnp_unload_keys(ffi, RNP_KEY_UNLOAD_PUBLIC));
+    rnp_key_handle_t sec_key = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "userid", "test0", &sec_key));
+    assert_non_null(sec_key);
+    assert_null(sec_key->pub);
+    assert_non_null(sec_key->sec);
+    size_t sec_count = 0;
+    assert_rnp_success(rnp_key_get_uid_count(sec_key, &sec_count));
+    assert_int_equal(sec_count, 3);
+    const uint8_t jpeg2[] = {
+      0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x10, 'E', 'x', 'i', 'f', 0x00, 0x00, 0xFF, 0xD9};
+    assert_rnp_success(
+      rnp_key_add_photo(sec_key, jpeg2, sizeof(jpeg2), "SHA256", 0, 0, false));
+    assert_rnp_success(rnp_key_get_uid_count(sec_key, &sec_count));
+    assert_int_equal(sec_count, 4);
+    uid = NULL;
+    assert_rnp_success(rnp_key_get_uid_at(sec_key, 3, &uid));
+    assert_non_null(uid);
+    assert_string_equal(uid, "(photo)");
+    rnp_buffer_destroy(uid);
+    assert_rnp_success(rnp_key_get_uid_handle_at(sec_key, 3, &uid_handle));
+    assert_rnp_success(rnp_uid_get_type(uid_handle, &type));
+    assert_int_equal(type, RNP_USER_ATTR);
+    assert_rnp_success(rnp_uid_is_valid(uid_handle, &valid));
+    assert_true(valid);
+    format = 0;
+    photo = NULL;
+    photo_size = 0;
+    assert_rnp_success(rnp_uid_get_photo(uid_handle, &format, &photo, &photo_size));
+    assert_int_equal(format, RNP_PHOTO_FORMAT_JPEG);
+    assert_int_equal(photo_size, sizeof(jpeg2));
+    assert_memory_equal(photo, jpeg2, sizeof(jpeg2));
+    rnp_buffer_destroy(photo);
+    assert_rnp_success(rnp_uid_handle_destroy(uid_handle));
+    assert_rnp_success(rnp_key_handle_destroy(sec_key));
+
+    assert_rnp_success(rnp_key_handle_destroy(key));
     rnp_ffi_destroy(ffi);
 }
 
@@ -3305,8 +3820,12 @@ TEST_F(rnp_tests, test_ffi_supported_features)
     assert_non_null(features);
     size_t pqc_opt = 0;
     size_t crypto_refresh_opt = 0;
+    size_t psk_opt = 0;
 #if defined(ENABLE_CRYPTO_REFRESH)
     crypto_refresh_opt = 4; // Ed25519/X25519/Ed448/X448
+#endif
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    psk_opt = 1; // Persistent Symmetric
 #endif
 #if defined(ENABLE_PQC)
     pqc_opt = 1;
@@ -3315,8 +3834,11 @@ TEST_F(rnp_tests, test_ffi_supported_features)
     pqc_opt = 6 + 6 + 3; // kyber+ecc + dilithium+ecc + sphincs+ variants
 #endif
     assert_true(check_features(
-      RNP_FEATURE_PK_ALG, features, 6 + has_sm2 + pqc_opt + crypto_refresh_opt));
+      RNP_FEATURE_PK_ALG, features, 6 + has_sm2 + pqc_opt + crypto_refresh_opt + psk_opt));
     rnp_buffer_destroy(features);
+    assert_rnp_success(
+      rnp_supports_feature(RNP_FEATURE_PK_ALG, RNP_ALGNAME_PERSISTENT_SYMMETRIC, &supported));
+    assert_true(supported == (psk_opt != 0));
     assert_rnp_success(rnp_supports_feature(RNP_FEATURE_PK_ALG, "RSA", &supported));
     assert_true(supported);
     assert_rnp_success(rnp_supports_feature(RNP_FEATURE_PK_ALG, "DSA", &supported));
@@ -3761,6 +4283,87 @@ TEST_F(rnp_tests, test_ffi_op_set_compression)
     rnp_ffi_destroy(ffi);
 }
 
+TEST_F(rnp_tests, test_ffi_sign_weak_hash)
+{
+    rnp_ffi_t        ffi = NULL;
+    rnp_key_handle_t key = NULL;
+    rnp_key_handle_t recipient = NULL;
+
+    test_ffi_init(&ffi);
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password"));
+    assert_rnp_success(rnp_locate_key(ffi, "userid", "key0-uid2", &key));
+    assert_rnp_success(rnp_locate_key(ffi, "userid", "key1-uid1", &recipient));
+
+    auto check_sign =
+      [&](int mode, const char *hash, const char *sig_hash, rnp_result_t expected) {
+          rnp_input_t             input = NULL;
+          rnp_output_t            output = NULL;
+          rnp_op_sign_t           op = NULL;
+          rnp_op_sign_signature_t sig = NULL;
+
+          test_ffi_init_sign_memory_input(&input, &output);
+          if (mode == 0) {
+              assert_rnp_success(rnp_op_sign_create(&op, ffi, input, output));
+          } else if (mode == 1) {
+              assert_rnp_success(rnp_op_sign_detached_create(&op, ffi, input, output));
+          } else {
+              assert_rnp_success(rnp_op_sign_cleartext_create(&op, ffi, input, output));
+          }
+          assert_rnp_success(rnp_op_sign_set_hash(op, hash));
+          assert_rnp_success(rnp_op_sign_add_signature(op, key, &sig));
+          if (sig_hash) {
+              assert_rnp_success(rnp_op_sign_signature_set_hash(sig, sig_hash));
+          }
+          assert_int_equal(rnp_op_sign_execute(op), expected);
+          assert_rnp_success(rnp_op_sign_destroy(op));
+          assert_rnp_success(rnp_input_destroy(input));
+          assert_rnp_success(rnp_output_destroy(output));
+      };
+
+    /* weak hashes are refused by default for all signing modes, both as the
+     * operation hash and as a per-signature hash */
+    for (int mode = 0; mode < 3; mode++) {
+        check_sign(mode, "SHA256", "MD5", RNP_ERROR_SIG_WEAK_HASH);
+        check_sign(mode, "SHA256", "SHA1", RNP_ERROR_SIG_WEAK_HASH);
+        check_sign(mode, "MD5", nullptr, RNP_ERROR_SIG_WEAK_HASH);
+        check_sign(mode, "SHA1", nullptr, RNP_ERROR_SIG_WEAK_HASH);
+    }
+
+    /* the same policy applies to the signature of an encrypt-and-sign operation */
+    {
+        rnp_input_t      input = NULL;
+        rnp_output_t     output = NULL;
+        rnp_op_encrypt_t op = NULL;
+
+        test_ffi_init_sign_memory_input(&input, &output);
+        assert_rnp_success(rnp_op_encrypt_create(&op, ffi, input, output));
+        assert_rnp_success(rnp_op_encrypt_add_recipient(op, recipient));
+        assert_rnp_success(rnp_op_encrypt_set_hash(op, "SHA1"));
+        assert_rnp_success(rnp_op_encrypt_add_signature(op, key, NULL));
+        assert_int_equal(rnp_op_encrypt_execute(op), RNP_ERROR_SIG_WEAK_HASH);
+        assert_rnp_success(rnp_op_encrypt_destroy(op));
+        assert_rnp_success(rnp_input_destroy(input));
+        assert_rnp_success(rnp_output_destroy(output));
+    }
+
+    /* the security profile may allow the weak hashes explicitly */
+    assert_rnp_success(rnp_add_security_rule(
+      ffi, RNP_FEATURE_HASH_ALG, "MD5", RNP_SECURITY_OVERRIDE, 0, RNP_SECURITY_DEFAULT));
+    assert_rnp_success(rnp_add_security_rule(
+      ffi, RNP_FEATURE_HASH_ALG, "SHA1", RNP_SECURITY_OVERRIDE, 0, RNP_SECURITY_DEFAULT));
+    for (int mode = 0; mode < 3; mode++) {
+        check_sign(mode, "SHA256", "MD5", RNP_SUCCESS);
+        check_sign(mode, "SHA256", "SHA1", RNP_SUCCESS);
+        check_sign(mode, "MD5", nullptr, RNP_SUCCESS);
+        check_sign(mode, "SHA1", nullptr, RNP_SUCCESS);
+    }
+
+    assert_rnp_success(rnp_key_handle_destroy(key));
+    assert_rnp_success(rnp_key_handle_destroy(recipient));
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}
+
 TEST_F(rnp_tests, test_ffi_aead_params)
 {
     rnp_ffi_t        ffi = NULL;
@@ -4097,7 +4700,8 @@ TEST_F(rnp_tests, test_ffi_op_verify_sig_count)
     rnp_input_destroy(source);
     rnp_input_destroy(input);
 
-    /* detached text-mode signature with trailing CR characters */
+    /* Legacy text-mode signature made with the old canonicalization which
+     * collapsed repeated CRs before LF and a trailing CR at EOF (#2771). */
     source = NULL;
     sigcount = 255;
     assert_rnp_success(
@@ -4105,10 +4709,10 @@ TEST_F(rnp_tests, test_ffi_op_verify_sig_count)
     assert_rnp_success(
       rnp_input_from_path(&input, "data/test_messages/message-trailing-cr.txt.sig-text"));
     assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, source, input));
-    assert_rnp_success(rnp_op_verify_execute(verify));
+    assert_int_equal(rnp_op_verify_execute(verify), RNP_ERROR_SIGNATURE_INVALID);
     assert_rnp_success(rnp_op_verify_get_signature_count(verify, &sigcount));
     assert_int_equal(sigcount, 1);
-    assert_true(check_signature(verify, 0, RNP_SUCCESS));
+    assert_true(check_signature(verify, 0, RNP_ERROR_SIGNATURE_INVALID));
     rnp_op_verify_destroy(verify);
     rnp_input_destroy(source);
     rnp_input_destroy(input);
@@ -4148,14 +4752,15 @@ TEST_F(rnp_tests, test_ffi_op_verify_sig_count)
     rnp_input_destroy(input);
     rnp_output_destroy(output);
 
-    /* malformed detached signature */
+    /* malformed detached signature: it cannot be parsed, so it is reported
+     * as a single signature with a parse error and verification fails */
     sigcount = 255;
     assert_rnp_success(rnp_input_from_path(&source, "data/test_messages/message.txt"));
     assert_rnp_success(rnp_input_from_path(&input, "data/test_messages/message.txt.sig.malf"));
     assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, source, input));
     assert_rnp_failure(rnp_op_verify_execute(verify));
     assert_rnp_success(rnp_op_verify_get_signature_count(verify, &sigcount));
-    assert_int_equal(sigcount, 0);
+    assert_int_equal(sigcount, 1);
     rnp_op_verify_destroy(verify);
     rnp_input_destroy(source);
     rnp_input_destroy(input);
@@ -4210,12 +4815,22 @@ TEST_F(rnp_tests, test_ffi_op_verify_sig_count)
     sigcount = 255;
     assert_rnp_success(
       rnp_input_from_path(&input, "data/test_messages/message.txt.cleartext-signed"));
-    assert_rnp_success(rnp_output_to_null(&output));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
     assert_rnp_success(rnp_op_verify_create(&verify, ffi, input, output));
     assert_rnp_success(rnp_op_verify_execute(verify));
     assert_rnp_success(rnp_op_verify_get_signature_count(verify, &sigcount));
     assert_int_equal(sigcount, 1);
     assert_true(check_signature(verify, 0, RNP_SUCCESS));
+    {
+        /* the line ending before the signature armor is not part of the message */
+        std::string expected = file_to_str("data/test_messages/message.txt");
+        uint8_t *   body = NULL;
+        size_t      body_len = 0;
+        assert_rnp_success(rnp_output_memory_get_buf(output, &body, &body_len, true));
+        assert_int_equal(body_len, expected.size());
+        assert_int_equal(memcmp(body, expected.data(), body_len), 0);
+        rnp_buffer_destroy(body);
+    }
     rnp_op_verify_destroy(verify);
     rnp_input_destroy(input);
     rnp_output_destroy(output);
@@ -4306,13 +4921,25 @@ TEST_F(rnp_tests, test_ffi_op_verify_sig_count)
     rnp_input_destroy(input);
     rnp_output_destroy(output);
 
-    /* signed message with one-pass with wrong version */
+    /* signed message with one-pass with wrong version: the message is
+     * still delivered and the signature is reported, but verification
+     * fails since there is no hash context for it */
     assert_rnp_success(
       rnp_input_from_path(&input, "data/test_messages/message.txt.signed-no-z-malf"));
-    assert_rnp_success(rnp_output_to_null(&output));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
     verify = NULL;
     assert_rnp_success(rnp_op_verify_create(&verify, ffi, input, output));
-    assert_rnp_failure(rnp_op_verify_execute(verify));
+    assert_int_equal(rnp_op_verify_execute(verify), RNP_ERROR_SIGNATURE_INVALID);
+    sigcount = 255;
+    assert_rnp_success(rnp_op_verify_get_signature_count(verify, &sigcount));
+    assert_int_equal(sigcount, 1);
+    assert_true(check_signature(verify, 0, RNP_ERROR_SIGNATURE_INVALID));
+    {
+        uint8_t *data = NULL;
+        size_t   dsize = 0;
+        assert_rnp_success(rnp_output_memory_get_buf(output, &data, &dsize, false));
+        assert_true(dsize > 0);
+    }
     rnp_op_verify_destroy(verify);
     rnp_input_destroy(input);
     rnp_output_destroy(output);
@@ -6842,17 +7469,16 @@ TEST_F(rnp_tests, test_ffi_set_log_fd)
     const char *msg = "hello";
     assert_rnp_success(
       rnp_input_from_memory(&input, (const uint8_t *) msg, strlen(msg), true));
-    char *saved_env = NULL;
-    if (getenv(RNP_LOG_CONSOLE)) {
-        saved_env = strdup(getenv(RNP_LOG_CONSOLE));
-    }
+    /* The value is copied, since getenv() may be invalidated by the
+     * setenv()/unsetenv() calls below (issue #2152). */
+    std::string saved_env;
+    bool        had_env = rnp::getenv_utf8(RNP_LOG_CONSOLE, saved_env);
     setenv(RNP_LOG_CONSOLE, "1", 1);
     assert_rnp_failure(rnp_load_keys(ffi, "GPG", input, 119));
     assert_rnp_success(rnp_input_destroy(input));
     rnp_ffi_destroy(ffi);
-    if (saved_env) {
-        assert_int_equal(0, setenv(RNP_LOG_CONSOLE, saved_env, 1));
-        free(saved_env);
+    if (had_env) {
+        assert_int_equal(0, setenv(RNP_LOG_CONSOLE, saved_env.c_str(), 1));
     } else {
         unsetenv(RNP_LOG_CONSOLE);
     }
@@ -6920,7 +7546,7 @@ TEST_F(rnp_tests, test_ffi_fips_mode_default_rules)
     for (auto &entry : disabled) {
         uint32_t level = 99;
         uint64_t from = 999;
-        uint32_t flags = 99;
+        uint32_t flags = 0;
         assert_rnp_success(
           rnp_get_security_rule(ffi, entry.type, entry.name, 0, &flags, &from, &level));
         assert_int_equal(level, RNP_SECURITY_PROHIBITED);
@@ -6929,7 +7555,7 @@ TEST_F(rnp_tests, test_ffi_fips_mode_default_rules)
     /* Sanity check: AES-256 must remain available (not Disabled). */
     uint32_t aes_level = 99;
     uint64_t aes_from = 999;
-    uint32_t aes_flags = 99;
+    uint32_t aes_flags = 0;
     assert_rnp_success(rnp_get_security_rule(
       ffi, RNP_FEATURE_SYMM_ALG, "AES256", 0, &aes_flags, &aes_from, &aes_level));
     assert_int_equal(aes_level, RNP_SECURITY_DEFAULT);
@@ -6967,16 +7593,21 @@ TEST_F(rnp_tests, test_ffi_security_profile)
       rnp_get_security_rule(ffi, RNP_FEATURE_HASH_ALG, "MD5", 0, &flags, &from, &level));
     assert_int_equal(from, 0);
 #if defined(RNP_FIPS_MODE)
-    /* The FIPS default profile disables MD5 from time 0; at later times the
-     * regular insecure rule (greater `from`) still wins. */
+    /* The FIPS default profile disables MD5 from time 0. */
     assert_int_equal(level, RNP_SECURITY_PROHIBITED);
 #else
     assert_int_equal(level, RNP_SECURITY_DEFAULT);
 #endif
     assert_rnp_success(rnp_get_security_rule(
       ffi, RNP_FEATURE_HASH_ALG, "MD5", time(NULL), &flags, &from, &level));
+#if defined(RNP_FIPS_MODE)
+    assert_int_equal(from, 0);
+    assert_int_equal(flags, 0);
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+#else
     assert_int_equal(from, MD5_FROM);
     assert_int_equal(level, RNP_SECURITY_INSECURE);
+#endif
     assert_rnp_success(rnp_get_security_rule(
       ffi, RNP_FEATURE_HASH_ALG, "MD5", MD5_FROM - 1, &flags, &from, &level));
     assert_int_equal(from, 0);
@@ -6998,7 +7629,7 @@ TEST_F(rnp_tests, test_ffi_security_profile)
     assert_rnp_failure(rnp_add_security_rule(ffi,
                                              RNP_FEATURE_HASH_ALG,
                                              "MD5",
-                                             RNP_SECURITY_OVERRIDE | 0x17,
+                                             RNP_SECURITY_OVERRIDE | 0x100,
                                              0,
                                              RNP_SECURITY_DEFAULT));
     assert_rnp_failure(
@@ -7070,8 +7701,13 @@ TEST_F(rnp_tests, test_ffi_security_profile)
     assert_int_equal(removed, 1);
     assert_rnp_success(rnp_get_security_rule(
       ffi, RNP_FEATURE_HASH_ALG, "MD5", time(NULL), &flags, &from, &level));
+#if defined(RNP_FIPS_MODE)
+    assert_int_equal(from, 0);
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+#else
     assert_int_equal(from, MD5_FROM);
     assert_int_equal(level, RNP_SECURITY_INSECURE);
+#endif
     assert_int_equal(flags, 0);
     /* Add for data sigs only */
     assert_rnp_success(rnp_add_security_rule(ffi,
@@ -7083,9 +7719,15 @@ TEST_F(rnp_tests, test_ffi_security_profile)
     flags = RNP_SECURITY_VERIFY_DATA;
     assert_rnp_success(rnp_get_security_rule(
       ffi, RNP_FEATURE_HASH_ALG, "MD5", time(NULL), &flags, &from, &level));
+#if defined(RNP_FIPS_MODE)
+    assert_int_equal(from, 0);
+    assert_int_equal(flags, 0);
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+#else
     assert_int_equal(from, MD5_FROM + 1);
     assert_int_equal(flags, RNP_SECURITY_VERIFY_DATA);
     assert_int_equal(level, RNP_SECURITY_DEFAULT);
+#endif
     /* Add for key sigs only */
     assert_rnp_success(rnp_add_security_rule(ffi,
                                              RNP_FEATURE_HASH_ALG,
@@ -7096,9 +7738,15 @@ TEST_F(rnp_tests, test_ffi_security_profile)
     flags = RNP_SECURITY_VERIFY_KEY;
     assert_rnp_success(rnp_get_security_rule(
       ffi, RNP_FEATURE_HASH_ALG, "MD5", time(NULL), &flags, &from, &level));
+#if defined(RNP_FIPS_MODE)
+    assert_int_equal(from, 0);
+    assert_int_equal(flags, 0);
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+#else
     assert_int_equal(from, MD5_FROM + 2);
     assert_int_equal(flags, RNP_SECURITY_VERIFY_KEY);
     assert_int_equal(level, RNP_SECURITY_DEFAULT);
+#endif
     /* Remove added two rules */
     assert_rnp_success(rnp_remove_security_rule(ffi,
                                                 RNP_FEATURE_HASH_ALG,
@@ -7118,27 +7766,34 @@ TEST_F(rnp_tests, test_ffi_security_profile)
     assert_int_equal(removed, 1);
     /* Remove all */
     removed = 0;
-    assert_rnp_failure(rnp_remove_security_rule(ffi, NULL, NULL, 0, 0x17, 0, &removed));
+    assert_rnp_failure(rnp_remove_security_rule(ffi, NULL, NULL, 0, 0x100, 0, &removed));
     assert_rnp_success(rnp_remove_security_rule(ffi, NULL, NULL, 0, 0, 0, &removed));
 
     size_t add_removed_hash = 0;
 #if defined(ENABLE_CRYPTO_REFRESH)
     add_removed_hash = 1; // RIPEMD
 #endif
+    size_t sha1_sign_rules = 0;
+    size_t pk_encrypt_rules = 0;
 #if defined(RNP_FIPS_MODE)
-    /* FIPS adds 12 Disabled rules: 5 symmetric, 3 hash (2 without
-     * CRYPTO_REFRESH), 4 public-key; see sec_profile.cpp */
-    const size_t add_removed_fips = 12;
-    const size_t fips_symm = 5;
-    const size_t fips_hash_dupes = 3; /* MD5 + SHA1 + RIPEMD */
+    /* FIPS adds 15 Disabled rules: 6 symmetric, 4 hash, 5 public-key. */
+    const size_t add_removed_fips = 15;
+    const size_t fips_symm = 6;
+    const size_t fips_hash_dupes = 4; /* MD5 + SHA1 + RIPEMD + SM3 */
     const size_t fips_hash_alg_dupe = 1;
+    sha1_sign_rules = 2;  /* SHA1 SignData + SignKey */
+    pk_encrypt_rules = 5; /* RSA (3 codes) + ELGAMAL (2 codes) Encrypt */
 #else
     const size_t add_removed_fips = 0;
     const size_t fips_symm = 0;
     const size_t fips_hash_dupes = 0;
     const size_t fips_hash_alg_dupe = 0;
+    sha1_sign_rules = 2;  /* SHA1 SignData + SignKey */
+    pk_encrypt_rules = 5; /* RSA (3 codes) + ELGAMAL (2 codes) Encrypt */
 #endif
-    assert_int_equal(removed, 3 /*HASH*/ + add_removed_hash + 4 /*SYMM*/ + add_removed_fips);
+    assert_int_equal(removed,
+                     3 /*HASH*/ + add_removed_hash + sha1_sign_rules + 4 /*SYMM*/ +
+                       add_removed_fips + pk_encrypt_rules);
     rnp_ffi_destroy(ffi);
     rnp_ffi_create(&ffi, "GPG", "GPG");
     /* Remove all rules for hash */
@@ -7149,7 +7804,7 @@ TEST_F(rnp_tests, test_ffi_security_profile)
     removed = 0;
     assert_rnp_success(
       rnp_remove_security_rule(ffi, RNP_FEATURE_HASH_ALG, NULL, 0, 0, 0, &removed));
-    assert_int_equal(removed, 3 + add_removed_hash + fips_hash_dupes);
+    assert_int_equal(removed, 3 + add_removed_hash + sha1_sign_rules + fips_hash_dupes);
     rnp_ffi_destroy(ffi);
     rnp_ffi_create(&ffi, "GPG", "GPG");
     /* Remove all rules for specific hash */
@@ -7158,7 +7813,7 @@ TEST_F(rnp_tests, test_ffi_security_profile)
     assert_int_equal(removed, 1 + fips_hash_alg_dupe);
     assert_rnp_success(rnp_remove_security_rule(
       ffi, RNP_FEATURE_HASH_ALG, "SHA1", 0, RNP_SECURITY_REMOVE_ALL, 0, &removed));
-    assert_int_equal(removed, 2 + fips_hash_alg_dupe);
+    assert_int_equal(removed, 2 + sha1_sign_rules + fips_hash_alg_dupe);
     rnp_ffi_destroy(ffi);
     rnp_ffi_create(&ffi, "GPG", "GPG");
     /* SHA1 - ancient times */
@@ -7173,11 +7828,47 @@ TEST_F(rnp_tests, test_ffi_security_profile)
     assert_int_equal(level, RNP_SECURITY_DEFAULT);
 #endif
     assert_int_equal(flags, 0);
-    /* SHA1 - now, data verify disabled, key sig verify is enabled */
-    flags = 0;
     auto now = time(NULL);
+#if defined(RNP_FIPS_MODE)
+    /* The FIPS Disabled rule wins for every timestamp and action. */
+    flags = 0;
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_HASH_ALG, "SHA1", now, &flags, &from, &level));
+    assert_int_equal(from, 0);
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+    assert_int_equal(flags, 0);
+    flags = 0;
+    assert_rnp_success(rnp_get_security_rule(
+      ffi, RNP_FEATURE_HASH_ALG, "SHA1", SHA1_DATA_FROM - 1, &flags, &from, &level));
+    assert_int_equal(from, 0);
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+    flags = RNP_SECURITY_VERIFY_DATA;
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_HASH_ALG, "SHA1", now, &flags, &from, &level));
+    assert_int_equal(from, 0);
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+    assert_int_equal(flags, 0);
+    flags = RNP_SECURITY_VERIFY_KEY;
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_HASH_ALG, "SHA1", now, &flags, &from, &level));
+    assert_int_equal(from, 0);
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+    assert_int_equal(flags, 0);
+    flags = RNP_SECURITY_VERIFY_KEY;
+    assert_rnp_success(rnp_get_security_rule(
+      ffi, RNP_FEATURE_HASH_ALG, "SHA1", SHA1_KEY_FROM + 5, &flags, &from, &level));
+    assert_int_equal(from, 0);
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+    assert_int_equal(flags, 0);
+    flags = 0;
+    assert_rnp_success(rnp_get_security_rule(
+      ffi, RNP_FEATURE_HASH_ALG, "SHA1", SHA1_KEY_FROM + 5, &flags, &from, &level));
+    assert_int_equal(from, 0);
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+    assert_int_equal(flags, 0);
+#else
     bool sha1_cutoff = now > SHA1_KEY_FROM;
-    /* This would pick default rule closer to the date independent on usage */
+    flags = 0;
     assert_rnp_success(
       rnp_get_security_rule(ffi, RNP_FEATURE_HASH_ALG, "SHA1", now, &flags, &from, &level));
     auto expect_from = sha1_cutoff ? SHA1_KEY_FROM : SHA1_DATA_FROM;
@@ -7189,11 +7880,7 @@ TEST_F(rnp_tests, test_ffi_security_profile)
     assert_rnp_success(rnp_get_security_rule(
       ffi, RNP_FEATURE_HASH_ALG, "SHA1", SHA1_DATA_FROM - 1, &flags, &from, &level));
     assert_int_equal(from, 0);
-#if defined(RNP_FIPS_MODE)
-    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
-#else
     assert_int_equal(level, RNP_SECURITY_DEFAULT);
-#endif
     flags = RNP_SECURITY_VERIFY_DATA;
     assert_rnp_success(rnp_get_security_rule(
       ffi, RNP_FEATURE_HASH_ALG, "SHA1", time(NULL), &flags, &from, &level));
@@ -7204,13 +7891,7 @@ TEST_F(rnp_tests, test_ffi_security_profile)
     assert_rnp_success(
       rnp_get_security_rule(ffi, RNP_FEATURE_HASH_ALG, "SHA1", now, &flags, &from, &level));
     expect_from = sha1_cutoff ? SHA1_KEY_FROM : 0;
-    uint32_t expect_level_no_cutoff;
-#if defined(RNP_FIPS_MODE)
-    expect_level_no_cutoff = RNP_SECURITY_PROHIBITED;
-#else
-    expect_level_no_cutoff = RNP_SECURITY_DEFAULT;
-#endif
-    auto expect_level = sha1_cutoff ? RNP_SECURITY_INSECURE : expect_level_no_cutoff;
+    auto expect_level = sha1_cutoff ? RNP_SECURITY_INSECURE : RNP_SECURITY_DEFAULT;
     expect_usage = sha1_cutoff ? RNP_SECURITY_VERIFY_KEY : 0;
     assert_int_equal(from, expect_from);
     assert_int_equal(level, expect_level);
@@ -7227,6 +7908,99 @@ TEST_F(rnp_tests, test_ffi_security_profile)
     assert_int_equal(from, SHA1_KEY_FROM);
     assert_int_equal(level, RNP_SECURITY_INSECURE);
     assert_int_equal(flags, RNP_SECURITY_VERIFY_KEY);
+#endif
+
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, test_ffi_security_preset)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    uint32_t flags = 0;
+    uint64_t from = 0;
+    uint32_t level = 0;
+
+    /* invalid arguments */
+    assert_rnp_failure(rnp_ffi_set_security_preset(NULL, RNP_SECURITY_PRESET_CLASSICAL));
+    assert_int_equal(rnp_ffi_set_security_preset(ffi, 42), RNP_ERROR_BAD_PARAMETERS);
+
+    /* hybrid is the default policy: classical and post-quantum algorithms allowed */
+    assert_rnp_success(rnp_ffi_set_security_preset(ffi, RNP_SECURITY_PRESET_HYBRID));
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_PK_ALG, "ECDSA", 0, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_DEFAULT);
+    assert_rnp_success(rnp_get_security_rule(
+      ffi, RNP_FEATURE_PK_ALG, RNP_ALGNAME_DILITHIUM3_ED25519, 0, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_DEFAULT);
+
+    /* classical: post-quantum algorithms disabled, classical ones unaffected */
+    assert_rnp_success(rnp_ffi_set_security_preset(ffi, RNP_SECURITY_PRESET_CLASSICAL));
+    assert_rnp_success(rnp_get_security_rule(
+      ffi, RNP_FEATURE_PK_ALG, RNP_ALGNAME_DILITHIUM3_ED25519, 0, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+    assert_rnp_success(rnp_get_security_rule(
+      ffi, RNP_FEATURE_PK_ALG, RNP_ALGNAME_SPHINCSPLUS_SHAKE_128f, 0, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+    assert_rnp_success(rnp_get_security_rule(
+      ffi, RNP_FEATURE_PK_ALG, RNP_ALGNAME_KYBER768_X25519, 0, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_PK_ALG, "ECDSA", 0, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_DEFAULT);
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_HASH_ALG, "SHA256", 0, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_DEFAULT);
+
+    /* pq-only: classical public-key algorithms disabled, post-quantum allowed */
+    assert_rnp_success(rnp_ffi_set_security_preset(ffi, RNP_SECURITY_PRESET_PQ_ONLY));
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_PK_ALG, "ECDSA", 0, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_PK_ALG, "ECDH", 0, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+    assert_rnp_success(rnp_get_security_rule(
+      ffi, RNP_FEATURE_PK_ALG, RNP_ALGNAME_DILITHIUM3_ED25519, 0, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_DEFAULT);
+    assert_rnp_success(rnp_get_security_rule(
+      ffi, RNP_FEATURE_PK_ALG, RNP_ALGNAME_KYBER768_X25519, 0, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_DEFAULT);
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_SYMM_ALG, "AES256", 0, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_DEFAULT);
+
+    /* enforcement: key generation follows the active preset */
+    rnp_op_generate_t op = NULL;
+    assert_rnp_success(rnp_op_generate_create(&op, ffi, "ECDSA"));
+    assert_rnp_success(rnp_op_generate_set_curve(op, "NIST P-256"));
+    assert_rnp_success(rnp_op_generate_set_userid(op, "preset@rnp"));
+    assert_int_equal(rnp_op_generate_execute(op), RNP_ERROR_DEPRECATED_ALGORITHM);
+    rnp_op_generate_destroy(op);
+
+    /* switching back to hybrid removes the preset rules */
+    assert_rnp_success(rnp_ffi_set_security_preset(ffi, RNP_SECURITY_PRESET_HYBRID));
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_PK_ALG, "ECDSA", 0, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_DEFAULT);
+    assert_rnp_success(rnp_op_generate_create(&op, ffi, "ECDSA"));
+    assert_rnp_success(rnp_op_generate_set_curve(op, "NIST P-256"));
+    assert_rnp_success(rnp_op_generate_set_userid(op, "preset@rnp"));
+    assert_rnp_success(rnp_op_generate_execute(op));
+    rnp_op_generate_destroy(op);
+
+    /* a user rule added directly survives preset changes */
+    assert_rnp_success(rnp_add_security_rule(
+      ffi, RNP_FEATURE_PK_ALG, "ECDSA", RNP_SECURITY_OVERRIDE, 0, RNP_SECURITY_DEFAULT));
+    assert_rnp_success(rnp_ffi_set_security_preset(ffi, RNP_SECURITY_PRESET_PQ_ONLY));
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_PK_ALG, "ECDSA", 0, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_DEFAULT);
+    assert_int_equal(flags, RNP_SECURITY_OVERRIDE);
+    assert_rnp_success(rnp_ffi_set_security_preset(ffi, RNP_SECURITY_PRESET_CLASSICAL));
+    assert_rnp_success(rnp_get_security_rule(
+      ffi, RNP_FEATURE_PK_ALG, RNP_ALGNAME_DILITHIUM3_ED25519, 0, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
 
     rnp_ffi_destroy(ffi);
 }
@@ -7247,15 +8021,22 @@ TEST_F(rnp_tests, test_ffi_security_rule_enumeration)
 #if defined(ENABLE_CRYPTO_REFRESH)
     add_ripemd = 1;
 #endif
+    size_t add_sha1_sign = 0;
+    size_t add_pk_encrypt = 0;
 #if defined(RNP_FIPS_MODE)
-    /* The FIPS default profile appends 12 Disabled rules (5 symmetric, 3 hash,
-     * 4 public-key), see sec_profile.cpp */
-    const size_t fips_rules = 12;
+    /* The FIPS default profile adds 15 Disabled rules (6 symmetric, 4 hash,
+     * 5 public-key) on top of the default profile rules. */
+    const size_t fips_rules = 15;
+    add_sha1_sign = 2;  /* SHA1 SignData + SignKey */
+    add_pk_encrypt = 5; /* RSA (3 codes) + ELGAMAL (2 codes) Encrypt */
 #else
     const size_t fips_rules = 0;
+    add_sha1_sign = 2;  /* SHA1 SignData + SignKey */
+    add_pk_encrypt = 5; /* RSA (3 codes) + ELGAMAL (2 codes) Encrypt */
 #endif
-    /* 2 SHA1 (data + key) + MD5 + 4 symmetric ciphers + optional RIPEMD */
-    assert_int_equal(count, 3 + 4 + add_ripemd + fips_rules);
+    /* 2 SHA1 (data + key) + MD5 + 4 symmetric ciphers + optional RIPEMD +
+     * sign rules + public-key encryption rules */
+    assert_int_equal(count, 3 + 4 + add_ripemd + add_sha1_sign + add_pk_encrypt + fips_rules);
 
     /* Out-of-range index */
     uint32_t level = 0;
@@ -7295,7 +8076,7 @@ TEST_F(rnp_tests, test_ffi_security_rule_enumeration)
             if (from == CAST5_3DES_IDEA_BLOWFISH_FROM) {
                 found_cast5 = true;
                 assert_int_equal(level, RNP_SECURITY_INSECURE);
-                assert_int_equal(flags, 0);
+                assert_int_equal(flags, RNP_SECURITY_ENCRYPT);
             }
         }
         if (strcmp(type, "hash") == 0 && strcmp(name, "SHA1") == 0) {
@@ -7387,7 +8168,8 @@ TEST_F(rnp_tests, test_result_to_string)
       {RNP_ERROR_ACCESS, RNP_ERROR_WRITE},
       {RNP_ERROR_BAD_STATE, RNP_ERROR_SIGNATURE_UNKNOWN},
       {RNP_ERROR_NOT_ENOUGH_DATA, RNP_ERROR_EOF},
-      {RNP_ERROR_SIG_ERROR, RNP_ERROR_SIG_UNUSABLE_KEY}};
+      {RNP_ERROR_SIG_ERROR, RNP_ERROR_SIG_WRONG_SIGNER},
+      {RNP_ERROR_DEPRECATED_ALGORITHM, RNP_ERROR_DEPRECATED_ALGORITHM}};
 
     for (auto &range : error_codes) {
         for (code = range.first; code <= range.second; code++) {
@@ -7466,7 +8248,10 @@ TEST_F(rnp_tests, test_result_to_string)
       {RNP_ERROR_SIG_BINDING_PARSE, "Embedded binding signature parse error"},
       {RNP_ERROR_SIG_WRONG_BIND_TYPE, "Wrong primary key binding signature type"},
       {RNP_ERROR_SIG_INVALID_BINDING, "Invalid primary key binding signature"},
-      {RNP_ERROR_SIG_UNUSABLE_KEY, "Signer key is not usable for verification"}};
+      {RNP_ERROR_SIG_UNUSABLE_KEY, "Signer key is not usable for verification"},
+      {RNP_ERROR_SIG_UNHANDLED_CRITICAL, "Unhandled critical signature subpacket"},
+      {RNP_ERROR_SIG_WRONG_SIGNER, "Signature is issued by another key"},
+      {RNP_ERROR_DEPRECATED_ALGORITHM, "Algorithm is deprecated by the security profile"}};
 
     for (auto &pair : code_strings) {
         assert_string_equal(rnp_result_to_string(pair.first), pair.second);
@@ -7480,5 +8265,362 @@ TEST_F(rnp_tests, test_ffi_wrong_hex_length)
     rnp_key_handle_t key = NULL;
     assert_rnp_failure(rnp_locate_key(ffi, "keyid", "BC6709B15C23A4A", &key));
     assert_rnp_failure(rnp_locate_key(ffi, "keyid", "C6709B15C23A4A", &key));
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, test_ffi_dump_strip_confidential)
+{
+    rnp_input_t  input = NULL;
+    rnp_output_t output = NULL;
+    char *       json = NULL;
+
+    /* JSON dump with confidential values stripped */
+    assert_rnp_success(rnp_input_from_path(&input, "data/test_list_packets/ecc-p256-pub.asc"));
+    assert_rnp_success(rnp_dump_packets_to_json(
+      input, RNP_JSON_DUMP_GRIP | RNP_JSON_DUMP_STRIP_CONFIDENTIAL, &json));
+    rnp_input_destroy(input);
+    input = NULL;
+    assert_non_null(json);
+    std::string jstr(json);
+    rnp_buffer_destroy(json);
+    json = NULL;
+    assert_true(jstr.find("ecc-p256") == std::string::npos);
+    assert_true(jstr.find("23674f21b2441527") == std::string::npos);
+    assert_true(jstr.find("b54fdebbb673423a5d0aa54423674f21b2441527") == std::string::npos);
+    assert_true(jstr.find("fc81aece90bce6e54d0d637d266109783ac8dac0") == std::string::npos);
+    assert_true(jstr.find("\"userid\":\"hidden\"") != std::string::npos);
+    assert_true(jstr.find("\"keyid\":\"hidden-keyid-1\"") != std::string::npos);
+    assert_true(jstr.find("\"fingerprint\":\"hidden-fingerprint-1\"") != std::string::npos);
+    assert_true(jstr.find("\"grip\":\"hidden-grip-1\"") != std::string::npos);
+    assert_true(jstr.find("\"issuer keyid\":\"hidden-keyid-1\"") != std::string::npos);
+
+    /* text dump with confidential values stripped */
+    assert_rnp_success(rnp_input_from_path(&input, "data/test_list_packets/ecc-p256-pub.asc"));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(
+      rnp_dump_packets_to_output(input, output, RNP_DUMP_GRIP | RNP_DUMP_STRIP_CONFIDENTIAL));
+    rnp_input_destroy(input);
+    input = NULL;
+    uint8_t *buf = NULL;
+    size_t   len = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+    std::string tstr((const char *) buf, len);
+    rnp_output_destroy(output);
+    output = NULL;
+    assert_true(tstr.find("ecc-p256") == std::string::npos);
+    assert_true(tstr.find("23674f21b2441527") == std::string::npos);
+    assert_true(tstr.find("b54fdebbb673423a5d0aa54423674f21b2441527") == std::string::npos);
+    assert_true(tstr.find("fc81aece90bce6e54d0d637d266109783ac8dac0") == std::string::npos);
+    assert_true(tstr.find("id: hidden") != std::string::npos);
+    assert_true(tstr.find("keyid: hidden-keyid-1") != std::string::npos);
+    assert_true(tstr.find("fingerprint: hidden-fingerprint-1") != std::string::npos);
+    assert_true(tstr.find("grip: hidden-grip-1") != std::string::npos);
+
+    /* --raw dumps raw packet and subpacket bytes, so it must be rejected together
+     * with confidential stripping (both JSON and text APIs) */
+    assert_rnp_success(rnp_input_from_path(&input, "data/test_list_packets/ecc-p256-pub.asc"));
+    assert_rnp_failure(rnp_dump_packets_to_json(
+      input, RNP_JSON_DUMP_RAW | RNP_JSON_DUMP_STRIP_CONFIDENTIAL, &json));
+    rnp_input_destroy(input);
+    input = NULL;
+    assert_null(json);
+    assert_rnp_success(rnp_input_from_path(&input, "data/test_list_packets/ecc-p256-pub.asc"));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_failure(
+      rnp_dump_packets_to_output(input, output, RNP_DUMP_RAW | RNP_DUMP_STRIP_CONFIDENTIAL));
+    rnp_input_destroy(input);
+    input = NULL;
+    rnp_output_destroy(output);
+    output = NULL;
+
+    /* --mpi prints key material but does not leak identifiers, which stay masked */
+    assert_rnp_success(rnp_input_from_path(&input, "data/test_list_packets/ecc-p256-pub.asc"));
+    assert_rnp_success(rnp_dump_packets_to_json(
+      input, RNP_JSON_DUMP_MPI | RNP_JSON_DUMP_STRIP_CONFIDENTIAL, &json));
+    rnp_input_destroy(input);
+    input = NULL;
+    jstr = json;
+    rnp_buffer_destroy(json);
+    json = NULL;
+    assert_true(jstr.find("ecc-p256") == std::string::npos);
+    assert_true(jstr.find("23674f21b2441527") == std::string::npos);
+    assert_true(jstr.find("\"userid\":\"hidden\"") != std::string::npos);
+    assert_true(jstr.find("\"keyid\":\"hidden-keyid-1\"") != std::string::npos);
+    assert_true(jstr.find("\"p.raw\":\"") != std::string::npos);
+
+    /* user attribute (photo) masks the data and its length in both formats */
+    assert_rnp_success(
+      rnp_input_from_path(&input, "data/test_stream_key_load/ecc-25519-photo-pub.asc"));
+    assert_rnp_success(
+      rnp_dump_packets_to_json(input, RNP_JSON_DUMP_STRIP_CONFIDENTIAL, &json));
+    rnp_input_destroy(input);
+    input = NULL;
+    jstr = json;
+    rnp_buffer_destroy(json);
+    json = NULL;
+    assert_true(jstr.find("ecc-25519") == std::string::npos);
+    assert_true(jstr.find("cc786278981b0728") == std::string::npos);
+    assert_true(jstr.find("\"userattr\":\"hidden\"") != std::string::npos);
+    assert_rnp_success(
+      rnp_input_from_path(&input, "data/test_stream_key_load/ecc-25519-photo-pub.asc"));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_dump_packets_to_output(input, output, RNP_DUMP_STRIP_CONFIDENTIAL));
+    rnp_input_destroy(input);
+    input = NULL;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+    tstr.assign((const char *) buf, len);
+    rnp_output_destroy(output);
+    output = NULL;
+    assert_true(tstr.find("ecc-25519") == std::string::npos);
+    assert_true(tstr.find("cc786278981b0728") == std::string::npos);
+    assert_true(tstr.find("bytes of data") == std::string::npos);
+    assert_true(tstr.find("userattr: hidden") != std::string::npos);
+
+    /* replacement-key (type 100) subpacket carries target fingerprints: they must
+     * not leak in either text or JSON dumps when stripping confidential values */
+    const char *rk_fixture = "data/replacementkey/draft-ietf-openpgp-replacementkey-09-e1.asc";
+    assert_rnp_success(rnp_input_from_path(&input, rk_fixture));
+    assert_rnp_success(
+      rnp_dump_packets_to_json(input, RNP_JSON_DUMP_STRIP_CONFIDENTIAL, &json));
+    rnp_input_destroy(input);
+    input = NULL;
+    jstr = json;
+    rnp_buffer_destroy(json);
+    json = NULL;
+    assert_true(jstr.find("0f0bfb42") == std::string::npos);
+    assert_true(jstr.find("cb186c4f") == std::string::npos);
+    assert_true(jstr.find("\"type.str\":\"replacement key\"") != std::string::npos);
+    assert_true(jstr.find("\"fingerprint\":\"hidden-fingerprint-") != std::string::npos);
+    assert_rnp_success(rnp_input_from_path(&input, rk_fixture));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_dump_packets_to_output(input, output, RNP_DUMP_STRIP_CONFIDENTIAL));
+    rnp_input_destroy(input);
+    input = NULL;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+    tstr.assign((const char *) buf, len);
+    rnp_output_destroy(output);
+    output = NULL;
+    assert_true(tstr.find("0f0bfb42") == std::string::npos);
+    assert_true(tstr.find("cb186c4f") == std::string::npos);
+    assert_true(tstr.find("replacement key:") != std::string::npos);
+    assert_true(tstr.find("target fingerprint: hidden-fingerprint-") != std::string::npos);
+    /* without stripping the fixture does expose both fingerprints */
+    assert_rnp_success(rnp_input_from_path(&input, rk_fixture));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_dump_packets_to_output(input, output, 0));
+    rnp_input_destroy(input);
+    input = NULL;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+    tstr.assign((const char *) buf, len);
+    rnp_output_destroy(output);
+    output = NULL;
+    assert_true(tstr.find("0f0bfb42") != std::string::npos);
+    assert_true(tstr.find("cb186c4f") != std::string::npos);
+}
+
+TEST_F(rnp_tests, test_ffi_dump_strip_confidential_unknown_subpacket)
+{
+    /* Build a signature with an unknown (private) subpacket whose data looks like a
+     * fingerprint; under strip-confidential its raw bytes must not be emitted. */
+    const std::vector<uint8_t> marker = {0xcb, 0x18, 0x6c, 0x4f, 0x06, 0x09, 0xa6,
+                                         0x97, 0xe4, 0xd5, 0x2d, 0xfa, 0x6c, 0x72,
+                                         0x2b, 0x0c, 0x1f, 0x1e, 0x27, 0xc1};
+    auto make_subpkt = [](uint8_t type, const std::vector<uint8_t> &data) {
+        std::vector<uint8_t> res;
+        res.push_back((uint8_t)(data.size() + 1));
+        res.push_back(type);
+        res.insert(res.end(), data.begin(), data.end());
+        return res;
+    };
+    std::vector<uint8_t>       hashed = make_subpkt(2, {0x70, 0x00, 0x00, 0x00});
+    auto                       unknown = make_subpkt(101, marker);
+    const std::vector<uint8_t> keyid = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88};
+    auto                       issuer = make_subpkt(16, keyid);
+    hashed.insert(hashed.end(), issuer.begin(), issuer.end());
+    hashed.insert(hashed.end(), unknown.begin(), unknown.end());
+
+    pgp_packet_body_t body(PGP_PKT_SIGNATURE);
+    body.add_byte(4);               /* version */
+    body.add_byte(PGP_SIG_BINARY);  /* signature type */
+    body.add_byte(PGP_PKA_RSA);     /* public key algorithm */
+    body.add_byte(PGP_HASH_SHA256); /* hash algorithm */
+    body.add_uint16(hashed.size());
+    body.add(hashed);
+    body.add_uint16(issuer.size());
+    body.add(issuer);
+    body.add_uint16(0); /* left two octets of the hash */
+    body.add_uint16(8); /* a one-octet MPI */
+    body.add_byte(0x80);
+
+    pgp_dest_t dst = {};
+    assert_rnp_success(init_mem_dest(&dst, NULL, 0));
+    body.write(dst);
+    auto *               mem = static_cast<uint8_t *>(mem_dest_get_memory(&dst));
+    std::vector<uint8_t> sigbytes(mem, mem + dst.writeb);
+    dst_close(&dst, true);
+
+    rnp_input_t input = NULL;
+    char *      json = NULL;
+    assert_rnp_success(rnp_input_from_memory(&input, sigbytes.data(), sigbytes.size(), true));
+    assert_rnp_success(
+      rnp_dump_packets_to_json(input, RNP_JSON_DUMP_STRIP_CONFIDENTIAL, &json));
+    rnp_input_destroy(input);
+    input = NULL;
+    std::string jstr(json);
+    rnp_buffer_destroy(json);
+    assert_true(jstr.find("cb186c4f0609a697e4d52dfa6c722b0c1f1e27c1") == std::string::npos);
+    assert_true(jstr.find("\"raw\":\"hidden\"") != std::string::npos);
+    assert_true(jstr.find("\"type\":101") != std::string::npos);
+    /* same value in hashed and unhashed subpackets maps to the same token */
+    auto keyid_token_pos = jstr.find("\"issuer keyid\":\"hidden-keyid-1\"");
+    assert_true(keyid_token_pos != std::string::npos);
+    assert_true(jstr.find("\"issuer keyid\":\"hidden-keyid-1\"", keyid_token_pos + 1) !=
+                std::string::npos);
+    assert_true(jstr.find("hidden-keyid-2") == std::string::npos);
+
+    rnp_output_t output = NULL;
+    assert_rnp_success(rnp_input_from_memory(&input, sigbytes.data(), sigbytes.size(), true));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_dump_packets_to_output(input, output, RNP_DUMP_STRIP_CONFIDENTIAL));
+    rnp_input_destroy(input);
+    input = NULL;
+    uint8_t *buf = NULL;
+    size_t   len = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+    std::string tstr((const char *) buf, len);
+    rnp_output_destroy(output);
+    output = NULL;
+    assert_true(tstr.find("cb 18 6c 4f") == std::string::npos);
+    assert_true(tstr.find("Unknown: hidden") != std::string::npos);
+    assert_true(tstr.find(":type 101, len 20") != std::string::npos);
+    /* same value in hashed and unhashed subpackets maps to the same token */
+    auto keyid_line_pos = tstr.find("issuer key ID: hidden-keyid-1");
+    assert_true(keyid_line_pos != std::string::npos);
+    assert_true(tstr.find("issuer key ID: hidden-keyid-1", keyid_line_pos + 1) !=
+                std::string::npos);
+    assert_true(tstr.find("hidden-keyid-2") == std::string::npos);
+}
+
+TEST_F(rnp_tests, test_ffi_cleartext_output_trailing_newlines)
+{
+    /* Regression test for #2735: the separator line ending immediately before the
+     * signature armor is not part of the cleartext message. */
+    rnp_ffi_t       ffi = NULL;
+    rnp_input_t     input = NULL;
+    rnp_output_t    output = NULL;
+    rnp_op_verify_t verify = NULL;
+
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_true(load_keys_gpg(ffi, "data/test_key_validity/case8/pubring.gpg"));
+    assert_rnp_success(
+      rnp_input_from_path(&input, "data/test_key_validity/case8/message.txt.asc"));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_op_verify_create(&verify, ffi, input, output));
+    assert_rnp_success(rnp_op_verify_execute(verify));
+    std::string expected = file_to_str("data/test_key_validity/case8/message.txt");
+    uint8_t *   body = NULL;
+    size_t      body_len = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &body, &body_len, true));
+    assert_int_equal(body_len, expected.size());
+    assert_int_equal(memcmp(body, expected.data(), body_len), 0);
+    rnp_buffer_destroy(body);
+    rnp_op_verify_destroy(verify);
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, test_ffi_operation_state_guards)
+{
+    rnp_ffi_t        ffi = NULL;
+    rnp_key_handle_t key = NULL;
+    rnp_key_handle_t recipient = NULL;
+
+    test_ffi_init(&ffi);
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password"));
+    assert_rnp_success(rnp_locate_key(ffi, "userid", "key0-uid2", &key));
+    assert_rnp_success(rnp_locate_key(ffi, "userid", "key1-uid1", &recipient));
+
+    /* Validation failure leaves signing request reusable and streams unconsumed. */
+    {
+        rnp_input_t   input = NULL;
+        rnp_output_t  output = NULL;
+        rnp_op_sign_t op = NULL;
+        test_ffi_init_sign_memory_input(&input, &output);
+        assert_rnp_success(rnp_op_sign_create(&op, ffi, input, output));
+        assert_rnp_success(rnp_op_sign_add_signature(op, key, NULL));
+        assert_rnp_success(rnp_op_sign_set_hash(op, "MD5"));
+        assert_int_equal(rnp_op_sign_execute(op), RNP_ERROR_SIG_WEAK_HASH);
+        assert_rnp_success(rnp_op_sign_set_hash(op, "SHA256"));
+        assert_rnp_success(rnp_op_sign_execute(op));
+        /* Successful execution consumes the streams. */
+        assert_int_equal(rnp_op_sign_execute(op), RNP_ERROR_NULL_POINTER);
+        rnp_op_sign_destroy(op);
+        rnp_input_destroy(input);
+        rnp_output_destroy(output);
+    }
+
+    /* Validation failure leaves encryption request reusable and streams unconsumed. */
+    {
+        rnp_input_t      input = NULL;
+        rnp_output_t     output = NULL;
+        rnp_op_encrypt_t op = NULL;
+        test_ffi_init_sign_memory_input(&input, &output);
+        assert_rnp_success(rnp_op_encrypt_create(&op, ffi, input, output));
+        assert_rnp_success(rnp_op_encrypt_add_recipient(op, recipient));
+        assert_rnp_success(rnp_op_encrypt_add_signature(op, key, NULL));
+        assert_rnp_success(rnp_op_encrypt_set_hash(op, "SHA1"));
+        assert_int_equal(rnp_op_encrypt_execute(op), RNP_ERROR_SIG_WEAK_HASH);
+        assert_rnp_success(rnp_op_encrypt_set_hash(op, "SHA256"));
+        assert_rnp_success(rnp_op_encrypt_execute(op));
+        assert_int_equal(rnp_op_encrypt_execute(op), RNP_ERROR_NULL_POINTER);
+        rnp_op_encrypt_destroy(op);
+        rnp_input_destroy(input);
+        rnp_output_destroy(output);
+    }
+
+    /* Rejected verify flags do not prevent a valid execution. */
+    {
+        rnp_input_t     input = NULL;
+        rnp_output_t    output = NULL;
+        rnp_op_verify_t op = NULL;
+        size_t          sigcount = 0;
+        assert_rnp_success(
+          rnp_input_from_path(&input, "data/test_messages/message.txt.signed"));
+        assert_rnp_success(rnp_output_to_memory(&output, 0));
+        assert_rnp_success(rnp_op_verify_create(&op, ffi, input, output));
+        assert_int_equal(rnp_op_verify_set_flags(op, 0xFFFFFFFFU), RNP_ERROR_BAD_PARAMETERS);
+        assert_rnp_success(rnp_op_verify_set_flags(op, 0));
+        assert_rnp_success(rnp_op_verify_execute(op));
+        assert_rnp_success(rnp_op_verify_get_signature_count(op, &sigcount));
+        assert_int_equal(sigcount, 1);
+        rnp_op_verify_destroy(op);
+        rnp_input_destroy(input);
+        rnp_output_destroy(output);
+    }
+
+    /* Key generation result access is guarded; re-execution is allowed. */
+    {
+        rnp_op_generate_t op = NULL;
+        rnp_key_handle_t  genkey = NULL;
+        assert_rnp_success(rnp_op_generate_create(&op, ffi, "EDDSA"));
+        assert_int_equal(rnp_op_generate_get_key(op, &genkey), RNP_ERROR_BAD_PARAMETERS);
+        assert_null(genkey);
+        assert_rnp_success(rnp_op_generate_set_userid(op, "state-guard@example.com"));
+        assert_rnp_success(rnp_op_generate_execute(op));
+        assert_rnp_success(rnp_op_generate_get_key(op, &genkey));
+        assert_non_null(genkey);
+        rnp_key_handle_destroy(genkey);
+        genkey = NULL;
+        assert_rnp_success(rnp_op_generate_execute(op));
+        assert_rnp_success(rnp_op_generate_get_key(op, &genkey));
+        assert_non_null(genkey);
+        rnp_key_handle_destroy(genkey);
+        rnp_op_generate_destroy(op);
+    }
+
+    rnp_key_handle_destroy(key);
+    rnp_key_handle_destroy(recipient);
     rnp_ffi_destroy(ffi);
 }

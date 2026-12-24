@@ -29,6 +29,7 @@
 
 #include "types.h"
 #include "defaults.h"
+#include "crypto/alg_registry.h"
 #include "enc_material.hpp"
 #include "sig_material.hpp"
 #include "fingerprint.hpp"
@@ -77,7 +78,9 @@ class BitsKeyParams : public KeyParams {
 
 class RSAKeyParams : public BitsKeyParams {
   public:
-    RSAKeyParams() : BitsKeyParams(DEFAULT_RSA_NUMBITS){};
+    RSAKeyParams()
+        : BitsKeyParams(
+            rnp::registry::keygen_default_bits(static_cast<unsigned>(PGP_PKA_RSA))){};
 };
 
 class DSAKeyParams : public BitsKeyParams {
@@ -85,7 +88,10 @@ class DSAKeyParams : public BitsKeyParams {
     size_t qbits_;
 
   public:
-    DSAKeyParams() : BitsKeyParams(DSA_DEFAULT_P_BITLEN), qbits_(0){};
+    DSAKeyParams()
+        : BitsKeyParams(
+            rnp::registry::keygen_default_bits(static_cast<unsigned>(PGP_PKA_DSA))),
+          qbits_(0){};
 
     size_t
     qbits() const noexcept
@@ -106,7 +112,9 @@ class DSAKeyParams : public BitsKeyParams {
 
 class EGKeyParams : public BitsKeyParams {
   public:
-    EGKeyParams() : BitsKeyParams(DEFAULT_ELGAMAL_NUMBITS){};
+    EGKeyParams()
+        : BitsKeyParams(
+            rnp::registry::keygen_default_bits(static_cast<unsigned>(PGP_PKA_ELGAMAL))){};
 };
 
 class ECCKeyParams : public KeyParams {
@@ -675,6 +683,71 @@ class SlhdsaKeyMaterial : public KeyMaterial {
 
     const pgp_sphincsplus_public_key_t & pub() const noexcept;
     const pgp_sphincsplus_private_key_t &priv() const noexcept;
+};
+#endif
+
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+/* Persistent symmetric key material
+ * (draft-ietf-openpgp-persistent-symmetric-keys, algorithm ID 0).
+ * Public: 1-octet symmetric algorithm ID + 32-octet random seed.
+ * Secret: symmetric key material of the algorithm's key size. */
+class PersistentSymmetricKeyMaterial : public KeyMaterial {
+    pgp_symm_alg_t       symm_alg_;
+    std::vector<uint8_t> seed_;
+    std::vector<uint8_t> key_;
+
+  protected:
+    void grip_update(rnp::Hash &hash) const override;
+    bool validate_material(rnp::SecurityContext &ctx, bool reset) override;
+
+  public:
+    /* 32-octet random seed of the public key material */
+    static constexpr size_t SEED_LEN = 32;
+
+    PersistentSymmetricKeyMaterial()
+        : KeyMaterial(PGP_PKA_PERSISTENT_SYMMETRIC), symm_alg_(PGP_SA_UNKNOWN)
+    {
+    }
+
+    pgp_symm_alg_t
+    symm_alg() const noexcept
+    {
+        return symm_alg_;
+    }
+
+    const std::vector<uint8_t> &
+    seed() const noexcept
+    {
+        return seed_;
+    }
+
+    const std::vector<uint8_t> &
+    key() const noexcept
+    {
+        return key_;
+    }
+
+    std::unique_ptr<KeyMaterial> clone() override;
+
+    void         clear_secret() noexcept override;
+    bool         parse(pgp_packet_body_t &pkt) noexcept override;
+    bool         parse_secret(pgp_packet_body_t &pkt) noexcept override;
+    void         write(pgp_packet_body_t &pkt) const override;
+    void         write_secret(pgp_packet_body_t &pkt) const override;
+    bool         generate(rnp::SecurityContext &ctx, const KeyParams &params) override;
+    rnp_result_t encrypt(rnp::SecurityContext &   ctx,
+                         EncMaterial &            out,
+                         const rnp::secure_bytes &data) const override;
+    rnp_result_t decrypt(rnp::SecurityContext &ctx,
+                         rnp::secure_bytes &   out,
+                         const EncMaterial &   in) const override;
+    rnp_result_t verify(const rnp::SecurityContext &ctx,
+                        const SigMaterial &         sig,
+                        const rnp::secure_bytes &   hash) const override;
+    rnp_result_t sign(rnp::SecurityContext &   ctx,
+                      SigMaterial &            sig,
+                      const rnp::secure_bytes &hash) const override;
+    size_t       bits() const noexcept override;
 };
 #endif
 } // namespace pgp

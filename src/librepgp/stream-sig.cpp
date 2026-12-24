@@ -42,6 +42,7 @@
 #include "stream-sig.h"
 #include "stream-packet.h"
 #include "stream-armor.h"
+#include "packet_metadata.hpp"
 #include "key.hpp"
 #include "crypto/signatures.h"
 #include <cassert>
@@ -115,18 +116,12 @@ signature_hash_userid(const pgp_userid_pkt_t &uid, rnp::Hash &hash, pgp_version_
         return;
     }
 
-    uint8_t hdr[5] = {0};
-    switch (uid.tag) {
-    case PGP_PKT_USER_ID:
-        hdr[0] = 0xB4;
-        break;
-    case PGP_PKT_USER_ATTR:
-        hdr[0] = 0xD1;
-        break;
-    default:
+    const auto &spec = pgp::packet_spec(uid.tag);
+    if (!spec.has_flag(pgp::PACKET_USER_ID) && !spec.has_flag(pgp::PACKET_USER_ATTR)) {
         RNP_LOG("wrong uid");
         throw rnp::rnp_exception(RNP_ERROR_BAD_PARAMETERS);
     }
+    uint8_t hdr[5] = {spec.uid_hash_prefix, 0, 0, 0, 0};
     write_uint32(hdr + 1, uid.uid.size());
     hash.add(hdr, 5);
     hash.add(uid.uid.data(), uid.uid.size());
@@ -280,7 +275,17 @@ Signature::has_unknown_critical() const
     for (const auto &sub : subpkts.items) {
         /* unhashed area is not covered by the signature, so anyone may add a subpacket
          * there: do not let it change the signature's validity */
-        if (sub->hashed() && (sub->type() == sigsub::Type::Unknown) && sub->critical()) {
+        if (!sub->hashed() || !sub->critical()) {
+            continue;
+        }
+        const auto &spec = pgp::subpacket_spec(sub->raw_type());
+        if (spec.criticality == pgp::SubpacketCriticality::RejectCriticalHashed) {
+            return true;
+        }
+        /* A raw subpacket object which was not produced by the typed factory is
+         * still unknown for validation purposes. */
+        if ((spec.status == pgp::SubpacketStatus::Typed) &&
+            (sub->type() == sigsub::Type::Unknown)) {
             return true;
         }
     }
@@ -838,14 +843,7 @@ Signature::matches_onepass(const pgp_one_pass_sig_t &onepass) const
 bool
 Signature::version_supported(pgp_version_t version)
 {
-    if ((version >= PGP_V2) && (version <= PGP_V5)) {
-        return true;
-    }
-#if defined(ENABLE_CRYPTO_REFRESH)
-    return version == PGP_V6;
-#else
-    return false;
-#endif
+    return pgp::packet_spec(PGP_PKT_SIGNATURE).supports_version(static_cast<uint8_t>(version));
 }
 
 rnp_result_t
@@ -872,7 +870,9 @@ Signature::parse_v2v3(pgp_packet_body_t &pkt)
     static_assert(std::tuple_size<decltype(signer)>::value == PGP_KEY_ID_SIZE,
                   "v3 signer field size mismatch");
     memcpy(signer.data(), &buf[6], PGP_KEY_ID_SIZE);
-    /* public key algorithm */
+    /* public key algorithm: the persistent symmetric algorithm can only be
+     * used in version 6 signatures (Section 7 of the draft), so the wire ID
+     * 0 is not mapped on the v2/v3 path */
     palg = (pgp_pubkey_alg_t) buf[14];
     /* hash algorithm */
     halg = (pgp_hash_alg_t) buf[15];
@@ -918,13 +918,31 @@ Signature::parse_subpackets(uint8_t *buf, size_t len, bool hashed, size_t depth)
         }
 
         /* subpacket data */
+        bool truncated = false;
         if (len < splen) {
+            /* Truncated subpacket, as seen in the PGP Global Directory verification key
+             * (issue 1474). Clamp it to the remaining bytes, as GnuPG does, instead of
+             * failing the whole signature. */
             RNP_LOG("got subpacket len %zu, while only %zu bytes left", splen, len);
-            return false;
+            splen = len;
+            truncated = true;
         }
 
         auto subpkt = sigsub::Raw::create(buf, splen, hashed, depth);
         if (!subpkt) {
+            /* Do not fail the whole signature if the trailing truncated subpacket cannot
+             * be parsed - the data is already damaged, so just stop parsing it. */
+            if (truncated) {
+                break;
+            }
+            /* Unhashed subpackets are not protected by the signature and may be
+             * damaged in transit, so a malformed one is skipped instead of failing
+             * the whole signature (issue #1479). */
+            if (!hashed) {
+                len -= splen;
+                buf += splen;
+                continue;
+            }
             res = false;
         } else {
             subpkts.items.push_back(std::move(subpkt));
@@ -1002,6 +1020,18 @@ Signature::parse_v4up(pgp_packet_body_t &pkt, size_t depth)
     type_ = (pgp_sig_type_t) buf[0];
     /* public key algorithm */
     palg = (pgp_pubkey_alg_t) buf[1];
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* the persistent symmetric algorithm (wire ID 0) may only appear in
+     * version 6 signatures (draft-ietf-openpgp-persistent-symmetric-keys,
+     * section 7) */
+    if (palg == PGP_PKA_NOTHING) {
+        if (version < PGP_V6) {
+            RNP_LOG("persistent symmetric signatures must be version 6");
+            return RNP_ERROR_BAD_FORMAT;
+        }
+        palg = PGP_PKA_PERSISTENT_SYMMETRIC;
+    }
+#endif
     /* hash algorithm */
     halg = (pgp_hash_alg_t) buf[2];
     /* hashed subpackets length */
@@ -1173,7 +1203,11 @@ Signature::write(pgp_dest_t &dst, bool hdr) const
         pktbody.add_byte(hashed_data.size());
         pktbody.add(hashed_data);
         pktbody.add(signer);
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+        pktbody.add_byte(palg == PGP_PKA_PERSISTENT_SYMMETRIC ? 0 : palg);
+#else
         pktbody.add_byte(palg);
+#endif
         pktbody.add_byte(halg);
     } else {
         /* for v4 sig->hashed_data must contain most of signature fields */
@@ -1223,7 +1257,11 @@ Signature::fill_hashed_data()
     } else {
         hbody.add_byte(version);
         hbody.add_byte(type());
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+        hbody.add_byte(palg == PGP_PKA_PERSISTENT_SYMMETRIC ? 0 : palg);
+#else
         hbody.add_byte(palg);
+#endif
         hbody.add_byte(halg);
         hbody.add_subpackets(*this, true);
     }

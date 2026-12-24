@@ -151,6 +151,19 @@ Botan 3.0 - 3.9 still builds: the PQC feature turns itself off with a
 notice when the backend lacks the algorithms.
 ====
 
+[NOTE]
+====
+The G10 key store, which reads and writes the GnuPG-style s-expression key
+format of the `private-keys-v1.d` directory of a GnuPG home, is the only part
+of rnp that needs the `sexpp` library. Consumers which do not work with such
+key stores can configure the build with `-DENABLE_G10=Off`. Such a build
+excludes the G10 key store together with the `sexpp` library, so the
+`libsexpp` submodule does not need to be initialized at all, and loading from
+or saving to a G10 key store reports `RNP_ERROR_NOT_SUPPORTED`. Operations
+which do not need the G10 key store, like loading the public keys of a KBX
+pubring, keep working.
+====
+
 == On Windows
 
 === Using MSYS/MinGW

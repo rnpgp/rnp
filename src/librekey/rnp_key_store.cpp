@@ -42,6 +42,7 @@
 #include <errno.h>
 #include <algorithm>
 #include <stdexcept>
+#include <system_error>
 
 #include <rekey/rnp_key_store.h>
 #include <librepgp/stream-packet.h>
@@ -60,14 +61,16 @@
 
 namespace rnp {
 bool
-KeyStore::load(const KeyProvider *key_provider)
+KeyStore::load(const KeyProvider *key_provider, bool skiperrors)
 {
     pgp_source_t src = {};
 
     if (format == KeyFormat::G10) {
         auto dir = rnp_opendir(path.c_str());
         if (!dir) {
-            RNP_LOG("Can't open G10 directory %s: %s", path.c_str(), strerror(errno));
+            RNP_LOG("Can't open G10 directory %s: %s",
+                    path.c_str(),
+                    std::error_code(errno, std::generic_category()).message().c_str());
             return false;
         }
 
@@ -95,19 +98,19 @@ KeyStore::load(const KeyProvider *key_provider)
         return false;
     }
 
-    bool rc = load(src, key_provider);
+    bool rc = load(src, key_provider, skiperrors);
     src.close();
     return rc;
 }
 
 bool
-KeyStore::load(pgp_source_t &src, const KeyProvider *key_provider)
+KeyStore::load(pgp_source_t &src, const KeyProvider *key_provider, bool skiperrors)
 {
     switch (format) {
     case KeyFormat::GPG:
-        return !load_pgp(src);
+        return !load_pgp(src, skiperrors);
     case KeyFormat::KBX:
-        return load_kbx(src, key_provider);
+        return load_kbx(src, key_provider, skiperrors);
     case KeyFormat::G10:
         return load_g10(src, key_provider);
     default:
@@ -134,11 +137,15 @@ KeyStore::write()
             }
         } else {
             if (errno != ENOENT) {
-                RNP_LOG("stat(%s): %s", path.c_str(), strerror(errno));
+                RNP_LOG("stat(%s): %s",
+                        path.c_str(),
+                        std::error_code(errno, std::generic_category()).message().c_str());
                 return false;
             }
             if (RNP_MKDIR(path.c_str(), S_IRWXU) != 0) {
-                RNP_LOG("mkdir(%s, S_IRWXU): %s", path.c_str(), strerror(errno));
+                RNP_LOG("mkdir(%s, S_IRWXU): %s",
+                        path.c_str(),
+                        std::error_code(errno, std::generic_category()).message().c_str());
                 return false;
             }
         }
@@ -413,7 +420,10 @@ KeyStore::add_key_sig(const pgp::Fingerprint &   keyfp,
         desig_rev = signer && (signer->fp() != key->fp());
         break;
     case PGP_SIG_REV_SUBKEY:
-        desig_rev = signer && (signer->fp() != key->primary_fp());
+        /* a subkey revocation may be issued by a designated revoker, i.e. by anyone
+         * except the subkey's primary key. A primary key (or an orphan subkey) has no
+         * primary fingerprint, and a subkey revocation does not apply to it anyway. */
+        desig_rev = signer && key->has_primary_fp() && (signer->fp() != key->primary_fp());
         break;
     default:
         break;
@@ -445,16 +455,19 @@ KeyStore::import_key(Key &srckey, bool pubkey, pgp_key_import_status_t *status)
     /* add public key */
     auto * exkey = get_key(srckey.fp());
     size_t expackets = exkey ? exkey->rawpkt_count() : 0;
+    /* secret key material may appear without adding any packet, i.e. when the offline
+     * secret key stub is replaced by the key with the material, see issue #1990 */
+    bool exsecret = exkey && exkey->has_secret();
     try {
         Key keycp(srckey, pubkey);
         disable_validation = true;
         exkey = add_key(keycp);
         disable_validation = false;
         if (!exkey) {
-            RNP_LOG("failed to add key to the keyring");
             return nullptr;
         }
-        bool changed = exkey->rawpkt_count() > expackets;
+        bool changed =
+          (exkey->rawpkt_count() > expackets) || (!exsecret && exkey->has_secret());
         if (changed || !exkey->validated()) {
             /* this will revalidate primary key with all of its subkeys */
             exkey->revalidate(*this);
@@ -467,7 +480,6 @@ KeyStore::import_key(Key &srckey, bool pubkey, pgp_key_import_status_t *status)
         return exkey;
     } catch (const std::exception &e) {
         /* LCOV_EXCL_START */
-        RNP_LOG("%s", e.what());
         disable_validation = false;
         return nullptr;
         /* LCOV_EXCL_END */

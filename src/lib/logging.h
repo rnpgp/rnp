@@ -28,14 +28,25 @@
 #define RNP_LOGGING_H_
 
 #include "config.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
+
+#if defined(__GNUC__) || defined(__clang__)
+#define RNP_LOG_PRINTF_ATTR(fmt_index, args_index) \
+    __attribute__((format(printf, fmt_index, args_index)))
+#else
+#define RNP_LOG_PRINTF_ATTR(fmt_index, args_index)
+#endif
 
 /* environment variable name */
 static const char RNP_LOG_CONSOLE[] = "RNP_LOG_CONSOLE";
 
 bool rnp_log_switch();
 void set_rnp_log_switch(int8_t);
+/* Put the switch back to the value it has at process start, undoing both
+ * set_rnp_log_switch() and the lazy RNP_LOG_CONSOLE lookup. */
+void reset_rnp_log_switch();
 void rnp_log_stop();
 void rnp_log_continue();
 
@@ -57,6 +68,25 @@ class LogStop {
         }
     }
 };
+
+/* Diagnostic log sinks (see rnp_log_set_fd() and rnp_log_set_callback() in the public
+ * API). log_write() routes to the installed sink, falling back to stderr; log_write_fp()
+ * writes to an explicit stream, bypassing the sink. */
+bool log_set_fd(int fd);
+void log_set_callback(void (*cb)(void *, const char *), void *userdata);
+void log_write(const char *func,
+               const char *filename,
+               int         line_num,
+               const char *format,
+               ...) noexcept RNP_LOG_PRINTF_ATTR(4, 5);
+void log_write_fp(FILE *      fp,
+                  const char *func,
+                  const char *filename,
+                  int         line_num,
+                  const char *format,
+                  ...) noexcept RNP_LOG_PRINTF_ATTR(5, 6);
+void log_write_plain(const char *fmt, ...) noexcept RNP_LOG_PRINTF_ATTR(1, 2);
+void log_write_fp_plain(FILE *fp, const char *fmt, ...) noexcept RNP_LOG_PRINTF_ATTR(2, 3);
 } // namespace rnp
 
 /* MSVC builds crop the computed prefix (plus the leading "src") from __FILE__;
@@ -72,16 +102,19 @@ class LogStop {
 #define __SOURCE_PATH_FILE__ (__FILE__)
 #endif
 
-#define RNP_LOG_FD(fd, ...)                                                              \
-    do {                                                                                 \
-        if (!rnp_log_switch())                                                           \
-            break;                                                                       \
-        (void) fprintf((fd), "[%s() %s:%d] ", __func__, __SOURCE_PATH_FILE__, __LINE__); \
-        (void) fprintf((fd), __VA_ARGS__);                                               \
-        (void) fprintf((fd), "\n");                                                      \
+#define RNP_LOG_FD(fd, ...)                                                             \
+    do {                                                                                \
+        if (!rnp_log_switch())                                                          \
+            break;                                                                      \
+        rnp::log_write_fp((fd), __func__, __SOURCE_PATH_FILE__, __LINE__, __VA_ARGS__); \
     } while (0)
 
-#define RNP_LOG(...) RNP_LOG_FD(stderr, __VA_ARGS__)
+#define RNP_LOG(...)                                                           \
+    do {                                                                       \
+        if (!rnp_log_switch())                                                 \
+            break;                                                             \
+        rnp::log_write(__func__, __SOURCE_PATH_FILE__, __LINE__, __VA_ARGS__); \
+    } while (0)
 
 #define RNP_LOG_KEY(msg, key)                                                           \
     do {                                                                                \
@@ -96,16 +129,19 @@ class LogStop {
 
 #if defined(ENABLE_PQC_DBG_LOG)
 
-#define RNP_LOG_FD_NO_POS_INFO(fd, ...)    \
+#define RNP_LOG_FD_NO_POS_INFO(fd, ...)             \
+    do {                                            \
+        if (!rnp_log_switch())                      \
+            break;                                  \
+        rnp::log_write_fp_plain((fd), __VA_ARGS__); \
+    } while (0)
+
+#define RNP_LOG_NO_POS_INFO(...)           \
     do {                                   \
         if (!rnp_log_switch())             \
             break;                         \
-        (void) fprintf((fd), "[LOG] ");    \
-        (void) fprintf((fd), __VA_ARGS__); \
-        (void) fprintf((fd), "\n");        \
+        rnp::log_write_plain(__VA_ARGS__); \
     } while (0)
-
-#define RNP_LOG_NO_POS_INFO(...) RNP_LOG_FD_NO_POS_INFO(stderr, __VA_ARGS__)
 
 #define RNP_LOG_U8VEC(msg, vec)                             \
     do {                                                    \

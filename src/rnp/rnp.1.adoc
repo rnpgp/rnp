@@ -58,6 +58,9 @@ Displays a short help message. No options are expected.
 *-V*, *--version*::
 Displays version information. No options are expected.
 
+*--capabilities*::
+Prints the algorithm capability report for this build as a JSON document to the stdout: one entry per known algorithm with its type, OpenPGP algorithm identifier(s) and the specification assigning them, backend availability, build gates, policy status and NIST quantum security level. No options are expected.
+
 
 === ENCRYPTION AND SIGNING
 
@@ -73,6 +76,11 @@ Specify one or more recipients.
 
 *--cipher*:::
 Select a specific cipher.
+
+*--allow-legacy-encryption*:::
+Allow encryption to legacy RSA and ElGamal recipient keys using PKCS#1 v1.5
+padding. Such encryption is disabled by the default security profile;
+decryption of existing messages remains available.
 
 *-z 0..9*, *--zlib*, *--zip*, *--bzip*:::
 Select a compression algorithm and level.
@@ -111,6 +119,9 @@ By default, the first secret key you own will be selected for signing. Apply thi
 
 *--detach*:::
 By default, the signature is stored together with signed data. This option detaches the data signature to a separate file (_file.ext.sig_).
+
+*--text*:::
+Create a canonical text document signature (OpenPGP signature type 0x01) instead of a binary document signature. LF and CRLF line endings are converted to CRLF for hashing; any other bytes, including extra CRs before LF and a trailing CR at end of file, are signed as-is.
 
 *--hash*:::
 You may want to use *--hash* option to override default hash algorithm settings. As with encryption, output may be converted to ascii via the *--armor* option. +
@@ -164,8 +175,24 @@ Additional options can be used:
 
 *--json*::: output JSON data instead of human-readable information
 *--grips*::: print out key fingerprints and grips
-*--mpi*::: print out all MPI values
-*--raw*::: print raw, hex-encoded packets too
+*--mpi*::: print out all MPI values (key material is not masked by `--strip-confidential`)
+*--raw*::: print raw, hex-encoded packets too. Cannot be combined with
+`--strip-confidential`.
+*--decrypt*::: decrypt the encrypted packets when the secret key or password is
+available, dumping the decrypted packet contents as well, including the nested
+encryption layers. Undecryptable packets are dumped as usual, without their contents.
+*--strip-confidential*::: mask confidential values in the output. User IDs and
+user attributes are replaced with `hidden`, and key IDs, fingerprints and key
+grips are replaced with consistent placeholder tokens (such as
+`hidden-keyid-1`) so that occurrences of the same key can still be matched up
+without revealing the original values. Unknown or unparsed signature subpackets
+are not emitted raw; their contents are masked as `hidden` (user attribute byte
+lengths are omitted as well). In JSON output, masked values are placeholder
+strings (`hidden`, `hidden-keyid-N`, `hidden-fingerprint-N`, `hidden-grip-N`,
+`hidden-imprint-N`) rather than hexadecimal. `--raw` cannot be combined with
+`--strip-confidential`.
+Note that `--mpi` prints key material, which is not masked. The literal data
+filename is left unchanged.
 
 *--enarmor*[=_msg_|_pubkey_|_seckey_|_sign_]::
 Convert binary data to the ASCII-armored as per OpenPGP standard.
@@ -352,10 +379,27 @@ Allow decryption of messages without integrity protection. +
 Obsolete Symmetrically Encrypted Data packets (tag 9) carry no integrity protection, so their contents may be modified by an attacker.
 By default *rnp* refuses to decrypt them. With this option such messages are decrypted, and a warning is printed.
 
+*--permissive* ::
+Skip keys and signatures which fail to parse while loading keyrings or the key file, instead of failing the whole operation. +
++
+By default *rnp* fails the operation when a keyring contains malformed material. Note that keys with an unknown or unsupported-in-this-build public key algorithm are always skipped (primary keys with all of their user ids and subkeys, or the unsupported subkey alone), regardless of this option. See *rnpkeys(1)* for the equivalent option used during key import.
+
+=== Option summary
+
+include::rnp-options.adoc[]
+
 == EXIT STATUS
 
 _0_::
   Success.
+
+_1_::
+  Operation failure, or a command-line syntax error such as an unknown option or a
+  missing option argument.
+
+_2_::
+  An invalid option value, no arguments, a conflicting command, or an
+  initialization error.
 
 _Non-zero_::
   Failure.

@@ -7,9 +7,15 @@ name: fuzzing-openssl
 # oss-fuzz. See roadmap item #19 and issue rnpgp/rnp#1988.
 
 on:
+  # Tiered CI (integration gate): the full matrix runs on the merge queue
+  # (integrated state), on release branches, and nightly (where scheduled).
+  # Direct pushes to main are validated by the smoke tier (ubuntu/macos/
+  # windows-native fast legs). INERT until the owner enables the merge
+  # queue in branch protection - see merge-queue.yml setup checklist.
+  merge_group:
+    types: [checks_requested]
   push:
     branches:
-      - main
       - 'release/**'
     paths-ignore:
       - '/*.sh'
@@ -24,22 +30,14 @@ on:
       - 'flake.lock'
       - '.github/workflows/*.yml'
       - '!.github/workflows/fuzzing-openssl.yml'
-  pull_request:
-    paths-ignore:
-      - '/*.sh'
-      - '/.*'
-      - '/_*'
-      - 'Brewfile'
-      - 'docs/**'
-      - 'include/**'
-      - '**.adoc'
-      - '**.md'
-      - '**.nix'
-      - 'flake.lock'
+  # OpenSSL-backend fuzzing runs on the merge queue and on release branches.
 
 concurrency:
   group: '${{ github.workflow }}-${{ github.job }}-${{ github.head_ref || github.ref_name }}'
   cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   fuzzing-openssl:
@@ -51,10 +49,11 @@ jobs:
       CXX: clang++
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 1
           submodules: true
+          persist-credentials: false
 
       - name: Install dependencies
         run: |
@@ -63,7 +62,7 @@ jobs:
 
       - name: Configure
         run: |
-          echo CORES="$(nproc --all)" >> $GITHUB_ENV
+          echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
           cmake -B build \
                 -DCRYPTO_BACKEND=openssl \
                 -DENABLE_FUZZERS=ON \
@@ -73,7 +72,7 @@ jobs:
                 -DCMAKE_BUILD_TYPE=Release .
 
       - name: Build fuzzers
-        run: cmake --build build --parallel ${{ env.CORES }} --target fuzz_dump fuzz_keyring fuzz_keyimport fuzz_sigimport fuzz_verify fuzz_verify_detached fuzz_keyring_kbx fuzz_keyring_g10 fuzz_encrypt_roundtrip
+        run: cmake --build build --parallel "${CORES}" --target fuzz_dump fuzz_keyring fuzz_keyimport fuzz_sigimport fuzz_verify fuzz_verify_detached fuzz_keyring_kbx fuzz_keyring_g10 fuzz_encrypt_roundtrip
 
       - name: Prepare corpus
         run: |

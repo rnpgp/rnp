@@ -1,0 +1,196 @@
+/*
+ * Encrypt/decrypt benchmarks over a fixed 1 MiB payload (issue #510).
+ *
+ * variants:
+ *   SEIPD v1 (CFB, no AEAD) and SEIPD v2 (PKESK v6 + AEAD-OCB)
+ *   recipients: RSA-2048 primary, ECDH (ECDSA P-256 primary + ECDH subkey)
+ *
+ * Copyright (c) 2026 Ribose Inc.
+ * All rights reserved.
+ */
+
+#include "bench-utils.hpp"
+
+#include <cstring>
+
+namespace rnp_bench {
+
+namespace {
+
+/* args: {recipient 0 = RSA / 1 = ECDH, seipd 0 = v1 CFB / 1 = v2 OCB} */
+class EncBench : public benchmark::Fixture {
+  public:
+    void
+    SetUp(const benchmark::State &state)
+    {
+        ffi_.reset(new Ffi());
+        switch (state.range(0)) {
+        case 0: {
+            rnp_key_handle_t key = generate_primary(ffi_->handle, "RSA", 2048, NULL, true);
+            recipient_ = key;
+            break;
+        }
+        case 1: {
+            rnp_key_handle_t key = generate_primary(ffi_->handle, "ECDSA", 0, "NIST P-256");
+            generate_subkey(ffi_->handle, key, "ECDH", "NIST P-256");
+            recipient_ = key;
+            break;
+        }
+        default:
+            throw std::runtime_error("unknown recipient code");
+        }
+    }
+
+    void
+    TearDown(const benchmark::State &)
+    {
+        if (recipient_) {
+            rnp_key_handle_destroy(recipient_);
+            recipient_ = NULL;
+        }
+        ffi_.reset();
+    }
+
+    Ffi *
+    ffi() const
+    {
+        return ffi_.get();
+    }
+    rnp_key_handle_t
+    recipient() const
+    {
+        return recipient_;
+    }
+
+  private:
+    std::unique_ptr<Ffi> ffi_;
+    rnp_key_handle_t     recipient_ = NULL;
+};
+
+void
+configure_op(rnp_op_encrypt_t op, rnp_key_handle_t recipient, int seipd)
+{
+    check(rnp_op_encrypt_add_recipient(op, recipient), "rnp_op_encrypt_add_recipient");
+    if (seipd == 0) {
+        /* v1: CFB mode, no AEAD (the default) */
+        check(rnp_op_encrypt_set_aead(op, "None"), "rnp_op_encrypt_set_aead");
+    } else {
+        /* v2: PKESK v6 + AEAD-OCB => SEIPDv2 per RFC 9580 */
+        check(rnp_op_encrypt_enable_pkesk_v6(op), "rnp_op_encrypt_enable_pkesk_v6");
+        check(rnp_op_encrypt_set_aead(op, "OCB"), "rnp_op_encrypt_set_aead");
+    }
+}
+
+void
+check_seipd_variant(rnp_op_verify_t op, benchmark::State &state, int seipd)
+{
+    char *mode = NULL;
+    char *cipher = NULL;
+    bool  valid = false;
+    check(rnp_op_verify_get_protection_info(op, &mode, &cipher, &valid),
+          "rnp_op_verify_get_protection_info");
+    const bool saw_ocb = strstr(mode, "aead") != NULL;
+    const bool right_mode = ((seipd == 1) == saw_ocb);
+    rnp_buffer_destroy(mode);
+    rnp_buffer_destroy(cipher);
+    if (!valid) {
+        state.SkipWithError("no integrity protection");
+        return;
+    }
+    if (!right_mode) {
+        state.SkipWithError("wrong protection mode");
+        return;
+    }
+}
+
+rnp_input_t
+memory_input(const void *data, size_t size)
+{
+    rnp_input_t input = NULL;
+    check(rnp_input_from_memory(&input, static_cast<const uint8_t *>(data), size, false),
+          "rnp_input_from_memory");
+    return input;
+}
+
+rnp_output_t
+memory_output()
+{
+    rnp_output_t output = NULL;
+    check(rnp_output_to_memory(&output, 0), "rnp_output_to_memory");
+    return output;
+}
+
+} // namespace
+
+BENCHMARK_DEFINE_F(EncBench, Encrypt)
+(benchmark::State &state)
+{
+    const auto &payload = payload_1mib();
+    state.SetLabel((state.range(1) == 0 ? "SEIPD v1 CFB/" : "SEIPD v2 OCB/") +
+                   recipient_name(state.range(0)));
+    for (auto _ : state) {
+        rnp_input_t      input = memory_input(payload.data(), payload.size());
+        rnp_output_t     output = memory_output();
+        rnp_op_encrypt_t op = NULL;
+        check(rnp_op_encrypt_create(&op, ffi()->handle, input, output),
+              "rnp_op_encrypt_create");
+        configure_op(op, recipient(), state.range(1));
+        check(rnp_op_encrypt_execute(op), "rnp_op_encrypt_execute");
+        check(rnp_op_encrypt_destroy(op), "rnp_op_encrypt_destroy");
+        check(rnp_output_destroy(output), "rnp_output_destroy");
+        check(rnp_input_destroy(input), "rnp_input_destroy");
+    }
+}
+
+BENCHMARK_DEFINE_F(EncBench, Decrypt)
+(benchmark::State &state)
+{
+    /* encrypt the payload once; the benchmark measures decryption only */
+    const auto & payload = payload_1mib();
+    rnp_input_t  input = memory_input(payload.data(), payload.size());
+    rnp_output_t out = memory_output();
+    {
+        rnp_op_encrypt_t op = NULL;
+        check(rnp_op_encrypt_create(&op, ffi()->handle, input, out), "rnp_op_encrypt_create");
+        configure_op(op, recipient(), state.range(1));
+        check(rnp_op_encrypt_execute(op), "rnp_op_encrypt_execute");
+        check(rnp_op_encrypt_destroy(op), "rnp_op_encrypt_destroy");
+    }
+    check(rnp_input_destroy(input), "rnp_input_destroy");
+    uint8_t *ctbuf = NULL;
+    size_t   ctlen = 0;
+    check(rnp_output_memory_get_buf(out, &ctbuf, &ctlen, true), "rnp_output_memory_get_buf");
+    check(rnp_output_destroy(out), "rnp_output_destroy");
+    std::unique_ptr<uint8_t, void (*)(void *)> ct_guard{
+      ctbuf, [](void *p) { rnp_buffer_destroy(p); }};
+
+    state.SetLabel((state.range(1) == 0 ? "SEIPD v1 CFB/" : "SEIPD v2 OCB/") +
+                   recipient_name(state.range(0)));
+    for (auto _ : state) {
+        rnp_input_t     ct = memory_input(ct_guard.get(), ctlen);
+        rnp_output_t    pt = memory_output();
+        rnp_op_verify_t op = NULL;
+        check(rnp_op_verify_create(&op, ffi()->handle, ct, pt), "rnp_op_verify_create");
+        check(rnp_op_verify_execute(op), "rnp_op_verify_execute");
+        check_seipd_variant(op, state, state.range(1));
+        check(rnp_op_verify_destroy(op), "rnp_op_verify_destroy");
+        check(rnp_output_destroy(pt), "rnp_output_destroy");
+        check(rnp_input_destroy(ct), "rnp_input_destroy");
+    }
+}
+
+static const bool enc_registered = [] {
+    BENCHMARK_REGISTER_F(EncBench, Encrypt)
+      ->Args({0, 0})
+      ->Args({0, 1})
+      ->Args({1, 0})
+      ->Args({1, 1});
+    BENCHMARK_REGISTER_F(EncBench, Decrypt)
+      ->Args({0, 0})
+      ->Args({0, 1})
+      ->Args({1, 0})
+      ->Args({1, 1});
+    return true;
+}();
+
+} // namespace rnp_bench

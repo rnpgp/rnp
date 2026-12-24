@@ -24,6 +24,8 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#include <algorithm>
+
 #include "rnp.h"
 #include <rekey/rnp_key_store.h>
 #include <rnp/rnpcfg.h>
@@ -171,7 +173,31 @@ TEST_F(rnp_tests, rnpkeys_generatekey_testSignature)
                     assert_int_equal(rnp_unlink("dummyfile.dat.pgp"), -1);
                     continue;
                 }
+                bool secure = hash_secure(
+                  rnp.ffi, hashAlg[i], RNP_SECURITY_VERIFY_DATA, global_ctx.time());
+                if (!secure) {
+                    /* weak hashes are refused for signing unless the profile allows them */
+                    assert_false(cli_rnp_protect_file(&rnp));
+                    rnp_unlink("dummyfile.dat.pgp");
+                    assert_rnp_success(rnp_add_security_rule(rnp.ffi,
+                                                             RNP_FEATURE_HASH_ALG,
+                                                             hashAlg[i],
+                                                             RNP_SECURITY_OVERRIDE,
+                                                             0,
+                                                             RNP_SECURITY_DEFAULT));
+                }
                 assert_true(cli_rnp_protect_file(&rnp));
+                if (!secure) {
+                    size_t removed = 0;
+                    assert_rnp_success(rnp_remove_security_rule(rnp.ffi,
+                                                                RNP_FEATURE_HASH_ALG,
+                                                                hashAlg[i],
+                                                                RNP_SECURITY_DEFAULT,
+                                                                RNP_SECURITY_OVERRIDE,
+                                                                0,
+                                                                &removed));
+                    assert_int_equal(removed, 1);
+                }
                 if (pipefd[0] != -1) {
                     close(pipefd[0]);
                     pipefd[0] = -1;
@@ -284,6 +310,7 @@ TEST_F(rnp_tests, rnpkeys_generatekey_testEncryption)
         for (unsigned int armored = 0; armored <= 1; ++armored) {
             /* Set up rnp and encrypt the dataa */
             assert_true(setup_cli_rnp_common(&rnp, RNP_KEYSTORE_GPG, NULL, NULL));
+            assert_true(allow_legacy_encryption(rnp.ffi));
             enable_insecure_ciphers(rnp.ffi);
             /* Load keyring */
             assert_true(rnp.load_keyrings(false));
@@ -341,7 +368,7 @@ TEST_F(rnp_tests, rnpkeys_generatekey_verifySupportedHashAlg)
     /* Generate key for each of the hash algorithms. Check whether key was generated
      * successfully */
 
-    const char *hashAlg[] = {"MD5",
+    const char *              hashAlg[] = {"MD5",
                              "SHA1",
                              "SHA256",
                              "SHA384",
@@ -355,17 +382,27 @@ TEST_F(rnp_tests, rnpkeys_generatekey_verifySupportedHashAlg)
                              "sha512",
                              "sha224",
                              "sm3"};
-    const char *keystores[] = {RNP_KEYSTORE_GPG, RNP_KEYSTORE_GPG21, RNP_KEYSTORE_KBX};
-    cli_rnp_t   rnp = {};
+    std::vector<const char *> keystores = {
+      RNP_KEYSTORE_GPG, RNP_KEYSTORE_GPG21, RNP_KEYSTORE_KBX};
+    cli_rnp_t rnp = {};
+
+    /* The GPG21 keystore saves the secret keys in the G10 format. */
+    if (!g10_enabled()) {
+        keystores.erase(std::remove(keystores.begin(), keystores.end(), RNP_KEYSTORE_GPG21),
+                        keystores.end());
+    }
 
     for (size_t i = 0; i < ARRAY_SIZE(hashAlg); i++) {
-        const char *keystore = keystores[i % ARRAY_SIZE(keystores)];
+        const char *keystore = keystores[i % keystores.size()];
         /* Setting up rnp again and decrypting memory */
         printf("keystore: %s, hashalg %s\n", keystore, hashAlg[i]);
         /* Generate key with specified hash algorithm */
-        bool supported = hash_supported(hashAlg[i]);
-        assert_true(generate_test_key(keystore, hashAlg[i], hashAlg[i], NULL) == supported);
-        if (!supported) {
+        bool        supported = hash_supported(hashAlg[i]);
+        std::string lhash = lowercase(hashAlg[i]);
+        bool        weak_key_sig = (lhash == "md5") || (lhash == "sha1");
+        assert_true(generate_test_key(keystore, hashAlg[i], hashAlg[i], NULL) ==
+                    (supported && !weak_key_sig));
+        if (!supported || weak_key_sig) {
             continue;
         }
         /* Load and check key */
@@ -409,11 +446,18 @@ TEST_F(rnp_tests, rnpkeys_generatekey_verifyUserIdOption)
                              "rnpkeys_generatekey_verifyUserIdOption_SHA512",
                              "rnpkeys_generatekey_verifyUserIdOption_SHA224"};
 
-    const char *keystores[] = {RNP_KEYSTORE_GPG, RNP_KEYSTORE_GPG21, RNP_KEYSTORE_KBX};
-    cli_rnp_t   rnp = {};
+    std::vector<const char *> keystores = {
+      RNP_KEYSTORE_GPG, RNP_KEYSTORE_GPG21, RNP_KEYSTORE_KBX};
+    cli_rnp_t rnp = {};
+
+    /* The GPG21 keystore saves the secret keys in the G10 format. */
+    if (!g10_enabled()) {
+        keystores.erase(std::remove(keystores.begin(), keystores.end(), RNP_KEYSTORE_GPG21),
+                        keystores.end());
+    }
 
     for (size_t i = 0; i < ARRAY_SIZE(userIds); i++) {
-        const char *keystore = keystores[i % ARRAY_SIZE(keystores)];
+        const char *keystore = keystores[i % keystores.size()];
         /* Generate key with specified hash algorithm */
         assert_true(generate_test_key(keystore, userIds[i], "SHA256", NULL));
 
@@ -466,7 +510,7 @@ TEST_F(rnp_tests, rnpkeys_generatekey_verifykeyHomeDirOption)
     assert_int_equal(keycount, 2);
 
     std::string userid =
-      fmt("RSA (Encrypt or Sign) 1024-bit key <%s@localhost>", getenv_logname());
+      fmt("RSA (Encrypt or Sign) 1024-bit key <%s@localhost>", getenv_logname().c_str());
     rnp_key_handle_t handle = NULL;
     assert_rnp_success(rnp_locate_key(rnp.ffi, "userid", userid.c_str(), &handle));
     assert_non_null(handle);
@@ -541,7 +585,7 @@ TEST_F(rnp_tests, rnpkeys_generatekey_verifykeyKBXHomeDirOption)
     assert_rnp_success(rnp_get_public_key_count(rnp.ffi, &keycount));
     assert_int_equal(keycount, 2);
     std::string userid =
-      fmt("RSA (Encrypt or Sign) 1024-bit key <%s@localhost>", getenv_logname());
+      fmt("RSA (Encrypt or Sign) 1024-bit key <%s@localhost>", getenv_logname().c_str());
     rnp_key_handle_t handle = NULL;
     assert_rnp_success(rnp_locate_key(rnp.ffi, "userid", userid.c_str(), &handle));
     assert_non_null(handle);
@@ -1077,6 +1121,28 @@ TEST_F(rnp_tests, rnpkeys_generatekey_nonInteractiveAlgFlags)
         assert_false(ops.has(CFG_KG_PRIMARY_BITS));
         assert_false(ops.has(CFG_KG_SUBKEY_BITS));
         assert_true(ops.get_bool(CFG_KG_V6_KEY));
+    }
+#endif
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* Preset PSK primary uses the configured 128/192/256 bit size */
+    {
+        rnp_cfg ops;
+        ops.set_int(CFG_NUMBITS, 128);
+        ops.set_int(CFG_S2K_ITER, 1);
+        ops.set_str(CFG_KG_PRIMARY_ALG, RNP_ALGNAME_PERSISTENT_SYMMETRIC);
+        assert_true(cli_rnp_set_generate_params(ops));
+        assert_true(
+          check_cfg_props(ops, RNP_ALGNAME_PERSISTENT_SYMMETRIC, "", NULL, NULL, 128, 0));
+        assert_false(ops.has(CFG_KG_SUBKEY_ALG));
+        assert_true(ops.get_bool(CFG_KG_V6_KEY));
+    }
+    /* other bit sizes are rejected for persistent symmetric keys */
+    {
+        rnp_cfg ops;
+        ops.set_int(CFG_NUMBITS, 1024);
+        ops.set_int(CFG_S2K_ITER, 1);
+        ops.set_str(CFG_KG_PRIMARY_ALG, RNP_ALGNAME_PERSISTENT_SYMMETRIC);
+        assert_false(cli_rnp_set_generate_params(ops));
     }
 #endif
 }

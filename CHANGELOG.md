@@ -1,5 +1,147 @@
 ## Changelog
 
+### 0.19.0-rc.2 [2026-12-24]
+
+#### Added
+
+* Add PKCS#11 HSM key support: bind keys to token objects with `rnp_key_set_pkcs11()`, delegate RSA, ECDSA and EdDSA signing and RSA/ECDH PKESK decryption to the token through the runtime-loaded module (`rnp_ffi_set_pkcs11_module()`), and query bindings with `rnp_key_is_on_pkcs11()` and `rnp_key_get_pkcs11_info()`.
+* Add OpenPGP smartcard (PC/SC) support: card-backed signing, certification, expiration updates, revocation and decryption with smartcard stub keys, the `rnp_token_*` management API (card status, PINs, KDF, reset and erase, on-card key generation and import), raw card algorithm attributes, and an extensible algorithm-handler registry for future card algorithms.
+* Extend `rnpsop` with the remaining Stateless OpenPGP subcommands (`armor`, `dearmor`, `inline-detach`, `sign`, `inline-sign`, `encrypt`, `decrypt`, `generate-key`, `revoke-key`, `certify-userid`, `merge-certs`, `change-key-password`, `extract-cert` and `validate-userid`).
+* Make the security profile action-aware: add `RNP_SECURITY_SIGN_KEY`,
+  `RNP_SECURITY_SIGN_DATA`, `RNP_SECURITY_ENCRYPT`, `RNP_SECURITY_DECRYPT` and
+  `RNP_SECURITY_GENERATE_KEY` flags (and matching `SecurityAction` values) so
+  rules can differ between encryption and decryption and between signing and
+  verification. Public-key algorithm names such as `RSA` and `ELGAMAL` now
+  cover every algorithm identifier in the family.
+* Mark legacy PKCS#1 v1.5 public-key encryption (RSA and ElGamal PKESK) as
+  insecure by default for encryption, rejecting it for new encryption
+  following RFC 9580 (which prohibits ElGamal encryption and deprecates
+  PKCS#1 v1.5), while keeping decryption of existing messages available.
+  Modern encryption subkeys are selected automatically; explicit opt-in is
+  available through
+  `rnp --allow-legacy-encryption`, `rnp_add_security_rule()` with
+  `RNP_SECURITY_ENCRYPT`, and the `rnpsop encrypt --profile=compatibility`
+  profile (alias `rfc4880`). Rejection returns
+  `RNP_ERROR_DEPRECATED_ALGORITHM`.
+* Scope the deprecated 64-bit block ciphers (`CAST5`, `3DES`, `IDEA`,
+  `BLOWFISH`) to encryption; decryption of existing data remains permitted
+  (except where the FIPS profile disables the algorithm). SHA-1 signature
+  generation is likewise controlled by explicit signing rules.
+* Add the `update-key` subcommand to `rnpsop`, refreshing expiration dates on
+  keys nearing expiry and upgrading weak self-signature hashes, with support for
+  `--signing-only`, `--with-key-password` and `--merge-certs`.
+* Add `libsopv` (`ENABLE_SOPV`, on by default): a shared library implementing
+  the verification-only Stateless OpenPGP C API (`sopv.h`, version 1.2 with
+  `validate-userid`; target certificates are supplied through the
+  `sop_op_validate_userid_add_certs` extension) built from the librnp objects
+  without depending on `librnp.so`, installed with ELF SONAME `libsopv.so.0`;
+  the library is in the `sopv` runtime install component and the CC0 `sopv.h`
+  header in the `sopv_development` component (RPM packages `libsopv0` and
+  `libsopv0-devel`).
+* Add `rnp_log_set_fd()` and `rnp_log_set_callback()` to direct the library's diagnostic
+  log output to a file descriptor or a callback with user context instead of `stderr`.
+  Installing a sink enables logging; passing `-1`/`NULL` restores the default.
+* Add `encrypt` and `decrypt` subcommands to `rnpsop`, with certificate and password
+  recipients, encrypt-and-sign, `--session-key-out` and `--with-session-key` session key
+  stashing, `--profile` and `--for` selection, and decryption-time signature verification
+  via `--verifications-out` and `--verify-with`. Add the supporting FFI calls
+  `rnp_op_encrypt_set_text()`, `rnp_op_encrypt_get_session_key()`,
+  `rnp_op_verify_add_session_key()`, `rnp_op_verify_get_session_key()` and
+  `rnp_key_get_key_flags()`.
+* Add the `--text` option to `rnp --sign` to create canonical text document
+  signatures (OpenPGP signature type 0x01).
+* Add the `rfc9580` (alias `performance`) and `rfc9980` (alias `security`) profiles to
+  `rnpsop generate-key`: v6 certificates with ED448/X448 and
+  ML-DSA-65+Ed25519/ML-KEM-768+X25519 respectively, with the user ID optional as
+  permitted for v6 certificates. The RSA 4096 profile is named `rfc4880` (aliases
+  `default`, `compatibility`); `performance` and `security` previously selected the
+  default profile and now select the new profiles.
+* Add the `ENABLE_G10` CMake option (on by default). Building with `ENABLE_G10=Off`
+  excludes the G10 key store (the GnuPG-style s-expression key format used for the
+  `private-keys-v1.d` directory of a GnuPG home) together with its `sexpp` library
+  dependency, so the `libsexpp` submodule is not needed for such builds. The G10
+  key store FFI entry points keep their symbols, and loading from or saving to
+  a G10 key store returns `RNP_ERROR_NOT_SUPPORTED`.
+* Add `rnp --capabilities`, printing a machine-readable JSON report of the algorithms known
+  to rnp and their status in the running build: OpenPGP algorithm identifiers with the
+  specification assigning them, backend availability, build gates, policy status and NIST
+  quantum security level. The report is generated from the new single-source algorithm
+  registry (`src/lib/crypto/alg_registry.cpp`), which a consistency test keeps in sync
+  with the compiled-in capabilities of both crypto backends.
+* SM2, SM3 and SM4 for the OpenSSL backend (`ENABLE_SM2` is on by default there now,
+  as it already was for Botan): SM2 key generation, signatures and encryption work on
+  OpenSSL 3.x, with the ciphertext and signature formats staying compatible with the
+  Botan backend. LibreSSL ships none of the three algorithms, and OpenSSL 1.1.1 cannot
+  combine RSA with SM3, so the feature still turns itself off on both. (#1877)
+* Add `rnp_key_add_photo()` FFI function to add a photo ID (User Attribute packet
+  with an Image Attribute subpacket, JPEG or PNG) to a secret primary key, and
+  `rnp_uid_get_photo()` to extract the image and detected format from a photo
+  User Attribute. Add `rnpkeys --edit-key --add-photo FILE` to add a photo ID and
+  `rnpkeys --showphoto KEY` to extract the photo ID to stdout or `--output`.
+
+#### General
+
+* Write and parse KBX version 2 PGP blobs for v5/v6 keys with 32-byte fingerprints, restoring GnuPG interoperability and making keyrings saved by earlier versions readable so the affected keys can be recovered.
+* Canonical text signatures (type 0x01) now convert only LF and CRLF line
+  endings to CRLF for hashing. Extra CRs before LF, lone CRs and a trailing CR
+  at end of file are hashed as content, so texts differing only in CR runs are
+  no longer treated as the same signed document. This matches other OpenPGP
+  implementations using the `\r?\n` -> `\r\n` canonicalization. Signatures
+  over such text created by older implementations that collapsed repeated CRs
+  are no longer verified; no compatibility fallback is provided because it
+  would restore the document ambiguity. (#2771)
+* Compute the AEAD chunk size with an unsigned `size_t` shift in the writer, as the
+  reader already does, so the computation is well-defined on 32-bit platforms (#1627).
+* Do not print the notice about the empty keyring directory when `rnpkeys` runs
+  the key generation command, since the keyrings are about to be filled by the
+  generation itself. The notice is still displayed for the other commands. (#2214)
+* Write UTF-8 output correctly to the Windows console: the console output code page is
+  switched to UTF-8 for the duration of `rnp` and `rnpkeys` and restored afterwards, so
+  non-ASCII output such as userids is no longer displayed as mojibake. Output redirected
+  to a file or a pipe is left untouched. (#1370)
+* Check that the home directory is actually writable on Windows by creating and
+  removing a test file, since `_waccess()` reports success for write access on
+  directories regardless of the ACLs and the read-only attribute, so a
+  non-writable home directory passed the check and failed later with a
+  confusing error while setting up the keystore. (#1515)
+* Expand a leading tilde in the `--homedir` path (`~`, `~/...`, and `~user/...`),
+  as GnuPG does, instead of looking for a directory literally named `~`. (#110)
+* Write CLI output through a temporary file in the target directory and rename it
+  when the operation succeeds, so a failed verification, decryption, signing or
+  encryption no longer leaves a truncated output file behind. (#573)
+* CLI validation fixes made while sharing the option definitions:
+  `--pass-fd` now requires a numeric descriptor, `--numtries unlimited` works,
+  empty `--recipient` values and invalid compression levels fail instead of being
+  ignored, `rnp --results` writes to the results stream, `--help` no longer
+  conflicts with a command, and `rnpkeys --help` reports the correct default RSA
+  key size (3072). (#2774)
+
+#### Changed
+
+* Size the AES key-wrap algorithm name buffers so that GCC
+  `-Wformat-truncation` does not warn on the `AES-%zu` formatting in the Botan
+  backend code.
+* `rnp`, `rnpkeys` and `rnpsop` now share one command/option definition table and
+  option parser instead of three independent parsers. Options are parsed into
+  typed option structures, `--help` and the man page option summaries are
+  generated from the shared definitions, and a drift test keeps the checked-in
+  man fragments in sync. The exit-code mapping is centralised and documented in
+  the man pages. Existing option spellings, aliases and argument syntax remain
+  compatible. (#2774)
+* Rename the feature-indicator macros defined in `<rnp/rnp_export.h>` from
+  `RNP_EXPERIMENTAL_CRYPTO_REFRESH` and `RNP_EXPERIMENTAL_PQC` to
+  `RNP_CRYPTO_REFRESH` and `RNP_PQC`, as crypto-refresh (RFC 9580) and
+  post-quantum support are no longer experimental. Callers gating on the old
+  names must update their preprocessor checks.
+
+#### Security
+
+* Harden the `libsopv` parsers and verification policy: reject malformed packet streams and cleartext armor, enforce the weak-hash policy, and fix an off-by-one read in cleartext armor validation.
+
+#### FFI
+
+* Define the RFC 9980 `RNP_ALGNAME_*` post-quantum algorithm name macros unconditionally in `<rnp/rnp.h>` so callers do not need `RNP_PQC` defined just to reference algorithm names; use `rnp_supports_feature()` to query runtime availability.
+
 ### 0.19.0-rc.1 [2026-12-08]
 
 #### Added

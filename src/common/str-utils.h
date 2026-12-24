@@ -58,5 +58,29 @@ std::wstring wstr_from_utf8(const char *first, const char *last);
 std::wstring wstr_from_utf8(const std::string &s);
 std::string  wstr_to_utf8(const wchar_t *ws);
 std::string  wstr_to_utf8(const std::wstring &ws);
+
+/**
+ * @brief Make the console decode the UTF-8 bytes written to it for the
+ *        lifetime of the object, restoring the previous code page afterwards.
+ *
+ * Strings are handled as UTF-8 throughout the CLI (arguments arrive as UTF-16
+ * through wmain and are converted), but the Windows console decodes the bytes
+ * written to it using the console output code page, which defaults to the
+ * system ANSI code page. Non-ASCII output, such as a userid, therefore shows
+ * up as mojibake (issue #1370).
+ *
+ * Only a real console is touched: when both stdout and stderr are redirected
+ * to a file or a pipe nothing is changed, so the consumer of the redirected
+ * output still receives the raw UTF-8 bytes.
+ */
+class win_console_utf8 {
+    unsigned prev_cp_;
+
+  public:
+    win_console_utf8();
+    ~win_console_utf8();
+    win_console_utf8(const win_console_utf8 &) = delete;
+    win_console_utf8 &operator=(const win_console_utf8 &) = delete;
+};
 #endif // _WIN32
 #endif

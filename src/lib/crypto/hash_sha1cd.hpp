@@ -33,7 +33,7 @@
 namespace rnp {
 class Hash_SHA1CD : public Hash {
   private:
-    SHA1_CTX ctx_;
+    sha1dc_ctx ctx_;
 
     Hash_SHA1CD();
     Hash_SHA1CD(const Hash_SHA1CD &src);
@@ -46,6 +46,13 @@ class Hash_SHA1CD : public Hash {
 
     void add(const void *buf, size_t len) override;
     void finish(uint8_t *digest) override;
+
+    /* True once a SHA-1 collision block has been detected and mitigated. */
+    bool
+    collision_detected() const
+    {
+        return ctx_.collision != 0;
+    }
 };
 
 } // namespace rnp

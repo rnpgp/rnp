@@ -1,0 +1,8 @@
+{
+  "exit": 19,
+  "stdout": [],
+  "stderr": [
+    "rnpsop: verify requires a SIGNATURES argument",
+    ""
+  ]
+}

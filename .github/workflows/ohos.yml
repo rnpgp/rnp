@@ -32,9 +32,15 @@
 name: ohos
 
 on:
+  # Tiered CI (integration gate): the full matrix runs on the merge queue
+  # (integrated state), on release branches, and nightly (where scheduled).
+  # Direct pushes to main are validated by the smoke tier (ubuntu/macos/
+  # windows-native fast legs). INERT until the owner enables the merge
+  # queue in branch protection - see merge-queue.yml setup checklist.
+  merge_group:
+    types: [checks_requested]
   push:
     branches:
-      - main
       - 'release/**'
     paths-ignore:
       - '/*.sh'
@@ -48,17 +54,29 @@ on:
       - 'flake.lock'
       - '.github/workflows/*.yml'
       - '!.github/workflows/ohos.yml'
+  # Tiered CI (Tier 3 nightly + optional tier): runs on the merge queue, on
+  # release branches, and nightly on a schedule. The original positive-path pull_request
+  # trigger is kept: build-system changes are the risk surface for the
+  # OpenHarmony cross-compile, and this workflow is OPTIONAL (never a merge
+  # gate). On demand:
+  #   gh workflow run ohos.yml --ref <pr-branch>
+  schedule:
+    # Nightly, staggered from the other Tier 3 workflows
+    - cron: '47 2 * * *'
+  workflow_dispatch:
   pull_request:
     paths:
       - 'CMakeLists.txt'
       - 'cmake/**'
       - 'src/lib/CMakeLists.txt'
       - 'src/libsexpp/CMakeLists.txt'
-      - '.github/workflows/ohos.yml'
 
 concurrency:
   group: '${{ github.workflow }}-${{ github.job }}-${{ github.head_ref || github.ref_name }}'
   cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   aarch64-ohos-smoke:
@@ -79,10 +97,11 @@ jobs:
       BOTAN_VERSION: "3.9.0"
     steps:
       - name: Checkout rnp
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 1
           submodules: true
+          persist-credentials: false
 
       - name: Install host build deps
         run: |
@@ -94,7 +113,7 @@ jobs:
       # the released SDKs as GitHub release assets and ships an installer
       # action with caching; the Rust-for-OHOS ecosystem uses this in CI.
       - name: Set up OHOS SDK (native NDK component)
-        uses: openharmony-rs/setup-ohos-sdk@v1.0.0
+        uses: openharmony-rs/setup-ohos-sdk@eb82b94ef522b07269679195c2512f22e922ef3b # v1.0.0
         with:
           version: ${{ env.OHOS_SDK_VERSION }}
           components: 'native'
@@ -108,12 +127,13 @@ jobs:
           SYSROOT="${NDK}/sysroot"
           test -f "$TOOLCHAIN"
           test -d "$SYSROOT/usr/lib/aarch64-linux-ohos"
-          echo "TOOLCHAIN=$TOOLCHAIN" >> $GITHUB_ENV
-          echo "SYSROOT=$SYSROOT" >> $GITHUB_ENV
+          echo "TOOLCHAIN=$TOOLCHAIN" >> "$GITHUB_ENV"
+          echo "SYSROOT=$SYSROOT" >> "$GITHUB_ENV"
 
       - name: Cache cross-built Botan
         id: cache-botan
-        uses: actions/cache@v4
+        # zizmor: ignore[cache-poisoning] only write-access triggers can write these caches
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/ohos-deps/botan
           key: ohos-botan-${{ env.BOTAN_VERSION }}-${{ env.OHOS_SDK_VERSION }}
@@ -139,7 +159,7 @@ jobs:
             --without-documentation \
             --disable-shared-library \
             --minimized-build \
-            --enable-modules="$(cat "$GITHUB_WORKSPACE/ci/botan3-pqc-modules" | tr '\n' ',')" \
+            --enable-modules="$(tr '\n' ',' < "$GITHUB_WORKSPACE/ci/botan3-pqc-modules")" \
             --prefix="$HOME/ohos-deps/botan"
           # Botan declares explicit_bzero for all linux targets (build-data
           # os/linux.txt), but OHOS musl's declaration is feature-gated out
@@ -159,6 +179,7 @@ jobs:
             -DCMAKE_SYSROOT="${SYSROOT}" \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_SHARED_LIBS=OFF \
+            -DENABLE_SOPV=OFF \
             -DBUILD_TESTING=OFF \
             -DENABLE_DOC=OFF \
             -DDOWNLOAD_GTEST=OFF \
@@ -180,7 +201,7 @@ jobs:
           file "$OBJ" | tee /dev/stderr | grep -q 'ELF 64-bit LSB.*aarch64'
 
       - name: Upload librnp artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: librnp-aarch64-linux-ohos
           path: |

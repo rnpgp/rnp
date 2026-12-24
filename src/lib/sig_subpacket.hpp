@@ -955,6 +955,280 @@ class IntendedRecipientFingerprint : public Raw {
 };
 #endif
 
+/* Replacement key signature subpacket (draft-ietf-openpgp-replacementkey).
+ * Type 100 is the TEMPORARY code point assigned by the draft and collides
+ * with the private/experimental range until a permanent one is assigned. */
+class ReplacementKey : public Raw {
+  public:
+    /* The constants below are enumerators instead of static constexpr members: an
+     * enumerator is not an object, so it needs no out-of-class definition in any C++
+     * standard. A constexpr member would need one where the library is built as C++11,
+     * and that definition collides with the implicitly inline one a C++17 translation
+     * unit emits (the test executable is built as C++17). */
+    /* 0x01 of the class octet: the targets are the deprecated primary key(s)
+     * this key replaces; otherwise the single target is this key's replacement. */
+    enum : uint8_t { FLAG_BACKWARD_REFERENCES = 0x01 };
+    /* Imprint digest per draft section 4.1.1: SHA3-256 for all target key
+     * versions, guarding the reference against weaker fingerprint digests. */
+    enum : size_t {
+        IMPRINT_LEN = 32,
+        V4_FINGERPRINT_LEN = 20, /* v4 fingerprint length of a target key */
+        V5_FINGERPRINT_LEN = 32, /* v5 fingerprint length of a target key */
+        V6_FINGERPRINT_LEN = 32  /* v6 fingerprint length of a target key */
+    };
+
+    struct Target {
+        uint8_t              version{};
+        std::vector<uint8_t> fingerprint; /* empty when the version is unknown */
+        std::vector<uint8_t> imprint;
+        /* Verbatim record body for records this implementation does not
+         * interpret (unknown version, or malformed and skipped per the
+         * draft), so a round-trip preserves the subpacket byte-for-byte. */
+        std::vector<uint8_t> raw;
+        /* True when raw holds the verbatim record body, including the empty
+         * body of a zero-length malformed record. */
+        bool raw_present{};
+
+        /* True when this implementation understood the target record: the
+         * version is one we accept (4, 5 or 6, as draft section 4.1.1 covers
+         * target keys of version 6 or less), its fingerprint has the
+         * corresponding length, and the SHA3-256 imprint is present.
+         * Unknown-version and malformed records are kept only in raw and must
+         * be ignored. */
+        bool
+        understood() const noexcept
+        {
+            if (!raw.empty() || raw_present || (imprint.size() != IMPRINT_LEN)) {
+                return false;
+            }
+            return ((version == 4) && (fingerprint.size() == V4_FINGERPRINT_LEN)) ||
+                   ((version == 5) && (fingerprint.size() == V5_FINGERPRINT_LEN)) ||
+                   ((version == 6) && (fingerprint.size() == V6_FINGERPRINT_LEN));
+        }
+    };
+
+  private:
+    uint8_t             class_{};
+    std::vector<Target> targets_;
+    size_t              record_count_{};
+    /* The subpacket body is malformed (empty, zero records, an unexpected
+     * number of records for its class, or a truncated/overrunning record).
+     * The object is kept so the enclosing signature still parses; callers
+     * must ignore the subpacket's contents, as required by the draft. */
+    bool malformed_{};
+    /* True for a subpacket parsed from an empty body, which must round-trip
+     * to an empty body rather than synthesizing a class octet. */
+    bool empty_body_{};
+    /* Raw bytes from the first malformed/overrunning record length onwards,
+     * preserved verbatim for write_data(). */
+    std::vector<uint8_t> raw_tail_;
+
+  protected:
+    void write_data() override;
+    bool parse_data(const uint8_t *data, size_t size) override;
+
+  public:
+    ReplacementKey(bool hashed = true, bool critical = false)
+        : Raw(Type::Private_100, hashed, critical)
+    {
+    }
+
+    uint8_t
+    raw_class() const noexcept
+    {
+        return class_;
+    }
+
+    void
+    set_raw_class(uint8_t value) noexcept
+    {
+        class_ = value;
+        data_.clear();
+        empty_body_ = false;
+    }
+
+    bool
+    malformed() const noexcept
+    {
+        return malformed_;
+    }
+
+    bool
+    backward_references() const noexcept
+    {
+        return class_ & FLAG_BACKWARD_REFERENCES;
+    }
+
+    const std::vector<Target> &
+    targets() const noexcept
+    {
+        return targets_;
+    }
+
+    void
+    set_targets(const std::vector<Target> &targets)
+    {
+        targets_ = targets;
+        record_count_ = targets.size();
+        malformed_ = false;
+        empty_body_ = false;
+        raw_tail_.clear();
+        data_.clear();
+    }
+
+    RawPtr clone() const override;
+};
+
+/* Typed visitor for signature subpacket values.  The base implementation of
+ * each typed overload falls back to visit(const Raw &), so a renderer only
+ * overrides the subpacket types it knows how to render. */
+class Visitor {
+  public:
+    virtual ~Visitor() = default;
+
+    virtual void visit(const Raw &subpkt) = 0;
+
+    virtual void
+    visit(const CreationTime &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const ExpirationTime &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const ExportableCert &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const Trust &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const RegExp &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const Revocable &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const KeyExpirationTime &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const PreferredSymmetric &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const RevocationKey &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const IssuerKeyID &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const NotationData &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const PreferredHash &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const PreferredCompress &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const KeyserverPrefs &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const PreferredKeyserver &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const PrimaryUserID &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const PolicyURI &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const KeyFlags &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const SignersUserID &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const RevocationReason &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const Features &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const EmbeddedSignature &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+    virtual void
+    visit(const IssuerFingerprint &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+#if defined(ENABLE_CRYPTO_REFRESH)
+    virtual void
+    visit(const IntendedRecipientFingerprint &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+#endif
+    virtual void
+    visit(const PreferredAEAD &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+#if defined(ENABLE_CRYPTO_REFRESH)
+    virtual void
+    visit(const PreferredAEADv6 &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+#endif
+    virtual void
+    visit(const ReplacementKey &subpkt)
+    {
+        visit(static_cast<const Raw &>(subpkt));
+    }
+};
+
 class List {
   public:
     std::vector<RawPtr> items;

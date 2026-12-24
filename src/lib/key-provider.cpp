@@ -76,6 +76,12 @@ KeySearch::create(const std::string &uid)
 }
 
 std::unique_ptr<KeySearch>
+KeySearch::create_hidden()
+{
+    return std::unique_ptr<KeySearch>(new KeyIDSearch(pgp::KeyID{}, true));
+}
+
+std::unique_ptr<KeySearch>
 KeySearch::create(const std::string &name, const std::string &value)
 {
     auto type = find_type(name);
@@ -123,7 +129,11 @@ KeySearch::create(const std::string &name, const std::string &value)
 bool
 KeyIDSearch::matches(const Key &key) const
 {
-    return (key.keyid() == keyid_) || (keyid_ == pgp::KeyID({}));
+    /* An all-zero keyid identifies no key (RFC 9580, Section 5.1.8 describes it as the
+     * hidden recipient marker), so it must only match when the search was explicitly
+     * created for trying every key. Otherwise a crafted signature with a zero issuer
+     * key id would be attributed to an arbitrary key. */
+    return match_any_ || (key.keyid() == keyid_);
 }
 
 const std::string
@@ -141,13 +151,14 @@ KeyIDSearch::value() const
 bool
 KeyIDSearch::hidden() const
 {
-    return keyid_ == pgp::KeyID({});
+    return match_any_;
 }
 
-KeyIDSearch::KeyIDSearch(const pgp::KeyID &keyid)
+KeyIDSearch::KeyIDSearch(const pgp::KeyID &keyid, bool match_any)
 {
     type_ = Type::KeyID;
     keyid_ = keyid;
+    match_any_ = match_any;
 }
 
 bool

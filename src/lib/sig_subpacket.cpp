@@ -25,12 +25,14 @@
  */
 
 #include "sig_subpacket.hpp"
+#include "packet_metadata.hpp"
 #include "utils.h"
 #include "logging.h"
 #include "librepgp/stream-sig.h"
 #include "key.hpp"
 #include <cinttypes>
 #include <cassert>
+#include <stdexcept>
 
 namespace pgp {
 
@@ -74,7 +76,9 @@ Raw::parse(const uint8_t *data, size_t size, size_t depth)
         return false;
     }
     if (!parse_data(data, size)) {
-        return false;
+        if (!subpacket_spec(raw_type_).lenient_parse) {
+            return false;
+        }
     }
     data_.assign(data, data + size);
     return true;
@@ -83,7 +87,7 @@ Raw::parse(const uint8_t *data, size_t size, size_t depth)
 const std::vector<uint8_t> &
 Raw::write()
 {
-    if (data_.empty()) {
+    if (subpacket_spec(raw_type_).strict_write && data_.empty()) {
         write_data();
     }
     return data_;
@@ -92,31 +96,14 @@ Raw::write()
 static void
 report_unknown(uint8_t type, bool critical)
 {
-    switch (type) {
-    case (uint8_t) Type::Private_100:
-    case (uint8_t) Type::Private_101:
-    case (uint8_t) Type::Private_102:
-    case (uint8_t) Type::Private_103:
-    case (uint8_t) Type::Private_104:
-    case (uint8_t) Type::Private_105:
-    case (uint8_t) Type::Private_106:
-    case (uint8_t) Type::Private_107:
-    case (uint8_t) Type::Private_108:
-    case (uint8_t) Type::Private_109:
-    case (uint8_t) Type::Private_110:
+    switch (subpacket_spec(type).status) {
+    case SubpacketStatus::Private:
         if (critical) {
             RNP_LOG("unknown critical private subpacket %" PRIu8, type);
         }
         return;
-    case (uint8_t) Type::Reserved_1:
-    case (uint8_t) Type::Reserved_8:
-    case (uint8_t) Type::Placeholder:
-    case (uint8_t) Type::Reserved_13:
-    case (uint8_t) Type::Reserved_14:
-    case (uint8_t) Type::Reserved_15:
-    case (uint8_t) Type::Reserved_17:
-    case (uint8_t) Type::Reserved_18:
-    case (uint8_t) Type::Reserved_19:
+    case SubpacketStatus::Reserved:
+    case SubpacketStatus::Placeholder:
         /* do not report reserved/placeholder subpacket */
         return;
     default:
@@ -127,65 +114,12 @@ report_unknown(uint8_t type, bool critical)
 RawPtr
 Raw::create(uint8_t type, bool hashed, bool critical)
 {
-    switch (type) {
-    case (uint8_t) Type::CreationTime:
-        return RawPtr(new CreationTime(hashed, critical));
-    case (uint8_t) Type::ExpirationTime:
-        return RawPtr(new ExpirationTime(hashed, critical));
-    case (uint8_t) Type::ExportableCert:
-        return RawPtr(new ExportableCert(hashed, critical));
-    case (uint8_t) Type::Trust:
-        return RawPtr(new Trust(hashed, critical));
-    case (uint8_t) Type::RegExp:
-        return RawPtr(new RegExp(hashed, critical));
-    case (uint8_t) Type::Revocable:
-        return RawPtr(new Revocable(hashed, critical));
-    case (uint8_t) Type::KeyExpirationTime:
-        return RawPtr(new KeyExpirationTime(hashed, critical));
-    case (uint8_t) Type::PreferredSymmetric:
-        return RawPtr(new PreferredSymmetric(hashed, critical));
-    case (uint8_t) Type::RevocationKey:
-        return RawPtr(new RevocationKey(hashed, critical));
-    case (uint8_t) Type::IssuerKeyID:
-        return RawPtr(new IssuerKeyID(hashed, critical));
-    case (uint8_t) Type::NotationData:
-        return RawPtr(new NotationData(hashed, critical));
-    case (uint8_t) Type::PreferredHash:
-        return RawPtr(new PreferredHash(hashed, critical));
-    case (uint8_t) Type::PreferredCompress:
-        return RawPtr(new PreferredCompress(hashed, critical));
-    case (uint8_t) Type::KeyserverPrefs:
-        return RawPtr(new KeyserverPrefs(hashed, critical));
-    case (uint8_t) Type::PreferredKeyserver:
-        return RawPtr(new PreferredKeyserver(hashed, critical));
-    case (uint8_t) Type::PrimaryUserID:
-        return RawPtr(new PrimaryUserID(hashed, critical));
-    case (uint8_t) Type::PolicyURI:
-        return RawPtr(new PolicyURI(hashed, critical));
-    case (uint8_t) Type::KeyFlags:
-        return RawPtr(new KeyFlags(hashed, critical));
-    case (uint8_t) Type::SignersUserID:
-        return RawPtr(new SignersUserID(hashed, critical));
-    case (uint8_t) Type::RevocationReason:
-        return RawPtr(new RevocationReason(hashed, critical));
-    case (uint8_t) Type::Features:
-        return RawPtr(new Features(hashed, critical));
-    case (uint8_t) Type::EmbeddedSignature:
-        return RawPtr(new EmbeddedSignature(hashed, critical));
-    case (uint8_t) Type::IssuerFingerprint:
-        return RawPtr(new IssuerFingerprint(hashed, critical));
-    case (uint8_t) Type::PreferredAEAD:
-        return RawPtr(new PreferredAEAD(hashed, critical));
-#if defined(ENABLE_CRYPTO_REFRESH)
-    case (uint8_t) Type::IntendedRecipientFingerprint:
-        return RawPtr(new IntendedRecipientFingerprint(hashed, critical));
-    case (uint8_t) Type::PreferredAEADv6:
-        return RawPtr(new PreferredAEADv6(hashed, critical));
-#endif
-    default:
-        report_unknown(type, critical);
-        return RawPtr(new Raw(type, hashed, critical));
+    const auto &spec = subpacket_spec(type);
+    if (spec.create) {
+        return spec.create(hashed, critical);
     }
+    report_unknown(type, critical);
+    return RawPtr(new Raw(type, hashed, critical));
 }
 
 RawPtr
@@ -772,6 +706,132 @@ IntendedRecipientFingerprint::clone() const
     return RawPtr(new IntendedRecipientFingerprint(*this));
 }
 #endif
+
+/* Replacement key signature subpacket (draft-ietf-openpgp-replacementkey) */
+
+bool
+ReplacementKey::parse_data(const uint8_t *data, size_t size)
+{
+    targets_.clear();
+    record_count_ = 0;
+    malformed_ = false;
+    empty_body_ = false;
+    raw_tail_.clear();
+    if (!size) {
+        /* No class octet. Type 100 is the TEMPORARY code point and remains
+         * available to private uses, so an empty or malformed body must not
+         * fail parsing of the enclosing signature; keep the subpacket as
+         * malformed instead. */
+        class_ = 0;
+        malformed_ = true;
+        empty_body_ = true;
+        return true;
+    }
+    class_ = data[0];
+    const bool backward = class_ & FLAG_BACKWARD_REFERENCES;
+    size_t     off = 1;
+    while (off < size) {
+        const uint8_t reclen = data[off];
+        if (static_cast<size_t>(reclen) > size - off - 1) {
+            /* An overrunning record length leaves the remaining body
+             * unparsable. The record length is authoritative (draft section
+             * 4), so keep the remaining bytes verbatim and mark the subpacket
+             * malformed rather than failing the signature. */
+            RNP_LOG("malformed replacement-key target record (length %" PRIu8 ")", reclen);
+            malformed_ = true;
+            raw_tail_.assign(data + off, data + size);
+            break;
+        }
+        record_count_++;
+        const uint8_t *rec = data + off + 1;
+        if (!reclen) {
+            /* Zero-length record: malformed target record, ignored per the
+             * draft. Kept verbatim as an empty body for round-tripping. */
+            Target target;
+            target.raw_present = true;
+            targets_.push_back(std::move(target));
+            off += 1;
+            continue;
+        }
+        const uint8_t version = rec[0];
+        size_t        fplen = 0;
+        switch (version) {
+        case 4:
+            fplen = V4_FINGERPRINT_LEN;
+            break;
+        case 5:
+            fplen = V5_FINGERPRINT_LEN;
+            break;
+        case 6:
+            fplen = V6_FINGERPRINT_LEN;
+            break;
+        default:
+            /* Unknown target key version: skip the record, keeping it raw. */
+            break;
+        }
+        Target target;
+        target.version = version;
+        if (fplen && reclen >= 1 + fplen + IMPRINT_LEN) {
+            target.fingerprint.assign(rec + 1, rec + 1 + fplen);
+            /* Any octets beyond the imprint are ignored, per the draft. */
+            target.imprint.assign(rec + 1 + fplen, rec + 1 + fplen + IMPRINT_LEN);
+        } else {
+            /* Unknown version, or a record too short for the known layout:
+             * keep the body verbatim so a round-trip preserves the octets. */
+            target.raw.assign(rec, rec + reclen);
+            target.raw_present = true;
+        }
+        targets_.push_back(std::move(target));
+        off += 1 + reclen;
+    }
+    if (!record_count_) {
+        /* Either the class octet alone or a trailing byte that could not be
+         * parsed as a record length: the subpacket has no target records. */
+        RNP_LOG("replacement-key subpacket carries no target records");
+        malformed_ = true;
+    } else if (!backward && record_count_ != 1) {
+        /* Forward references name exactly one replacement primary key; only
+         * backward references may carry multiple target records. */
+        RNP_LOG("replacement-key forward reference must carry exactly one record");
+        malformed_ = true;
+    }
+    return true;
+}
+
+void
+ReplacementKey::write_data()
+{
+    data_.clear();
+    if (empty_body_) {
+        return;
+    }
+    data_.push_back(class_);
+    for (const auto &target : targets_) {
+        if (target.raw.empty() && !target.raw_present) {
+            const size_t reclen = 1 + target.fingerprint.size() + target.imprint.size();
+            if (reclen > UINT8_MAX) {
+                throw std::invalid_argument("replacement-key target record too long");
+            }
+            data_.push_back(static_cast<uint8_t>(reclen));
+            data_.push_back(target.version);
+            data_.insert(data_.end(), target.fingerprint.begin(), target.fingerprint.end());
+            data_.insert(data_.end(), target.imprint.begin(), target.imprint.end());
+        } else {
+            if (target.raw.size() > UINT8_MAX) {
+                throw std::invalid_argument("replacement-key target record too long");
+            }
+            data_.push_back(static_cast<uint8_t>(target.raw.size()));
+            data_.insert(data_.end(), target.raw.begin(), target.raw.end());
+        }
+    }
+    data_.insert(data_.end(), raw_tail_.begin(), raw_tail_.end());
+}
+
+RawPtr
+ReplacementKey::clone() const
+{
+    return RawPtr(new ReplacementKey(*this));
+}
 
 List::List(const List &src)
 {

@@ -40,6 +40,7 @@ int     rnp_open(const char *filename, int oflag, int pmode);
 FILE *  rnp_fopen(const char *filename, const char *mode);
 FILE *  rnp_fdopen(int fildes, const char *mode);
 int     rnp_access(const char *path, int mode);
+bool    rnp_dir_writable(const char *path);
 #if defined(_WIN32) && !defined(HAVE_WIN_STAT)
 /* Default to __stat64 structure unless defined by mingw since commit [07e345] */
 #define stat __stat64
@@ -87,6 +88,7 @@ inline char separator();
 bool        exists(const std::string &path, bool is_dir = false);
 bool        empty(const std::string &path);
 std::string HOME(const std::string &sdir = "");
+std::string expand_tilde(const std::string &path);
 std::string append(const std::string &path, const std::string &name);
 } // namespace path
 } // namespace rnp

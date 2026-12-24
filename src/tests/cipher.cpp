@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <crypto/common.h>
+#include "crypto/ecdh.h"
 #include "crypto/ecdh_utils.h"
 #include "rnp.h"
 #include <librepgp/stream-packet.h>
@@ -36,6 +37,21 @@
 #include "fingerprint.hpp"
 #include "keygen.hpp"
 #include "userid.hpp"
+#include "crypto/hash_sha1cd.hpp"
+
+namespace {
+
+rnp::secure_bytes
+sequential_test_bytes()
+{
+    rnp::secure_bytes bytes(16);
+    for (size_t i = 0; i < bytes.size(); i++) {
+        bytes[i] = static_cast<uint8_t>(i + 1);
+    }
+    return bytes;
+}
+
+} // namespace
 
 TEST_F(rnp_tests, hash_test_success)
 {
@@ -90,6 +106,95 @@ TEST_F(rnp_tests, hash_test_success)
     }
 }
 
+TEST_F(rnp_tests, sha1dc_collision_detection)
+{
+    auto s1 = file_to_vec("data/test_messages/shattered-1.pdf");
+    auto s2 = file_to_vec("data/test_messages/shattered-2.pdf");
+    assert_false(s1.empty());
+    assert_false(s2.empty());
+    assert_int_equal(s1.size(), s2.size());
+
+    auto h1 = rnp::Hash_SHA1CD::create();
+    h1->add(s1.data(), s1.size());
+    uint8_t d1[20] = {};
+    h1->finish(d1);
+    assert_true(h1->collision_detected());
+    assert_true(bin_eq_hex(d1, 20, "16e96b70000dd1e7c85b8368ee197754400e58ec"));
+
+    auto h2 = rnp::Hash_SHA1CD::create();
+    h2->add(s2.data(), s2.size());
+    uint8_t d2[20] = {};
+    h2->finish(d2);
+    assert_true(h2->collision_detected());
+    assert_true(bin_eq_hex(d2, 20, "e1761773e6a35916d99f891b77663e6405313587"));
+    assert_int_not_equal(memcmp(d1, d2, sizeof(d1)), 0);
+
+    /* both colliding PDFs share the standard SHA-1 digest, which the safe hash replaces */
+    assert_false(bin_eq_hex(d1, 20, "38762cf7f55934b34d179ae6a4c80cadccbb7f0a"));
+    assert_false(bin_eq_hex(d2, 20, "38762cf7f55934b34d179ae6a4c80cadccbb7f0a"));
+
+    /* streaming input must produce the same mitigated digest and flag */
+    auto    h3 = rnp::Hash_SHA1CD::create();
+    size_t  pos = 0;
+    size_t  step = 70;
+    uint8_t d3[20] = {};
+    while (pos < s1.size()) {
+        const size_t n = std::min(step, s1.size() - pos);
+        h3->add(s1.data() + pos, n);
+        pos += n;
+        step += 13;
+    }
+    h3->finish(d3);
+    assert_true(h3->collision_detected());
+    assert_int_equal(memcmp(d3, d1, sizeof(d3)), 0);
+
+    /* non-colliding input keeps the standard digest and no collision flag */
+    auto h4 = rnp::Hash_SHA1CD::create();
+    h4->add("abc", 3);
+    uint8_t d4[20] = {};
+    h4->finish(d4);
+    assert_false(h4->collision_detected());
+    assert_true(bin_eq_hex(d4, 20, "a9993e364706816aba3e25717850c26c9cd0d89d"));
+
+    /* padding boundary lengths cover both final-block splits, and multi-block
+     * messages exercise the accelerated compression path on supported hosts */
+    static const struct {
+        size_t      len;
+        const char *digest;
+    } pad_cases[] = {
+      {55, "c1c8bbdc22796e28c0e15163d20899b65621d65a"},
+      {56, "c2db330f6083854c99d4b5bfb6e8f29f201be699"},
+      {63, "03f09f5b158a7a8cdad920bddc29b81c18a551f5"},
+      {64, "0098ba824b5c16427bd7a1122a5a442a25ec644d"},
+      {65, "11655326c708d70319be2610e8a57d9a5b959d3b"},
+      {119, "ee971065aaa017e0632a8ca6c77bb3bf8b1dfc56"},
+      {120, "f34c1488385346a55709ba056ddd08280dd4c6d6"},
+    };
+    for (const auto &tc : pad_cases) {
+        std::vector<uint8_t> msg(tc.len, 'a');
+        auto                 h = rnp::Hash_SHA1CD::create();
+        h->add(msg.data(), msg.size());
+        uint8_t d[20] = {};
+        h->finish(d);
+        assert_false(h->collision_detected());
+        assert_true(bin_eq_hex(d, 20, tc.digest));
+    }
+
+    /* a cloned context continues independently */
+    auto h5 = rnp::Hash_SHA1CD::create();
+    h5->add("abcde", 5);
+    auto h6 = h5->clone();
+    h5->add("f", 1);
+    h6->add("g", 1);
+    uint8_t d5[20] = {}, d6[20] = {};
+    h5->finish(d5);
+    h6->finish(d6);
+    assert_false(h5->collision_detected());
+    assert_false(static_cast<rnp::Hash_SHA1CD *>(h6.get())->collision_detected());
+    assert_true(bin_eq_hex(d5, 20, "1f8ac10f23c5b5bc1167bda84b833e5c057a77d2"));
+    assert_true(bin_eq_hex(d6, 20, "d8c771ae55b9a436034c64e1c0e0ff8b876a5faf"));
+}
+
 TEST_F(rnp_tests, cipher_test_success)
 {
     const uint8_t  key[16] = {0};
@@ -112,6 +217,311 @@ TEST_F(rnp_tests, cipher_test_success)
     assert_int_equal(0, pgp_cipher_cfb_decrypt(&crypt, cfb_data, cfb_data, sizeof(cfb_data)));
     assert_true(
       bin_eq_hex(cfb_data, sizeof(cfb_data), "0000000000000000000000000000000000000000"));
+    assert_int_equal(0, pgp_cipher_cfb_finish(&crypt));
+}
+
+/* OpenPGP CFB mode uses the full block of the cipher as the feedback register, see RFC 9580,
+ * section 5.7. The reference ciphertexts below are for the 53-octet plaintext
+ * 00 01 02 .. 34 (so the trailing partial block is covered as well), encrypted with the key
+ * 00 01 02 .. of the algorithm's key length and the initialization vector of 0x42 octets.
+ * They were produced with an independent implementation of the same mode. */
+struct cfb_vector {
+    pgp_symm_alg_t alg;
+    const char *   key;
+    const char *   iv;
+    const char *   ct;
+};
+
+static const cfb_vector cfb_vectors[] = {
+  {PGP_SA_AES_128,
+   "000102030405060708090A0B0C0D0E0F",
+   "42424242424242424242424242424242",
+   "87F917AE0A543541E8A6E39318BCAB0B92FEE8F9C4C2D78519EDB58C4838C12E"
+   "DC81433603BE56FB5BF23CBC7F9B74158CA17581FA"},
+  {PGP_SA_AES_192,
+   "000102030405060708090A0B0C0D0E0F1011121314151617",
+   "42424242424242424242424242424242",
+   "4B2B0B49CF47039BEAFAF31D8F3A7B44373824003BF2E46599E36709FC6B1ACF"
+   "2793CCF7C31637F27714F8141ADBA5C99A3C3ACF77"},
+  {PGP_SA_AES_256,
+   "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
+   "42424242424242424242424242424242",
+   "9B08B04CE1ECEB481A9A4E449508DDA10158A9C51BEB1A463DEC2CC2DDCA59F9"
+   "DD7C05F070583A168EBC29B2993E1C8AF32ED854F9"},
+  {PGP_SA_CAST5,
+   "000102030405060708090A0B0C0D0E0F",
+   "4242424242424242",
+   "0AD9312BD6722B311E5586F8CDFB7DF3990BC7FB03F9B4FB2D26CA9AF840CB447A"
+   "343F7E2A87E159BCAC3D0C03FFAD812118AF124D"},
+  {PGP_SA_CAMELLIA_128,
+   "000102030405060708090A0B0C0D0E0F",
+   "42424242424242424242424242424242",
+   "3E0E30B4CE4CC77B9098209A689067FC602E239C358D1A3915B9FD2A7342627641"
+   "96687A22F48F7AB13AF70FDEFA0804FD2BF624F0"},
+  {PGP_SA_CAMELLIA_192,
+   "000102030405060708090A0B0C0D0E0F1011121314151617",
+   "42424242424242424242424242424242",
+   "5C1633531D3D25CD3BD0282E4101A5C9BADE6B842AFC7A48AA8E368B04F8385BBD"
+   "D74552BB0D69BF1E502E5207204E581A37B8ACF4"},
+  {PGP_SA_CAMELLIA_256,
+   "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
+   "42424242424242424242424242424242",
+   "485FFFE246D084B2AAD9ACE52125815CAF8E2B3001BA9813948C33F07C3ABC6EA2A"
+   "614408A96C6EA8183607FDA4505AAE4A475FBF9"},
+  {PGP_SA_TWOFISH,
+   "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
+   "42424242424242424242424242424242",
+   "BB5E99969A8FA514A75D7ACB84558DAC661957EA79A0C9B3162474EE2809792F7A"
+   "0CEEC30C64ED5DAECA9564D8661DA3DDF875524B"},
+  {PGP_SA_TRIPLEDES,
+   "000102030405060708090A0B0C0D0E0F1011121314151617",
+   "4242424242424242",
+   "9744637486EFD788AAFA0499E12EF4E1A33312F9E06068B54738EB7851EB35FF3320"
+   "95B199D8C190C3E3B5E055E14C78796A63E97F"},
+  {PGP_SA_UNKNOWN, NULL, NULL, NULL},
+};
+
+/* 53-octet plaintext: 00 01 02 .. 34 */
+static const char CFB_PT_HEX[] =
+  "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F202122232425262728292A2B"
+  "2C2D2E2F3031323334";
+
+static std::vector<uint8_t>
+cfb_plain()
+{
+    return rnp::hex_to_bin(CFB_PT_HEX);
+}
+
+TEST_F(rnp_tests, test_cipher_cfb_vectors)
+{
+    auto plain = cfb_plain();
+    for (auto &vec : cfb_vectors) {
+        if (vec.alg == PGP_SA_UNKNOWN) {
+            break;
+        }
+        if (!pgp_is_sa_supported(vec.alg, true)) {
+            RNP_LOG("Skipping unsupported symmetric algorithm %d", (int) vec.alg);
+            continue;
+        }
+        SCOPED_TRACE("symmetric algorithm " + std::to_string((int) vec.alg));
+        auto key = rnp::hex_to_bin(vec.key);
+        auto iv = rnp::hex_to_bin(vec.iv);
+        auto ct = rnp::hex_to_bin(vec.ct);
+        assert_int_equal(key.size(), pgp_key_size(vec.alg));
+        assert_int_equal(iv.size(), pgp_block_size(vec.alg));
+        assert_int_equal(ct.size(), plain.size());
+
+        /* single-call encryption, in place */
+        std::vector<uint8_t> buf(plain);
+        pgp_crypt_t          crypt;
+        assert_true(pgp_cipher_cfb_start(&crypt, vec.alg, key.data(), iv.data()));
+        assert_int_equal(crypt.blocksize, iv.size());
+        assert_int_equal(0,
+                         pgp_cipher_cfb_encrypt(&crypt, buf.data(), buf.data(), buf.size()));
+        assert_true(!memcmp(buf.data(), ct.data(), buf.size()));
+        assert_int_equal(0, pgp_cipher_cfb_finish(&crypt));
+
+        /* single-call decryption back */
+        assert_true(pgp_cipher_cfb_start(&crypt, vec.alg, key.data(), iv.data()));
+        assert_int_equal(0,
+                         pgp_cipher_cfb_decrypt(&crypt, buf.data(), buf.data(), buf.size()));
+        assert_true(!memcmp(buf.data(), plain.data(), buf.size()));
+        assert_int_equal(0, pgp_cipher_cfb_finish(&crypt));
+
+        /* decryption must not depend on the output buffer contents */
+        std::vector<uint8_t> out(buf.size(), 0xa5);
+        assert_true(pgp_cipher_cfb_start(&crypt, vec.alg, key.data(), iv.data()));
+        assert_int_equal(0, pgp_cipher_cfb_decrypt(&crypt, out.data(), ct.data(), out.size()));
+        assert_true(!memcmp(out.data(), plain.data(), out.size()));
+        assert_int_equal(0, pgp_cipher_cfb_finish(&crypt));
+    }
+}
+
+/* Feed the data through the CFB stream in the chunks of the specified sizes, wrapping around
+ * the chunk list. Encryption and decryption must produce the same result as a single call. */
+static bool
+cfb_stream_chunks(pgp_symm_alg_t              alg,
+                  const std::vector<uint8_t> &key,
+                  const std::vector<uint8_t> &iv,
+                  const std::vector<uint8_t> &in,
+                  const std::vector<size_t> & chunks,
+                  bool                        decrypt,
+                  std::vector<uint8_t> &      out)
+{
+    pgp_crypt_t crypt;
+    if (!pgp_cipher_cfb_start(&crypt, alg, key.data(), iv.data())) {
+        return false;
+    }
+    out.assign(in.size(), 0);
+    size_t inoff = 0;
+    size_t idx = 0;
+    while (inoff < in.size()) {
+        size_t chunk = std::min(chunks[idx % chunks.size()], in.size() - inoff);
+        idx++;
+        int ret =
+          decrypt ?
+            pgp_cipher_cfb_decrypt(&crypt, out.data() + inoff, in.data() + inoff, chunk) :
+            pgp_cipher_cfb_encrypt(&crypt, out.data() + inoff, in.data() + inoff, chunk);
+        if (ret) {
+            pgp_cipher_cfb_finish(&crypt);
+            return false;
+        }
+        inoff += chunk;
+    }
+    return !pgp_cipher_cfb_finish(&crypt);
+}
+
+TEST_F(rnp_tests, test_cipher_cfb_streaming)
+{
+    auto plain = cfb_plain();
+    /* a larger input to cover the page-sized buffer of the bulk processing loop, with a
+     * trailing partial block as well */
+    std::vector<uint8_t> large(8195);
+    for (size_t i = 0; i < large.size(); i++) {
+        large[i] = (uint8_t)(i * 7 + 3);
+    }
+    const std::vector<std::vector<size_t>> chunkings = {
+      {1}, {2}, {3}, {7}, {8}, {15}, {16}, {17}, {31}, {64}, {4096}, {1, 5, 16, 3}};
+
+    for (auto &vec : cfb_vectors) {
+        if (vec.alg == PGP_SA_UNKNOWN) {
+            break;
+        }
+        if (!pgp_is_sa_supported(vec.alg, true)) {
+            continue;
+        }
+        SCOPED_TRACE("symmetric algorithm " + std::to_string((int) vec.alg));
+        auto key = rnp::hex_to_bin(vec.key);
+        auto iv = rnp::hex_to_bin(vec.iv);
+        for (auto *input : {&plain, &large}) {
+            std::vector<uint8_t> bulk;
+            assert_true(
+              cfb_stream_chunks(vec.alg, key, iv, *input, {input->size()}, false, bulk));
+            if (input == &plain) {
+                /* bulk result matches the reference ciphertext */
+                auto ct = rnp::hex_to_bin(vec.ct);
+                assert_true(!memcmp(bulk.data(), ct.data(), ct.size()));
+            }
+            /* chunked encryption and decryption must match the single-call result */
+            for (auto &chunks : chunkings) {
+                SCOPED_TRACE("chunk size " + std::to_string(chunks[0]));
+                std::vector<uint8_t> res;
+                assert_true(cfb_stream_chunks(vec.alg, key, iv, *input, chunks, false, res));
+                assert_true(!memcmp(res.data(), bulk.data(), bulk.size()));
+                assert_true(cfb_stream_chunks(vec.alg, key, iv, bulk, chunks, true, res));
+                assert_true(!memcmp(res.data(), input->data(), input->size()));
+            }
+        }
+    }
+}
+
+TEST_F(rnp_tests, test_cipher_cfb_resync)
+{
+    auto plain = cfb_plain();
+    for (auto &vec : cfb_vectors) {
+        if (vec.alg == PGP_SA_UNKNOWN) {
+            break;
+        }
+        if (!pgp_is_sa_supported(vec.alg, true)) {
+            continue;
+        }
+        SCOPED_TRACE("symmetric algorithm " + std::to_string((int) vec.alg));
+        auto   key = rnp::hex_to_bin(vec.key);
+        auto   iv = rnp::hex_to_bin(vec.iv);
+        size_t blsize = iv.size();
+
+        /* OpenPGP resyncs the CFB state after the prefix, i.e. the next ciphertext block
+         * becomes the new initialization vector: this must be the same as restarting the
+         * stream with that block as an iv. */
+        std::vector<uint8_t> first = plain;
+        first.resize(blsize + 2);
+        std::vector<uint8_t> tail(plain.begin() + blsize + 2, plain.end());
+        std::vector<uint8_t> headct;
+        assert_true(cfb_stream_chunks(vec.alg, key, iv, first, {first.size()}, false, headct));
+        std::vector<uint8_t> resynciv(headct.end() - blsize, headct.end());
+        std::vector<uint8_t> resynctail;
+        assert_true(
+          cfb_stream_chunks(vec.alg, key, resynciv, tail, {tail.size()}, false, resynctail));
+
+        /* now do the same via the resync call, feeding the data in one stream */
+        pgp_crypt_t          crypt;
+        std::vector<uint8_t> out(plain.size());
+        assert_true(pgp_cipher_cfb_start(&crypt, vec.alg, key.data(), iv.data()));
+        assert_int_equal(0,
+                         pgp_cipher_cfb_encrypt(&crypt, out.data(), plain.data(), blsize + 2));
+        assert_true(!memcmp(out.data(), headct.data(), headct.size()));
+        pgp_cipher_cfb_resync(&crypt, out.data() + 2);
+        assert_int_equal(0,
+                         pgp_cipher_cfb_encrypt(&crypt,
+                                                out.data() + blsize + 2,
+                                                plain.data() + blsize + 2,
+                                                plain.size() - blsize - 2));
+        assert_int_equal(0, pgp_cipher_cfb_finish(&crypt));
+        assert_true(!memcmp(out.data() + blsize + 2, resynctail.data(), resynctail.size()));
+
+        /* resync in the middle of a partially consumed keystream block must discard the
+         * rest of the block instead of using it up */
+        std::vector<uint8_t> part = plain;
+        part.resize(5);
+        std::vector<uint8_t> partct;
+        assert_true(cfb_stream_chunks(vec.alg, key, iv, part, {part.size()}, false, partct));
+        std::vector<uint8_t> midiv(blsize, 0x5a);
+        std::vector<uint8_t> midtail;
+        assert_true(
+          cfb_stream_chunks(vec.alg, key, midiv, tail, {tail.size()}, false, midtail));
+        assert_true(pgp_cipher_cfb_start(&crypt, vec.alg, key.data(), iv.data()));
+        std::vector<uint8_t> midout(5 + tail.size());
+        assert_int_equal(0, pgp_cipher_cfb_encrypt(&crypt, midout.data(), plain.data(), 5));
+        assert_true(!memcmp(midout.data(), partct.data(), partct.size()));
+        pgp_cipher_cfb_resync(&crypt, midiv.data());
+        assert_int_equal(0,
+                         pgp_cipher_cfb_encrypt(
+                           &crypt, midout.data() + 5, plain.data() + blsize + 2, tail.size()));
+        assert_int_equal(0, pgp_cipher_cfb_finish(&crypt));
+        assert_true(!memcmp(midout.data() + 5, midtail.data(), midtail.size()));
+    }
+}
+
+TEST_F(rnp_tests, test_cipher_cfb_start_errors)
+{
+    uint8_t     key[MAX_SYMM_KEY_SIZE] = {0};
+    uint8_t     iv[PGP_MAX_BLOCK_SIZE] = {0};
+    pgp_crypt_t crypt;
+
+    /* unsupported algorithm */
+    assert_false(pgp_cipher_cfb_start(&crypt, PGP_SA_PLAINTEXT, key, iv));
+    assert_false(pgp_cipher_cfb_start(&crypt, PGP_SA_UNKNOWN, key, iv));
+    /* NULL iv means an all-zero one */
+    const uint8_t zerov[PGP_MAX_BLOCK_SIZE] = {0};
+    memset(iv, 0x42, sizeof(iv));
+    std::vector<uint8_t> ct1(32, 0);
+    std::vector<uint8_t> ct2(32, 0);
+    assert_true(pgp_cipher_cfb_start(&crypt, PGP_SA_AES_128, key, NULL));
+    assert_int_equal(0, pgp_cipher_cfb_encrypt(&crypt, ct1.data(), ct1.data(), ct1.size()));
+    assert_int_equal(0, pgp_cipher_cfb_finish(&crypt));
+    assert_true(pgp_cipher_cfb_start(&crypt, PGP_SA_AES_128, key, zerov));
+    assert_int_equal(0, pgp_cipher_cfb_encrypt(&crypt, ct2.data(), ct2.data(), ct2.size()));
+    assert_int_equal(0, pgp_cipher_cfb_finish(&crypt));
+    assert_memory_equal(ct1.data(), ct2.data(), ct1.size());
+
+    /* zero-length input is a no-op and does not advance the keystream */
+    std::vector<uint8_t> bulk(32, 0);
+    std::vector<uint8_t> chunked(32, 0);
+    assert_true(pgp_cipher_cfb_start(&crypt, PGP_SA_AES_128, key, iv));
+    assert_int_equal(0, pgp_cipher_cfb_encrypt(&crypt, bulk.data(), bulk.data(), bulk.size()));
+    assert_int_equal(0, pgp_cipher_cfb_finish(&crypt));
+    assert_true(pgp_cipher_cfb_start(&crypt, PGP_SA_AES_128, key, iv));
+    assert_int_equal(0, pgp_cipher_cfb_encrypt(&crypt, chunked.data(), chunked.data(), 0));
+    assert_int_equal(0, pgp_cipher_cfb_decrypt(&crypt, chunked.data(), chunked.data(), 0));
+    assert_int_equal(0, pgp_cipher_cfb_encrypt(&crypt, chunked.data(), chunked.data(), 8));
+    assert_int_equal(0,
+                     pgp_cipher_cfb_encrypt(
+                       &crypt, chunked.data() + 8, chunked.data() + 8, chunked.size() - 8));
+    assert_int_equal(0, pgp_cipher_cfb_finish(&crypt));
+    /* the non-zero iv must actually differ from the all-zero one */
+    assert_memory_not_equal(bulk.data(), ct1.data(), bulk.size());
+    assert_memory_equal(bulk.data(), chunked.data(), bulk.size());
+    /* finish on an already finished context is harmless */
     assert_int_equal(0, pgp_cipher_cfb_finish(&crypt));
 }
 
@@ -327,7 +737,7 @@ TEST_F(rnp_tests, rnp_test_x25519)
     assert_int_equal(ec.x()[0] & 64, 64);
     /* encrypt */
     pgp::Fingerprint     fp(seckey);
-    rnp::secure_bytes    in({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16});
+    rnp::secure_bytes    in = sequential_test_bytes();
     pgp::ECDHEncMaterial enc;
     pgp::SM2EncMaterial  enc2;
     enc.enc.fp = fp.vec();
@@ -450,7 +860,7 @@ TEST_F(rnp_tests, ecdsa_signverify_success)
         assert_true(keygen.generate(seckey1, true));
         assert_true(keygen.generate(seckey2, true));
 
-        rnp::secure_bytes    in({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16});
+        rnp::secure_bytes    in = sequential_test_bytes();
         rnp::secure_bytes    out;
         pgp::ECDHEncMaterial enc;
         assert_rnp_failure(seckey1.material->encrypt(global_ctx, enc, in));
@@ -528,6 +938,46 @@ class ECDHTestKeyMaterial : public ECDHKeyMaterial {
 };
 } // namespace pgp
 
+TEST_F(rnp_tests, ecdh_decrypt_with_shared_secret)
+{
+    struct curve {
+        pgp_curve_t id;
+    } curves[] = {{PGP_CURVE_NIST_P_256},
+                  {PGP_CURVE_NIST_P_384},
+                  {PGP_CURVE_NIST_P_521},
+                  {PGP_CURVE_25519}};
+
+    rnp::secure_bytes in({1, 2, 3});
+    in.insert(in.end(), 32 - in.size(), 0);
+
+    for (size_t i = 0; i < ARRAY_SIZE(curves); i++) {
+        rnp::KeygenParams keygen(PGP_PKA_ECDH, global_ctx);
+        keygen.set_hash(PGP_HASH_SHA512);
+        auto &ecc = dynamic_cast<pgp::ECCKeyParams &>(keygen.key_params());
+        ecc.set_curve(curves[i].id);
+
+        pgp_key_pkt_t ecdh_key1{};
+        assert_true(keygen.generate(ecdh_key1, true));
+
+        pgp::Fingerprint     ecdh_key1_fpr(ecdh_key1);
+        pgp::ECDHEncMaterial enc;
+        enc.enc.fp = ecdh_key1_fpr.vec();
+        assert_rnp_success(ecdh_key1.material->encrypt(global_ctx, enc, in));
+
+        pgp::ECDHTestKeyMaterial keym(
+          dynamic_cast<pgp::ECDHKeyMaterial &>(*ecdh_key1.material));
+        rnp::secure_bytes shared;
+        assert_rnp_success(pgp::ecdh::derive_shared_secret(keym.ec(), enc.enc, shared));
+        assert_false(shared.empty());
+
+        rnp::secure_bytes res;
+        assert_rnp_success(
+          pgp::ecdh::decrypt_pkcs5_with_secret(res, enc.enc, keym.ec(), shared));
+        assert_int_equal(in.size(), res.size());
+        assert_true(in == res);
+    }
+}
+
 TEST_F(rnp_tests, ecdh_decryptionNegativeCases)
 {
     rnp::secure_bytes in({1, 2, 3, 4});
@@ -558,6 +1008,77 @@ TEST_F(rnp_tests, ecdh_decryptionNegativeCases)
       dynamic_cast<pgp::ECDHKeyMaterial &>(*ecdh_key1.material));
     key1_mod.set_key_wrap_alg(PGP_SA_IDEA);
     assert_int_equal(key1_mod.decrypt(global_ctx, res, enc), RNP_ERROR_NOT_SUPPORTED);
+}
+
+/* Build a Curve25519 ECDH key from the raw secret scalar (big-endian, as stored in the mpi)
+ * and public key (native little-endian order, stored after the 0x40 prefix). */
+static void
+x25519_key(pgp::ECDHKeyMaterial &key, const uint8_t *scalar, const uint8_t *pubkey)
+{
+    pgp::ec::Key eckey;
+    eckey.curve = PGP_CURVE_25519;
+    eckey.x.assign(scalar, 32);
+    eckey.p.resize(33, 0);
+    eckey.p[0] = 0x40;
+    memcpy(eckey.p.data() + 1, pubkey, 32);
+    assert_true(pgp::ecdh::set_params(eckey, PGP_CURVE_25519));
+    key = pgp::ECDHKeyMaterial(eckey, true);
+}
+
+TEST_F(rnp_tests, ecdh_25519_untweaked_secret_key)
+{
+    /* Secret scalar with the bits, which are not tweaked: the 3 low bits are set, the high bit
+     * is set and the bit 254 is not. */
+    static const uint8_t scalar[] = {0x80, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42,
+                                     0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42,
+                                     0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42,
+                                     0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x07};
+    /* Public key, calculated from the tweaked scalar: this is what an X25519 implementation,
+     * including rnp's backends, produces for the scalar above. */
+    static const uint8_t pubkey_tweaked[] = {0xdb, 0x8e, 0x09, 0xf9, 0xce, 0x1d, 0xc2, 0xbe,
+                                             0x2d, 0x72, 0x1a, 0x4e, 0x96, 0x37, 0x7a, 0xcf,
+                                             0x92, 0x45, 0x98, 0xa8, 0x6f, 0xfe, 0xeb, 0xf6,
+                                             0xf7, 0x4a, 0xde, 0x42, 0x13, 0xd9, 0xfd, 0x0c};
+    /* Public key, calculated from the non-tweaked scalar as is: some implementations, e.g.
+     * GnuPG backed by libgcrypt, do that, see https://dev.gnupg.org/T5464 */
+    static const uint8_t pubkey_untweaked[] = {0x1b, 0x6f, 0xff, 0xb6, 0x85, 0xf5, 0xf3, 0xab,
+                                               0xe2, 0xc0, 0x14, 0xe2, 0x00, 0x6f, 0xac, 0x21,
+                                               0x5e, 0xfd, 0xad, 0x1a, 0xb2, 0x65, 0x2e, 0xa1,
+                                               0xd2, 0xe1, 0xe6, 0x0a, 0xc4, 0x81, 0x1e, 0x61};
+
+    rnp::secure_bytes in({1, 2, 3, 4});
+    in.insert(in.end(), 32 - in.size(), 0);
+    rnp::secure_bytes res;
+
+    /* The secret scalar is equivalent to the tweaked one, so the key is usable and its bits
+     * may be fixed. */
+    pgp::ECDHKeyMaterial key;
+    x25519_key(key, scalar, pubkey_tweaked);
+    assert_false(key.x25519_bits_tweaked());
+    pgp::ECDHEncMaterial enc;
+    enc.enc.fp = std::vector<uint8_t>(32, 0x33);
+    assert_rnp_success(key.encrypt(global_ctx, enc, in));
+    assert_rnp_success(key.decrypt(global_ctx, res, enc));
+    assert_true(in == res);
+    assert_true(key.x25519_tweak_bits());
+    assert_true(key.x25519_bits_tweaked());
+    /* the tweaked secret key is equivalent to the non-tweaked one */
+    assert_rnp_success(key.decrypt(global_ctx, res, enc));
+    assert_true(in == res);
+
+    /* The public key doesn't correspond to the tweaked secret key, so such a key pair cannot
+     * be used: tweaking the bits would make the secret key unusable, and decryption would
+     * produce a wrong shared secret. Both must be rejected, see issue #1989. */
+    pgp::ECDHKeyMaterial badkey;
+    x25519_key(badkey, scalar, pubkey_untweaked);
+    assert_false(badkey.x25519_bits_tweaked());
+    assert_false(badkey.x25519_tweak_bits());
+    /* the secret key must be left intact */
+    assert_false(badkey.x25519_bits_tweaked());
+    pgp::ECDHEncMaterial badenc;
+    badenc.enc.fp = std::vector<uint8_t>(32, 0x33);
+    assert_rnp_success(badkey.encrypt(global_ctx, badenc, in));
+    assert_int_equal(badkey.decrypt(global_ctx, res, badenc), RNP_ERROR_GENERIC);
 }
 
 TEST_F(rnp_tests, ecdh_unpad_pkcs7_invalid_length)
@@ -695,6 +1216,199 @@ TEST_F(rnp_tests, sm2_sha256_signature_test)
 }
 #endif
 
+#if defined(ENABLE_SM2)
+/* An SM2 key on the sm2p256v1 curve, shared by the known answer tests below. */
+static void
+sm2_kat_key(pgp::ec::Key &key)
+{
+    key.curve = PGP_CURVE_SM2_P_256;
+    hex2mpi(&key.p,
+            "04d03d30dd01ca3422aeaccf9b88043b554659d3092b0a9e8cce3e8c4530a98cb79d7"
+            "05e6213eee145b748e36e274e5f101dc10d7bbc9dab9a04022e73b76e02cd");
+    hex2mpi(&key.x, "110E7973206F68C19EE5F7328C036F26911C8C73B4E4F36AE3291097F8984FFC");
+}
+
+/* ZA = H(ENTL || ID || a || b || xG || yG || xA || yA), hashed with the digest the
+ * signature itself uses, see GB/T 32918.2, 5.1.4. The library adds the ZA value to the
+ * hash object instead of returning it, so the value is pinned here through its own
+ * digest. The expectations were computed with an independent SM3/SHA-256
+ * implementation, not with either of the rnp backends. */
+TEST_F(rnp_tests, sm2_compute_za_kat)
+{
+    struct {
+        pgp_hash_alg_t alg;
+        const char *   id;
+        const char *   digest;
+    } cases[] = {
+      /* the default identity, 1234567812345678 */
+      {PGP_HASH_SM3, NULL, "475109593EF530595D8036A8650946B3B28672C05256D88333C806A38D475732"},
+      {PGP_HASH_SHA256,
+       NULL,
+       "738214E26C3366BF78451A08A280A744C0DB0D0DCBED1720D0FF13D2187CEF84"},
+      /* a custom identity */
+      {PGP_HASH_SM3,
+       "sm2test@example.com",
+       "22C97BDB3FF1B66346C88FD28BE96453FA60DB13819DAAA3FD9F0F3C8FA30B09"},
+      {PGP_HASH_SHA256,
+       "sm2test@example.com",
+       "A4732763E7A355587ADBB3212D394F47541346082956DBD78E7D2246AED9D033"},
+    };
+
+    pgp::ec::Key key;
+    sm2_kat_key(key);
+
+    for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+        auto hash = rnp::Hash::create(cases[i].alg);
+        assert_rnp_success(pgp::sm2::compute_za(key, *hash, cases[i].id));
+        rnp::secure_bytes za = hash->sec_finish();
+        assert_true(bin_eq_hex(za.data(), za.size(), cases[i].digest));
+    }
+}
+
+/* The signature digest, i.e. H(ZA || M), for the key above, the default identity and
+ * the message used by the signature tests below. */
+static rnp::secure_bytes
+sm2_kat_digest()
+{
+    const char *msg = "sm2 known answer test";
+
+    pgp::ec::Key key;
+    sm2_kat_key(key);
+
+    auto hash = rnp::Hash::create(PGP_HASH_SM3);
+    if (pgp::sm2::compute_za(key, *hash)) {
+        throw rnp::rnp_exception(RNP_ERROR_GENERIC);
+    }
+    hash->add(msg, strlen(msg));
+    return hash->sec_finish();
+}
+
+/* SM2 signatures over the digest above. The first one was generated by the Botan
+ * backend and the second one by the OpenSSL backend, so each backend verifies a
+ * signature produced by the other one. */
+TEST_F(rnp_tests, sm2_signature_kat)
+{
+    static const char *signatures[][2] = {
+      {"3FB1DC6F245298BA57B2F65E2EBFED971D229B8F4BA4992C0978E5CBAD48D6A4",
+       "10C8D45022C47CE9FB779E25F85309F2D5599D8A7DAAE3259A4FEEF0B947C97D"},
+      {"C262BE1113B25957683DE3CB0A2FA166D50EEBD590478C61A4A92599B50CD6B2",
+       "4593A8000E74262638680E06BDE8F4D730D26F288CA923C6C51B5DB5EE2903B7"},
+    };
+
+    rnp::secure_bytes digest = sm2_kat_digest();
+    assert_true(bin_eq_hex(digest.data(),
+                           digest.size(),
+                           "B51CC0B9B11BCEF96E079D7ADD69F6C79E87E722A1F2E36B"
+                           "B2BFA223AD20BD4B"));
+
+    pgp::ec::Key key;
+    sm2_kat_key(key);
+
+    for (size_t i = 0; i < ARRAY_SIZE(signatures); i++) {
+        pgp::ec::Signature sig;
+        hex2mpi(&sig.r, signatures[i][0]);
+        hex2mpi(&sig.s, signatures[i][1]);
+        assert_rnp_success(pgp::sm2::verify(sig, PGP_HASH_SM3, digest, key));
+
+        /* a signature with a flipped bit must not verify */
+        sig.r[sig.r.size() - 1] ^= 1;
+        assert_rnp_failure(pgp::sm2::verify(sig, PGP_HASH_SM3, digest, key));
+    }
+
+    /* and neither may a digest which does not match the signature */
+    rnp::secure_bytes wrong = digest;
+    wrong[0] ^= 1;
+    pgp::ec::Signature sig;
+    hex2mpi(&sig.r, signatures[0][0]);
+    hex2mpi(&sig.s, signatures[0][1]);
+    assert_rnp_failure(pgp::sm2::verify(sig, PGP_HASH_SM3, wrong, key));
+}
+
+/* SM2 encryption of a fixed plaintext for the key above. Both ciphertexts carry the
+ * OpenPGP hash algorithm in the trailing octet; the first one was generated by the
+ * Botan backend and the second one by the OpenSSL backend, so each backend decrypts a
+ * ciphertext produced by the other one. */
+TEST_F(rnp_tests, sm2_ciphertext_kat)
+{
+    static const char *plaintext = "SM2 ciphertext known answer test";
+    static const char *ciphertexts[] = {
+      /* Botan */
+      "3081880220579B91BF5EDA5556B2BC3FB8B722DBB79B1756201631DB56488889615B57639F"
+      "02203EE332E2E8C60C850A5523D2CABC8EDAA3FC1D83720C79FC6CEAD5DBE4F948B6"
+      "0420E28F951BCA48AFBF12097A4D5D91DDDF745AB01F7EE6B15979D4441ACA272668"
+      "042063A9A7D97843F45033A5C85FE554775168286D8E8A8D07A2B798E273A201A5B669",
+      /* OpenSSL */
+      "30818A022100D2C36D2A98A2AB8FB8EE9055EA116332BF47186B2A1502485AA053193D662430"
+      "022100E1C4657A6C1C0C976DC084873A949EF4D48CACDB933342E00693223360DC6F70"
+      "04203BAA922756AD40E610AC5A041CB7927B1F5772B8B38528418573B2750AE42C97"
+      "0420758383DE55F21AAE681778D8EA71D05812E480142876CDDD9023307958A7E60169",
+    };
+
+    pgp::ec::Key key;
+    sm2_kat_key(key);
+    rnp::secure_bytes expected(plaintext, plaintext + strlen(plaintext));
+
+    for (size_t i = 0; i < ARRAY_SIZE(ciphertexts); i++) {
+        pgp::sm2::Encrypted enc;
+        hex2mpi(&enc.m, ciphertexts[i]);
+        rnp::secure_bytes dec;
+        assert_rnp_success(pgp::sm2::decrypt(dec, enc, key));
+        assert_true(dec == expected);
+
+        /* a tampered ciphertext must not decrypt */
+        enc.m[enc.m.size() - 2] ^= 1;
+        assert_rnp_failure(pgp::sm2::decrypt(dec, enc, key));
+    }
+}
+
+/* The ciphertext with the appended hash algorithm octet is carried in an mpi, so a
+ * plaintext which does not leave room for the encoding must be refused. */
+TEST_F(rnp_tests, sm2_encrypt_size_limit)
+{
+    pgp::ec::Key key;
+    sm2_kat_key(key);
+
+    /* leaves room for the point, the hash, the encoding and the algorithm octet */
+    rnp::secure_bytes   in(PGP_MPINT_SIZE - 200, 0x11);
+    pgp::sm2::Encrypted enc;
+    assert_rnp_success(pgp::sm2::encrypt(global_ctx.rng, enc, in, PGP_HASH_SM3, key));
+    assert_true(enc.m.size() <= PGP_MPINT_SIZE);
+
+    /* fits together with the point and the hash, but not with the whole encoding */
+    in.resize(PGP_MPINT_SIZE - 100);
+    pgp::sm2::Encrypted enc2;
+    assert_rnp_failure(pgp::sm2::encrypt(global_ctx.rng, enc2, in, PGP_HASH_SM3, key));
+    assert_int_equal(enc2.m.size(), 0);
+}
+
+/* OpenSSL signs and verifies an SM2 key over an SM3-sized digest only, while the
+ * signature algorithm is digest-agnostic and Botan produces valid signatures over the
+ * larger digests: make sure they pass the generic arithmetic path, see the review of
+ * the OpenSSL implementation. */
+TEST_F(rnp_tests, sm2_large_digest_signature_test)
+{
+    const char * msg = "no backdoors here";
+    pgp::ec::Key key;
+    sm2_kat_key(key);
+
+    for (pgp_hash_alg_t hash_alg : {PGP_HASH_SHA384, PGP_HASH_SHA512}) {
+        const size_t hash_len = rnp::Hash::size(hash_alg);
+        auto         hash = rnp::Hash::create(hash_alg);
+        assert_rnp_success(pgp::sm2::compute_za(key, *hash, "sm2test@example.com"));
+        hash->add(msg, strlen(msg));
+        rnp::secure_bytes digest = hash->sec_finish();
+        assert_int_equal(digest.size(), hash_len);
+
+        pgp::ec::Signature sig;
+        assert_rnp_success(pgp::sm2::sign(global_ctx.rng, sig, hash_alg, digest, key));
+        assert_rnp_success(pgp::sm2::verify(sig, hash_alg, digest, key));
+
+        digest[0] ^= 1;
+        assert_rnp_failure(pgp::sm2::verify(sig, hash_alg, digest, key));
+    }
+}
+#endif
+
 TEST_F(rnp_tests, test_dsa_roundtrip)
 {
     struct key_params {
@@ -734,7 +1448,7 @@ TEST_F(rnp_tests, test_dsa_roundtrip)
           "p: %zu q: %zu h: %s\n", dsa.bits(), dsa.qbits(), rnp::Hash::name(keygen.hash()));
         fflush(stdout);
 
-        rnp::secure_bytes  in({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16});
+        rnp::secure_bytes  in = sequential_test_bytes();
         rnp::secure_bytes  out;
         pgp::EGEncMaterial enc;
         assert_rnp_failure(seckey.material->encrypt(global_ctx, enc, in));
@@ -1414,21 +2128,31 @@ TEST_F(rnp_tests, test_parse_photo_attribute)
     using namespace rnp;
 
     auto build_userattr = [](uint8_t                     subpacket_type,
-                             uint8_t                     header_len,
+                             uint16_t                    header_len,
                              const std::vector<uint8_t> &header_tail,
                              const std::vector<uint8_t> &image) -> std::vector<uint8_t> {
         /* Build a UserAttr body containing exactly one subpacket of the
-         * requested shape. Subpacket body = type + hdr_len + header_tail + image. */
-        size_t               sub_body = 1 + 1 + header_tail.size() + image.size();
+         * requested shape. Subpacket body = type + 2-octet little-endian
+         * image header length + header_tail + image. Per RFC 9580 5.2.3.1,
+         * first octets 192..254 encode a two-octet length and 255 a
+         * five-octet length. */
+        size_t               sub_body = 1 + 2 + header_tail.size() + image.size();
         std::vector<uint8_t> body;
         if (sub_body < 192) {
             body.push_back((uint8_t) sub_body);
-        } else {
+        } else if (sub_body <= 16319) {
             body.push_back((uint8_t)(((sub_body - 192) >> 8) + 192));
             body.push_back((uint8_t)((sub_body - 192) & 0xff));
+        } else {
+            body.push_back(0xFF);
+            body.push_back((uint8_t)((sub_body >> 24) & 0xff));
+            body.push_back((uint8_t)((sub_body >> 16) & 0xff));
+            body.push_back((uint8_t)((sub_body >> 8) & 0xff));
+            body.push_back((uint8_t)(sub_body & 0xff));
         }
         body.push_back(subpacket_type);
-        body.push_back(header_len);
+        body.push_back((uint8_t)(header_len & 0xff));
+        body.push_back((uint8_t)((header_len >> 8) & 0xff));
         body.insert(body.end(), header_tail.begin(), header_tail.end());
         body.insert(body.end(), image.begin(), image.end());
         return body;
@@ -1438,7 +2162,7 @@ TEST_F(rnp_tests, test_parse_photo_attribute)
     {
         std::vector<uint8_t> image = {
           0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01};
-        std::vector<uint8_t> header_tail(15, 0x00);
+        std::vector<uint8_t> header_tail(14, 0x00);
         auto                 body = build_userattr(1, 16, header_tail, image);
         std::vector<uint8_t> out;
         PhotoFormat          fmt = PhotoFormat::Unknown;
@@ -1452,7 +2176,7 @@ TEST_F(rnp_tests, test_parse_photo_attribute)
     {
         std::vector<uint8_t> image = {
           0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 'P', 'N', 'G'};
-        std::vector<uint8_t> header_tail(15, 0x00);
+        std::vector<uint8_t> header_tail(14, 0x00);
         auto                 body = build_userattr(1, 16, header_tail, image);
         std::vector<uint8_t> out;
         PhotoFormat          fmt = PhotoFormat::Unknown;
@@ -1464,7 +2188,7 @@ TEST_F(rnp_tests, test_parse_photo_attribute)
     /* Unknown image format — bytes returned, format = Unknown */
     {
         std::vector<uint8_t> image = {0x42, 0x4D, 0x00, 0x00, 'B', 'M'}; // BMP magic
-        std::vector<uint8_t> header_tail(15, 0x00);
+        std::vector<uint8_t> header_tail(14, 0x00);
         auto                 body = build_userattr(1, 16, header_tail, image);
         std::vector<uint8_t> out;
         PhotoFormat          fmt = PhotoFormat::JPEG;
@@ -1485,26 +2209,44 @@ TEST_F(rnp_tests, test_parse_photo_attribute)
      * so return false. */
     {
         std::vector<uint8_t> image = {0xFF, 0xD8, 0xFF, 0xE0};
-        std::vector<uint8_t> header_tail(15, 0x00);
+        std::vector<uint8_t> header_tail(14, 0x00);
         auto                 body = build_userattr(2 /*unknown type*/, 16, header_tail, image);
         std::vector<uint8_t> out;
         PhotoFormat          fmt = PhotoFormat::Unknown;
         assert_false(parse_photo_attribute(body, out, fmt));
     }
 
-    /* Image header length 0 — must reject (RFC says it must be >= 16) */
+    /* Image header length < 16 — must reject (RFC 9580 version 1 header is
+     * 16 octets). */
     {
-        std::vector<uint8_t> image = {0xFF, 0xD8, 0xFF};
-        auto                 body = build_userattr(1, 0, {}, image);
+        std::vector<uint8_t> image = {0xFF, 0xD8, 0xFF, 0xE0};
+        for (uint16_t hdr : {(uint16_t) 0, (uint16_t) 4, (uint16_t) 15}) {
+            std::vector<uint8_t> header_tail(hdr >= 2 ? hdr - 2 : 0, 0x00);
+            auto                 body = build_userattr(1, hdr, header_tail, image);
+            std::vector<uint8_t> out;
+            PhotoFormat          fmt = PhotoFormat::Unknown;
+            assert_false(parse_photo_attribute(body, out, fmt));
+        }
+    }
+
+    /* Image header length > 255 (two-octet little-endian field): a 256-octet
+     * header must be accepted and skipped correctly. */
+    {
+        std::vector<uint8_t> image = {0xFF, 0xD8, 0xFF, 0xE0, 'J', 'F', 'I', 'F'};
+        std::vector<uint8_t> header_tail(254, 0x00);
+        auto                 body = build_userattr(1, 256, header_tail, image);
         std::vector<uint8_t> out;
         PhotoFormat          fmt = PhotoFormat::Unknown;
-        assert_false(parse_photo_attribute(body, out, fmt));
+        assert_true(parse_photo_attribute(body, out, fmt));
+        assert_int_equal((int) fmt, (int) PhotoFormat::JPEG);
+        assert_int_equal(out.size(), image.size());
+        assert_true(memcmp(out.data(), image.data(), image.size()) == 0);
     }
 
     /* Image too small (< 3 bytes) — must fail since magic can't be checked */
     {
         std::vector<uint8_t> image = {0xFF, 0xD8};
-        std::vector<uint8_t> header_tail(15, 0x00);
+        std::vector<uint8_t> header_tail(14, 0x00);
         auto                 body = build_userattr(1, 16, header_tail, image);
         std::vector<uint8_t> out;
         PhotoFormat          fmt = PhotoFormat::Unknown;
@@ -1514,20 +2256,20 @@ TEST_F(rnp_tests, test_parse_photo_attribute)
     /* 5-byte subpacket length form (b0 == 255) — exercised separately from
      * the 2-byte form, which is what the existing fixture happens to use. */
     {
-        std::vector<uint8_t> image(400,
-                                   0xAA); // > 192 to force 5-byte form? actually need >8383
+        std::vector<uint8_t> image(400, 0xAA);
         image[0] = 0xFF;
         image[1] = 0xD8;
         image[2] = 0xFF;
-        std::vector<uint8_t> header_tail(15, 0x00);
-        size_t               sub_body = 1 + 1 + header_tail.size() + image.size();
+        std::vector<uint8_t> header_tail(14, 0x00);
+        size_t               sub_body = 1 + 2 + header_tail.size() + image.size();
         std::vector<uint8_t> body = {0xFF,
                                      (uint8_t)((sub_body >> 24) & 0xff),
                                      (uint8_t)((sub_body >> 16) & 0xff),
                                      (uint8_t)((sub_body >> 8) & 0xff),
                                      (uint8_t)(sub_body & 0xff)};
-        body.push_back(1); // subpacket type
-        body.push_back(16);
+        body.push_back(1);  // subpacket type
+        body.push_back(16); // image header length (2 octets LE)
+        body.push_back(0);
         body.insert(body.end(), header_tail.begin(), header_tail.end());
         body.insert(body.end(), image.begin(), image.end());
         std::vector<uint8_t> out;
@@ -1536,20 +2278,30 @@ TEST_F(rnp_tests, test_parse_photo_attribute)
         assert_int_equal((int) fmt, (int) PhotoFormat::JPEG);
     }
 
-    /* Partial-length encoding (b0 in 224-254) — not valid for UserAttr
-     * subpackets, must reject. */
+    /* Two-octet subpacket length with first octet in 224..254 (RFC 9580
+     * 5.2.3.1): a ~9000-byte image gives sub_len 9017 and b0 == 226, which
+     * must be accepted (it is not a partial-length octet). */
     {
-        std::vector<uint8_t> body = {0xE0, 0x01, 0x10, 0xFF, 0xD8, 0xFF};
+        std::vector<uint8_t> image(9000, 0xAA);
+        image[0] = 0xFF;
+        image[1] = 0xD8;
+        image[2] = 0xFF;
+        std::vector<uint8_t> header_tail(14, 0x00);
+        auto                 body = build_userattr(1, 16, header_tail, image);
+        assert_int_equal(body[0], 226);
         std::vector<uint8_t> out;
         PhotoFormat          fmt = PhotoFormat::Unknown;
-        assert_false(parse_photo_attribute(body, out, fmt));
+        assert_true(parse_photo_attribute(body, out, fmt));
+        assert_int_equal((int) fmt, (int) PhotoFormat::JPEG);
+        assert_int_equal(out.size(), image.size());
+        assert_true(memcmp(out.data(), image.data(), image.size()) == 0);
     }
 
     /* Multiple subpackets: first one is unknown type, second is the image.
      * The walker must skip past the first and find the image. */
     {
         std::vector<uint8_t> image = {0xFF, 0xD8, 0xFF, 0xE0, 'J', 'F', 'I', 'F'};
-        std::vector<uint8_t> header_tail(15, 0x00);
+        std::vector<uint8_t> header_tail(14, 0x00);
 
         /* First subpacket: type 99, body just 4 bytes of filler */
         std::vector<uint8_t> body;
@@ -1561,10 +2313,11 @@ TEST_F(rnp_tests, test_parse_photo_attribute)
         body.push_back(4);
 
         /* Second subpacket: real image */
-        size_t sub_body = 1 + 1 + header_tail.size() + image.size();
+        size_t sub_body = 1 + 2 + header_tail.size() + image.size();
         body.push_back((uint8_t) sub_body);
         body.push_back(1);
-        body.push_back(16);
+        body.push_back(16); // image header length (2 octets LE)
+        body.push_back(0);
         body.insert(body.end(), header_tail.begin(), header_tail.end());
         body.insert(body.end(), image.begin(), image.end());
 
@@ -1584,6 +2337,80 @@ TEST_F(rnp_tests, test_parse_photo_attribute)
         PhotoFormat          fmt = PhotoFormat::Unknown;
         assert_false(parse_photo_attribute(loop, out, fmt));
         assert_false(parse_photo_attribute(overread, out, fmt));
+    }
+
+    /* build_photo_attribute produces GnuPG-compatible framing that parses back */
+    {
+        std::vector<uint8_t> image = {0xFF, 0xD8, 0xFF, 0xE0, 'J', 'F', 'I', 'F'};
+        std::vector<uint8_t> body;
+        std::vector<uint8_t> out;
+        PhotoFormat          fmt = PhotoFormat::Unknown;
+        assert_true(build_photo_attribute(image, body));
+        assert_int_equal(body.size(), 1 + 1 + 16 + image.size());
+        assert_int_equal(body[0], body.size() - 1);
+        assert_int_equal(body[1], 1);  /* Image Attribute subpacket */
+        assert_int_equal(body[2], 16); /* image header length (LE) */
+        assert_int_equal(body[3], 0);
+        assert_int_equal(body[4], 1); /* version */
+        assert_int_equal(body[5], 1); /* JPEG encoding */
+        assert_true(parse_photo_attribute(body, out, fmt));
+        assert_int_equal((int) fmt, (int) PhotoFormat::JPEG);
+        assert_int_equal(out.size(), image.size());
+        assert_true(memcmp(out.data(), image.data(), image.size()) == 0);
+
+        std::vector<uint8_t> png = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+        assert_true(build_photo_attribute(png, body));
+        assert_int_equal(body[5], 2); /* PNG encoding */
+        assert_true(parse_photo_attribute(body, out, fmt));
+        assert_int_equal((int) fmt, (int) PhotoFormat::PNG);
+        assert_int_equal(out.size(), png.size());
+
+        std::vector<uint8_t> empty;
+        assert_false(build_photo_attribute(empty, body));
+        assert_true(body.empty());
+
+        /* Unknown image formats are rejected by the builder (encoding 0 is
+         * reserved in RFC 9580 Table 15). */
+        std::vector<uint8_t> bmp = {0x42, 0x4D, 0x00, 0x00, 'B', 'M'};
+        assert_false(build_photo_attribute(bmp, body));
+        assert_true(body.empty());
+
+        /* ~200-byte image: two-octet length form, low range (b0 == 192). */
+        std::vector<uint8_t> img_200(200, 0xAA);
+        img_200[0] = 0xFF;
+        img_200[1] = 0xD8;
+        img_200[2] = 0xFF;
+        assert_true(build_photo_attribute(img_200, body));
+        assert_int_equal(body[0], 192);
+        assert_int_equal(body[1], 25); /* sub_len = 217 */
+        assert_true(parse_photo_attribute(body, out, fmt));
+        assert_int_equal((int) fmt, (int) PhotoFormat::JPEG);
+        assert_int_equal(out.size(), img_200.size());
+        assert_true(memcmp(out.data(), img_200.data(), img_200.size()) == 0);
+
+        /* ~9000-byte image: two-octet length with b0 >= 224 (b0 == 226). */
+        std::vector<uint8_t> img_9000(9000, 0xAA);
+        img_9000[0] = 0xFF;
+        img_9000[1] = 0xD8;
+        img_9000[2] = 0xFF;
+        assert_true(build_photo_attribute(img_9000, body));
+        assert_int_equal(body[0], 226); /* sub_len = 9017 */
+        assert_true(parse_photo_attribute(body, out, fmt));
+        assert_int_equal((int) fmt, (int) PhotoFormat::JPEG);
+        assert_int_equal(out.size(), img_9000.size());
+        assert_true(memcmp(out.data(), img_9000.data(), img_9000.size()) == 0);
+
+        /* ~17000-byte image: five-octet length form (sub_len > 16319). */
+        std::vector<uint8_t> img_17000(17000, 0xAA);
+        img_17000[0] = 0xFF;
+        img_17000[1] = 0xD8;
+        img_17000[2] = 0xFF;
+        assert_true(build_photo_attribute(img_17000, body));
+        assert_int_equal(body[0], 0xFF); /* five-octet length prefix */
+        assert_true(parse_photo_attribute(body, out, fmt));
+        assert_int_equal((int) fmt, (int) PhotoFormat::JPEG);
+        assert_int_equal(out.size(), img_17000.size());
+        assert_true(memcmp(out.data(), img_17000.data(), img_17000.size()) == 0);
     }
 }
 

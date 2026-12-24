@@ -38,6 +38,7 @@
 #include <openssl/evp.h>
 #include <openssl/err.h>
 #include <openssl/dsa.h>
+#include <openssl/ec.h>
 #include <openssl/ecdsa.h>
 #if defined(CRYPTO_BACKEND_OPENSSL3)
 #include <openssl/core_names.h>
@@ -45,7 +46,6 @@
 #else
 #include <openssl/rsa.h>
 #include <openssl/dsa.h>
-#include <openssl/ec.h>
 #endif
 
 namespace rnp {
@@ -297,6 +297,26 @@ struct ECDSASigDeleter {
 
 using ECDSASig = std::unique_ptr<::ECDSA_SIG, ECDSASigDeleter>;
 
+struct ECGroupDeleter {
+    void
+    operator()(EC_GROUP *ptr) const
+    {
+        EC_GROUP_free(ptr);
+    }
+};
+
+using ECGroup = std::unique_ptr<EC_GROUP, ECGroupDeleter>;
+
+struct ECPointDeleter {
+    void
+    operator()(EC_POINT *ptr) const
+    {
+        EC_POINT_free(ptr);
+    }
+};
+
+using ECPoint = std::unique_ptr<EC_POINT, ECPointDeleter>;
+
 #if !defined(CRYPTO_BACKEND_OPENSSL3)
 struct RSADeleter {
     void
@@ -337,16 +357,6 @@ struct ECKeyDeleter {
 };
 
 using ECKey = std::unique_ptr<::EC_KEY, ECKeyDeleter>;
-
-struct ECPointDeleter {
-    void
-    operator()(::EC_POINT *ptr) const
-    {
-        EC_POINT_free(ptr);
-    }
-};
-
-using ECPoint = std::unique_ptr<::EC_POINT, ECPointDeleter>;
 #else
 struct ParamDeleter {
     void

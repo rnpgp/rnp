@@ -155,10 +155,11 @@ TEST_F(rnp_tests, test_ffi_key_signatures)
     buf = NULL;
     len = 0;
     assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
-    assert_int_equal(len, 297);
+    /* an exported signature is armored as a signature (RFC 9580, 6.2.1) */
+    assert_int_equal(len, 283);
     std::string data((const char *) buf, len);
-    assert_true(starts_with(data, "-----BEGIN PGP PUBLIC KEY BLOCK-----"));
-    assert_true(ends_with(strip_eol(data), "-----END PGP PUBLIC KEY BLOCK-----"));
+    assert_true(starts_with(data, "-----BEGIN PGP SIGNATURE-----"));
+    assert_true(ends_with(strip_eol(data), "-----END PGP SIGNATURE-----"));
 
     assert_rnp_success(rnp_input_from_memory(&input, buf, len, false));
     assert_rnp_success(rnp_import_signatures(ffi, input, 0, NULL));
@@ -2913,6 +2914,131 @@ TEST_F(rnp_tests, test_ffi_subkey_sigs_nonprimary_signer)
     rnp_ffi_destroy(ffi);
 }
 
+/* Check validity of all the key's signatures of the specified type, i.e. as an application
+ * listing them would do. The "unknown" type matches signatures with a type value which is
+ * out of the RFC 4880/9580 range, so it has no name.
+ * Returns false if there is no matching signature, or the validity status or the reported
+ * errors differ from the expected ones. */
+static bool
+check_key_sig_type_validity(rnp_key_handle_t             key,
+                            const char *                 type,
+                            rnp_result_t                 expected,
+                            const std::vector<uint32_t> &errors)
+{
+    size_t count = 0;
+    if (rnp_key_get_signature_count(key, &count)) {
+        return false;
+    }
+    bool found = false;
+    for (size_t idx = 0; idx < count; idx++) {
+        rnp_signature_handle_t sig = NULL;
+        if (rnp_key_get_signature_at(key, idx, &sig)) {
+            return false;
+        }
+        char *       stype = NULL;
+        rnp_result_t ret = rnp_signature_get_type(sig, &stype);
+        bool         match = ret ? !strcmp(type, "unknown") : !strcmp(stype, type);
+        if (!ret) {
+            rnp_buffer_destroy(stype);
+        }
+        if (!match) {
+            rnp_signature_handle_destroy(sig);
+            continue;
+        }
+        found = true;
+        bool   res = rnp_signature_is_valid(sig, RNP_SIGNATURE_REVALIDATE) == expected;
+        size_t sigerrs = 255;
+        res = res && !rnp_signature_error_count(sig, &sigerrs);
+        res = res && (sigerrs == errors.size());
+        for (size_t eidx = 0; res && (eidx < errors.size()); eidx++) {
+            uint32_t error = 0;
+            res = !rnp_signature_error_at(sig, eidx, &error) && (error == errors[eidx]);
+        }
+        rnp_signature_handle_destroy(sig);
+        if (!res) {
+            return false;
+        }
+    }
+    return found;
+}
+
+TEST_F(rnp_tests, test_ffi_revocation_wrong_type)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_true(import_all_keys(ffi, KEYSIG_PATH "alice-sub-sec.pgp"));
+    rnp_key_handle_t alice = get_key_by_uid(ffi, "Alice <alice@rnp>");
+    rnp_key_handle_t sub = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "keyid", "DD23CEB7FEBEFF17", &sub));
+    assert_true(check_key_valid(alice, true));
+    assert_true(check_key_valid(sub, true));
+    auto *                  signer = alice->sec;
+    pgp_password_provider_t pprov(string_copy_password_callback, (void *) "password");
+    assert_true(signer->unlock(pprov));
+
+    /* Key revocation signature (type 0x20) hashed over the subkey's packet. While the
+     * signature material is valid, a key revocation cannot revoke a subkey, see #1068. */
+    pgp::pkt::Signature revkey;
+    signer->sign_init(
+      ffi->rng(), revkey, PGP_HASH_SHA256, ffi->context.time(), signer->version());
+    revkey.set_type(PGP_SIG_REV_KEY);
+    revkey.set_revocation_reason(PGP_REVOCATION_COMPROMISED, "wrong type");
+    signer->sign_direct(sub->pub->pkt(), revkey, ffi->context);
+    assert_non_null(ffi->pubring->add_key_sig(sub->pub->fp(), revkey, nullptr, false));
+    assert_true(check_key_sig_type_validity(sub, "key revocation", RNP_SUCCESS, {}));
+    assert_true(check_key_revoked(sub, false));
+    assert_true(check_key_valid(sub, true));
+
+    /* Subkey revocation signature (type 0x28) hashed over the primary key's packet. Valid
+     * signature material again, but a subkey revocation cannot revoke a primary key. */
+    pgp::pkt::Signature revsub;
+    signer->sign_init(
+      ffi->rng(), revsub, PGP_HASH_SHA256, ffi->context.time(), signer->version());
+    revsub.set_type(PGP_SIG_REV_SUBKEY);
+    revsub.set_revocation_reason(PGP_REVOCATION_COMPROMISED, "wrong type");
+    signer->sign_binding(alice->pub->pkt(), revsub, ffi->context);
+    assert_non_null(ffi->pubring->add_key_sig(alice->pub->fp(), revsub, nullptr, false));
+    assert_true(check_key_sig_type_validity(alice, "subkey revocation", RNP_SUCCESS, {}));
+    assert_true(check_key_revoked(alice, false));
+    assert_true(check_key_valid(alice, true));
+
+    /* Signature type out of the supported range, used on a revocation: it is reported as
+     * unsupported and does not revoke anything. */
+    pgp::pkt::Signature revunk;
+    signer->sign_init(
+      ffi->rng(), revunk, PGP_HASH_SHA256, ffi->context.time(), signer->version());
+    revunk.set_type(static_cast<pgp_sig_type_t>(0x60));
+    revunk.set_revocation_reason(PGP_REVOCATION_COMPROMISED, "wrong type");
+    signer->sign_direct(alice->pub->pkt(), revunk, ffi->context);
+    assert_non_null(ffi->pubring->add_key_sig(alice->pub->fp(), revunk, nullptr, false));
+    assert_true(check_key_sig_type_validity(
+      alice, "unknown", RNP_ERROR_SIGNATURE_INVALID, {RNP_ERROR_SIG_UNSUPPORTED}));
+    assert_true(check_key_revoked(alice, false));
+    assert_true(check_key_valid(alice, true));
+    assert_true(check_key_valid(sub, true));
+    signer->lock();
+
+    /* revocations of the wrong type must be ignored after the import as well */
+    auto keydata = export_key(alice);
+    rnp_key_handle_destroy(sub);
+    rnp_key_handle_destroy(alice);
+    rnp_ffi_destroy(ffi);
+
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_true(import_pub_keys(ffi, keydata.data(), keydata.size()));
+    alice = get_key_by_uid(ffi, "Alice <alice@rnp>");
+    assert_rnp_success(rnp_locate_key(ffi, "keyid", "DD23CEB7FEBEFF17", &sub));
+    assert_true(check_key_sig_type_validity(sub, "key revocation", RNP_SUCCESS, {}));
+    assert_true(check_key_sig_type_validity(alice, "subkey revocation", RNP_SUCCESS, {}));
+    assert_true(check_key_revoked(alice, false));
+    assert_true(check_key_revoked(sub, false));
+    assert_true(check_key_valid(alice, true));
+    assert_true(check_key_valid(sub, true));
+    rnp_key_handle_destroy(sub);
+    rnp_key_handle_destroy(alice);
+    rnp_ffi_destroy(ffi);
+}
+
 static void
 check_verify_sig_errors(rnp_op_verify_t verify, const std::vector<uint32_t> &expected)
 {
@@ -3119,7 +3245,109 @@ TEST_F(rnp_tests, test_ffi_v6_sig_salt)
     assert_rnp_success(rnp_key_handle_destroy(handle));
     assert_rnp_success(rnp_ffi_destroy(ffi));
 }
+
+TEST_F(rnp_tests, test_ffi_v6_signature_keyid)
+{
+    /* RFC 9580: v6 signatures never carry an Issuer Key ID subpacket, so
+     * rnp_signature_get_keyid() must derive the key id from the issuer
+     * fingerprint (the high 64 bits of the v6 fingerprint). */
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_true(import_pub_keys(ffi, "data/RFC9580/A.3.transferable-pubkey-v6.asc"));
+    rnp_input_t     input = NULL;
+    rnp_output_t    output = NULL;
+    rnp_op_verify_t verify = NULL;
+    assert_rnp_success(
+      rnp_input_from_path(&input, "data/RFC9580/A.7.-sample-inline-signed-message.asc"));
+    assert_rnp_success(rnp_output_to_null(&output));
+    assert_rnp_success(rnp_op_verify_create(&verify, ffi, input, output));
+    assert_rnp_success(rnp_op_verify_execute(verify));
+    size_t sigcount = 0;
+    assert_rnp_success(rnp_op_verify_get_signature_count(verify, &sigcount));
+    assert_int_equal(sigcount, 1);
+    rnp_op_verify_signature_t vsig = NULL;
+    assert_rnp_success(rnp_op_verify_get_signature_at(verify, 0, &vsig));
+    rnp_signature_handle_t sig = NULL;
+    assert_rnp_success(rnp_op_verify_signature_get_handle(vsig, &sig));
+    char *keyid = NULL;
+    assert_rnp_success(rnp_signature_get_keyid(sig, &keyid));
+    assert_string_equal(keyid, "CB186C4F0609A697");
+    rnp_buffer_destroy(keyid);
+    char *keyfp = NULL;
+    assert_rnp_success(rnp_signature_get_key_fprint(sig, &keyfp));
+    assert_string_equal(keyfp,
+                        "CB186C4F0609A697E4D52DFA6C722B0C1F1E27C18A56708F6525EC27BAD9ACC9");
+    rnp_buffer_destroy(keyfp);
+    rnp_signature_handle_destroy(sig);
+    rnp_op_verify_destroy(verify);
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}
 #endif
+
+/* Remove the Issuer Key ID subpacket from the unhashed area of the v4 signature
+ * packet (new-format packet header), leaving the issuer fingerprint only */
+static void
+strip_unhashed_keyid(std::vector<uint8_t> &pkt)
+{
+    assert_true(pkt.size() > 45);
+    assert_int_equal(pkt[0], 0xc2);
+    assert_int_equal(pkt[1], pkt.size() - 2);
+    assert_int_equal(pkt[2], 4);
+    /* ver, type, palg, halg, 2-octet hashed length, then the hashed area */
+    size_t upos = 8 + ((pkt[6] << 8) | pkt[7]);
+    size_t ulen = (pkt[upos] << 8) | pkt[upos + 1];
+    assert_true(ulen >= 10);
+    assert_int_equal(pkt[upos + 2], 9);  /* subpacket length */
+    assert_int_equal(pkt[upos + 3], 16); /* Issuer Key ID */
+    pkt.erase(pkt.begin() + upos + 2, pkt.begin() + upos + 2 + ulen);
+    pkt[upos] = 0;
+    pkt[upos + 1] = 0;
+    pkt[1] -= ulen;
+}
+
+TEST_F(rnp_tests, test_ffi_v4_signature_keyid_from_fingerprint)
+{
+    /* v4 signature which carries only the Issuer Fingerprint subpacket (the
+     * Issuer Key ID one was stripped from the unhashed area): the key id must
+     * be derived from the low 64 bits of the v4 fingerprint, and the signature
+     * must still verify since the unhashed area is not signed */
+    std::vector<uint8_t> sigpkt = file_to_vec("data/test_messages/message.txt.sig");
+    strip_unhashed_keyid(sigpkt);
+
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_true(load_keys_gpg(ffi, "data/keyrings/1/pubring.gpg"));
+    rnp_input_t     input = NULL;
+    rnp_input_t     siginput = NULL;
+    rnp_op_verify_t verify = NULL;
+    assert_rnp_success(rnp_input_from_path(&input, "data/test_messages/message.txt"));
+    assert_rnp_success(rnp_input_from_memory(&siginput, sigpkt.data(), sigpkt.size(), false));
+    assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, input, siginput));
+    assert_rnp_success(rnp_op_verify_execute(verify));
+    size_t sigcount = 0;
+    assert_rnp_success(rnp_op_verify_get_signature_count(verify, &sigcount));
+    assert_int_equal(sigcount, 1);
+    rnp_op_verify_signature_t vsig = NULL;
+    assert_rnp_success(rnp_op_verify_get_signature_at(verify, 0, &vsig));
+    assert_rnp_success(rnp_op_verify_signature_get_status(vsig));
+    rnp_signature_handle_t sig = NULL;
+    assert_rnp_success(rnp_op_verify_signature_get_handle(vsig, &sig));
+    char *keyid = NULL;
+    assert_rnp_success(rnp_signature_get_keyid(sig, &keyid));
+    assert_string_equal(keyid, "7BC6709B15C23A4A");
+    rnp_buffer_destroy(keyid);
+    char *keyfp = NULL;
+    assert_rnp_success(rnp_signature_get_key_fprint(sig, &keyfp));
+    assert_string_equal(keyfp, "E95A3CBF583AA80A2CCC53AA7BC6709B15C23A4A");
+    rnp_buffer_destroy(keyfp);
+    rnp_signature_handle_destroy(sig);
+    rnp_op_verify_destroy(verify);
+    rnp_input_destroy(input);
+    rnp_input_destroy(siginput);
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}
 
 /* Add a subpacket to the unhashed area of the dearmored old-format v4 signature packet */
 static void

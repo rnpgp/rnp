@@ -30,9 +30,12 @@
 #include "utils.h"
 #include <list>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 #include <crypto/mem.h>
 #include "sec_profile.hpp"
 #include "keygen.hpp"
+#include "ffi-operations.h"
 
 struct rnp_key_handle_st {
     rnp_ffi_t ffi;
@@ -41,6 +44,16 @@ struct rnp_key_handle_st {
 
     rnp_key_handle_st(rnp_ffi_t affi, rnp::Key *apub = nullptr, rnp::Key *asec = nullptr)
         : ffi(affi), pub(apub), sec(asec)
+    {
+    }
+};
+
+struct rnp_token_st {
+    rnp_ffi_t            ffi;
+    std::vector<uint8_t> serial; /* full 16-byte card AID */
+
+    rnp_token_st(rnp_ffi_t affi, std::vector<uint8_t> aserial)
+        : ffi(affi), serial(std::move(aserial))
     {
     }
 };
@@ -85,40 +98,21 @@ struct rnp_sig_subpacket_st {
     }
 };
 
-struct rnp_recipient_handle_st {
-    rnp_ffi_t        ffi;
-    pgp::KeyID       keyid;
-    pgp_pubkey_alg_t palg;
-
-    rnp_recipient_handle_st() : ffi(NULL), palg(PGP_PKA_NOTHING)
-    {
-    }
-};
-
-struct rnp_symenc_handle_st {
-    rnp_ffi_t           ffi;
-    pgp_symm_alg_t      alg{};
-    pgp_hash_alg_t      halg{};
-    pgp_s2k_specifier_t s2k_type{};
-    uint32_t            iterations;
-    pgp_aead_alg_t      aalg{};
-
-    rnp_symenc_handle_st() : ffi(NULL), iterations(0)
-    {
-    }
-};
-
 struct rnp_ffi_st {
-    FILE *                  errs;
-    rnp::KeyStore *         pubring;
-    rnp::KeyStore *         secring;
-    rnp_get_key_cb          getkeycb;
-    void *                  getkeycb_ctx;
-    rnp_password_cb         getpasscb;
-    void *                  getpasscb_ctx;
-    rnp::KeyProvider        key_provider;
-    pgp_password_provider_t pass_provider;
-    rnp::SecurityContext    context;
+    FILE *                    errs;
+    rnp::KeyStore *           pubring;
+    rnp::KeyStore *           secring;
+    rnp_get_key_cb            getkeycb;
+    void *                    getkeycb_ctx;
+    rnp_password_cb           getpasscb;
+    void *                    getpasscb_ctx;
+    rnp_external_signer_cb    external_signer_cb;
+    void *                    external_signer_ctx;
+    rnp_external_decryptor_cb external_decryptor_cb;
+    void *                    external_decryptor_ctx;
+    rnp::KeyProvider          key_provider;
+    pgp_password_provider_t   pass_provider;
+    rnp::SecurityContext      context;
 
     rnp_ffi_st(rnp::KeyFormat pub_fmt, rnp::KeyFormat sec_fmt);
     ~rnp_ffi_st();
@@ -154,128 +148,6 @@ struct rnp_output_st {
     bool                 keep;
 };
 
-struct rnp_op_generate_st {
-    rnp_ffi_t ffi;
-    bool      primary{};
-    rnp::Key *primary_sec{};
-    rnp::Key *primary_pub{};
-    rnp::Key *gen_sec{};
-    rnp::Key *gen_pub{};
-    /* password used to encrypt the key, if specified */
-    rnp::secure_vector<char> password;
-    /* request password for key encryption via ffi's password provider */
-    bool                        request_password{};
-    rnp::KeygenParams           keygen;
-    rnp_key_protection_params_t protection{};
-    rnp::CertParams             cert;
-    rnp::BindingParams          binding;
-
-    static pgp_key_flags_t default_key_flags(pgp_pubkey_alg_t alg, bool subkey);
-
-    /* primary key generation constructor */
-    rnp_op_generate_st(rnp_ffi_t affi, pgp_pubkey_alg_t alg)
-        : ffi(affi), primary(true), keygen(alg, affi->context)
-    {
-        cert.flags = default_key_flags(alg, false);
-        cert.key_expiration = DEFAULT_KEY_EXPIRATION;
-    }
-    /* subkey generation constructor */
-    rnp_op_generate_st(rnp_ffi_t affi, pgp_pubkey_alg_t alg, rnp_key_handle_t primary)
-        : ffi(affi), primary(false), keygen(alg, affi->context)
-    {
-        binding.flags = default_key_flags(alg, true);
-        binding.key_expiration = DEFAULT_KEY_EXPIRATION;
-        primary_sec = primary->sec;
-        primary_pub = primary->pub;
-    }
-};
-
-struct rnp_op_sign_signature_st {
-    rnp_ffi_t         ffi{};
-    rnp_signer_info_t signer{};
-    bool              expiry_set : 1;
-    bool              create_set : 1;
-    bool              hash_set : 1;
-};
-
-typedef std::list<rnp_op_sign_signature_st> rnp_op_sign_signatures_t;
-
-struct rnp_op_sign_st {
-    rnp_ffi_t                ffi;
-    rnp_input_t              input;
-    rnp_output_t             output;
-    rnp_ctx_t                rnpctx;
-    rnp_op_sign_signatures_t signatures;
-
-    rnp_op_sign_st(rnp_ffi_t affi, rnp_input_t in, rnp_output_t out)
-        : ffi(affi), input(in), output(out),
-          rnpctx(ffi->context, ffi->key_provider, ffi->pass_provider)
-    {
-    }
-};
-
-struct rnp_op_verify_signature_st {
-    rnp_ffi_t           ffi;
-    rnp_result_t        verify_status;
-    rnp::SigValidity    validity;
-    pgp::pkt::Signature sig_pkt;
-};
-
-struct rnp_op_verify_st {
-    rnp_ffi_t    ffi;
-    rnp_input_t  input;
-    rnp_input_t  detached_input{}; /* for detached signature will be source file/data */
-    rnp_output_t output{};
-    rnp_ctx_t    rnpctx;
-    /* these fields are filled after operation execution */
-    std::vector<rnp_op_verify_signature_st> signatures_;
-    pgp_literal_hdr_t                       lithdr{};
-    /* encryption information */
-    bool           encrypted{};
-    bool           mdc{};
-    bool           validated{};
-    pgp_aead_alg_t aead{};
-    pgp_symm_alg_t salg{};
-    bool           ignore_sigs{};
-    bool           require_all_sigs{};
-    bool           allow_hidden{};
-    /* recipient/symenc information */
-    std::vector<rnp_recipient_handle_st> recipients;
-    rnp_recipient_handle_t               used_recipient{};
-    std::vector<rnp_symenc_handle_st>    symencs;
-    rnp_symenc_handle_t                  used_symenc{};
-    size_t                               encrypted_layers{};
-
-    /* Constructor for attached signature verification */
-    rnp_op_verify_st(rnp_ffi_t affi, rnp_input_t in, rnp_output_t out)
-        : ffi(affi), input(in), output(out),
-          rnpctx(ffi->context, ffi->key_provider, ffi->pass_provider)
-    {
-    }
-    /* Constructor for detached signature verification */
-    rnp_op_verify_st(rnp_ffi_t affi, rnp_input_t data, rnp_input_t signature)
-        : ffi(affi), input(signature), detached_input(data),
-          rnpctx(ffi->context, ffi->key_provider, ffi->pass_provider)
-    {
-        rnpctx.detached = true;
-    }
-    ~rnp_op_verify_st();
-};
-
-struct rnp_op_encrypt_st {
-    rnp_ffi_t                ffi;
-    rnp_input_t              input;
-    rnp_output_t             output;
-    rnp_ctx_t                rnpctx;
-    rnp_op_sign_signatures_t signatures;
-
-    rnp_op_encrypt_st(rnp_ffi_t affi, rnp_input_t in, rnp_output_t out)
-        : ffi(affi), input(in), output(out),
-          rnpctx(ffi->context, ffi->key_provider, ffi->pass_provider)
-    {
-    }
-};
-
 #define RNP_LOCATOR_MAX_SIZE (MAX_ID_LENGTH + 1)
 static_assert(RNP_LOCATOR_MAX_SIZE > PGP_MAX_FINGERPRINT_SIZE * 2, "Locator size mismatch.");
 static_assert(RNP_LOCATOR_MAX_SIZE > PGP_KEY_ID_SIZE * 2, "Locator size mismatch.");
@@ -305,30 +177,22 @@ struct rnp_identifier_iterator_st {
     }
 };
 
+/* Total number of secret keys which may be tried against the hidden (or anonymous)
+ * recipients of a message during a single decryption operation. Every try costs an S2K
+ * derivation to unlock the key, so the limit spans all PKESKs: bounding it per packet
+ * multiplies the cost of a single key ring sweep by the number of hidden recipients. */
+#define MAX_HIDDEN_TOTAL_TRIES 64
+
 struct rnp_decryption_kp_param_t {
     rnp_op_verify_t op;
     bool            has_hidden; /* key provider had hidden keyid request */
     rnp::Key *      last;       /* last key, returned in hidden keyid request */
+    /* secret keys returned so far for the hidden recipient requests */
+    size_t hidden_tries;
+    /* hidden_tries reached MAX_HIDDEN_TOTAL_TRIES and that was reported to the log */
+    bool hidden_out_of_tries;
 
     rnp_decryption_kp_param_t(rnp_op_verify_t opobj)
-        : op(opobj), has_hidden(false), last(NULL){};
+        : op(opobj), has_hidden(false), last(NULL), hidden_tries(0),
+          hidden_out_of_tries(false){};
 };
-
-/* This is just for readability at the call site and will hopefully reduce mistakes.
- *
- * Instead of:
- *  void do_something(rnp_ffi_t ffi, bool with_secret_keys);
- *  do_something(ffi, true);
- *  do_something(ffi, false);
- *
- * You can have something a bit clearer:
- *  void do_something(rnp_ffi_t ffi, key_type_t key_type);
- *  do_something(ffi, KEY_TYPE_PUBLIC);
- *  do_something(ffi, KEY_TYPE_SECRET);
- */
-typedef enum key_type_t {
-    KEY_TYPE_NONE,
-    KEY_TYPE_PUBLIC,
-    KEY_TYPE_SECRET,
-    KEY_TYPE_ANY
-} key_type_t;

@@ -491,8 +491,8 @@ setup_context(rnp::ossl::evp::PKeyCtx &ctx)
     return true;
 }
 
-static const uint8_t PKCS1_SHA1_ENCODING[15] = {
-  0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a, 0x05, 0x00, 0x04, 0x14};
+static const char PKCS1_SHA1_ENCODING[] =
+  "\x30\x21\x30\x09\x06\x05\x2b\x0e\x03\x02\x1a\x05\x00\x04\x14";
 
 static bool
 setup_signature_hash(rnp::ossl::evp::PKeyCtx &ctx,
@@ -516,7 +516,8 @@ setup_signature_hash(rnp::ossl::evp::PKeyCtx &ctx,
             RNP_LOG("Failed to set digest %s: %s", hash_name, rnp::ossl::latest_err());
             return false;
         }
-        enc.assign(PKCS1_SHA1_ENCODING, PKCS1_SHA1_ENCODING + sizeof(PKCS1_SHA1_ENCODING));
+        const auto der_begin = reinterpret_cast<const uint8_t *>(PKCS1_SHA1_ENCODING);
+        enc.assign(der_begin, der_begin + sizeof(PKCS1_SHA1_ENCODING) - 1);
     } else {
         enc.resize(0);
     }
@@ -659,7 +660,7 @@ Key::decrypt_pkcs1(rnp::RNG &rng, rnp::secure_bytes &out, const Encrypted &in) c
     }
     if (EVP_PKEY_decrypt_init(ctx.get()) <= 0) {
         /* LCOV_EXCL_START */
-        RNP_LOG("Failed to initialize encryption: %lu", ERR_peek_last_error());
+        RNP_LOG("Decryption failed");
         return RNP_ERROR_GENERIC;
         /* LCOV_EXCL_END */
     }
@@ -670,7 +671,7 @@ Key::decrypt_pkcs1(rnp::RNG &rng, rnp::secure_bytes &out, const Encrypted &in) c
     size_t out_len = out.size();
     if (EVP_PKEY_decrypt(ctx.get(), out.data(), &out_len, in.m.data(), in.m.size()) <= 0) {
         /* LCOV_EXCL_START */
-        RNP_LOG("Encryption failed: %lu", ERR_peek_last_error());
+        RNP_LOG("Decryption failed");
         out.resize(0);
         return RNP_ERROR_GENERIC;
         /* LCOV_EXCL_END */
@@ -794,6 +795,40 @@ Key::generate(rnp::RNG &rng, size_t numbits) noexcept
         return RNP_ERROR_GENERIC; // LCOV_EXCL_LINE
     }
     return RNP_SUCCESS;
+}
+
+bool
+card_crt_params(const Key &key, mpi &iqmp, mpi &dmp1, mpi &dmq1)
+{
+    rnp::bn bp(key.p);
+    rnp::bn bq(key.q);
+    rnp::bn bd(key.d);
+    if (!bp || !bq || !bd) {
+        return false;
+    }
+    rnp::ossl::BNCtx bnctx(BN_CTX_new());
+    if (!bnctx) {
+        return false;
+    }
+    BN_CTX_start(bnctx.get());
+    BIGNUM *pm1 = BN_CTX_get(bnctx.get());
+    BIGNUM *qm1 = BN_CTX_get(bnctx.get());
+    BIGNUM *iq = BN_CTX_get(bnctx.get());
+    BIGNUM *dp = BN_CTX_get(bnctx.get());
+    BIGNUM *dq = BN_CTX_get(bnctx.get());
+    bool    ok = pm1 && qm1 && iq && dp && dq;
+    if (ok &&
+        (!BN_copy(pm1, bp.c_get()) || !BN_sub_word(pm1, 1) || !BN_copy(qm1, bq.c_get()) ||
+         !BN_sub_word(qm1, 1) || !BN_mod_inverse(iq, bq.c_get(), bp.c_get(), bnctx.get()) ||
+         !BN_mod(dp, bd.c_get(), pm1, bnctx.get()) ||
+         !BN_mod(dq, bd.c_get(), qm1, bnctx.get()))) {
+        ok = false;
+    }
+    if (ok) {
+        ok = rnp::bn::mpi(iq, iqmp) && rnp::bn::mpi(dp, dmp1) && rnp::bn::mpi(dq, dmq1);
+    }
+    BN_CTX_end(bnctx.get());
+    return ok;
 }
 
 } // namespace rsa

@@ -23,7 +23,6 @@ declare -a CLEAN_PATHS=(
     "ci"
     "ci-legacy"
     "codecov.yml"
-    "git-hooks"
     "src/libsexpp/.git"
     "src/libsexpp/.gitattributes"
     "src/libsexpp/.github"

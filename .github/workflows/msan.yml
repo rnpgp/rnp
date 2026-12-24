@@ -42,16 +42,17 @@ jobs:
       MSAN_PREFIX: /usr/local/msan
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 1
           submodules: true
+          persist-credentials: false
 
       - name: Install dependencies
         run: |
           sudo apt-get -y update
           sudo apt-get -y install cmake ninja-build clang python3
-          echo CORES="$(nproc --all)" >> $GITHUB_ENV
+          echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
 
       - name: Build MSan libc++
         run: |
@@ -117,6 +118,7 @@ jobs:
                 -DENABLE_CRYPTO_REFRESH=ON \
                 -DENABLE_PQC=ON \
                 -DBUILD_SHARED_LIBS=OFF \
+                -DENABLE_SOPV=OFF \
                 -DBUILD_TESTING=ON \
                 -DZLIB_ROOT="${MSAN_PREFIX}" \
                 -DZLIB_USE_STATIC_LIBS=ON \
@@ -136,12 +138,14 @@ jobs:
         run: |
           set -o pipefail
           # Verbose output puts the text of every report into the log for the
-          # scan below. test_validate_key_material and test_dsa_roundtrip are
-          # excluded: both ran clean under MSan but take 30-50 minutes each
-          # with origin tracking, which does not fit the scheduled budget.
+          # scan below. test_validate_key_material, test_dsa_roundtrip and
+          # test_ffi_keygen_json_pair_dsa_elg are excluded: they ran clean
+          # under MSan, but DSA/Elgamal key generation takes over half an
+          # hour each with origin tracking, which does not fit the
+          # scheduled budget.
           ctest_status=0
           ctest --test-dir build -R 'rnp_tests.test_' \
-            -E '_slow|timeout|validate_key_material|dsa_roundtrip' \
+            -E '_slow|timeout|validate_key_material|dsa_roundtrip|keygen_json_pair_dsa_elg' \
             -V --output-on-failure | tee msan-tests.log || ctest_status=$?
           python3 - <<'EOF'
           import re

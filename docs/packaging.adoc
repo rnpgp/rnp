@@ -16,7 +16,7 @@ librnp is built against one crypto backend, selected at build time with
 * `botan` (default) — Botan 2.14 or later; use `botan3` to require Botan 3.x.
   Supports all features.
 * `openssl` — OpenSSL 1.1.1 or later. Some features are unsupported with this
-  backend: SM2, Twofish, crypto-refresh (v6) support and PQC.
+  backend: SM2 (needs OpenSSL 3.x), Twofish, crypto-refresh (v6) support and PQC.
 
 The backend choice is recorded in the installed CMake and pkg-config files,
 so consumers automatically get the matching dependency (Botan or OpenSSL).
@@ -136,6 +136,24 @@ source and consume it via `find_package(rnp)` or pkg-config as described
 above — with vcpkg's CMake toolchain, adding the rnp installation prefix to
 `CMAKE_PREFIX_PATH` is enough for `find_package(rnp)` to work.
 
+== libsopv (verification-only C API)
+
+`libsopv` implements the verification-only Stateless OpenPGP C API
+(`<sopv.h>`, interface 1.0 plus the 1.1 accessors and 1.2 `validate-userid`).
+The certificates to validate are supplied with the local
+`sop_op_validate_userid_add_certs` extension, since the published 1.2 C API
+declarations omit that input. It is built by default
+when `ENABLE_SOPV` is on, as a shared library independently of
+`BUILD_SHARED_LIBS`; static-only builds should pass `-DENABLE_SOPV=OFF` (the
+prebuilt static tarballs do this). On Linux/MacOS it is installed as
+`libsopv.so.0`/`libsopv.0.dylib`; on Windows as `sopv.dll` with its import
+library. Link with `-lsopv` and include `<sopv.h>`.
+
+Install rules use two components: `sopv` for the runtime library and
+`sopv_development` for the header and linker symlink/import library (the RPM
+packages are `libsopv0` and `libsopv0-devel`). A pkg-config or CMake package
+file is not provided for libsopv.
+
 == Prebuilt static libraries (release assets)
 
 Each librnp GitHub release ships per-target static-library tarballs alongside
@@ -251,16 +269,15 @@ Each tarball ships with a `.sha256` sidecar:
 sha256sum -c rnp-v0.18.1-x86_64-unknown-linux-gnu-botan.sha256
 ----
 
-Each tarball also ships with two detached PGP signatures made in CI with the
-project's release key (the `RNP_RELEASE_PGP_KEY`, `RNP_RELEASE_PGP_KEY_2` and
-`RNP_RELEASE_PGP_PASSPHRASE` repository secrets): `.asc` is made by the
-classical signing subkeys and `.pq.asc` by the post-quantum signing key of the
-release key. A tag build fails when the key is not configured or either
-signature cannot be produced, so a release cannot carry unsigned tarballs.
-The release key is a version 6 key with post-quantum subkeys, which GnuPG
-cannot read, so both signatures are verified with rnp (0.18 or newer, built
-with `ENABLE_PQC`), after importing the public half from
-https://www.rnpgp.org/openpgp-keys/[rnpgp.org]:
+CI publishes each tarball with its `.sha256` sidecar. The release officer then
+signs the published tarball locally with `ci/release-sign.sh <tag>` and uploads
+two detached PGP signatures to the release: `.asc` is made by the classical
+signing subkeys and `.pq.asc` by the post-quantum signing key of the release
+key. The release key and passphrase never reach CI; see
+link:signing-keys.adoc[the signing keys page]. The release key is a version 6
+key with post-quantum subkeys, which GnuPG cannot read, so both signatures are
+verified with rnp (0.18 or newer, built with `ENABLE_PQC`), after importing
+the public half from https://www.rnpgp.org/openpgp-keys/[rnpgp.org]:
 
 [source,console]
 ----
@@ -271,8 +288,8 @@ rnp --verify rnp-v1.0.0-x86_64-unknown-linux-gnu-botan.tar.gz.pq.asc \
              --source rnp-v1.0.0-x86_64-unknown-linux-gnu-botan.tar.gz
 ----
 
-Tarballs without a sidecar `.asc` were published before the signature
-became mandatory; rely on the `.sha256` and the Sigstore attestation
+Tarballs without `.asc`/`.pq.asc` signatures have not completed the local
+signing step; rely on the `.sha256` and the Sigstore attestation
 (see link:develop/release-workflow.adoc[the release workflow]) for those.
 
 === Reproducibility
@@ -340,6 +357,13 @@ target_link_libraries(example PRIVATE librnp)
 --
 
 sexpp (a required dependency) can be provided in two ways:
+
+[NOTE]
+====
+sexpp is required only for the G10 key store, so a build with
+`-DENABLE_G10=Off` needs neither of the two and the `src/libsexpp` submodule
+can stay uninitialized.
+====
 
 * bundled: clone rnp with `--recurse-submodules` or run
   `git submodule update --init` — the `src/libsexpp` submodule is then built

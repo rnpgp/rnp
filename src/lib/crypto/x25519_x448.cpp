@@ -76,7 +76,7 @@ aes_kw_enc(const std::vector<uint8_t> &kek,
            size_t                      in_len,
            std::vector<uint8_t> &      out)
 {
-    char name[16];
+    char name[32];
     snprintf(name, sizeof(name), "AES-%zu", 8 * kek.size());
     out.resize(in_len + 8);
     size_t out_len = out.size();
@@ -93,7 +93,7 @@ aes_kw_dec(const std::vector<uint8_t> &kek,
            size_t                      in_len,
            std::vector<uint8_t> &      out)
 {
-    char name[16];
+    char name[32];
     snprintf(name, sizeof(name), "AES-%zu", 8 * kek.size());
     out.resize(in_len);
     size_t out_len = out.size();

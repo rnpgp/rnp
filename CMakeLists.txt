@@ -93,6 +93,13 @@ option(ENABLE_SANITIZERS "Enable ASan and other sanitizers.")
 option(ENABLE_FUZZERS "Enable fuzz targets.")
 option(DOWNLOAD_GTEST "Download Googletest" On)
 option(SYSTEM_LIBSEXPP "Use system sexpp library" OFF)
+# The G10 key store (the GnuPG-style s-expression format, used for the
+# private-keys-v1.d directory of a GnuPG home) is the only consumer of the sexpp
+# library. Turning this off removes the G10 key store together with the sexpp
+# dependency, so the libsexpp submodule is not needed at all, see issue #2252.
+option(ENABLE_G10 "Enable the G10 (GnuPG-style s-expression) key store support." ON)
+option(ENABLE_SOPV "Build the libsopv verification-only C API shared library." ON)
+set(SOPV_SOVERSION 0)
 # nlohmann/json is vendored as a single-header under src/lib/nlohmann/ — see
 # JSON_VENDORED below. This option is kept for documentation only; if set to
 # ON it would let a downstream consumer override the vendored copy via
@@ -126,6 +133,18 @@ tristate_feature_auto(ENABLE_BZIP2 "Enable BZip2 compression support.")
 option(ENABLE_CRYPTO_REFRESH "Enable crypto-refresh (RFC 9580) support (v6)." ON)
 tristate_feature_auto(ENABLE_PQC "Enable post-quantum cryptography (ML-KEM, ML-DSA, SLH-DSA composites).")
 
+# Persistent symmetric keys (draft-ietf-openpgp-persistent-symmetric-keys):
+# the Persistent Symmetric Key Packet (type 40, algorithm ID 0) and its
+# grammar. The draft is still a working-group document, so this is off by
+# default. It builds on the v6 key format, so it requires crypto-refresh.
+option(ENABLE_PERSISTENT_SYMMETRIC_KEYS
+  "Enable persistent symmetric keys (draft-ietf-openpgp-persistent-symmetric-keys)."
+  OFF)
+if(ENABLE_PERSISTENT_SYMMETRIC_KEYS AND NOT ENABLE_CRYPTO_REFRESH)
+  message(FATAL_ERROR
+    "ENABLE_PERSISTENT_SYMMETRIC_KEYS requires ENABLE_CRYPTO_REFRESH (v6 key format).")
+endif()
+
 # Note: The following flag is only temporary and will be removed once POC is in a stable state
 option(ENABLE_PQC_DBG_LOG "Enable debug logging for PQC")
 
@@ -137,6 +156,14 @@ option(ENABLE_FIPS_MODE "Build rnp with FIPS-compliant defaults (requires OpenSS
 
 set(ENABLE_DOC Auto CACHE STRING "Enable building documentation.")
 set_property(CACHE ENABLE_DOC PROPERTY STRINGS ${TRISTATE_VALUES})
+
+# Issue #2347: stack size, in bytes, baked into the rnp_tests executable on
+# Windows, where the limit cannot be applied from the shell as on POSIX
+# (ulimit -s). It lets a Windows leg emulate a platform with a small default
+# stack. Empty keeps the platform default.
+set(RNP_TEST_STACK_SIZE "" CACHE STRING
+  "Stack size in bytes for the rnp_tests executable on Windows (MSVC and MinGW only)."
+)
 
 # so we can use our bundled finders
 list(PREPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake/Modules")
@@ -266,11 +293,11 @@ if(ENABLE_SANITIZERS)
   if(MSVC)
     add_compile_options(/fsanitize=address /Zi "$<$<CONFIG:Release>:/MT>" "$<$<CONFIG:Debug>:/MTd>")
     add_link_options(/INCREMENTAL:NO /DEBUG)
-  elseif (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  elseif (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     add_compile_options(-fsanitize=leak,address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer -fno-common -O1)
     link_libraries(-fsanitize=leak,address,undefined)
   else()
-    message(FATAL_ERROR "Sanitizers have only been tested with the Clang compiler or Microsoft Visual Studio.")
+    message(FATAL_ERROR "Sanitizers have only been tested with the Clang, GNU, or Microsoft Visual Studio compilers.")
   endif()
 endif(ENABLE_SANITIZERS)
 
@@ -292,7 +319,17 @@ if (ENABLE_FUZZERS)
 endif()
 add_subdirectory(src/common)
 
-if (SYSTEM_LIBSEXPP)
+if (NOT ENABLE_G10)
+# The G10 key store is the only sexpp consumer, so a build without it needs
+# neither the bundled submodule nor a system-installed library, see issue #2252.
+  if (SYSTEM_LIBSEXPP)
+    message(STATUS "SYSTEM_LIBSEXPP is ignored since ENABLE_G10 is Off")
+  endif ()
+  set(SYSTEM_LIBSEXPP OFF)
+  set(SEXPP_TARGET "")
+  set(SEXPP_INCLUDE_DIRS "")
+  message(STATUS "G10 key store support is disabled (ENABLE_G10=Off)")
+elseif (SYSTEM_LIBSEXPP)
   # sexpp exports the sexpp::sexpp target via its CMake package config since
   # v0.9.1; fall back to pkg-config for older installations.
   find_package(sexpp 0.8.7 QUIET)
@@ -329,7 +366,7 @@ else (SYSTEM_LIBSEXPP)
   add_subdirectory(src/libsexpp EXCLUDE_FROM_ALL)
   set(BUILD_SHARED_LIBS ${SAVED_BUILD_SHARED_LIBS})
   set(SEXPP_TARGET sexpp)
-endif (SYSTEM_LIBSEXPP)
+endif ()
 
 # nlohmann/json is vendored as a single-header under src/lib/nlohmann/.
 # json-utils.h does `#include <nlohmann/json.hpp>`; src/lib/CMakeLists.txt
@@ -339,6 +376,55 @@ endif (SYSTEM_LIBSEXPP)
 add_subdirectory(src/lib)
 add_subdirectory(src/rnp)
 add_subdirectory(src/rnpkeys)
+add_subdirectory(src/rnpsop)
+
+# Generates the AsciiDoc option summary fragments checked in next to the man
+# page sources, so `--help` and man documentation share one option definition.
+add_executable(rnp-cli-docgen
+  src/cli/cli_docgen.cpp
+  src/cli/cli_options.cpp
+  $<TARGET_OBJECTS:rnp-common>
+)
+target_include_directories(rnp-cli-docgen
+  PRIVATE
+    "${PROJECT_SOURCE_DIR}/include"
+    "${PROJECT_SOURCE_DIR}/src"
+    "${PROJECT_SOURCE_DIR}/src/lib"
+    "${PROJECT_BINARY_DIR}/src/lib"
+    "${PROJECT_SOURCE_DIR}/src/common"
+)
+target_link_libraries(rnp-cli-docgen PRIVATE librnp)
+if(BUILD_SHARED_LIBS)
+  # Internal librnp symbols are hidden from the shared library, so compile the
+  # registry directly into the generator, as the rnp CLI does.
+  target_sources(rnp-cli-docgen PRIVATE src/lib/crypto/alg_registry.cpp)
+endif()
+
+# Capability-matrix and CBOM generators (issues #2645 / #2646).
+# Opt-in developer/release targets: nothing depends on them, so a default
+# build (and CI) never runs them. `capability-matrix` regenerates the
+# in-tree docs/algorithm-capability-matrix.md from the algorithm registry;
+# `cbom` writes rnp-<version>-<backend>-cbom.json into the build directory.
+# Both consume the `rnp --capabilities` report of this build tree.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_EXECUTABLE AND TARGET rnp)
+  add_custom_target(capability-matrix
+    COMMAND "${Python3_EXECUTABLE}"
+            "${PROJECT_SOURCE_DIR}/tools/generate-capability-matrix.py"
+            --rnp "$<TARGET_FILE:rnp>"
+            --output "${PROJECT_SOURCE_DIR}/docs/algorithm-capability-matrix.md"
+    COMMENT "Regenerating docs/algorithm-capability-matrix.md from the algorithm registry"
+    VERBATIM
+  )
+  add_custom_target(cbom
+    COMMAND "${Python3_EXECUTABLE}"
+            "${PROJECT_SOURCE_DIR}/tools/generate-cbom.py"
+            --rnp "$<TARGET_FILE:rnp>"
+            --output-dir "${CMAKE_BINARY_DIR}"
+    COMMENT "Generating the CycloneDX CBOM into the build directory"
+    VERBATIM
+  )
+endif()
 
 # build tests, if desired
 if (BUILD_TESTING)
@@ -354,6 +440,13 @@ if (BUILD_TESTING)
     set(GTEST_SOURCES ${GTEST_SOURCES_FULL})
   endif()
   add_subdirectory(src/tests)
+endif()
+
+# benchmarks, if desired. Off by default: a normal (and CI) build is
+# unaffected. See docs/benchmarks.adoc.
+option(BUILD_BENCHMARKS "Build rnp-bench (google/benchmark harness over the FFI)" OFF)
+if (BUILD_BENCHMARKS)
+  add_subdirectory(src/benchmarks)
 endif()
 
 

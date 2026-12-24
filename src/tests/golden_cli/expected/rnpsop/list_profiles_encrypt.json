@@ -1,0 +1,10 @@
+{
+  "exit": 0,
+  "stdout": [
+    "default: SEIPDv2 when all recipient certificates support it, otherwise SEIPDv1; passwords use iterated-and-salted S2K with maximum iterations",
+    "rfc4880: RFC 4880 compatibility profile (alias: compatibility)",
+    "librepgp: LibrePGP compatibility profile (aliases: librepgp-compatibility, v5)",
+    ""
+  ],
+  "stderr": []
+}

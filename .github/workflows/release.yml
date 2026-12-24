@@ -17,9 +17,7 @@ on:
         type: string
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
 
 env:
   RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag }}
@@ -28,10 +26,15 @@ jobs:
   tarball:
     name: Build source tarball
     runs-on: ubuntu-latest
-    container: ghcr.io/rnpgp/ci-rnp-fedora-40-amd64
+    # First-party rnpgp image that tracks the rebuilt toolchains.
+    container: ghcr.io/rnpgp/ci-rnp-fedora-40-amd64 # zizmor: ignore[unpinned-images]
+    permissions:
+      contents: read
     steps:
       - name: Checkout release scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Build source tarball
         run: |
@@ -57,9 +60,13 @@ jobs:
     name: Create GitHub release
     needs: tarball
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Download tarball artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -103,13 +110,15 @@ jobs:
   prebuilt:
     name: Build prebuilt static-library tarballs
     needs: release
-    uses: ./.github/workflows/prebuilt.yml
+    uses: $/.github/workflows/prebuilt.yml
     # job-level with: of a reusable workflow caller cannot use the env
     # context (only github/needs/vars/inputs), which made GitHub reject the
     # whole workflow file on every run
     with:
       tag: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
-    secrets: inherit
+    # prebuilt.yml reads only the automatic GITHUB_TOKEN, so there is no
+    # other secret to forward explicitly.
+    secrets: inherit # zizmor: ignore[secrets-inherit]
     permissions:
       contents: write
 

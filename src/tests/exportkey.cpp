@@ -56,7 +56,7 @@ TEST_F(rnp_tests, rnpkeys_exportkey_verifyUserId)
     clear_key_handles(keys);
 
     /* Try to export the key with specified userid parameter from the env */
-    assert_true(cli_rnp_export_keys(&rnp, getenv_logname()));
+    assert_true(cli_rnp_export_keys(&rnp, getenv_logname().c_str()));
 
     /* try to export the key with specified userid parameter (which is wrong) */
     assert_false(cli_rnp_export_keys(&rnp, "LOGNAME"));

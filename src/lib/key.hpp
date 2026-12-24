@@ -52,37 +52,68 @@ enum class KeyFormat : int { Unknown, GPG, KBX, G10 };
 /* describes a user's key */
 class Key {
   private:
-    SignatureMap        sigs_map_;     /* map with subsigs stored by their id */
-    pgp::SigIDs         sigs_;         /* subsig ids to lookup actual sig in map */
-    pgp::SigIDs         keysigs_;      /* direct-key signature ids in the original order */
-    std::vector<UserID> uids_{};       /* array of user ids */
-    pgp_key_pkt_t       pkt_{};        /* pubkey/seckey data packet */
-    uint8_t             flags_{};      /* key flags */
-    uint32_t            expiration_{}; /* key expiration time, if available */
-    pgp::Fingerprint    fingerprint_;
-    pgp::KeyGrip        grip_{};
-    pgp::Fingerprint    primary_fp_; /* fingerprint of the primary key (for subkeys) */
-    bool                primary_fp_set_{};
-    pgp::Fingerprints   subkey_fps_; /* array of subkey fingerprints (for primary keys) */
-    RawPacket           rawpkt_;     /* key raw packet */
-    uint32_t            uid0_{};     /* primary uid index in uids array */
-    bool                uid0_set_{}; /* flag for the above */
-    bool                revoked_{};  /* key has been revoked */
-    Revocation          revocation_; /* revocation reason */
-    pgp::Fingerprints   revokers_;
-    pgp_validity_t      validity_{};   /* key's validity */
-    uint64_t            valid_till_{}; /* date till which key is/was valid */
+    SignatureMap        sigs_map_; /* map with subsigs stored by their id */
+    pgp::SigIDs         sigs_;     /* subsig ids to lookup actual sig in map */
+    pgp::SigIDs         keysigs_;  /* direct-key signature ids in the original order */
+    std::vector<UserID> uids_{};   /* array of user ids */
+    pgp_key_pkt_t       pkt_{};    /* pubkey/seckey data packet */
+    RawPacket           rawpkt_{}; /* key raw packet */
+
+    /* Projections derived from the key packet and signatures. They are rebuilt
+     * from the source data by refresh_data()/validate() and explicitly
+     * invalidated whenever the source data changes. */
+    struct Projections {
+        uint8_t           flags{};      /* key flags */
+        uint32_t          expiration{}; /* key expiration time, if available */
+        pgp::Fingerprint  fingerprint;
+        pgp::KeyGrip      grip{};
+        uint32_t          uid0{};     /* primary uid index in uids array */
+        bool              uid0_set{}; /* flag for the above */
+        bool              revoked{};  /* key has been revoked */
+        Revocation        revocation; /* revocation reason */
+        pgp::Fingerprints revokers;
+        pgp_validity_t    validity{};   /* key's validity */
+        uint64_t          valid_till{}; /* date till which key is/was valid */
+
+        void invalidate_signatures();
+        void invalidate_revocations();
+    };
+    Projections       proj_{};
+    pgp::Fingerprint  primary_fp_; /* fingerprint of the primary key (for subkeys) */
+    bool              primary_fp_set_{};
+    pgp::Fingerprints subkey_fps_; /* array of subkey fingerprints (for primary keys) */
+    bool              external_{}; /* private-key operations are delegated externally */
+    std::string       pkcs11_uri_; /* PKCS#11 URI when the key lives on a PKCS#11 token */
+
+    void refresh_packet_projections();
+    void invalidate_signature_projections();
 
     Signature *latest_uid_selfcert(uint32_t uid);
+    void       add_uid_pkt_cert(pgp_userid_pkt_t &             uid,
+                                CertParams &                   cert,
+                                pgp_hash_alg_t                 hash,
+                                SecurityContext &              ctx,
+                                Key *                          pubkey,
+                                const pgp_password_provider_t *provider = nullptr);
     void       validate_primary(KeyStore &keyring);
     void       merge_validity(const pgp_validity_t &src);
     uint64_t   valid_till_common(bool expiry) const;
     void       refresh_revokers();
     void       update_revocation(Signature &sig);
-    bool       write_sec_pgp(pgp_dest_t &       dst,
-                             pgp_key_pkt_t &    seckey,
-                             const std::string &password,
-                             RNG &              rng);
+    /**
+     * @brief Check whether userid was re-certified after the revocation signature, i.e. it
+     *        has a valid, non-expired self-certification with the later creation time.
+     *        Such a userid is not considered as revoked, see issue #1499.
+     *
+     * @param rev userid revocation signature.
+     * @param ctx security context.
+     * @return true if userid is re-certified or false otherwise.
+     */
+    bool is_uid_recertified(const Signature &rev, const SecurityContext &ctx) const;
+    bool write_sec_pgp(pgp_dest_t &       dst,
+                       pgp_key_pkt_t &    seckey,
+                       const std::string &password,
+                       RNG &              rng);
 
   public:
     KeyFormat format = KeyFormat::Unknown; /* the format of the key in packets[0] */
@@ -127,9 +158,79 @@ class Key {
     size_t            revoker_count() const;
     const pgp::Fingerprint &get_revoker(size_t idx) const;
 
+    /**
+     * @brief Get the signature holding the key's current Replacement Key
+     *        subpacket (draft-ietf-openpgp-replacementkey-09, section 4.2).
+     *
+     * Section 4.2: "If the primary key is revoked with a Reason for Revocation
+     * of 'Key is superseded' ... the current Replacement Key subpacket (if any)
+     * is found in the most recent valid Key Revocation signature. If it is not
+     * revoked, the current Replacement Key subpacket (if any) is found in the
+     * most recent valid Direct Key signature." A signature carrying more than
+     * one Replacement Key subpacket in its hashed area contributes none, and
+     * section 5.3 requires ignoring any Replacement Key subpacket in a Key
+     * Revocation signature whose reason is not "Key is superseded". A single
+     * malformed Replacement Key subpacket is ignored as well.
+     *
+     * Revocation signature expiration is ignored following rnp's validation of
+     * revocation signatures (validate_sig sets ignore_sig_expiry for
+     * revocations); Direct Key signature expiration is enforced through normal
+     * signature validity. Section 5.1 binding expiry is checked separately by
+     * replacement_key_bound(). Equal creation times are resolved
+     * deterministically: a signature carrying a usable Replacement Key
+     * subpacket is preferred, then the lexicographically greater signature ID.
+     *
+     * The returned pointer borrows the key's signature storage and is valid
+     * only while the key is alive and unmodified.
+     *
+     * @return pointer to the signature, or nullptr if there is no current
+     *         Replacement Key subpacket.
+     */
+    const Signature *current_replacement_key_sig() const;
+
+    /**
+     * @brief Get the key's current Replacement Key subpacket (draft section 4.2).
+     *
+     * Unknown-version and malformed target records are still present in
+     * targets() but have Target::understood() == false; a malformed subpacket
+     * (empty body, zero or unexpected record count, truncated record) yields
+     * nullptr. The returned pointer borrows the key's signature storage and is
+     * valid only while the key is alive and unmodified.
+     *
+     * @return pointer to the subpacket, or nullptr if there is no current one.
+     */
+    const pgp::pkt::sigsub::ReplacementKey *current_replacement_key() const;
+
+    /**
+     * @brief Check whether the key's current Replacement Key subpacket targets
+     *        the given primary key, verifying the target record's version,
+     *        fingerprint and SHA3-256 imprint (sections 4.1.1 and 4.2).
+     *        Unknown-version and malformed target records never match. May
+     *        throw rnp_exception if the imprint cannot be computed.
+     */
+    bool replacement_key_refers_to(const Key &candidate) const;
+
+    /**
+     * @brief Check whether the key and other form an Identity Equivalence
+     *        Binding (draft section 5.1): a matching pair of forward- and
+     *        backward-reference Replacement Key subpackets on their most recent
+     *        valid direct self-signatures or key revocations, each referring
+     *        to the other primary key.
+     *
+     * This is a pairwise direct-binding check only; transitivity across an
+     * Identity Equivalence Set is not computed and callers may follow chains
+     * of pairwise bindings.
+     *
+     * @param other other primary key.
+     * @param now current time used to reject expired binding signatures; 0
+     *            skips the explicit expiration check.
+     */
+    bool replacement_key_bound(const Key &other, uint64_t now = 0) const;
+
     const pgp_key_pkt_t &   pkt() const noexcept;
     pgp_key_pkt_t &         pkt() noexcept;
     void                    set_pkt(const pgp_key_pkt_t &pkt);
+    void                    set_pkt(pgp_key_pkt_t &&pkt);
     const pgp::KeyMaterial *material() const noexcept;
     pgp::KeyMaterial *      material() noexcept;
 
@@ -143,6 +244,22 @@ class Key {
     bool             can_certify() const noexcept;
     bool             can_encrypt() const noexcept;
     bool             has_secret() const noexcept;
+    /** @brief Check whether the secret material of the key is stored on a smartcard or
+     *  other hardware token (GnuPG smartcard stub: S2K usage 255, specifier 101, GNU
+     *  extension 2). Such a key has no secret material available to rnp. */
+    bool is_on_token() const noexcept;
+    /** @brief Check whether the key is marked as external, i.e. private-key
+     *  operations are delegated to an application-provided callback rather than
+     *  performed with secret material held by rnp. */
+    bool external() const noexcept;
+    /** @brief Mark or unmark the key as external. */
+    void set_external(bool value) noexcept;
+    /** @brief Check whether the key is bound to a PKCS#11 token object. */
+    bool has_pkcs11() const noexcept;
+    /** @brief PKCS#11 URI of the token key object, or an empty string. */
+    const std::string &pkcs11_uri() const noexcept;
+    /** @brief Bind the key to a PKCS#11 token object (an empty string clears it). */
+    void set_pkcs11_uri(const std::string &uri) noexcept;
 #if defined(ENABLE_PQC)
     bool        is_pqc() const noexcept;
     static bool is_pqc_alg(pgp_pubkey_alg_t alg);
@@ -222,6 +339,8 @@ class Key {
     bool write_sec_rawpkt(pgp_key_pkt_t &    seckey,
                           const std::string &password,
                           SecurityContext &  ctx);
+    /** @brief rewrite the key's own secret packet and rawpkt with the given password */
+    bool write_sec_rawpkt(const std::string &password, SecurityContext &ctx);
 
     /** @brief Unlock a key, i.e. decrypt its secret data so it can be used for
      *         signing/decryption.
@@ -243,6 +362,9 @@ class Key {
      *         parameters. */
     bool protect(const rnp_key_protection_params_t &protection,
                  const pgp_password_provider_t &    password_provider,
+                 SecurityContext &                  ctx);
+    bool protect(const rnp_key_protection_params_t &protection,
+                 const std::string &                new_password,
                  SecurityContext &                  ctx);
     /** @brief Add/change protection of a key */
     bool protect(pgp_key_pkt_t &                    decrypted,
@@ -440,10 +562,11 @@ class Key {
      * @param sig signature, pre-populated with all of the required data, except the
      *            signature material.
      */
-    void sign_cert(const pgp_key_pkt_t &   key,
-                   const pgp_userid_pkt_t &uid,
-                   pgp::pkt::Signature &   sig,
-                   SecurityContext &       ctx);
+    void sign_cert(const pgp_key_pkt_t &          key,
+                   const pgp_userid_pkt_t &       uid,
+                   pgp::pkt::Signature &          sig,
+                   SecurityContext &              ctx,
+                   const pgp_password_provider_t *provider = nullptr);
 
     /**
      * @brief Calculate direct-key signature.
@@ -453,7 +576,10 @@ class Key {
      * @param sig signature, pre-populated with all of the required data, except the
      *            signature material.
      */
-    void sign_direct(const pgp_key_pkt_t &key, pgp::pkt::Signature &sig, SecurityContext &ctx);
+    void sign_direct(const pgp_key_pkt_t &          key,
+                     pgp::pkt::Signature &          sig,
+                     SecurityContext &              ctx,
+                     const pgp_password_provider_t *provider = nullptr);
 
     /**
      * @brief Calculate subkey or primary key binding.
@@ -464,9 +590,10 @@ class Key {
      * @param sig signature, pre-populated with all of the required data, except the
      *            signature material.
      */
-    void sign_binding(const pgp_key_pkt_t &key,
-                      pgp::pkt::Signature &sig,
-                      SecurityContext &    ctx);
+    void sign_binding(const pgp_key_pkt_t &          key,
+                      pgp::pkt::Signature &          sig,
+                      SecurityContext &              ctx,
+                      const pgp_password_provider_t *provider = nullptr);
 
     /**
      * @brief Calculate subkey binding.
@@ -479,10 +606,11 @@ class Key {
      * @param sig signature, pre-populated with all of the required data, except the
      *            signature material.
      */
-    void sign_subkey_binding(Key &                sub,
-                             pgp::pkt::Signature &sig,
-                             SecurityContext &    ctx,
-                             bool                 subsign = false);
+    void sign_subkey_binding(Key &                          sub,
+                             pgp::pkt::Signature &          sig,
+                             SecurityContext &              ctx,
+                             bool                           subsign = false,
+                             const pgp_password_provider_t *provider = nullptr);
 
     /**
      * @brief Generate key or subkey revocation signature.
@@ -491,11 +619,12 @@ class Key {
      * @param key key or subkey packet to revoke.
      * @param sig object to store revocation signature. Will be populated in method call.
      */
-    void gen_revocation(const Revocation &   rev,
-                        pgp_hash_alg_t       hash,
-                        const pgp_key_pkt_t &key,
-                        pgp::pkt::Signature &sig,
-                        SecurityContext &    ctx);
+    void gen_revocation(const Revocation &             rev,
+                        pgp_hash_alg_t                 hash,
+                        const pgp_key_pkt_t &          key,
+                        pgp::pkt::Signature &          sig,
+                        SecurityContext &              ctx,
+                        const pgp_password_provider_t *provider = nullptr);
 
 #if defined(ENABLE_CRYPTO_REFRESH)
     /**
@@ -508,10 +637,11 @@ class Key {
      * @param pubkey if non-NULL then the direct-key signature will be added to this key as
      *               well.
      */
-    void add_direct_sig(CertParams &     cert,
-                        pgp_hash_alg_t   hash,
-                        SecurityContext &ctx,
-                        Key *            pubkey = nullptr);
+    void add_direct_sig(CertParams &                   cert,
+                        pgp_hash_alg_t                 hash,
+                        SecurityContext &              ctx,
+                        Key *                          pubkey = nullptr,
+                        const pgp_password_provider_t *provider = nullptr);
 #endif
 
     /**
@@ -524,10 +654,30 @@ class Key {
      * @param pubkey if non-NULL then userid and certification will be added to this key as
      *               well.
      */
-    void add_uid_cert(CertParams &     cert,
-                      pgp_hash_alg_t   hash,
-                      SecurityContext &ctx,
-                      Key *            pubkey = nullptr);
+    void add_uid_cert(CertParams &                   cert,
+                      pgp_hash_alg_t                 hash,
+                      SecurityContext &              ctx,
+                      Key *                          pubkey = nullptr,
+                      const pgp_password_provider_t *provider = nullptr);
+
+    /**
+     * @brief Add and certify a photo ID (User Attribute packet with an Image
+     *        Attribute subpacket).
+     *        Note: secret key must be unlocked before calling this function.
+     *
+     * @param photo image bytes (JPEG or PNG) to add.
+     * @param cert certification parameters.
+     * @param hash hash algorithm to use during signing. See sign_init() for more details.
+     * @param ctx  security context.
+     * @param pubkey if non-NULL then the photo and certification will be added to this key
+     *               as well.
+     */
+    void add_photo_cert(const std::vector<uint8_t> &   photo,
+                        CertParams &                   cert,
+                        pgp_hash_alg_t                 hash,
+                        SecurityContext &              ctx,
+                        Key *                          pubkey = nullptr,
+                        const pgp_password_provider_t *provider = nullptr);
 
     /**
      * @brief Calculate and add subkey binding signature.
@@ -551,12 +701,41 @@ class Key {
     /** @brief Refresh internal fields after subkey is updated */
     bool refresh_data(Key *primary, const SecurityContext &ctx);
     /** @brief Refresh revocation status. */
-    void refresh_revocations();
+    void refresh_revocations(const SecurityContext &ctx);
     /** @brief Merge primary key with the src, i.e. add all new userids/signatures/subkeys */
     bool merge(const Key &src);
     /** @brief Merge subkey with the source, i.e. add all new signatures */
     bool merge(const Key &src, Key *primary);
 };
+
+/**
+ * @brief Compute the SHA3-256 key imprint of a primary key packet
+ *        (draft-ietf-openpgp-replacementkey-09, sections 4.1 and 4.1.1): the
+ *        digest is calculated over the same normalized octet sequence as the
+ *        fingerprint, with SHA3-256 for all target key versions.
+ */
+std::vector<uint8_t> replacement_key_imprint(const Key &key);
+
+/**
+ * @brief Verify a Replacement Key target record against a candidate primary
+ *        key. The record must be understood, the key version and fingerprint
+ *        must equal the record's, and the SHA3-256 imprint must match
+ *        (draft section 4.1.1: "A receiving implementation MAY use the
+ *        fingerprint to locate a target key, but MUST verify that the imprint
+ *        matches."). Throws rnp_exception if the imprint cannot be computed.
+ */
+bool replacement_key_target_matches(const Key &                                     candidate,
+                                    const pgp::pkt::sigsub::ReplacementKey::Target &target);
+
+/**
+ * @brief Resolve the key's current Replacement Key target records against a
+ *        keyring. Candidate keys are looked up by fingerprint and verified by
+ *        imprint; unknown-version, malformed, or missing targets are skipped.
+ *        The result preserves the target record order (decreasing preference
+ *        for backward references, draft section 4.2). Throws rnp_exception if
+ *        an imprint cannot be computed.
+ */
+std::vector<const Key *> resolve_replacement_keys(const KeyStore &keyring, const Key &key);
 
 class KeyLocker {
     bool lock_;
@@ -583,18 +762,18 @@ pgp_key_pkt_t *pgp_decrypt_seckey(const Key &,
                                   const pgp_password_provider_t &,
                                   const pgp_password_ctx_t &);
 
-bool pgp_key_set_expiration(Key *                          key,
-                            Key *                          signer,
-                            uint32_t                       expiry,
-                            const pgp_password_provider_t &prov,
-                            SecurityContext &              ctx);
+rnp_result_t pgp_key_set_expiration(Key *                          key,
+                                    Key *                          signer,
+                                    uint32_t                       expiry,
+                                    const pgp_password_provider_t &prov,
+                                    SecurityContext &              ctx);
 
-bool pgp_subkey_set_expiration(Key *                          sub,
-                               Key *                          primsec,
-                               Key *                          secsub,
-                               uint32_t                       expiry,
-                               const pgp_password_provider_t &prov,
-                               SecurityContext &              ctx);
+rnp_result_t pgp_subkey_set_expiration(Key *                          sub,
+                                       Key *                          primsec,
+                                       Key *                          secsub,
+                                       uint32_t                       expiry,
+                                       const pgp_password_provider_t &prov,
+                                       SecurityContext &              ctx);
 
 /** Find a key or it's subkey, suitable for a particular operation
  *
@@ -608,15 +787,36 @@ bool pgp_subkey_set_expiration(Key *                          sub,
  *  @param key_provider the key provider. This will be used
  *         if/when subkeys are checked.
  *  @param no_primary set true if only subkeys must be returned
+ *  @param pref_pqc_sub set true to prefer a PQC (composite) subkey over the
+ *         classical one for encryption. For signing only the ML-DSA-65+Ed25519
+ *         subkey (the MUST signing algorithm of RFC 9980) is preferred, while
+ *         other PQC signing subkeys are selected only when no classical
+ *         signing-capable key is available.
+ *  @param allow_external set true to also consider public keys/subkeys marked
+ *         as external as signing keys when no secret key is available (used
+ *         for external signing through the FFI callback).
+ *  @param sec_ctx optional security context. When set for PGP_OP_ENCRYPT,
+ *         keys whose public-key algorithm is not allowed for encryption by the
+ *         security profile are skipped during selection.
  *
  *  @returns key or last created subkey with desired usage flag
  *           set or NULL if not found
  */
-Key *find_suitable_key(pgp_op_t     op,
-                       Key *        key,
-                       KeyProvider *key_provider,
-                       bool         no_primary = false,
-                       bool         pref_pqc_sub = false);
+Key *find_suitable_key(pgp_op_t               op,
+                       Key *                  key,
+                       KeyProvider *          key_provider,
+                       bool                   no_primary = false,
+                       bool                   pref_pqc_sub = false,
+                       bool                   allow_external = false,
+                       const SecurityContext *sec_ctx = nullptr);
+
+/* Check whether the key or one of its subkeys matches the specified operation but
+ * has its secret material stored on a hardware token (GnuPG smartcard stub key).
+ * Used to report RNP_ERROR_KEY_ON_TOKEN instead of RNP_ERROR_NO_SUITABLE_KEY. */
+bool key_on_token_for_op(pgp_op_t     op,
+                         Key *        key,
+                         KeyProvider *key_provider,
+                         bool         no_primary = false);
 
 } // namespace rnp
 

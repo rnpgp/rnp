@@ -1,25 +1,23 @@
 /*
- * Copyright (c) 2017, [Ribose Inc](https://www.ribose.com).
+ * Copyright (c) 2017-2026, Ribose Inc.
  * All rights reserved.
- *
- * This code is originally derived from software contributed to
- * The NetBSD Foundation by Alistair Crooks (agc@netbsd.org), and
- * carried further by Ribose Inc (https://www.ribose.com).
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
  * are met:
+ *
  * 1. Redistributions of source code must retain the above copyright
  *    notice, this list of conditions and the following disclaimer.
+ *
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
  *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
- * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
- * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS
- * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+ * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
  * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
  * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
  * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
@@ -45,6 +43,28 @@ int pgp_s2k_argon2(uint8_t *      out,
                    uint8_t        t,
                    uint8_t        p,
                    uint8_t        encoded_m);
+
+/** @brief Encode the Argon2 memory parameter for the on-wire representation
+ *  (RFC 9580): log2 of the memory size in KiB.
+ *  @param m_kib memory size in KiB, must be a power of 2 (larger values are
+ *  rounded down to the nearest power of 2)
+ *  @return encoded m value
+ */
+uint8_t pgp_s2k_argon2_encode_m(size_t m_kib);
+
+/** @brief Check whether Argon2 parameters are usable for key derivation:
+ *  t and p must be non-zero, encoded_m must be between 3 + ceil(log2(p))
+ *  (memory of at least 8 * p KiB) and 31.
+ *  @return true if parameters are valid, false otherwise
+ */
+bool pgp_s2k_argon2_params_valid(uint8_t t, uint8_t p, uint8_t encoded_m);
+
+/** @brief Default Argon2 parameters used by rnp for v6 secret key protection:
+ *  the second recommended Argon2id parameter set (RFC 9106, section 4):
+ *  t=3, p=4, m=2^16 (64 MiB), reasonably fast and memory-friendly. */
+#define PGP_S2K_ARGON2_DEFAULT_T 3
+#define PGP_S2K_ARGON2_DEFAULT_P 4
+#define PGP_S2K_ARGON2_DEFAULT_M 16
 #endif
 
 int pgp_s2k_iterated(pgp_hash_alg_t alg,

@@ -1,0 +1,75 @@
+# Tiered CI — nightly downstream-bindings smoke (DRAFT — guard job active).
+#
+# Installs the librnp artifact produced by main and runs the smoke suites
+# of the downstream bindings so an ABI/API break is caught within a day of
+# landing instead of at the next bindings release.
+#
+# Owner enablement checklist
+# --------------------------
+# 1. Enable a main nightly build that uploads a reusable librnp install
+#    artifact (or publish nightly de/tarballs) — the jobs below consume
+#    that artifact.
+# 2. Wire the bindings repositories: py-rnp, ruby-rnp and php-rnp need a
+#    documented "install against a local librnp" path (RNP_DIR/cmake
+#    prefix); smoke suites must exist or be added in those repos.
+# 3. Replace the `not-configured` guard job below with the smoke jobs
+#    sketched at the bottom.
+# 4. Decide the failure policy: recommend starting advisory
+#    (continue-on-error) for a month, then making the smoke a hard nightly
+#    failure once green.
+
+name: bindings-smoke
+
+on:
+  schedule:
+    # Nightly, after the Tier 3 stagger block.
+    - cron: '37 3 * * *'
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Run ID of the main build that produced the librnp artifact (empty = latest main run)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bindings-smoke-${{ github.event.schedule || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  not-configured:
+    # Fails with setup instructions if dispatched before enablement.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Bindings smoke is not configured yet
+        run: |
+          echo "::error::The bindings-smoke workflow is a draft. Complete the"
+          echo "::error::setup checklist in .github/workflows/bindings-smoke.yml,"
+          echo "::error::then remove this guard job and enable the smoke jobs."
+
+# Sketch of the enabled shape (uncomment after wiring):
+#
+# jobs:
+#   fetch-artifact:
+#     runs-on: ubuntu-latest
+#     outputs:
+#       run_id: ${{ steps.pick.outputs.run_id }}
+#     steps:
+#       - id: pick
+#         run: ...
+#   py-rnp:
+#     needs: fetch-artifact
+#     runs-on: ubuntu-24.04
+#     timeout-minutes: 30
+#     steps:
+#       - name: Install librnp artifact
+#         run: ...
+#       - name: Run py-rnp smoke
+#         run: |
+#           git clone --depth 1 https://github.com/rnpgp/py-rnp
+#           cd py-rnp && RNP_DIR=/usr/local/local-prefix pip install . && python -m pytest tests/smoke
+#   ruby-rnp: (same shape)
+#   php-rnp:  (same shape)

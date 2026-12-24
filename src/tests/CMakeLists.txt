@@ -33,6 +33,9 @@ add_test(
           "${CMAKE_CURRENT_SOURCE_DIR}/data" "${CMAKE_CURRENT_BINARY_DIR}/data"
 )
 set_tests_properties(setupTestData PROPERTIES FIXTURES_SETUP testdata)
+# Both the C++ and the Python suites take their test data from the copy made
+# by the fixture, so the source tree may be read-only.
+set(RNP_TEST_DATA_DIR "${CMAKE_CURRENT_BINARY_DIR}/data")
 
 # rnp_tests
 include(GoogleTest)
@@ -88,6 +91,7 @@ if(CRYPTO_BACKEND_BOTAN3)
 endif()
 
 set(RNP_TEST_SOURCES
+  ../cli/cli_options.cpp
   ../rnp/rnpcfg.cpp
   ../rnp/fficli.cpp
   ../rnp/rnp.cpp
@@ -95,7 +99,6 @@ set(RNP_TEST_SOURCES
   ../rnpkeys/main.cpp
   ../rnpkeys/tui.cpp
   ../fuzzing/keyring.c
-  ../fuzzing/keyring_g10.cpp
   ../fuzzing/keyring_kbx.c
   ../fuzzing/keyimport.c
   ../fuzzing/sigimport.c
@@ -103,16 +106,27 @@ set(RNP_TEST_SOURCES
   ../fuzzing/verify_detached.c
   ../fuzzing/verify.c
   ../fuzzing/ffi_ops.c
+  ../fuzzing/smartcard.cpp
+  algorithm-registry.cpp
   cipher.cpp
   cipher_cxx.cpp
   cli.cpp
+  cli_options.cpp
   exportkey.cpp
+  packet-metadata.cpp
+  sig-subpacket.cpp
+  replacement-key.cpp
   ffi.cpp
   ffi-enc.cpp
+  ffi-external-decrypt.cpp
+  ffi-sign.cpp
   ffi-uid.cpp
   ffi-key-sig.cpp
   ffi-key-prop.cpp
   ffi-key.cpp
+  ffi-smartcard.cpp
+  smartcard.cpp
+  pkcs11.cpp
   file-utils.cpp
   dll-verify.cpp
   generatekey.cpp
@@ -126,17 +140,19 @@ set(RNP_TEST_SOURCES
   key-validate.cpp
   large-packet.cpp
   large-mpi.cpp
-  load-g10.cpp
   load-g23.cpp
   load-kbx.cpp
   load-pgp.cpp
   log-switch.cpp
+  thread-safety.cpp
   partial-length.cpp
   pipe.cpp
+  psk.cpp
   pqc-legacy.cpp
   rnp_tests.cpp
   rng-randomness.cpp
   s2k-iterations.cpp
+  security-profile.cpp
   streams.cpp
   support.cpp
   user-prefs.cpp
@@ -145,7 +161,9 @@ set(RNP_TEST_SOURCES
   exdsa_ecdhkem.cpp
   issues/1030.cpp
   issues/1115.cpp
+  issues/1168.cpp
   issues/1171.cpp
+  issues/2204.cpp
   issues/2468.cpp
   issues/2469.cpp
   issues/2397.cpp
@@ -153,9 +171,12 @@ set(RNP_TEST_SOURCES
   issues/1770.cpp
   issues/2370.cpp
   issues/2223.cpp
-  issues/oss-fuzz-25489.cpp
+  issues/1474.cpp
+  issues/2353.cpp
+  issues/1478.cpp
+  issues/2675.cpp
+  issues/2771.cpp
   fuzz_keyring.cpp
-  fuzz_keyring_g10.cpp
   fuzz_keyring_kbx.cpp
   fuzz_keyimport.cpp
   fuzz_sigimport.cpp
@@ -173,8 +194,20 @@ if(ENABLE_PQC)
   list(APPEND RNP_TEST_SOURCES
     pqc.cpp)
 endif()
+# These test sources use the G10 key store and the sexpp library directly, so
+# they are only built when the G10 key store is (ENABLE_G10, see issue #2252).
+# The rest of the suite skips its G10 test cases at runtime instead.
+if(ENABLE_G10)
+  list(APPEND RNP_TEST_SOURCES
+    ../fuzzing/keyring_g10.cpp
+    load-g10.cpp
+    issues/oss-fuzz-25489.cpp
+    fuzz_keyring_g10.cpp)
+endif()
 
 add_executable(rnp_tests ${RNP_TEST_SOURCES})
+
+find_package(Threads REQUIRED)
 
 if(MSVC)
 
@@ -209,25 +242,32 @@ target_include_directories(rnp_tests
     "${PROJECT_SOURCE_DIR}/src"
     "${PROJECT_SOURCE_DIR}/src/lib"
     "${BOTAN_INCLUDE_DIRS}"
-    "${SEXPP_INCLUDE_DIRS}"
 )
+set(RNP_TESTS_LIBS librnp-static ${GTestMain})
+if(ENABLE_G10)
+  target_include_directories(rnp_tests PRIVATE "${SEXPP_INCLUDE_DIRS}")
+  list(APPEND RNP_TESTS_LIBS sexpp)
+endif()
 target_link_libraries(rnp_tests
   PRIVATE
-    librnp-static
-    sexpp
-    ${GTestMain}
+    ${RNP_TESTS_LIBS}
+    Threads::Threads
 )
 if (CRYPTO_BACKEND_LOWERCASE STREQUAL "openssl")
   target_link_libraries(rnp_tests PRIVATE OpenSSL::Crypto)
 endif()
 
+file(TO_CMAKE_PATH "${PROJECT_SOURCE_DIR}" RNP_TEST_SOURCE_DIR)
+
 target_compile_definitions(rnp_tests
   PRIVATE
     RNP_RUN_TESTS
     RNP_STATIC
+    RNP_SOURCE_DIR="${RNP_TEST_SOURCE_DIR}"
     # let the crypto-refresh/pqc-gated test files see the feature flags
     $<$<BOOL:${ENABLE_CRYPTO_REFRESH}>:ENABLE_CRYPTO_REFRESH>
     $<$<BOOL:${ENABLE_PQC}>:ENABLE_PQC>
+    $<$<BOOL:${ENABLE_PERSISTENT_SYMMETRIC_KEYS}>:ENABLE_PERSISTENT_SYMMETRIC_KEYS>
     $<$<BOOL:${ENABLE_AEAD_GCM}>:ENABLE_AEAD_GCM>
 )
 
@@ -236,11 +276,26 @@ if (NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR CMAKE_CXX_COMPILER_VERSION VERS
   set_target_properties(rnp_tests PROPERTIES CXX_VISIBILITY_PRESET hidden)
 endif()
 
+# Issue #2347: on Windows the stack size of a process is decided at link time,
+# so a limited-stack run has to be baked into the executable instead of being
+# applied from the shell, as the ulimit -s of the Linux leg does.
+if (RNP_TEST_STACK_SIZE)
+  if (MSVC)
+    target_link_options(rnp_tests PRIVATE "/STACK:${RNP_TEST_STACK_SIZE}")
+  elseif (MINGW)
+    target_link_options(rnp_tests PRIVATE "-Wl,--stack,${RNP_TEST_STACK_SIZE}")
+  else()
+    message(WARNING
+      "RNP_TEST_STACK_SIZE is only supported on Windows (MSVC and MinGW); it is ignored here."
+    )
+  endif()
+endif()
+
 gtest_discover_tests(rnp_tests
   PROPERTIES
     FIXTURES_REQUIRED testdata
     TIMEOUT 3000
-    ENVIRONMENT "RNP_TEST_DATA=${CMAKE_CURRENT_SOURCE_DIR}/data"
+    ENVIRONMENT "RNP_TEST_DATA=${RNP_TEST_DATA_DIR}"
 )
 
 # cli_tests
@@ -259,9 +314,15 @@ function(add_cli_test suite)
   list(APPEND _env
     "RNP_TESTS_RNP_PATH=$<TARGET_FILE:rnp>"
     "RNP_TESTS_RNPKEYS_PATH=$<TARGET_FILE:rnpkeys>"
+    "RNP_TESTS_RNPSOP_PATH=$<TARGET_FILE:rnpsop>"
     "RNP_TESTS_GPG_PATH=${GPG_EXECUTABLE}"
     "RNP_TESTS_GPGCONF_PATH=${GPGCONF_EXECUTABLE}"
+    "RNP_TEST_DATA=${RNP_TEST_DATA_DIR}"
   )
+  if (NOT ENABLE_G10)
+    # Let the CLI tests skip the cases which need the G10 key store.
+    list(APPEND _env "RNP_TESTS_NO_G10=1")
+  endif()
   if (CRYPTO_BACKEND_OPENSSL)
     get_filename_component(ossl_root "${OPENSSL_INCLUDE_DIR}" DIRECTORY)
     list(APPEND _env
@@ -308,3 +369,47 @@ string(REGEX REPLACE "\n" ";" suitelist "${suitelist}")
 foreach(suite IN LISTS suitelist)
   add_cli_test("${suite}")
 endforeach()
+
+# capability-matrix / CBOM generator tests (issues #2645, #2646):
+# determinism, registry consistency and CycloneDX 1.6 schema validity.
+# The schema is fetched from the CycloneDX specification repo at test time
+# and cached; without network (or jsonschema) the test degrades to the
+# structural checks and says so.
+if(Python3_EXECUTABLE)
+  add_test(
+    NAME capability-generators
+    COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/capability_generators.py"
+            --rnp "$<TARGET_FILE:rnp>"
+            --tools "${PROJECT_SOURCE_DIR}/tools"
+            --schema-cache "${CMAKE_CURRENT_BINARY_DIR}/cbom-schema-cache"
+  )
+  set_tests_properties(capability-generators PROPERTIES TIMEOUT 300)
+
+  # Golden CLI snapshots: every case runs the built binary in a fresh process
+  # (so tests are re-entrant and never share getopt state) and compares the
+  # normalized stdout, stderr and exit status against checked-in expectations
+  # under golden_cli/expected/. Update after intentional behaviour changes with
+  # `python3 src/tests/cli_golden_tests.py ... --update`.
+  add_test(
+    NAME cli-golden
+    COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/cli_golden_tests.py"
+            --rnp "$<TARGET_FILE:rnp>"
+            --rnpkeys "$<TARGET_FILE:rnpkeys>"
+            --rnpsop "$<TARGET_FILE:rnpsop>"
+  )
+  set_tests_properties(cli-golden PROPERTIES TIMEOUT 600)
+
+  # Consistency checks for duplicated CLI help/man option metadata and
+  # algorithm name/default/capability projections.
+  add_test(
+    NAME cli-consistency
+    COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/cli_consistency.py"
+            --rnp "$<TARGET_FILE:rnp>"
+            --rnpkeys "$<TARGET_FILE:rnpkeys>"
+            --source-root "${PROJECT_SOURCE_DIR}"
+  )
+  set_tests_properties(cli-consistency PROPERTIES TIMEOUT 300)
+endif()

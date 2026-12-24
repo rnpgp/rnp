@@ -10,7 +10,6 @@ ignore:
   - 'src/tests/data/'
   - 'src/lib/nlohmann/'
   - 'src/libsexpp/'
-  - 'cmake/Modules/FindWindowsSDK.cmake'
   # Kept byte-identical to rnpgp/cmake-versioning, whose copy does not end
   # with a newline; the version-cmake-up-to-date job diffs the two files.
   - 'cmake/version.cmake'

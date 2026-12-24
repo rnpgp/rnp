@@ -26,10 +26,12 @@
 
 #include "key_material.hpp"
 #include "librepgp/stream-packet.h"
+#include "crypto/hkdf.hpp"
 #include "logging.h"
 #include "utils.h"
 #include "config.h"
 #include <cassert>
+#include <stdexcept>
 
 namespace {
 void
@@ -131,27 +133,41 @@ std::unique_ptr<KeyParams>
 KeyParams::create(pgp_pubkey_alg_t alg)
 {
     switch (alg) {
-    case PGP_PKA_RSA:
-    case PGP_PKA_RSA_ENCRYPT_ONLY:
     case PGP_PKA_RSA_SIGN_ONLY:
+    case PGP_PKA_RSA_ENCRYPT_ONLY:
+    case PGP_PKA_RSA:
         return std::unique_ptr<KeyParams>(new RSAKeyParams());
     case PGP_PKA_ECDSA:
         return std::unique_ptr<KeyParams>(new ECDSAKeyParams());
     case PGP_PKA_ECDH:
         return std::unique_ptr<KeyParams>(new ECCKeyParams());
     case PGP_PKA_EDDSA:
-        return std::unique_ptr<KeyParams>(new ECCKeyParams(PGP_CURVE_ED25519));
+        return std::unique_ptr<KeyParams>(new ECCKeyParams(static_cast<pgp_curve_t>(
+          rnp::registry::keygen_default_curve(static_cast<unsigned>(PGP_PKA_EDDSA)))));
     case PGP_PKA_SM2:
-        return std::unique_ptr<KeyParams>(new ECCKeyParams(PGP_CURVE_SM2_P_256));
+        return std::unique_ptr<KeyParams>(new ECCKeyParams(static_cast<pgp_curve_t>(
+          rnp::registry::keygen_default_curve(static_cast<unsigned>(PGP_PKA_SM2)))));
 #if defined(ENABLE_CRYPTO_REFRESH)
     case PGP_PKA_ED25519:
-        return std::unique_ptr<KeyParams>(new ECCKeyParams(PGP_CURVE_ED25519));
+        return std::unique_ptr<KeyParams>(new ECCKeyParams(static_cast<pgp_curve_t>(
+          rnp::registry::keygen_default_curve(static_cast<unsigned>(PGP_PKA_ED25519)))));
     case PGP_PKA_X25519:
-        return std::unique_ptr<KeyParams>(new ECCKeyParams(PGP_CURVE_25519));
+        return std::unique_ptr<KeyParams>(new ECCKeyParams(static_cast<pgp_curve_t>(
+          rnp::registry::keygen_default_curve(static_cast<unsigned>(PGP_PKA_X25519)))));
     case PGP_PKA_ED448:
-        return std::unique_ptr<KeyParams>(new ECCKeyParams(PGP_CURVE_ED448));
+        return std::unique_ptr<KeyParams>(new ECCKeyParams(static_cast<pgp_curve_t>(
+          rnp::registry::keygen_default_curve(static_cast<unsigned>(PGP_PKA_ED448)))));
     case PGP_PKA_X448:
-        return std::unique_ptr<KeyParams>(new ECCKeyParams(PGP_CURVE_448));
+        return std::unique_ptr<KeyParams>(new ECCKeyParams(static_cast<pgp_curve_t>(
+          rnp::registry::keygen_default_curve(static_cast<unsigned>(PGP_PKA_X448)))));
+#endif
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    case PGP_PKA_PERSISTENT_SYMMETRIC:
+        /* The key size selects the AES variant: 128, 192 or 256 bits
+         * (draft-ietf-openpgp-persistent-symmetric-keys, section 7.1). */
+        return std::unique_ptr<KeyParams>(
+          new BitsKeyParams(static_cast<size_t>(rnp::registry::keygen_default_bits(
+            static_cast<unsigned>(PGP_PKA_PERSISTENT_SYMMETRIC)))));
 #endif
     case PGP_PKA_DSA:
         return std::unique_ptr<KeyParams>(new DSAKeyParams());
@@ -389,9 +405,9 @@ std::unique_ptr<KeyMaterial>
 KeyMaterial::create(pgp_pubkey_alg_t alg)
 {
     switch (alg) {
-    case PGP_PKA_RSA:
-    case PGP_PKA_RSA_ENCRYPT_ONLY:
     case PGP_PKA_RSA_SIGN_ONLY:
+    case PGP_PKA_RSA_ENCRYPT_ONLY:
+    case PGP_PKA_RSA:
         return std::unique_ptr<KeyMaterial>(new RSAKeyMaterial(alg));
     case PGP_PKA_ELGAMAL:
     case PGP_PKA_ELGAMAL_ENCRYPT_OR_SIGN:
@@ -413,6 +429,10 @@ KeyMaterial::create(pgp_pubkey_alg_t alg)
         return std::unique_ptr<KeyMaterial>(new Ed448KeyMaterial());
     case PGP_PKA_X448:
         return std::unique_ptr<KeyMaterial>(new X448KeyMaterial());
+#endif
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    case PGP_PKA_PERSISTENT_SYMMETRIC:
+        return std::unique_ptr<KeyMaterial>(new PersistentSymmetricKeyMaterial());
 #endif
     case PGP_PKA_SM2:
         return std::unique_ptr<KeyMaterial>(new SM2KeyMaterial());
@@ -1241,6 +1261,14 @@ ECDHKeyMaterial::decrypt(rnp::SecurityContext &ctx,
         return RNP_ERROR_BAD_PARAMETERS;
     }
     if ((key_.curve == PGP_CURVE_25519) && !x25519_bits_tweaked()) {
+        /* Some implementations calculate the public key from the non-tweaked secret scalar,
+         * see https://dev.gnupg.org/T5464. Our backends tweak the bits during the
+         * calculations, so such a secret key would produce a wrong shared secret. Reject it
+         * instead of failing with a misleading decryption error, see issue #1989. */
+        if (!ecdh::x25519_pubkey_matches_secret(key_)) {
+            RNP_LOG("Secret key doesn't correspond to the public key.");
+            return RNP_ERROR_GENERIC;
+        }
         RNP_LOG("Warning: bits of 25519 secret key are not tweaked.");
     }
     auto ecdh = dynamic_cast<const ECDHEncMaterial *>(&in);
@@ -1271,7 +1299,20 @@ ECDHKeyMaterial::x25519_bits_tweaked() const noexcept
 bool
 ECDHKeyMaterial::x25519_tweak_bits() noexcept
 {
-    return (key_.curve == PGP_CURVE_25519) && ::x25519_tweak_bits(key_);
+    if ((key_.curve != PGP_CURVE_25519) || !secret_) {
+        return false;
+    }
+    if (x25519_bits_tweaked()) {
+        return true;
+    }
+    /* Tweaking the bits of a secret scalar, which was used as is to calculate the public key,
+     * would make the key pair inconsistent, see https://dev.gnupg.org/T5464 and #1989. */
+    if (!ecdh::x25519_pubkey_matches_secret(key_)) {
+        RNP_LOG("Cannot tweak 25519 secret key bits: public key doesn't correspond to the "
+                "tweaked secret key.");
+        return false;
+    }
+    return ::x25519_tweak_bits(key_);
 }
 
 bool
@@ -1793,7 +1834,9 @@ pgp_hash_alg_t
 Ed448KeyMaterial::adjust_hash(pgp_hash_alg_t hash) const
 {
     if (!sig_hash_allowed(hash)) {
-        return PGP_HASH_SHA256;
+        /* Ed448 signatures require a hash of at least 64 bytes, so use
+         * SHA-512 instead of the too-small requested hash. */
+        return PGP_HASH_SHA512;
     }
     return hash;
 }
@@ -1911,7 +1954,7 @@ X448KeyMaterial::encrypt(rnp::SecurityContext &   ctx,
     if (!x448) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    return x25519_native_encrypt(&ctx.rng, key_.pub, data.data(), data.size(), &x448->enc);
+    return x448_native_encrypt(&ctx.rng, key_.pub, data.data(), data.size(), &x448->enc);
 }
 
 rnp_result_t
@@ -2348,6 +2391,353 @@ const pgp_sphincsplus_private_key_t &
 SlhdsaKeyMaterial::priv() const noexcept
 {
     return key_.priv;
+}
+#endif
+
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+/* Symmetric algorithms allowed for persistent symmetric keys: AES-128/192/256
+ * and Camellia-128/192/256 (draft-ietf-openpgp-persistent-symmetric-keys,
+ * section 7.1). */
+static bool
+is_psk_symm_alg(pgp_symm_alg_t alg)
+{
+    return alg == PGP_SA_AES_128 || alg == PGP_SA_AES_192 || alg == PGP_SA_AES_256 ||
+           alg == PGP_SA_CAMELLIA_128 || alg == PGP_SA_CAMELLIA_192 ||
+           alg == PGP_SA_CAMELLIA_256;
+}
+
+bool
+PersistentSymmetricKeyMaterial::parse(pgp_packet_body_t &pkt) noexcept
+{
+    secret_ = false;
+    uint8_t salg = 0;
+    if (!pkt.get(salg)) {
+        RNP_LOG("failed to parse persistent symmetric key algorithm");
+        return false;
+    }
+    if (!is_psk_symm_alg((pgp_symm_alg_t) salg)) {
+        RNP_LOG("unsupported persistent symmetric algorithm: %d", (int) salg);
+        return false;
+    }
+    symm_alg_ = (pgp_symm_alg_t) salg;
+    seed_.resize(SEED_LEN);
+    if (!pkt.get(seed_.data(), seed_.size())) {
+        RNP_LOG("failed to parse persistent symmetric key seed");
+        return false;
+    }
+    return true;
+}
+
+bool
+PersistentSymmetricKeyMaterial::parse_secret(pgp_packet_body_t &pkt) noexcept
+{
+    if (symm_alg_ == PGP_SA_UNKNOWN) {
+        RNP_LOG("persistent symmetric key algorithm is not set");
+        return false;
+    }
+    size_t keylen = pgp_key_size(symm_alg_);
+    if (!keylen) {
+        RNP_LOG("unknown key size for persistent symmetric algorithm");
+        return false;
+    }
+    key_.resize(keylen);
+    if (!pkt.get(key_.data(), key_.size())) {
+        RNP_LOG("failed to parse persistent symmetric key material");
+        return false;
+    }
+    secret_ = true;
+    return true;
+}
+
+void
+PersistentSymmetricKeyMaterial::write(pgp_packet_body_t &pkt) const
+{
+    pkt.add_byte((uint8_t) symm_alg_);
+    pkt.add(seed_);
+}
+
+void
+PersistentSymmetricKeyMaterial::write_secret(pgp_packet_body_t &pkt) const
+{
+    pkt.add(key_);
+}
+
+void
+PersistentSymmetricKeyMaterial::clear_secret() noexcept
+{
+    KeyMaterial::clear_secret();
+    key_.assign(key_.size(), 0);
+    key_.clear();
+}
+
+bool
+PersistentSymmetricKeyMaterial::validate_material(rnp::SecurityContext &ctx, bool reset)
+{
+    if (!is_psk_symm_alg(symm_alg_) || (seed_.size() != SEED_LEN)) {
+        return false;
+    }
+    if (secret_ && (key_.size() != pgp_key_size(symm_alg_))) {
+        return false;
+    }
+    return true;
+}
+
+void
+PersistentSymmetricKeyMaterial::grip_update(rnp::Hash &hash) const
+{
+    /* The grip is an identifier derived from public data (as for the other
+     * algorithms): the symmetric algorithm and the 32-octet random seed, which
+     * is the purpose of the seed. The secret key material is never hashed. */
+    uint8_t salg = (uint8_t) symm_alg_;
+    hash.add(salg);
+    hash.add(seed_);
+}
+
+bool
+PersistentSymmetricKeyMaterial::generate(rnp::SecurityContext &ctx, const KeyParams &params)
+{
+    /* The draft permits AES-128/192/256 and Camellia at the same strengths;
+     * generation produces an AES key of the requested size, defaulting to
+     * AES-256. */
+    size_t bits = params.bits();
+    if (!bits) {
+        bits = 256;
+    }
+    switch (bits) {
+    case 128:
+        symm_alg_ = PGP_SA_AES_128;
+        break;
+    case 192:
+        symm_alg_ = PGP_SA_AES_192;
+        break;
+    case 256:
+        symm_alg_ = PGP_SA_AES_256;
+        break;
+    default:
+        RNP_LOG("unsupported persistent symmetric key size: %zu", bits);
+        return false;
+    }
+    seed_.resize(SEED_LEN);
+    ctx.rng.get(seed_.data(), seed_.size());
+    key_.resize(bits / 8);
+    ctx.rng.get(key_.data(), key_.size());
+    return finish_generate();
+}
+
+size_t
+PersistentSymmetricKeyMaterial::bits() const noexcept
+{
+    return key_.empty() ? 8 * pgp_key_size(symm_alg_) : 8 * key_.size();
+}
+
+std::unique_ptr<KeyMaterial>
+PersistentSymmetricKeyMaterial::clone()
+{
+    return std::unique_ptr<KeyMaterial>(new PersistentSymmetricKeyMaterial(*this));
+}
+
+/* draft-ietf-openpgp-persistent-symmetric-keys, section 7.4: the
+ * key-encryption (or message authentication) key and IV are derived from the
+ * persistent key material and the salt with HKDF-SHA512, over the packet
+ * type, packet version, the key's symmetric algorithm and the AEAD
+ * algorithm. The payload is then AEAD-encrypted with the given associated
+ * data (empty for a PKESK, the hash digest for a signature). */
+static rnp_result_t
+psk_derive_and_crypt(const PersistentSymmetricKeyMaterial &mat,
+                     const uint8_t *                       salt,
+                     size_t                                salt_len,
+                     uint8_t                               pkt_tag,
+                     uint8_t                               pkt_version,
+                     pgp_aead_alg_t                        aead_alg,
+                     const uint8_t *                       ad,
+                     size_t                                ad_len,
+                     const uint8_t *                       in,
+                     size_t                                in_len,
+                     rnp::secure_bytes &                   out,
+                     bool                                  decrypt)
+{
+    size_t keylen = pgp_key_size(mat.symm_alg());
+    size_t nonce_len = pgp_cipher_aead_nonce_len(aead_alg);
+    size_t tag_len = pgp_cipher_aead_tag_len(aead_alg);
+    if (!keylen || !nonce_len || !tag_len ||
+        (salt_len != PersistentSymmetricKeyMaterial::SEED_LEN)) {
+        RNP_LOG("invalid persistent symmetric algorithm or AEAD mode");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    const std::vector<uint8_t> info = {
+      (uint8_t)(pkt_tag | 0xC0), pkt_version, (uint8_t) mat.symm_alg(), (uint8_t) aead_alg};
+
+    auto hkdf = rnp::Hkdf::create(PGP_HASH_SHA512);
+    if (!hkdf) {
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
+    rnp::secure_vector<uint8_t> okm(keylen + nonce_len, 0);
+    hkdf->extract_expand(salt,
+                         salt_len,
+                         mat.key().data(),
+                         mat.key().size(),
+                         info.data(),
+                         info.size(),
+                         okm.data(),
+                         okm.size());
+
+    if (decrypt && (in_len < tag_len)) {
+        RNP_LOG("persistent symmetric ciphertext is shorter than the tag");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    pgp_crypt_t crypt;
+    if (!pgp_cipher_aead_init(&crypt, mat.symm_alg(), aead_alg, okm.data(), decrypt)) {
+        RNP_LOG("failed to init persistent symmetric AEAD");
+        return RNP_ERROR_ENCRYPT_FAILED;
+    }
+    /* a null associated-data pointer is rejected by Botan's FFI, so pass a
+     * valid pointer for the empty case */
+    bool success = pgp_cipher_aead_set_ad(&crypt, ad_len ? ad : okm.data(), ad_len);
+    if (success) {
+        success = pgp_cipher_aead_start(&crypt, okm.data() + keylen, nonce_len);
+    }
+    if (success) {
+        try {
+            out.resize(decrypt ? in_len - tag_len : in_len + tag_len);
+        } catch (const std::exception &e) {
+            RNP_LOG("%s", e.what());
+            success = false;
+        }
+    }
+    if (success) {
+        success = pgp_cipher_aead_finish(&crypt, out.data(), in, in_len);
+    }
+    pgp_cipher_aead_destroy(&crypt);
+    return success ? RNP_SUCCESS :
+                     (decrypt ? RNP_ERROR_DECRYPT_FAILED : RNP_ERROR_ENCRYPT_FAILED);
+}
+
+rnp_result_t
+PersistentSymmetricKeyMaterial::encrypt(rnp::SecurityContext &   ctx,
+                                        EncMaterial &            out,
+                                        const rnp::secure_bytes &data) const
+{
+    auto *enc = dynamic_cast<PSKEncMaterial *>(&out);
+    if (!enc || !secret_) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    /* The AEAD mode of the key-encryption key is independent of the message
+     * cipher; the packet writer does not select one, so default to OCB (the
+     * mode of the draft's examples) when available, or the backend's
+     * available AEAD mode otherwise, unless the caller did. */
+    if (enc->aead_alg == PGP_AEAD_NONE) {
+        enc->aead_alg = pgp_cipher_aead_default();
+    }
+    /* a fresh salt binds this PKESK's key-encryption key */
+    enc->salt.resize(SEED_LEN);
+    ctx.rng.get(enc->salt.data(), enc->salt.size());
+    rnp::secure_bytes ct;
+    rnp_result_t      res = psk_derive_and_crypt(*this,
+                                            enc->salt.data(),
+                                            enc->salt.size(),
+                                            PGP_PKT_PK_SESSION_KEY,
+                                            (uint8_t) enc->version,
+                                            enc->aead_alg,
+                                            NULL,
+                                            0,
+                                            data.data(),
+                                            data.size(),
+                                            ct,
+                                            false);
+    if (res) {
+        return res;
+    }
+    enc->ct.assign(ct.begin(), ct.end());
+    return RNP_SUCCESS;
+}
+
+rnp_result_t
+PersistentSymmetricKeyMaterial::decrypt(rnp::SecurityContext &ctx,
+                                        rnp::secure_bytes &   out,
+                                        const EncMaterial &   in) const
+{
+    auto *enc = dynamic_cast<const PSKEncMaterial *>(&in);
+    if (!enc || !secret_ || (enc->salt.size() != SEED_LEN)) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    return psk_derive_and_crypt(*this,
+                                enc->salt.data(),
+                                enc->salt.size(),
+                                PGP_PKT_PK_SESSION_KEY,
+                                (uint8_t) enc->version,
+                                enc->aead_alg,
+                                NULL,
+                                0,
+                                enc->ct.data(),
+                                enc->ct.size(),
+                                out,
+                                true);
+}
+
+rnp_result_t
+PersistentSymmetricKeyMaterial::verify(const rnp::SecurityContext &ctx,
+                                       const SigMaterial &         sig,
+                                       const rnp::secure_bytes &   hash) const
+{
+    auto *sm = dynamic_cast<const PSKSigMaterial *>(&sig);
+    if (!sm || !secret_ || (sm->salt.size() != SEED_LEN)) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    /* section 7.3: the tag is the AEAD encryption of the empty string with
+     * the hash digest as associated data, under a key and IV derived per
+     * section 7.4. Only version 6 signatures may carry this algorithm. */
+    rnp::secure_bytes out;
+    rnp_result_t      res = psk_derive_and_crypt(*this,
+                                            sm->salt.data(),
+                                            sm->salt.size(),
+                                            PGP_PKT_SIGNATURE,
+                                            PGP_V6,
+                                            sm->aead_alg,
+                                            hash.data(),
+                                            hash.size(),
+                                            sm->tag.data(),
+                                            sm->tag.size(),
+                                            out,
+                                            true);
+    if (res) {
+        return RNP_ERROR_SIGNATURE_INVALID;
+    }
+    return RNP_SUCCESS;
+}
+
+rnp_result_t
+PersistentSymmetricKeyMaterial::sign(rnp::SecurityContext &   ctx,
+                                     SigMaterial &            sig,
+                                     const rnp::secure_bytes &hash) const
+{
+    auto *sm = dynamic_cast<PSKSigMaterial *>(&sig);
+    if (!sm || !secret_) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    /* the AEAD mode defaults to OCB when available, else the backend default */
+    if (sm->aead_alg == PGP_AEAD_NONE) {
+        sm->aead_alg = pgp_cipher_aead_default();
+    }
+    sm->salt.resize(SEED_LEN);
+    ctx.rng.get(sm->salt.data(), sm->salt.size());
+    rnp::secure_bytes tag;
+    rnp_result_t      res = psk_derive_and_crypt(*this,
+                                            sm->salt.data(),
+                                            sm->salt.size(),
+                                            PGP_PKT_SIGNATURE,
+                                            PGP_V6,
+                                            sm->aead_alg,
+                                            hash.data(),
+                                            hash.size(),
+                                            NULL,
+                                            0,
+                                            tag,
+                                            false);
+    if (res) {
+        return res;
+    }
+    sm->tag.assign(tag.begin(), tag.end());
+    return RNP_SUCCESS;
 }
 #endif
 

@@ -1,0 +1,13 @@
+{
+  "exit": 1,
+  "stdout": [
+    "Key(s) not found.",
+    ""
+  ],
+  "stderr": [
+    "Option --debug is deprecated, ignoring.",
+    "Keyring directory '<HOME>' is empty.",
+    "Use \"rnpkeys\" command to generate a new key or import existing keys from the file or GnuPG keyrings.",
+    ""
+  ]
+}

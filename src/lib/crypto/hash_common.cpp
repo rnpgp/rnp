@@ -30,6 +30,7 @@
 #include "utils.h"
 #include "str-utils.h"
 #include "hash_sha1cd.hpp"
+#include "crypto/alg_registry.h"
 #if defined(CRYPTO_BACKEND_BOTAN)
 #include "hash_botan.hpp"
 #endif
@@ -39,21 +40,6 @@
 #endif
 #include <set>
 #include <iterator>
-
-static const struct hash_alg_map_t {
-    pgp_hash_alg_t type;
-    const char *   name;
-    size_t         len;
-} hash_alg_map[] = {{PGP_HASH_MD5, "MD5", 16},
-                    {PGP_HASH_SHA1, "SHA1", 20},
-                    {PGP_HASH_RIPEMD, "RIPEMD160", 20},
-                    {PGP_HASH_SHA256, "SHA256", 32},
-                    {PGP_HASH_SHA384, "SHA384", 48},
-                    {PGP_HASH_SHA512, "SHA512", 64},
-                    {PGP_HASH_SHA224, "SHA224", 28},
-                    {PGP_HASH_SM3, "SM3", 32},
-                    {PGP_HASH_SHA3_256, "SHA3-256", 32},
-                    {PGP_HASH_SHA3_512, "SHA3-512", 64}};
 
 namespace rnp {
 
@@ -161,31 +147,22 @@ Hash::~Hash()
 pgp_hash_alg_t
 Hash::alg(const char *name)
 {
-    if (!name) {
-        return PGP_HASH_UNKNOWN;
-    }
-    for (size_t i = 0; i < ARRAY_SIZE(hash_alg_map); i++) {
-        if (rnp::str_case_eq(name, hash_alg_map[i].name)) {
-            return hash_alg_map[i].type;
-        }
-    }
-    return PGP_HASH_UNKNOWN;
+    const registry::AlgInfo *info = registry::find_by_name(registry::AlgType::Hash, name);
+    return info ? static_cast<pgp_hash_alg_t>(registry::primary_id(*info)) : PGP_HASH_UNKNOWN;
 }
 
 const char *
 Hash::name(pgp_hash_alg_t alg)
 {
-    const char *ret = NULL;
-    ARRAY_LOOKUP_BY_ID(hash_alg_map, type, name, alg, ret);
-    return ret;
+    return registry::name_by_id(registry::AlgType::Hash, static_cast<unsigned>(alg));
 }
 
 size_t
 Hash::size(pgp_hash_alg_t alg)
 {
-    size_t val = 0;
-    ARRAY_LOOKUP_BY_ID(hash_alg_map, type, len, alg, val);
-    return val;
+    const registry::AlgInfo *info =
+      registry::find_by_id(registry::AlgType::Hash, static_cast<unsigned>(alg));
+    return info ? info->params.hash_size : 0;
 }
 
 void
@@ -232,9 +209,20 @@ HashList::hash_algs() const
 void
 HashList::add_alg(pgp_hash_alg_t alg, std::vector<uint8_t> salt)
 {
+    add_alg(alg, std::move(salt), {});
+}
+
+void
+HashList::add_alg(pgp_hash_alg_t              alg,
+                  std::vector<uint8_t>        salt,
+                  const std::vector<uint8_t> &data)
+{
     if (!get(alg, salt)) {
         hashes.emplace_back(std::make_pair(rnp::Hash::create(alg), salt));
         hashes.back().first->add(salt); // consume salt as first input
+        if (!data.empty()) {
+            hashes.back().first->add(data.data(), data.size());
+        }
     }
 }
 

@@ -32,7 +32,7 @@ spend most of their attention on:
 ```bash
 cmake -B build -DCRYPTO_BACKEND=botan -DENABLE_CRYPTO_REFRESH=ON -DENABLE_PQC=ON .
 cmake --build build --parallel $(nproc)
-RNP_TEST_DATA="$PWD/src/tests/data" ctest --parallel $(nproc) --test-dir build --output-on-failure
+ctest --parallel $(nproc) --test-dir build --output-on-failure
 ```
 
 If you only have OpenSSL:
@@ -40,7 +40,7 @@ If you only have OpenSSL:
 ```bash
 cmake -B build -DCRYPTO_BACKEND=OpenSSL .
 cmake --build build --parallel $(nproc)
-RNP_TEST_DATA="$PWD/src/tests/data" ctest --parallel $(nproc) --test-dir build --output-on-failure
+ctest --parallel $(nproc) --test-dir build --output-on-failure
 ```
 
 Tests must pass on **both** backends before a PR merges. If you can only
@@ -60,8 +60,9 @@ the PR description.
 - Subject line ≤ 50 characters, imperative mood (`Add X`, not `Added X`).
 - Body wrapped at 72 columns.
 - Explain **why** the change is needed, not just what the change is.
-- No AI-attribution trailers (`Co-authored-by: Copilot`, etc.) — see the
-  project policy on this.
+- No AI-attribution trailers or footers (`Co-authored-by: Copilot`,
+  `Generated with ...`, etc.). The contributor is the sole author of the
+  change; tools are not credited as authors.
 
 ## PR checklist
 
@@ -120,8 +121,7 @@ Everyone participating in this project is expected to follow the
 ## Licensing
 
 By contributing, you agree that your changes are licensed under the
-project's license (the same BSD-2-Clause + LGPL-2.1 split that the rest
-of rnp uses; see `LICENSE` and `LICENSE.LESSER`).
+project's license (BSD-2-Clause; see `LICENSE`).
 
 ## Ribose Contributor License Agreement
 

@@ -1,0 +1,8 @@
+{
+  "exit": 89,
+  "stdout": [],
+  "stderr": [
+    "rnpsop: subcommand 'sign' does not accept a --profile option",
+    ""
+  ]
+}

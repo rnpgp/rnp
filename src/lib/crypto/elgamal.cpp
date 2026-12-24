@@ -29,6 +29,12 @@
 #include <vector>
 #include <botan/ffi.h>
 #include "botan_utils.hpp"
+/* Botan < 3.8 provides a fast variable-time Barrett reduction via
+ * Modular_Reducer, see the small-subgroup check below. */
+#if BOTAN_VERSION_CODE < BOTAN_VERSION_CODE_FOR(3, 8, 0)
+#include <botan/bigint.h>
+#include <botan/reducer.h>
+#endif
 #include <rnp/rnp_def.h>
 #include "elgamal.h"
 #include "utils.h"
@@ -111,6 +117,26 @@ Key::validate(bool secret) const noexcept
             return false;
         }
         /* check for small order subgroups */
+#if BOTAN_VERSION_CODE < BOTAN_VERSION_CODE_FOR(3, 8, 0)
+        /* Botan < 3.8: Modular_Reducer does a fast variable-time Barrett
+         * reduction, so construct it once and use it for all of the
+         * multiplications. botan_mp_mod_mul() would rebuild the reducer on
+         * each call, slowing down the check considerably (issue #2675). */
+        Botan::BigInt          bp_big(p.data(), p.size());
+        Botan::BigInt          bg_big(g.data(), g.size());
+        Botan::Modular_Reducer reducer(bp_big);
+        Botan::BigInt          v = bg_big;
+        for (size_t i = 2; i < (1 << 17); i++) {
+            v = reducer.multiply(v, bg_big);
+            if (!v.cmp_word(1)) {
+                RNP_LOG("Small subgroup detected. Order %zu", i);
+                return false;
+            }
+        }
+#else
+        /* Botan >= 3.8 made the reduction constant-time, causing a ~190x
+         * slowdown of the Modular_Reducer path, so use the FFI mod_mul which
+         * relies on the variable-time division instead. */
         rnp::bn v(g.data(), g.size());
         for (size_t i = 2; i < (1 << 17); i++) {
             botan_mp_mod_mul(v.get(), v.get(), bg.get(), bp.get());
@@ -120,6 +146,7 @@ Key::validate(bool secret) const noexcept
                 return false;
             }
         }
+#endif
         if (!secret) {
             return true;
         }

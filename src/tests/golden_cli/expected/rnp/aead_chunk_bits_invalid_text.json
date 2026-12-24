@@ -1,0 +1,8 @@
+{
+  "exit": 2,
+  "stdout": [],
+  "stderr": [
+    "Wrong argument value abc for aead-chunk-bits, must be 0..16.",
+    ""
+  ]
+}

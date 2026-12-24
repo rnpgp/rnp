@@ -253,7 +253,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             (void) rnp_op_encrypt_set_hash(op, hashes[data[7] % 8]);
             (void) rnp_op_encrypt_set_file_name(op, "fuzz");
             (void) rnp_op_encrypt_set_file_mtime(op, 0);
-#ifdef RNP_EXPERIMENTAL_CRYPTO_REFRESH
+#ifdef RNP_CRYPTO_REFRESH
             if (data[6] & 4) {
                 (void) rnp_op_encrypt_enable_pkesk_v6(op);
             }
@@ -261,7 +261,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                 (void) rnp_op_encrypt_enable_skesk_v6(op);
             }
 #endif
-#ifdef RNP_EXPERIMENTAL_PQC
+#ifdef RNP_PQC
             if (data[6] & 16) {
                 (void) rnp_op_encrypt_prefer_pqc_enc_subkey(op);
             }

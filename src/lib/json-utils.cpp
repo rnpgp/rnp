@@ -58,7 +58,8 @@ add(nlohmann::ordered_json &obj, const char *name, const char *value)
 bool
 add(nlohmann::ordered_json &obj, const char *name, const char *value, size_t len)
 {
-    obj[name] = std::string(value, len);
+    /* guard null or zero-length data: std::string(nullptr, len) is undefined */
+    obj[name] = (value && len) ? std::string(value, len) : std::string();
     return true;
 }
 

@@ -1,25 +1,23 @@
 /*
- * Copyright (c) 2017-2020, 2023 [Ribose Inc](https://www.ribose.com).
+ * Copyright (c) 2017-2026, Ribose Inc.
  * All rights reserved.
- *
- * This code is originally derived from software contributed to
- * The NetBSD Foundation by Alistair Crooks (agc@netbsd.org), and
- * carried further by Ribose Inc (https://www.ribose.com).
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
  * are met:
+ *
  * 1. Redistributions of source code must retain the above copyright
  *    notice, this list of conditions and the following disclaimer.
+ *
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
  *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
- * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
- * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS
- * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+ * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
  * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
  * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
  * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
@@ -115,15 +113,10 @@
  * \see RFC4880 4.2.1
  */
 typedef enum {
-    PGP_PTAG_OLD_LEN_1 = 0x00,            /* Packet has a 1 byte length -
-                                           * header is 2 bytes long. */
-    PGP_PTAG_OLD_LEN_2 = 0x01,            /* Packet has a 2 byte length -
-                                           * header is 3 bytes long. */
-    PGP_PTAG_OLD_LEN_4 = 0x02,            /* Packet has a 4 byte
-                                           * length - header is 5 bytes
-                                           * long. */
-    PGP_PTAG_OLD_LEN_INDETERMINATE = 0x03 /* Packet has a
-                                           * indeterminate length. */
+    PGP_PTAG_OLD_LEN_INDETERMINATE = 0x03, /* indeterminate length */
+    PGP_PTAG_OLD_LEN_4 = 0x02,             /* 4-byte length, 5-byte header */
+    PGP_PTAG_OLD_LEN_2 = 0x01,             /* 2-byte length, 3-byte header */
+    PGP_PTAG_OLD_LEN_1 = 0x00              /* 1-byte length, 2-byte header */
 } pgp_ptag_of_lt_t;
 
 /** New Packet Format: Mask for content tag.
@@ -148,11 +141,11 @@ typedef enum {
 #define MDC_V1_SIZE 22
 
 typedef enum : uint8_t {
-    PGP_REVOCATION_NO_REASON = 0,
-    PGP_REVOCATION_SUPERSEDED = 1,
-    PGP_REVOCATION_COMPROMISED = 2,
+    PGP_REVOCATION_NO_LONGER_VALID = 0x20,
     PGP_REVOCATION_RETIRED = 3,
-    PGP_REVOCATION_NO_LONGER_VALID = 0x20
+    PGP_REVOCATION_COMPROMISED = 2,
+    PGP_REVOCATION_SUPERSEDED = 1,
+    PGP_REVOCATION_NO_REASON = 0
 } pgp_revocation_type_t;
 
 /**
@@ -181,7 +174,12 @@ typedef enum : uint8_t {
     PGP_PKT_SE_IP_DATA = 18,     /* Sym. Encrypted and Integrity Protected Data Packet */
     PGP_PKT_MDC = 19,            /* Modification Detection Code Packet */
     PGP_PKT_AEAD_ENCRYPTED = 20, /* AEAD Encrypted Data Packet, RFC 4880bis */
-    PGP_PKT_PADDING = 21         /* Padding Packet, RFC 9580 */
+    PGP_PKT_PADDING = 21,        /* Padding Packet, RFC 9580 */
+    /* Persistent Symmetric Key Packet,
+     * draft-ietf-openpgp-persistent-symmetric-keys. The draft's type ID 40
+     * falls in RFC 9580's non-critical 40-63 range: implementations without
+     * PSK support skip it, so adding it here does not break older readers. */
+    PGP_PKT_PERSISTENT_SYMMETRIC_KEY = 40
 } pgp_pkt_type_t;
 
 /** Public Key Algorithm Numbers.
@@ -192,31 +190,42 @@ typedef enum : uint8_t {
  * \see RFC4880 9.1
  */
 typedef enum : uint8_t {
-    PGP_PKA_NOTHING = 0,                  /* No PKA */
-    PGP_PKA_RSA = 1,                      /* RSA (Encrypt or Sign) */
-    PGP_PKA_RSA_ENCRYPT_ONLY = 2,         /* RSA Encrypt-Only (deprecated -
-                                           * \see RFC4880 13.5) */
-    PGP_PKA_RSA_SIGN_ONLY = 3,            /* RSA Sign-Only (deprecated -
-                                           * \see RFC4880 13.5) */
-    PGP_PKA_ELGAMAL = 16,                 /* Elgamal (Encrypt-Only) */
-    PGP_PKA_DSA = 17,                     /* DSA (Digital Signature Algorithm) */
-    PGP_PKA_ECDH = 18,                    /* ECDH public key algorithm */
-    PGP_PKA_ECDSA = 19,                   /* ECDSA public key algorithm [FIPS186-3] */
-    PGP_PKA_ELGAMAL_ENCRYPT_OR_SIGN = 20, /* Elgamal Encrypt or Sign. Implementation MUST not
-                                             generate such keys and elgamal signatures. */
+    PGP_PKA_NOTHING = 0, /* No PKA */
+
+    PGP_PKA_EDDSA = 22,                   /* EdDSA from draft-ietf-openpgp-rfc4880bis */
     PGP_PKA_RESERVED_DH = 21,             /* Reserved for Diffie-Hellman
                                            * (X9.42, as defined for
                                            * IETF-S/MIME) */
-    PGP_PKA_EDDSA = 22,                   /* EdDSA from draft-ietf-openpgp-rfc4880bis */
+    PGP_PKA_ELGAMAL_ENCRYPT_OR_SIGN = 20, /* Elgamal Encrypt or Sign. Implementation MUST not
+                                             generate such keys and elgamal signatures. */
+    PGP_PKA_ECDSA = 19,                   /* ECDSA public key algorithm [FIPS186-3] */
+    PGP_PKA_ECDH = 18,                    /* ECDH public key algorithm */
+    PGP_PKA_DSA = 17,                     /* DSA (Digital Signature Algorithm) */
+    PGP_PKA_ELGAMAL = 16,                 /* Elgamal (Encrypt-Only) */
+
+    PGP_PKA_RSA_SIGN_ONLY = 3,    /* RSA Sign-Only (deprecated - \see RFC4880 13.5) */
+    PGP_PKA_RSA_ENCRYPT_ONLY = 2, /* RSA Encrypt-Only (deprecated - \see RFC4880 13.5) */
+    PGP_PKA_RSA = 1,              /* RSA (Encrypt or Sign) */
 
 #if defined(ENABLE_CRYPTO_REFRESH)
-    PGP_PKA_X25519 = 25,
-    PGP_PKA_X448 = 26,
-    PGP_PKA_ED25519 = 27,
     PGP_PKA_ED448 = 28,
+    PGP_PKA_ED25519 = 27,
+    PGP_PKA_X448 = 26,
+    PGP_PKA_X25519 = 25,
 #endif
 
     PGP_PKA_SM2 = 99, /* SM2 encryption/signature schemes */
+
+    /* The persistent symmetric algorithm of
+     * draft-ietf-openpgp-persistent-symmetric-keys has wire ID 0, which
+     * collides with PGP_PKA_NOTHING. rnp therefore represents it with this
+     * internal-only value and maps 0 <-> PGP_PKA_PERSISTENT_SYMMETRIC when
+     * parsing/writing the Persistent Symmetric Key Packet (and, later, the
+     * PKESK and signature formats). It MUST NOT appear on the wire. The
+     * value stays outside the 100-110 private/experimental range and the
+     * 105-119 range rnp 0.18.x used for its provisional post-quantum
+     * algorithms, so those identifiers keep their legacy diagnostics. */
+    PGP_PKA_PERSISTENT_SYMMETRIC = 200,
 
 /* PQC(/T) Algorithms */
 #if defined(ENABLE_PQC)
@@ -240,24 +249,24 @@ typedef enum : uint8_t {
     PGP_PKA_SPHINCSPLUS_SHAKE_128f = 33,
     PGP_PKA_SPHINCSPLUS_SHAKE_256s = 34,
 
-    PGP_PKA_PRIVATE00 = 100, /* Private/Experimental Algorithm */
-    PGP_PKA_PRIVATE01 = 101, /* Private/Experimental Algorithm */
-    PGP_PKA_PRIVATE02 = 102, /* Private/Experimental Algorithm */
-    PGP_PKA_PRIVATE03 = 103, /* Private/Experimental Algorithm */
-    PGP_PKA_PRIVATE04 = 104, /* Private/Experimental Algorithm */
-    PGP_PKA_PRIVATE10 = 110  /* Private/Experimental Algorithm */
+    PGP_PKA_PRIVATE10 = 110, /* Private/Experimental Algorithm */
+    PGP_PKA_PRIVATE04 = 104,
+    PGP_PKA_PRIVATE03 = 103,
+    PGP_PKA_PRIVATE02 = 102,
+    PGP_PKA_PRIVATE01 = 101,
+    PGP_PKA_PRIVATE00 = 100
 #else
-    PGP_PKA_PRIVATE00 = 100, /* Private/Experimental Algorithm */
-    PGP_PKA_PRIVATE01 = 101, /* Private/Experimental Algorithm */
-    PGP_PKA_PRIVATE02 = 102, /* Private/Experimental Algorithm */
-    PGP_PKA_PRIVATE03 = 103, /* Private/Experimental Algorithm */
-    PGP_PKA_PRIVATE04 = 104, /* Private/Experimental Algorithm */
-    PGP_PKA_PRIVATE05 = 105, /* Private/Experimental Algorithm */
-    PGP_PKA_PRIVATE06 = 106, /* Private/Experimental Algorithm */
-    PGP_PKA_PRIVATE07 = 107, /* Private/Experimental Algorithm */
-    PGP_PKA_PRIVATE08 = 108, /* Private/Experimental Algorithm */
-    PGP_PKA_PRIVATE09 = 109, /* Private/Experimental Algorithm */
-    PGP_PKA_PRIVATE10 = 110  /* Private/Experimental Algorithm */
+    PGP_PKA_PRIVATE10 = 110, /* Private/Experimental Algorithm */
+    PGP_PKA_PRIVATE09 = 109,
+    PGP_PKA_PRIVATE08 = 108,
+    PGP_PKA_PRIVATE07 = 107,
+    PGP_PKA_PRIVATE06 = 106,
+    PGP_PKA_PRIVATE05 = 105,
+    PGP_PKA_PRIVATE04 = 104,
+    PGP_PKA_PRIVATE03 = 103,
+    PGP_PKA_PRIVATE02 = 102,
+    PGP_PKA_PRIVATE01 = 101,
+    PGP_PKA_PRIVATE00 = 100
 #endif
 } pgp_pubkey_alg_t;
 
@@ -298,21 +307,20 @@ typedef enum {
  * \see RFC4880 9.2
  */
 typedef enum {
-    PGP_SA_PLAINTEXT = 0,     /* Plaintext or unencrypted data */
-    PGP_SA_IDEA = 1,          /* IDEA */
-    PGP_SA_TRIPLEDES = 2,     /* TripleDES */
-    PGP_SA_CAST5 = 3,         /* CAST5 */
-    PGP_SA_BLOWFISH = 4,      /* Blowfish */
-    PGP_SA_AES_128 = 7,       /* AES with 128-bit key (AES) */
-    PGP_SA_AES_192 = 8,       /* AES with 192-bit key */
-    PGP_SA_AES_256 = 9,       /* AES with 256-bit key */
-    PGP_SA_TWOFISH = 10,      /* Twofish with 256-bit key (TWOFISH) */
-    PGP_SA_CAMELLIA_128 = 11, /* Camellia with 128-bit key (CAMELLIA) */
-    PGP_SA_CAMELLIA_192 = 12, /* Camellia with 192-bit key */
+    PGP_SA_UNKNOWN = 255,
+    PGP_SA_SM4 = 105,         /* RNP extension - SM4 */
     PGP_SA_CAMELLIA_256 = 13, /* Camellia with 256-bit key */
-
-    PGP_SA_SM4 = 105, /* RNP extension - SM4 */
-    PGP_SA_UNKNOWN = 255
+    PGP_SA_CAMELLIA_192 = 12, /* Camellia with 192-bit key */
+    PGP_SA_CAMELLIA_128 = 11, /* Camellia with 128-bit key (CAMELLIA) */
+    PGP_SA_TWOFISH = 10,      /* Twofish with 256-bit key (TWOFISH) */
+    PGP_SA_AES_256 = 9,       /* AES with 256-bit key */
+    PGP_SA_AES_192 = 8,       /* AES with 192-bit key */
+    PGP_SA_AES_128 = 7,       /* AES with 128-bit key (AES) */
+    PGP_SA_BLOWFISH = 4,      /* Blowfish */
+    PGP_SA_CAST5 = 3,         /* CAST5 */
+    PGP_SA_TRIPLEDES = 2,     /* TripleDES */
+    PGP_SA_IDEA = 1,          /* IDEA */
+    PGP_SA_PLAINTEXT = 0      /* Plaintext or unencrypted data */
 } pgp_symm_alg_t;
 
 typedef enum {
@@ -333,24 +341,24 @@ typedef enum {
 /** s2k_usage_t
  */
 typedef enum {
-    PGP_S2KU_NONE = 0,
+    PGP_S2KU_ENCRYPTED = 255,
+    PGP_S2KU_ENCRYPTED_AND_HASHED = 254,
 #if defined(ENABLE_CRYPTO_REFRESH)
     PGP_S2KU_AEAD = 253,
 #endif
-    PGP_S2KU_ENCRYPTED_AND_HASHED = 254,
-    PGP_S2KU_ENCRYPTED = 255
+    PGP_S2KU_NONE = 0
 } pgp_s2k_usage_t;
 
 /** s2k_specifier_t
  */
 typedef enum : uint8_t {
-    PGP_S2KS_SIMPLE = 0,
-    PGP_S2KS_SALTED = 1,
-    PGP_S2KS_ITERATED_AND_SALTED = 3,
+    PGP_S2KS_EXPERIMENTAL = 101,
 #if defined(ENABLE_CRYPTO_REFRESH)
     PGP_S2KS_ARGON2 = 4,
 #endif
-    PGP_S2KS_EXPERIMENTAL = 101
+    PGP_S2KS_ITERATED_AND_SALTED = 3,
+    PGP_S2KS_SALTED = 1,
+    PGP_S2KS_SIMPLE = 0
 } pgp_s2k_specifier_t;
 
 typedef enum {
@@ -373,30 +381,26 @@ typedef enum {
  * \see RFC4880 5.2.1
  */
 typedef enum : uint8_t {
-    PGP_SIG_BINARY = 0x00,     /* Signature of a binary document */
-    PGP_SIG_TEXT = 0x01,       /* Signature of a canonical text document */
-    PGP_SIG_STANDALONE = 0x02, /* Standalone signature */
-
-    PGP_CERT_GENERIC = 0x10,  /* Generic certification of a User ID and
-                               * Public Key packet */
-    PGP_CERT_PERSONA = 0x11,  /* Persona certification of a User ID and
-                               * Public Key packet */
-    PGP_CERT_CASUAL = 0x12,   /* Casual certification of a User ID and
-                               * Public Key packet */
-    PGP_CERT_POSITIVE = 0x13, /* Positive certification of a
-                               * User ID and Public Key packet */
-
-    PGP_SIG_SUBKEY = 0x18,  /* Subkey Binding Signature */
-    PGP_SIG_PRIMARY = 0x19, /* Primary Key Binding Signature */
-    PGP_SIG_DIRECT = 0x1f,  /* Signature directly on a key */
-
-    PGP_SIG_REV_KEY = 0x20,    /* Key revocation signature */
-    PGP_SIG_REV_SUBKEY = 0x28, /* Subkey revocation signature */
-    PGP_SIG_REV_CERT = 0x30,   /* Certification revocation signature */
+    PGP_SIG_3RD_PARTY = 0x50, /* Third-Party Confirmation signature */
 
     PGP_SIG_TIMESTAMP = 0x40, /* Timestamp signature */
 
-    PGP_SIG_3RD_PARTY = 0x50 /* Third-Party Confirmation signature */
+    PGP_SIG_REV_CERT = 0x30,   /* Certification revocation signature */
+    PGP_SIG_REV_SUBKEY = 0x28, /* Subkey revocation signature */
+    PGP_SIG_REV_KEY = 0x20,    /* Key revocation signature */
+
+    PGP_SIG_DIRECT = 0x1f,  /* Signature directly on a key */
+    PGP_SIG_PRIMARY = 0x19, /* Primary Key Binding Signature */
+    PGP_SIG_SUBKEY = 0x18,  /* Subkey Binding Signature */
+
+    PGP_CERT_POSITIVE = 0x13, /* Positive certification of a User ID and Public Key packet */
+    PGP_CERT_CASUAL = 0x12,   /* Casual certification of a User ID and Public Key packet */
+    PGP_CERT_PERSONA = 0x11,  /* Persona certification of a User ID and Public Key packet */
+    PGP_CERT_GENERIC = 0x10,  /* Generic certification of a User ID and Public Key packet */
+
+    PGP_SIG_STANDALONE = 0x02, /* Standalone signature */
+    PGP_SIG_TEXT = 0x01,       /* Signature of a canonical text document */
+    PGP_SIG_BINARY = 0x00      /* Signature of a binary document */
 } pgp_sig_type_t;
 
 /** Signature Subpacket Type
@@ -488,11 +492,11 @@ typedef enum {
 
 /** Types of Compression */
 typedef enum {
-    PGP_C_NONE = 0,
-    PGP_C_ZIP = 1,
-    PGP_C_ZLIB = 2,
+    PGP_C_UNKNOWN = 255,
     PGP_C_BZIP2 = 3,
-    PGP_C_UNKNOWN = 255
+    PGP_C_ZLIB = 2,
+    PGP_C_ZIP = 1,
+    PGP_C_NONE = 0
 } pgp_compression_type_t;
 
 typedef enum {
@@ -525,13 +529,13 @@ typedef enum {
  */
 typedef enum {
     PGP_VUNKNOWN = 0,
-    PGP_V2 = 2, /* Version 2 (essentially the same as v3) */
-    PGP_V3 = 3, /* Version 3 */
-    PGP_V4 = 4, /* Version 4 */
-    PGP_V5 = 5, /* Version 5 */
 #if defined(ENABLE_CRYPTO_REFRESH)
-    PGP_V6 = 6 /* Version 6 (crypto refresh) */
+    PGP_V6 = 6, /* Version 6 (crypto refresh) */
 #endif
+    PGP_V5 = 5, /* Version 5 */
+    PGP_V4 = 4, /* Version 4 */
+    PGP_V3 = 3, /* Version 3 */
+    PGP_V2 = 2  /* Version 2 (essentially the same as v3) */
 } pgp_version_t;
 
 typedef enum pgp_op_t {
@@ -560,20 +564,17 @@ typedef enum pgp_op_t {
  * \see RFC4880 9.4
  */
 typedef enum : uint8_t {
-    PGP_HASH_UNKNOWN = 0, /* used to indicate errors */
-    PGP_HASH_MD5 = 1,
-    PGP_HASH_SHA1 = 2,
-    PGP_HASH_RIPEMD = 3,
-
-    PGP_HASH_SHA256 = 8,
-    PGP_HASH_SHA384 = 9,
-    PGP_HASH_SHA512 = 10,
-    PGP_HASH_SHA224 = 11,
-    PGP_HASH_SHA3_256 = 12,
+    PGP_HASH_SM3 = 105, /* Private range */
     PGP_HASH_SHA3_512 = 14,
-
-    /* Private range */
-    PGP_HASH_SM3 = 105,
+    PGP_HASH_SHA3_256 = 12,
+    PGP_HASH_SHA224 = 11,
+    PGP_HASH_SHA512 = 10,
+    PGP_HASH_SHA384 = 9,
+    PGP_HASH_SHA256 = 8,
+    PGP_HASH_RIPEMD = 3,
+    PGP_HASH_SHA1 = 2,
+    PGP_HASH_MD5 = 1,
+    PGP_HASH_UNKNOWN = 0 /* used to indicate errors */
 } pgp_hash_alg_t;
 
 namespace rnp {

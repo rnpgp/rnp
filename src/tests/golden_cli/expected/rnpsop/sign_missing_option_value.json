@@ -1,0 +1,8 @@
+{
+  "exit": 19,
+  "stdout": [],
+  "stderr": [
+    "rnpsop: option --with-key-password requires a value",
+    ""
+  ]
+}

@@ -25,6 +25,7 @@
  */
 
 #include <sstream>
+#include <string>
 
 #include "key.hpp"
 
@@ -112,14 +113,12 @@ TEST_F(rnp_tests, test_load_g10)
     assert_true(test_load_gpg_check_key(pub_store, sec_store, "2FB9179118898E8B"));
     assert_true(test_load_gpg_check_key(pub_store, sec_store, "6E2F73008F8B8D6E"));
 
-#ifdef CRYPTO_BACKEND_BOTAN
-    /*  GnuPG extended key format requires AEAD support that is available for BOTAN backend
-       only https://github.com/rnpgp/rnp/issues/1642 (???)
-    */
-    /* rsa/rsa new key */
-    assert_true(test_load_gpg_check_key(pub_store, sec_store, "BD860A52D1899C0F"));
-    assert_true(test_load_gpg_check_key(pub_store, sec_store, "8E08D46A37414996"));
-#endif
+    /* rsa/rsa key, protected with the openpgp-s2k3-ocb-aes mode: the OCB mode is not
+     * implemented by every backend */
+    if (ocb_mode_supported()) {
+        assert_true(test_load_gpg_check_key(pub_store, sec_store, "BD860A52D1899C0F"));
+        assert_true(test_load_gpg_check_key(pub_store, sec_store, "8E08D46A37414996"));
+    }
 
     /* ed25519 key */
     assert_true(test_load_gpg_check_key(pub_store, sec_store, "CC786278981B0728"));
@@ -253,5 +252,134 @@ TEST_F(rnp_tests, test_g10_write_unprotected_seckey)
     assert_true(res.p() == orig.p());
     assert_true(res.q() == orig.q());
     assert_true(res.u() == orig.u());
+    delete parsed;
+}
+
+/* Flip the first byte of the value, stored at the position idx of the (name ...) element of
+ * the s-expression */
+static void
+flip_sexp_byte(sexp::sexp_list_t &list, const std::string &name, size_t idx)
+{
+    for (auto &obj : list) {
+        auto sub = obj->sexp_list_view();
+        if (!sub || (sub->size() <= idx) || !(sub->sexp_string_at(0) == name)) {
+            continue;
+        }
+        auto str = sub->at(idx)->sexp_string_view();
+        assert_non_null(str);
+        auto data = str->get_string();
+        assert_false(data.empty());
+        data[0] ^= 0xff;
+        str->set_string(data);
+        return;
+    }
+    assert_true(false);
+}
+
+/* Tamper the encrypted data: the 4th element of the (protected ...) sub-expression */
+static void
+tamper_protected_data(sexp::sexp_list_t &alg)
+{
+    flip_sexp_byte(alg, "protected", 3);
+}
+
+/* Tamper the public key material: it is not encrypted, so it is authenticated only via the
+ * associated data */
+static void
+tamper_pubkey(sexp::sexp_list_t &alg)
+{
+    flip_sexp_byte(alg, "n", 1);
+}
+
+/* The G10 key, protected with the openpgp-s2k3-ocb-aes mode: the associated data must be used
+ * for both encryption and decryption, otherwise the AEAD check would not detect a tampered key
+ * or would fail for the correctly protected one, see issue #408. */
+TEST_F(rnp_tests, test_g10_ocb_protected_seckey)
+{
+    const std::string password = "password";
+
+    if (!ocb_mode_supported()) {
+        /* the backend cannot decrypt the key this test writes, e.g. LibreSSL has no OCB */
+        GTEST_SKIP() << "OCB mode is not supported by the backend";
+    }
+
+    rnp::KeygenParams keygen(PGP_PKA_RSA, global_ctx);
+    dynamic_cast<pgp::RSAKeyParams &>(keygen.key_params()).set_bits(1024);
+    pgp_key_pkt_t seckey;
+    assert_true(keygen.generate(seckey, true));
+
+    /* g10_write_seckey() forces the CBC mode, so the s-expression is built here */
+    seckey.sec_protection.s2k.usage = PGP_S2KU_ENCRYPTED_AND_HASHED;
+    seckey.sec_protection.s2k.specifier = PGP_S2KS_ITERATED_AND_SALTED;
+    seckey.sec_protection.s2k.hash_alg = PGP_HASH_SHA1;
+    seckey.sec_protection.symm_alg = PGP_SA_AES_128;
+    seckey.sec_protection.cipher_mode = PGP_CIPHER_MODE_OCB;
+    seckey.sec_protection.s2k.iterations = 65536;
+
+    /* Serialize the protected key, applying the tampering to the algorithm-level
+     * s-expression first, if requested. The untampered serialization of the same tree is
+     * compared against the tampered one, so the test makes sure the data did change. */
+    auto write_key = [&](void (*tamper)(sexp::sexp_list_t &), std::string &keydata) {
+        rnp::MemoryDest dst;
+        gnupg_sexp_t    s_exp;
+        s_exp.add("protected-private-key");
+        auto pkey = s_exp.add_sub();
+        pkey->add_pubkey(seckey);
+        pkey->add_protected_seckey(seckey, password, global_ctx);
+        if (tamper) {
+            rnp::MemoryDest orig_dst;
+            assert_true(s_exp.write(orig_dst.dst()));
+            tamper(*pkey);
+            assert_true(s_exp.write(dst.dst()));
+            assert_memory_not_equal(
+              dst.memory(), orig_dst.memory(), std::min(dst.writeb(), orig_dst.writeb()));
+            keydata.assign((const char *) dst.memory(), dst.writeb());
+            return;
+        }
+        assert_true(s_exp.write(dst.dst()));
+        keydata.assign((const char *) dst.memory(), dst.writeb());
+    };
+
+    std::string keydata;
+    write_key(NULL, keydata);
+    assert_true(keydata.find("openpgp-s2k3-ocb-aes") != std::string::npos);
+
+    pgp_key_pkt_t pub(seckey, true);
+    auto          load = [&]() -> pgp_key_pkt_t * {
+        rnp::RawPacket raw((uint8_t *) keydata.data(), keydata.size(), PGP_PKT_RESERVED);
+        return g10_decrypt_seckey(raw, pub, password.c_str());
+    };
+
+    /* control: the key is read back and the secret fields are intact */
+    pgp_key_pkt_t *parsed = load();
+    assert_non_null(parsed);
+    assert_int_equal(parsed->sec_protection.cipher_mode, PGP_CIPHER_MODE_OCB);
+    auto &orig = dynamic_cast<pgp::RSAKeyMaterial &>(*seckey.material);
+    auto &res = dynamic_cast<pgp::RSAKeyMaterial &>(*parsed->material);
+    assert_true(res.d() == orig.d());
+    assert_true(res.p() == orig.p());
+    assert_true(res.q() == orig.q());
+    assert_true(res.u() == orig.u());
+    delete parsed;
+
+    /* the encrypted data is authenticated via the AEAD tag */
+    std::string tampered;
+    write_key(tamper_protected_data, tampered);
+    std::swap(keydata, tampered);
+    assert_null(load());
+    std::swap(keydata, tampered);
+
+    /* A modified public key material must be rejected as well. Note that the sha1 checksum,
+     * added to the protected data, does not detect this modification: it is calculated against
+     * the public key of the packet, passed to g10_decrypt_seckey(), so only the associated
+     * data check does. */
+    write_key(tamper_pubkey, tampered);
+    std::swap(keydata, tampered);
+    assert_null(load());
+    std::swap(keydata, tampered);
+
+    /* the untouched key is still read back correctly */
+    parsed = load();
+    assert_non_null(parsed);
     delete parsed;
 }

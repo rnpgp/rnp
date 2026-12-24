@@ -30,12 +30,16 @@
 #include "crypto/s2k.h"
 #include "crypto/mem.h"
 #include "crypto/signatures.h"
+#include "crypto/hash.hpp"
 #include "keygen.hpp"
+#include "crypto/alg_registry.h"
+#include "smartcard.hpp"
 
 #include <librepgp/stream-packet.h>
 #include <librepgp/stream-key.h>
 #include <librepgp/stream-sig.h>
 #include <librepgp/stream-armor.h>
+#include "packet_metadata.hpp"
 
 #include <stdio.h>
 #include <string.h>
@@ -63,6 +67,58 @@ pgp_validity_t::reset()
 }
 
 namespace rnp {
+
+void
+Key::Projections::invalidate_revocations()
+{
+    revoked = false;
+    revocation = {};
+}
+
+void
+Key::Projections::invalidate_signatures()
+{
+    flags = 0;
+    expiration = 0;
+    uid0 = 0;
+    uid0_set = false;
+    invalidate_revocations();
+    revokers.clear();
+    valid_till = 0;
+}
+
+void
+Key::refresh_packet_projections()
+{
+    pgp::Fingerprint fp;
+    pgp::KeyGrip     grip{};
+    if (pkt_.material && pkt_.alg) {
+        try {
+            fp = pgp::Fingerprint(pkt_);
+            grip = pkt_.material->grip();
+        } catch (const std::exception &e) {
+            RNP_LOG("%s", e.what());
+            fp = pgp::Fingerprint();
+            grip = {};
+        }
+    }
+    bool identity_changed = fp != proj_.fingerprint;
+    proj_.fingerprint = std::move(fp);
+    proj_.grip = grip;
+    if (identity_changed) {
+        invalidate_signature_projections();
+        proj_.validity.reset();
+    }
+}
+
+void
+Key::invalidate_signature_projections()
+{
+    proj_.invalidate_signatures();
+    for (auto &uid : uids_) {
+        uid.reset_projections();
+    }
+}
 
 pgp_key_pkt_t *
 pgp_decrypt_seckey_pgp(const RawPacket &raw, const pgp_key_pkt_t &pubkey, const char *password)
@@ -140,6 +196,12 @@ done:
 }
 
 bool
+Key::write_sec_rawpkt(const std::string &password, SecurityContext &ctx)
+{
+    return write_sec_rawpkt(pkt_, password, ctx);
+}
+
+bool
 Key::write_sec_rawpkt(pgp_key_pkt_t &seckey, const std::string &password, SecurityContext &ctx)
 {
     // encrypt+write the key in the appropriate format
@@ -176,6 +238,19 @@ Key::write_sec_rawpkt(pgp_key_pkt_t &seckey, const std::string &password, Securi
 }
 
 static bool
+hash_needs_upgrade(pgp_hash_alg_t halg, const SecurityContext &ctx)
+{
+    if (halg == PGP_HASH_RIPEMD) {
+        return true;
+    }
+    SecurityRule rule(FeatureType::Hash, halg, ctx.profile.def_level());
+    if (ctx.profile.has_rule(FeatureType::Hash, halg, ctx.time(), SecurityAction::Any)) {
+        rule = ctx.profile.get_rule(FeatureType::Hash, halg, ctx.time(), SecurityAction::Any);
+    }
+    return rule.level != SecurityLevel::Default;
+}
+
+static bool
 update_sig_expiration(pgp::pkt::Signature *      dst,
                       const pgp::pkt::Signature *src,
                       uint64_t                   create,
@@ -185,14 +260,7 @@ update_sig_expiration(pgp::pkt::Signature *      dst,
     try {
         *dst = *src;
         // Upgrade old hashes to the more secure one
-        SecurityRule rule(FeatureType::Hash, dst->halg, ctx.profile.def_level());
-        if (ctx.profile.has_rule(
-              FeatureType::Hash, dst->halg, ctx.time(), SecurityAction::Any)) {
-            rule = ctx.profile.get_rule(
-              FeatureType::Hash, dst->halg, ctx.time(), SecurityAction::Any);
-        }
-
-        if (rule.level != SecurityLevel::Default) {
+        if (hash_needs_upgrade(dst->halg, ctx)) {
             RNP_LOG("Warning: Weak hash algorithm, authomatically upgrading to SHA256");
             dst->halg = PGP_HASH_SHA256;
         }
@@ -210,7 +278,7 @@ update_sig_expiration(pgp::pkt::Signature *      dst,
     }
 }
 
-bool
+rnp_result_t
 pgp_key_set_expiration(Key *                          key,
                        Key *                          seckey,
                        uint32_t                       expiry,
@@ -219,7 +287,7 @@ pgp_key_set_expiration(Key *                          key,
 {
     if (!key->is_primary()) {
         RNP_LOG("Not a primary key");
-        return false;
+        return RNP_ERROR_BAD_PARAMETERS;
     }
 
     pgp::SigIDs sigs;
@@ -237,38 +305,39 @@ pgp_key_set_expiration(Key *                          key,
     }
     if (sigs.empty()) {
         RNP_LOG("No valid self-signature(s)");
-        return false;
+        return RNP_ERROR_GENERIC;
     }
 
     KeyLocker seclock(*seckey);
     for (const auto &sigid : sigs) {
         auto &sig = key->get_sig(sigid);
-        /* update signature and re-sign it */
-        if (!expiry && !sig.sig.has_subpkt(PGP_SIG_SUBPKT_KEY_EXPIRY)) {
+        /* update signature and re-sign it, including upgrading weak digests */
+        if (!expiry && !sig.sig.has_subpkt(PGP_SIG_SUBPKT_KEY_EXPIRY) &&
+            !hash_needs_upgrade(sig.sig.halg, ctx)) {
             continue;
         }
 
-        /* unlock secret key if needed */
-        if (seckey->is_locked() && !seckey->unlock(prov)) {
+        /* unlock secret key if needed; token keys are unlocked by the card */
+        if (!seckey->is_on_token() && seckey->is_locked() && !seckey->unlock(prov)) {
             RNP_LOG("Failed to unlock secret key");
-            return false;
+            return RNP_ERROR_BAD_PASSWORD;
         }
 
         pgp::pkt::Signature newsig;
         auto                oldsigid = sigid;
         if (!update_sig_expiration(&newsig, &sig.sig, ctx.time(), expiry, ctx)) {
-            return false;
+            return RNP_ERROR_GENERIC;
         }
         try {
             if (sig.is_cert()) {
                 if (sig.uid >= key->uid_count()) {
                     RNP_LOG("uid not found");
-                    return false;
+                    return RNP_ERROR_BAD_STATE;
                 }
-                seckey->sign_cert(key->pkt(), key->get_uid(sig.uid).pkt, newsig, ctx);
+                seckey->sign_cert(key->pkt(), key->get_uid(sig.uid).pkt, newsig, ctx, &prov);
             } else {
                 /* direct-key signature case */
-                seckey->sign_direct(key->pkt(), newsig, ctx);
+                seckey->sign_direct(key->pkt(), newsig, ctx, &prov);
             }
             /* replace signature, first for secret key since it may be replaced in public */
             if (seckey->has_sig(oldsigid)) {
@@ -277,24 +346,27 @@ pgp_key_set_expiration(Key *                          key,
             if (key != seckey) {
                 key->replace_sig(oldsigid, newsig);
             }
+        } catch (const rnp::rnp_exception &e) {
+            RNP_LOG("failed to calculate or add signature: %s", e.what());
+            return e.code();
         } catch (const std::exception &e) {
             RNP_LOG("failed to calculate or add signature: %s", e.what());
-            return false;
+            return RNP_ERROR_GENERIC;
         }
     }
 
     if (!seckey->refresh_data(ctx)) {
         RNP_LOG("Failed to refresh seckey data.");
-        return false;
+        return RNP_ERROR_GENERIC;
     }
     if ((key != seckey) && !key->refresh_data(ctx)) {
         RNP_LOG("Failed to refresh key data.");
-        return false;
+        return RNP_ERROR_GENERIC;
     }
-    return true;
+    return RNP_SUCCESS;
 }
 
-bool
+rnp_result_t
 pgp_subkey_set_expiration(Key *                          sub,
                           Key *                          primsec,
                           Key *                          secsub,
@@ -304,29 +376,30 @@ pgp_subkey_set_expiration(Key *                          sub,
 {
     if (!sub->is_subkey()) {
         RNP_LOG("Not a subkey");
-        return false;
+        return RNP_ERROR_BAD_PARAMETERS;
     }
 
     /* find the latest valid subkey binding */
     auto subsig = sub->latest_binding(false);
     if (!subsig) {
         RNP_LOG("No valid subkey binding");
-        return false;
+        return RNP_ERROR_GENERIC;
     }
-    if (!expiry && !subsig->sig.has_subpkt(PGP_SIG_SUBPKT_KEY_EXPIRY)) {
-        return true;
+    if (!expiry && !subsig->sig.has_subpkt(PGP_SIG_SUBPKT_KEY_EXPIRY) &&
+        !hash_needs_upgrade(subsig->sig.halg, ctx)) {
+        return RNP_SUCCESS;
     }
 
     KeyLocker primlock(*primsec);
-    if (primsec->is_locked() && !primsec->unlock(prov)) {
+    if (!primsec->is_on_token() && primsec->is_locked() && !primsec->unlock(prov)) {
         RNP_LOG("Failed to unlock primary key");
-        return false;
+        return RNP_ERROR_BAD_PASSWORD;
     }
     bool      subsign = secsub->can_sign();
     KeyLocker sublock(*secsub);
-    if (subsign && secsub->is_locked() && !secsub->unlock(prov)) {
+    if (subsign && !secsub->is_on_token() && secsub->is_locked() && !secsub->unlock(prov)) {
         RNP_LOG("Failed to unlock subkey");
-        return false;
+        return RNP_ERROR_BAD_PASSWORD;
     }
 
     try {
@@ -334,30 +407,99 @@ pgp_subkey_set_expiration(Key *                          sub,
         pgp::pkt::Signature newsig;
         auto                oldsigid = subsig->sigid;
         if (!update_sig_expiration(&newsig, &subsig->sig, ctx.time(), expiry, ctx)) {
-            return false;
+            return RNP_ERROR_GENERIC;
         }
-        primsec->sign_subkey_binding(*secsub, newsig, ctx);
+        primsec->sign_subkey_binding(*secsub, newsig, ctx, false, &prov);
         /* replace signature, first for the secret key since it may be replaced in public */
         if (secsub->has_sig(oldsigid)) {
             secsub->replace_sig(oldsigid, newsig);
             if (!secsub->refresh_data(primsec, ctx)) {
-                return false;
+                return RNP_ERROR_GENERIC;
             }
         }
         if (sub == secsub) {
-            return true;
+            return RNP_SUCCESS;
         }
         sub->replace_sig(oldsigid, newsig);
-        return sub->refresh_data(primsec, ctx);
+        return sub->refresh_data(primsec, ctx) ? RNP_SUCCESS : RNP_ERROR_GENERIC;
+    } catch (const rnp::rnp_exception &e) {
+        RNP_LOG("%s", e.what());
+        return e.code();
     } catch (const std::exception &e) {
         RNP_LOG("%s", e.what());
-        return false;
+        return RNP_ERROR_GENERIC;
     }
 }
 
+/* Request a key to be used for signing. Secret keys are preferred. When
+ * external signing is allowed and no secret key is available, fall back to
+ * the public key if it is marked as external, so that external signing works
+ * with a public-only keyring (including external signing subkeys). */
+static Key *
+request_signing_key(KeyProvider *           key_provider,
+                    const pgp::Fingerprint &fp,
+                    pgp_op_t                op,
+                    bool                    secret,
+                    bool                    allow_external)
+{
+    KeyFingerprintSearch search(fp);
+    Key *                cur = key_provider->request_key(search, op, secret);
+    if (!cur && allow_external && secret && (op == PGP_OP_SIGN)) {
+        cur = key_provider->request_key(search, op, false);
+        if (cur && !cur->external()) {
+            return nullptr;
+        }
+    }
+    return cur;
+}
+
+static bool
+key_allowed_for_op(const SecurityContext *sec_ctx, pgp_op_t op, const Key *key) noexcept
+{
+    if (!sec_ctx) {
+        return true;
+    }
+    if (op == PGP_OP_ENCRYPT) {
+        return sec_ctx->profile.level(FeatureType::PublicKey,
+                                      key->alg(),
+                                      sec_ctx->time(),
+                                      SecurityAction::Encrypt) >= SecurityLevel::Default;
+    }
+    if (op == PGP_OP_SIGN) {
+        return sec_ctx->profile.level(FeatureType::PublicKey,
+                                      key->alg(),
+                                      sec_ctx->time(),
+                                      SecurityAction::SignData) >= SecurityLevel::Default;
+    }
+    if (op == PGP_OP_CERTIFY) {
+        return sec_ctx->profile.level(FeatureType::PublicKey,
+                                      key->alg(),
+                                      sec_ctx->time(),
+                                      SecurityAction::SignKey) >= SecurityLevel::Default;
+    }
+    return true;
+}
+
+static bool
+key_usable_for_op(const Key *key, pgp_op_t op, bool secret)
+{
+    if (key->usable_for(op)) {
+        return true;
+    }
+    if (!secret || !key->is_on_token()) {
+        return false;
+    }
+    return key->usable_for(op, true) && smartcard::key_available(*key, op);
+}
+
 Key *
-find_suitable_key(
-  pgp_op_t op, Key *key, KeyProvider *key_provider, bool no_primary, bool pref_pqc_sub)
+find_suitable_key(pgp_op_t               op,
+                  Key *                  key,
+                  KeyProvider *          key_provider,
+                  bool                   no_primary,
+                  bool                   pref_pqc_sub,
+                  bool                   allow_external,
+                  const SecurityContext *sec_ctx)
 {
     if (!key || !key_provider) {
         return NULL;
@@ -375,29 +517,61 @@ find_suitable_key(
         return NULL;
     }
     /* Return if specified primary key fits our needs */
-    if (!no_primary && key->usable_for(op)) {
+    if (!no_primary && key_usable_for_op(key, op, secret) &&
+        key_allowed_for_op(sec_ctx, op, key)) {
+#if defined(ENABLE_PQC)
+        if (pref_pqc_sub && (op == PGP_OP_SIGN) && !key->is_pqc()) {
+            /* prefer the signer's PQC (composite) signing subkey over the classical
+             * primary key. Assume the classical key is only there for backwards
+             * compatibility. Only ML-DSA-65+Ed25519 (alg ID 30) is a MUST for signing
+             * in RFC 9980, so only a subkey of this algorithm guarantees that an
+             * RFC 9980-conformant recipient is able to verify the signature, and only
+             * such a subkey is automatically preferred. Other PQC signing subkeys (ML-
+             * DSA-87+Ed448 is a SHOULD, SLH-DSA is a MAY) are still usable, but are
+             * only selected when they are the only signing-capable key. */
+            Key *pqcsub = NULL;
+            for (auto &fp : key->subkey_fps()) {
+                Key *cur = request_signing_key(key_provider, fp, op, secret, allow_external);
+                if (!cur || !key_usable_for_op(cur, op, secret) || !cur->is_pqc()) {
+                    continue;
+                }
+#if defined(ENABLE_CRYPTO_REFRESH)
+                if (cur->alg() != PGP_PKA_DILITHIUM3_ED25519) {
+                    continue;
+                }
+#endif
+                if (!pqcsub || (cur->creation() > pqcsub->creation())) {
+                    pqcsub = cur;
+                }
+            }
+            if (pqcsub) {
+                return pqcsub;
+            }
+        }
+#endif
         return key;
     }
     /* Check for the case when we need to look up for a secret key */
     if (!no_primary && secret && key->is_public() && key->usable_for(op, true)) {
         KeyFingerprintSearch search(key->fp());
         Key *                sec = key_provider->request_key(search, op, secret);
-        if (sec && sec->usable_for(op)) {
+        if (sec && key_usable_for_op(sec, op, secret) &&
+            key_allowed_for_op(sec_ctx, op, sec)) {
             return sec;
         }
     }
     /* Now look up for subkeys */
     Key *subkey = NULL;
     for (auto &fp : key->subkey_fps()) {
-        KeyFingerprintSearch search(fp);
-        Key *                cur = key_provider->request_key(search, op, secret);
-        if (!cur || !cur->usable_for(op)) {
+        Key *cur = request_signing_key(key_provider, fp, op, secret, allow_external);
+        if (!cur || !key_usable_for_op(cur, op, secret) ||
+            !key_allowed_for_op(sec_ctx, op, cur)) {
             continue;
         }
 #if defined(ENABLE_PQC)
-        if (pref_pqc_sub && op == PGP_OP_ENCRYPT) {
-            /* prefer PQC encryption over non-PQC encryption. Assume non-PQC key is only there
-             * for backwards compatibility. */
+        if (pref_pqc_sub && ((op == PGP_OP_ENCRYPT) || (op == PGP_OP_SIGN))) {
+            /* prefer PQC over non-PQC key. Assume non-PQC key is only there for backwards
+             * compatibility. */
             if (subkey && subkey->is_pqc() && !cur->is_pqc()) {
                 /* do not override already found PQC key with non-PQC key */
                 continue;
@@ -416,13 +590,45 @@ find_suitable_key(
     return subkey;
 }
 
+static bool
+key_is_token_for_op(pgp_op_t op, const Key *key)
+{
+    return key && key->is_on_token() && key->usable_for(op, true);
+}
+
+bool
+key_on_token_for_op(pgp_op_t op, Key *key, KeyProvider *key_provider, bool no_primary)
+{
+    if (!key || !key_provider) {
+        return false;
+    }
+    if (!no_primary) {
+        if (key_is_token_for_op(op, key)) {
+            return true;
+        }
+        if (!key->is_secret()) {
+            KeyFingerprintSearch search(key->fp());
+            if (key_is_token_for_op(op, key_provider->request_key(search, op, true))) {
+                return true;
+            }
+        }
+    }
+    for (auto &fp : key->subkey_fps()) {
+        KeyFingerprintSearch search(fp);
+        if (key_is_token_for_op(op, key_provider->request_key(search, op, true))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 Key::Key(const pgp_key_pkt_t &keypkt) : pkt_(keypkt)
 {
     if (!is_key_pkt(pkt_.tag) || !pkt_.material->alg()) {
         throw rnp_exception(RNP_ERROR_BAD_PARAMETERS);
     }
-    fingerprint_ = pgp::Fingerprint(pkt_);
-    grip_ = pkt_.material->grip();
+    proj_.fingerprint = pgp::Fingerprint(pkt_);
+    proj_.grip = pkt_.material->grip();
 
     /* parse secret key if not encrypted */
     if (is_secret_key_pkt(pkt_.tag)) {
@@ -454,6 +660,16 @@ Key::Key(const Key &src, bool pubonly)
         }
     }
 
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* A persistent symmetric key has no public representation: a Transferable
+     * Public Key must not contain a PSK packet
+     * (draft-ietf-openpgp-persistent-symmetric-keys, section 6). */
+    if (pubonly && (src.alg() == PGP_PKA_PERSISTENT_SYMMETRIC)) {
+        RNP_LOG("attempt to export the public part of a persistent symmetric key");
+        throw std::invalid_argument("pubonly");
+    }
+#endif
+
     if (pubonly) {
         pkt_ = pgp_key_pkt_t(src.pkt_, true);
         rawpkt_ = RawPacket(pkt_);
@@ -469,18 +685,10 @@ Key::Key(const Key &src, bool pubonly)
     subkey_fps_ = src.subkey_fps_;
     primary_fp_set_ = src.primary_fp_set_;
     primary_fp_ = src.primary_fp_;
-    expiration_ = src.expiration_;
-    flags_ = src.flags_;
-    fingerprint_ = src.fingerprint_;
-    grip_ = src.grip_;
-    uid0_ = src.uid0_;
-    uid0_set_ = src.uid0_set_;
-    revoked_ = src.revoked_;
-    revocation_ = src.revocation_;
-    revokers_ = src.revokers_;
+    proj_ = src.proj_;
     format = src.format;
-    validity_ = src.validity_;
-    valid_till_ = src.valid_till_;
+    external_ = src.external_;
+    pkcs11_uri_ = src.pkcs11_uri_;
 }
 
 Key::Key(const pgp_transferable_key_t &src) : Key(src.key)
@@ -575,6 +783,8 @@ Key::replace_sig(const pgp::SigID &id, const pgp::pkt::Signature &newsig)
     } else {
         uids_[uid].replace_sig(oldid, res.sigid);
     }
+    invalidate_signature_projections();
+    proj_.validity.reset();
     return res;
 }
 
@@ -590,6 +800,7 @@ Key::add_sig(const pgp::pkt::Signature &sig, size_t uid, bool begin)
         size_t idx = begin ? 0 : keysigs_.size();
         sigs_.insert(sigs_.begin() + idx, sigid);
         keysigs_.insert(keysigs_.begin() + idx, sigid);
+        invalidate_signature_projections();
         return res;
     }
 
@@ -603,6 +814,7 @@ Key::add_sig(const pgp::pkt::Signature &sig, size_t uid, bool begin)
     }
     sigs_.insert(sigs_.begin() + idx, sigid);
     uids_[uid].add_sig(sigid, begin);
+    invalidate_signature_projections();
     return res;
 }
 
@@ -627,7 +839,12 @@ Key::del_sig(const pgp::SigID &sigid)
     if (it != sigs_.end()) {
         sigs_.erase(it);
     }
-    return sigs_map_.erase(sigid);
+    bool removed = sigs_map_.erase(sigid);
+    if (removed) {
+        invalidate_signature_projections();
+        proj_.validity.reset();
+    }
+    return removed;
 }
 
 size_t
@@ -658,6 +875,10 @@ Key::del_sigs(const pgp::SigIDs &sigs)
         }
     }
     sigs_ = std::move(newsigs);
+    if (res) {
+        invalidate_signature_projections();
+        proj_.validity.reset();
+    }
     return res;
 }
 
@@ -736,30 +957,31 @@ Key::del_uid(size_t idx)
     sigs_ = std::move(newsigs);
     uids_.erase(uids_.begin() + idx);
     /* update uids */
-    if (idx == uids_.size()) {
-        return;
-    }
-    for (auto &sig : sigs_map_) {
-        if ((sig.second.uid == UserID::None) || (sig.second.uid <= idx)) {
-            continue;
+    if (idx != uids_.size()) {
+        for (auto &sig : sigs_map_) {
+            if ((sig.second.uid == UserID::None) || (sig.second.uid <= idx)) {
+                continue;
+            }
+            sig.second.uid--;
         }
-        sig.second.uid--;
     }
+    invalidate_signature_projections();
+    proj_.validity.reset();
 }
 
 bool
 Key::has_primary_uid() const
 {
-    return uid0_set_;
+    return proj_.uid0_set;
 }
 
 uint32_t
 Key::get_primary_uid() const
 {
-    if (!uid0_set_) {
+    if (!proj_.uid0_set) {
         throw rnp_exception(RNP_ERROR_BAD_PARAMETERS);
     }
-    return uid0_;
+    return proj_.uid0;
 }
 
 UserID &
@@ -771,59 +993,317 @@ Key::add_uid(const pgp_transferable_userid_t &uid)
     for (auto &sig : uid.signatures) {
         add_sig(sig, uid_count() - 1);
     }
+    invalidate_signature_projections();
     return uids_.back();
 }
 
 bool
 Key::revoked() const
 {
-    return revoked_;
+    return proj_.revoked;
 }
 
 const Revocation &
 Key::revocation() const
 {
-    if (!revoked_) {
+    if (!proj_.revoked) {
         throw rnp_exception(RNP_ERROR_BAD_PARAMETERS);
     }
-    return revocation_;
+    return proj_.revocation;
 }
 
 void
 Key::clear_revokes()
 {
-    revoked_ = false;
-    revocation_ = {};
+    proj_.invalidate_revocations();
     for (auto &uid : uids_) {
-        uid.revoked = false;
-        uid.revocation = {};
+        uid.clear_revocation();
     }
 }
 
 void
 Key::add_revoker(const pgp::Fingerprint &revoker)
 {
-    if (std::find(revokers_.begin(), revokers_.end(), revoker) == revokers_.end()) {
-        revokers_.push_back(revoker);
+    if (std::find(proj_.revokers.begin(), proj_.revokers.end(), revoker) ==
+        proj_.revokers.end()) {
+        proj_.revokers.push_back(revoker);
     }
 }
 
 bool
 Key::has_revoker(const pgp::Fingerprint &revoker) const
 {
-    return std::find(revokers_.begin(), revokers_.end(), revoker) != revokers_.end();
+    return std::find(proj_.revokers.begin(), proj_.revokers.end(), revoker) !=
+           proj_.revokers.end();
 }
 
 size_t
 Key::revoker_count() const
 {
-    return revokers_.size();
+    return proj_.revokers.size();
 }
 
 const pgp::Fingerprint &
 Key::get_revoker(size_t idx) const
 {
-    return revokers_.at(idx);
+    return proj_.revokers.at(idx);
+}
+
+/* Replacement key signature subpacket support
+ * (draft-ietf-openpgp-replacementkey-09). */
+
+static const pgp::pkt::sigsub::ReplacementKey *
+signature_replacement_key(const pgp::pkt::Signature &sig)
+{
+    /* Section 3: "The Replacement Key subpacket MUST only be used in the
+     * hashed subpackets area of a Primary Key Revocation ... or Direct Key
+     * signature ... A receiving implementation MUST ignore any Replacement
+     * Key subpacket found elsewhere."
+     * Section 4.2: "A given signature MUST contain at most one Replacement
+     * Key subpacket in its hashed subpacket area. If a signature contains
+     * more than one such subpacket, even if malformed, a receiving
+     * implementation MUST disregard them all." A single malformed subpacket
+     * is also ignored (draft section 4). */
+    const auto &spec = pgp::subpacket_spec(pgp::pkt::sigsub::Type::Private_100);
+    const pgp::pkt::sigsub::ReplacementKey *res = nullptr;
+    size_t                                  count = 0;
+    for (const auto &sub : sig.subpkts.items) {
+        if (!spec.area_allowed(sub->hashed()) || (sub->raw_type() != spec.raw_type)) {
+            continue;
+        }
+        count++;
+        res = dynamic_cast<const pgp::pkt::sigsub::ReplacementKey *>(sub.get());
+    }
+    if ((count != 1) || !res || res->malformed()) {
+        return nullptr;
+    }
+    return res;
+}
+
+const Signature *
+Key::current_replacement_key_sig() const
+{
+    if (!is_primary()) {
+        return nullptr;
+    }
+    /* Section 4.2: "If the primary key is revoked with a Reason for Revocation
+     * of 'Key is superseded' ... the current Replacement Key subpacket (if
+     * any) is found in the most recent valid Key Revocation signature. If it
+     * is not revoked, the current Replacement Key subpacket (if any) is found
+     * in the most recent valid Direct Key signature. ... If the most recent
+     * valid Key Revocation or Direct Key signature does not contain a
+     * Replacement Key subpacket, or the primary key is revoked with any other
+     * Reason for Revocation, then there is no current Replacement Key
+     * subpacket."
+     *
+     * Revocation signature expiration is ignored, consistent with rnp's
+     * validation of revocation signatures (validate_sig sets
+     * ignore_sig_expiry for revocations), so an expired revocation still
+     * provides the current subpacket. Direct Key signature expiration is
+     * enforced by the normal signature validity check. Equivalence binding
+     * expiry is handled separately in replacement_key_bound(), as required
+     * by section 5.1. */
+    bool revocation = false;
+    if (revoked()) {
+        if (proj_.revocation.code != PGP_REVOCATION_SUPERSEDED) {
+            return nullptr;
+        }
+        revocation = true;
+    }
+
+    const Signature *latest = nullptr;
+    uint32_t         latest_creation = 0;
+    for (const auto &sigid : sigs_) {
+        const auto &sig = get_sig(sigid);
+        if (!sig.validity.valid()) {
+            continue;
+        }
+        if (revocation) {
+            if (!is_revocation(sig) || !is_authorized(sig)) {
+                continue;
+            }
+        } else if (!is_direct_self(sig)) {
+            continue;
+        }
+        uint32_t creation = sig.sig.creation();
+        if (!latest || (creation > latest_creation)) {
+            latest = &sig;
+            latest_creation = creation;
+        } else if (creation == latest_creation) {
+            /* Equal creation times are a tie in the draft. Stay deterministic
+             * independently of packet order: prefer a signature carrying a
+             * usable Replacement Key subpacket, then the lexicographically
+             * greater signature ID. */
+            bool latest_rk = signature_replacement_key(latest->sig) != nullptr;
+            bool sig_rk = signature_replacement_key(sig.sig) != nullptr;
+            if ((sig_rk != latest_rk && sig_rk) ||
+                (sig_rk == latest_rk && sig.sigid > latest->sigid)) {
+                latest = &sig;
+                latest_creation = creation;
+            }
+        }
+    }
+    if (!latest) {
+        return nullptr;
+    }
+    /* Section 5.3: "A receiving implementation MUST ignore any Replacement Key
+     * subpacket present in a Key Revocation signature with a Reason for
+     * Revocation that is not 'Key is superseded'." */
+    if (revocation && (latest->sig.revocation_code() != PGP_REVOCATION_SUPERSEDED)) {
+        return nullptr;
+    }
+    if (!signature_replacement_key(latest->sig)) {
+        return nullptr;
+    }
+    return latest;
+}
+
+const pgp::pkt::sigsub::ReplacementKey *
+Key::current_replacement_key() const
+{
+    auto *sig = current_replacement_key_sig();
+    return sig ? signature_replacement_key(sig->sig) : nullptr;
+}
+
+std::vector<uint8_t>
+replacement_key_imprint(const Key &key)
+{
+    /* Section 4.1: an imprint is calculated over the same normalized octet
+     * sequence as the fingerprint, with a digest algorithm other than the
+     * fingerprint's. Section 4.1.1 fixes it to SHA3-256 for all target keys
+     * of version 6 or less. */
+    auto hash = rnp::Hash::create(PGP_HASH_SHA3_256);
+    if (!hash) {
+        throw rnp_exception(RNP_ERROR_NOT_SUPPORTED);
+    }
+    signature_hash_key(key.pkt(), *hash, key.version());
+    return hash->finish();
+}
+
+bool
+replacement_key_target_matches(const Key &                                     candidate,
+                               const pgp::pkt::sigsub::ReplacementKey::Target &target)
+{
+    if (!candidate.is_primary() || !target.understood()) {
+        return false;
+    }
+    if (static_cast<uint8_t>(candidate.version()) != target.version) {
+        return false;
+    }
+    if (target.fingerprint != candidate.fp().vec()) {
+        return false;
+    }
+    /* Section 4.1.1: "A receiving implementation MAY use the fingerprint to
+     * locate a target key, but MUST verify that the imprint matches."
+     * replacement_key_imprint() throws rnp_exception when SHA3-256 is
+     * unavailable or the key packet cannot be hashed; let that propagate so
+     * callers can report an error rather than mistaking it for a mismatch.
+     * FFI callers are wrapped in FFI_GUARD, which maps the exception. */
+    return replacement_key_imprint(candidate) == target.imprint;
+}
+
+bool
+Key::replacement_key_refers_to(const Key &candidate) const
+{
+    if (!is_primary() || !candidate.is_primary()) {
+        return false;
+    }
+    auto *rk = current_replacement_key();
+    if (!rk) {
+        return false;
+    }
+    for (const auto &target : rk->targets()) {
+        if (replacement_key_target_matches(candidate, target)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool
+Key::replacement_key_bound(const Key &other, uint64_t now) const
+{
+    /* Pairwise identity equivalence binding only. Draft section 5.1 makes
+     * Identity Equivalence transitive through an Identity Equivalence Set,
+     * but this predicate checks only the direct forward/backward pair;
+     * callers may follow chains of pairwise bindings. */
+    if ((this == &other) || !is_primary() || !other.is_primary()) {
+        return false;
+    }
+    /* Section 5.1: "The equivalence binding is invalidated ... if either
+     * primary key is revoked with a Reason for Revocation other than 'Key is
+     * superseded'." */
+    if ((revoked() && (proj_.revocation.code != PGP_REVOCATION_SUPERSEDED)) ||
+        (other.revoked() && (other.proj_.revocation.code != PGP_REVOCATION_SUPERSEDED))) {
+        return false;
+    }
+    auto *sig = current_replacement_key_sig();
+    auto *osig = other.current_replacement_key_sig();
+    if (!sig || !osig) {
+        return false;
+    }
+    /* Section 5.1: "if either signature that forms the equivalence binding
+     * has expired." */
+    if (now && (sig->expired(now) || osig->expired(now))) {
+        return false;
+    }
+    const auto *rk = signature_replacement_key(sig->sig);
+    const auto *ork = signature_replacement_key(osig->sig);
+    if (!rk || !ork) {
+        return false;
+    }
+    /* Section 5.1: "The existence of a matching pair of forward- and
+     * backward-reference Replacement Key subpackets on the most recent direct
+     * self-signatures or key revocations over two primary keys, with each
+     * referring to the other primary key, forms an Identity Equivalence
+     * Binding." */
+    if (rk->backward_references() == ork->backward_references()) {
+        return false;
+    }
+    const Key & fwd_key = rk->backward_references() ? other : *this;
+    const Key & bwd_key = rk->backward_references() ? *this : other;
+    const auto *fwd_rk = rk->backward_references() ? ork : rk;
+    const auto *bwd_rk = rk->backward_references() ? rk : ork;
+    bool        fwd_match = false;
+    for (const auto &target : fwd_rk->targets()) {
+        if (replacement_key_target_matches(bwd_key, target)) {
+            fwd_match = true;
+            break;
+        }
+    }
+    if (!fwd_match) {
+        return false;
+    }
+    for (const auto &target : bwd_rk->targets()) {
+        if (replacement_key_target_matches(fwd_key, target)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<const Key *>
+resolve_replacement_keys(const KeyStore &keyring, const Key &key)
+{
+    std::vector<const Key *> res;
+    auto *                   rk = key.current_replacement_key();
+    if (!rk) {
+        return res;
+    }
+    for (const auto &target : rk->targets()) {
+        if (!target.understood()) {
+            continue;
+        }
+        pgp::Fingerprint fp(target.fingerprint.data(), target.fingerprint.size());
+        const Key *      candidate = keyring.get_key(fp);
+        if (!candidate || !replacement_key_target_matches(*candidate, target)) {
+            continue;
+        }
+        if (std::find(res.begin(), res.end(), candidate) == res.end()) {
+            res.push_back(candidate);
+        }
+    }
+    return res;
 }
 
 const pgp_key_pkt_t &
@@ -842,6 +1322,14 @@ void
 Key::set_pkt(const pgp_key_pkt_t &pkt)
 {
     pkt_ = pkt;
+    refresh_packet_projections();
+}
+
+void
+Key::set_pkt(pgp_key_pkt_t &&pkt)
+{
+    pkt_ = std::move(pkt);
+    refresh_packet_projections();
 }
 
 const pgp::KeyMaterial *
@@ -889,25 +1377,55 @@ Key::encrypted() const noexcept
 uint8_t
 Key::flags() const noexcept
 {
-    return flags_;
+    return proj_.flags;
 }
 
 bool
 Key::can_sign() const noexcept
 {
-    return flags_ & PGP_KF_SIGN;
+    return proj_.flags & PGP_KF_SIGN;
 }
 
 bool
 Key::can_certify() const noexcept
 {
-    return flags_ & PGP_KF_CERTIFY;
+    return proj_.flags & PGP_KF_CERTIFY;
 }
 
 bool
 Key::can_encrypt() const noexcept
 {
-    return flags_ & PGP_KF_ENCRYPT;
+    return proj_.flags & PGP_KF_ENCRYPT;
+}
+
+bool
+Key::external() const noexcept
+{
+    return external_;
+}
+
+void
+Key::set_external(bool value) noexcept
+{
+    external_ = value;
+}
+
+bool
+Key::has_pkcs11() const noexcept
+{
+    return !pkcs11_uri_.empty();
+}
+
+const std::string &
+Key::pkcs11_uri() const noexcept
+{
+    return pkcs11_uri_;
+}
+
+void
+Key::set_pkcs11_uri(const std::string &uri) noexcept
+{
+    pkcs11_uri_ = uri;
 }
 
 bool
@@ -935,46 +1453,29 @@ Key::has_secret() const noexcept
     }
 }
 
+bool
+Key::is_on_token() const noexcept
+{
+    if (!is_secret()) {
+        return false;
+    }
+    const pgp_s2k_t &s2k = pkt_.sec_protection.s2k;
+    return (s2k.usage == PGP_S2KU_ENCRYPTED) && (s2k.specifier == PGP_S2KS_EXPERIMENTAL) &&
+           (s2k.gpg_ext_num == PGP_S2K_GPG_SMARTCARD);
+}
+
 #if defined(ENABLE_PQC)
 bool
 Key::is_pqc_alg(pgp_pubkey_alg_t alg)
 {
-    switch (alg) {
-    case PGP_PKA_KYBER768_X25519:
-#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_KYBER1024_X448:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_KYBER768_P384:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_KYBER1024_P521:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_KYBER768_BP384:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_KYBER1024_BP512:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_DILITHIUM3_ED25519:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_DILITHIUM5_ED448:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_DILITHIUM3_P384:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_DILITHIUM5_P521:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_DILITHIUM3_BP384:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_DILITHIUM5_BP512:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_SPHINCSPLUS_SHAKE_128f:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_SPHINCSPLUS_SHAKE_128s:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_SPHINCSPLUS_SHAKE_256s:
-#endif
-        return true;
-    default:
+    const registry::AlgInfo *info = registry::find_pk_by_id(static_cast<unsigned>(alg));
+    if (!info || !(info->gates & registry::GatePQC)) {
         return false;
     }
+    /* Some PQC rows require RFC 9580 support; preserve the older build-gate
+     * behavior when ENABLE_PQC is on without ENABLE_CRYPTO_REFRESH. */
+    return !(info->gates & registry::GateCryptoRefresh) ||
+           ((registry::enabled_gates() & registry::GateCryptoRefresh) != 0);
 }
 
 bool
@@ -998,11 +1499,14 @@ Key::usable_for(pgp_op_t op, bool if_secret) const
     case PGP_OP_ADD_SUBKEY:
         return is_primary() && (can_certify() || can_sign()) && (if_secret || has_secret());
     case PGP_OP_SIGN:
-        return can_sign() && valid() && (if_secret || has_secret());
+        return can_sign() && valid() &&
+               (if_secret || has_secret() || external_ || has_pkcs11());
     case PGP_OP_CERTIFY:
-        return can_certify() && valid() && (if_secret || has_secret());
+        /* A primary key can always certify, regardless of the certified
+         * key flags -- matching GnuPG's behavior (issue #751). */
+        return (is_primary() || can_certify()) && valid() && (if_secret || has_secret());
     case PGP_OP_DECRYPT:
-        return can_encrypt() && valid() && (if_secret || has_secret());
+        return can_encrypt() && valid() && (if_secret || has_secret() || has_pkcs11());
     case PGP_OP_UNLOCK:
     case PGP_OP_PROTECT:
     case PGP_OP_UNPROTECT:
@@ -1022,7 +1526,7 @@ uint32_t
 Key::expiration() const noexcept
 {
     if (pkt_.version >= 4) {
-        return expiration_;
+        return proj_.expiration;
     }
     /* too large value for pkt.v3_days may overflow uint32_t */
     if (pkt_.v3_days > (0xffffffffu / 86400)) {
@@ -1034,7 +1538,7 @@ Key::expiration() const noexcept
 bool
 Key::expired() const noexcept
 {
-    return validity_.expired;
+    return proj_.validity.expired;
 }
 
 uint32_t
@@ -1090,13 +1594,13 @@ Key::is_protected() const noexcept
 bool
 Key::valid() const noexcept
 {
-    return validity_.validated && validity_.valid && !validity_.expired;
+    return proj_.validity.validated && proj_.validity.valid && !proj_.validity.expired;
 }
 
 bool
 Key::validated() const noexcept
 {
-    return validity_.validated;
+    return proj_.validity.validated;
 }
 
 uint64_t
@@ -1111,10 +1615,10 @@ Key::valid_till_common(bool expiry) const
     }
     if (revoked()) {
         /* we should not believe to the compromised key at all */
-        if (revocation_.code == PGP_REVOCATION_COMPROMISED) {
+        if (proj_.revocation.code == PGP_REVOCATION_COMPROMISED) {
             return 0;
         }
-        auto &revsig = get_sig(revocation_.sigid);
+        auto &revsig = get_sig(proj_.revocation.sigid);
         if (revsig.sig.creation() > creation()) {
             /* pick less time from revocation time and expiration time */
             return std::min((uint64_t) revsig.sig.creation(), till);
@@ -1128,7 +1632,7 @@ Key::valid_till_common(bool expiry) const
 uint64_t
 Key::valid_till() const noexcept
 {
-    return valid_till_;
+    return proj_.valid_till;
 }
 
 bool
@@ -1142,19 +1646,19 @@ Key::valid_at(uint64_t timestamp) const noexcept
 const pgp::KeyID &
 Key::keyid() const noexcept
 {
-    return fingerprint_.keyid();
+    return proj_.fingerprint.keyid();
 }
 
 const pgp::Fingerprint &
 Key::fp() const noexcept
 {
-    return fingerprint_;
+    return proj_.fingerprint;
 }
 
 const pgp::KeyGrip &
 Key::grip() const noexcept
 {
-    return grip_;
+    return proj_.grip;
 }
 
 const pgp::Fingerprint &
@@ -1313,6 +1817,14 @@ Key::protect(const rnp_key_protection_params_t &protection,
 }
 
 bool
+Key::protect(const rnp_key_protection_params_t &protection,
+             const std::string &                new_password,
+             SecurityContext &                  ctx)
+{
+    return protect(pkt_, protection, new_password, ctx);
+}
+
+bool
 Key::protect(pgp_key_pkt_t &                    decrypted,
              const rnp_key_protection_params_t &protection,
              const std::string &                new_password,
@@ -1329,27 +1841,38 @@ Key::protect(pgp_key_pkt_t &                    decrypted,
     }
 
 #if defined(ENABLE_CRYPTO_REFRESH)
-    /* force AEAD-encrypted and Argon2 at least for v6 keys */
+    /* v6 keys are protected with AEAD encryption and Argon2 (RFC 9580) */
     if (decrypted.version == PGP_V6) {
         pkt_.sec_protection.s2k.usage = PGP_S2KU_AEAD;
         pkt_.sec_protection.s2k.specifier = PGP_S2KS_ARGON2;
         /* use default values where needed */
         pkt_.sec_protection.symm_alg = PGP_SA_AES_256;
-        pkt_.sec_protection.aead_alg = PGP_AEAD_OCB;
+        pkt_.sec_protection.aead_alg = pgp_cipher_aead_default();
         pkt_.sec_protection.cipher_mode = PGP_CIPHER_MODE_NONE;
         pkt_.sec_protection.s2k.hash_alg = PGP_HASH_UNKNOWN;
-        // use reasonable defaults for argon2 (RFC 9106, section 4):
-        // t=1, p=4, m=2^21 (2 GiB) on 64-bit platforms; t=3, p=4, m=2^16 (64 MiB)
-        // on memory-constrained 32-bit platforms
-        if (sizeof(size_t) > 4) {
-            pkt_.sec_protection.s2k.argon2_encoded_m = 21;
-            pkt_.sec_protection.s2k.argon2_t = 1;
-        } else {
-            pkt_.sec_protection.s2k.argon2_encoded_m = 16;
-            pkt_.sec_protection.s2k.argon2_t = 3;
+        /* respect the caller-supplied Argon2 parameters, defaulting to the
+         * second recommended Argon2id parameter set (RFC 9106, section 4):
+         * t=3, p=4, m=2^16 (64 MiB). Unlike the first recommended set
+         * (t=1, p=4, m=2^21), it is fast to run and does not require
+         * large amounts of memory, which matters for applications that
+         * unlock keys frequently and interactively. */
+        const uint8_t argon2_t =
+          protection.argon2_t ? protection.argon2_t : PGP_S2K_ARGON2_DEFAULT_T;
+        const uint8_t argon2_p =
+          protection.argon2_p ? protection.argon2_p : PGP_S2K_ARGON2_DEFAULT_P;
+        const uint8_t argon2_m = protection.argon2_m_kib ?
+                                   pgp_s2k_argon2_encode_m(protection.argon2_m_kib) :
+                                   PGP_S2K_ARGON2_DEFAULT_M;
+        /* reject parameters which would silently truncate or produce a key which
+         * cannot be unlocked later, see pgp_s2k_argon2_params_valid() */
+        if (!pgp_s2k_argon2_params_valid(argon2_t, argon2_p, argon2_m)) {
+            return false;
         }
-        pkt_.sec_protection.s2k.argon2_p = 4;
-        pkt_.sec_protection.s2k.iterations = 0;
+        auto &s2k = pkt_.sec_protection.s2k;
+        s2k.argon2_t = argon2_t;
+        s2k.argon2_p = argon2_p;
+        s2k.argon2_encoded_m = argon2_m;
+        s2k.iterations = 0;
     } else
 #endif
     {
@@ -1735,11 +2258,18 @@ Key::validate_sig(const Key &key, Signature &sig, const SecurityContext &ctx) co
             RNP_LOG("Invalid key signature type: %d", (int) stype);
             sinfo.validity.add_error(RNP_ERROR_SIG_WRONG_KEY_SIG);
             break;
-        case PGP_CERT_GENERIC:
-        case PGP_CERT_PERSONA:
-        case PGP_CERT_CASUAL:
+        case PGP_SIG_REV_CERT:
         case PGP_CERT_POSITIVE:
-        case PGP_SIG_REV_CERT: {
+        case PGP_CERT_CASUAL:
+        case PGP_CERT_PERSONA:
+        case PGP_CERT_GENERIC: {
+            /* A certification is only to be validated against its issuer's key: check
+             * that the invoking key is the signer via the issuer id/fingerprint. */
+            if (!is_signer(sig)) {
+                RNP_LOG("Invalid certification's signer.");
+                sinfo.validity.add_error(RNP_ERROR_SIG_WRONG_SIGNER);
+                break;
+            }
             if (sig.uid >= key.uid_count()) {
                 RNP_LOG("Userid not found");
                 sinfo.validity.add_error(RNP_ERROR_SIG_UID_MISSING);
@@ -1853,8 +2383,12 @@ Key::validate_sig(SignatureInfo &          sinfo,
 
     /* Check for unknown critical notations, unhashed ones may be added by anyone */
     for (auto &subpkt : sinfo.sig->subpkts) {
-        if (!subpkt->hashed() || !subpkt->critical() ||
-            (subpkt->type() != pgp::pkt::sigsub::Type::NotationData)) {
+        if (!subpkt->hashed() || !subpkt->critical()) {
+            continue;
+        }
+        const auto &spec = pgp::subpacket_spec(subpkt->raw_type());
+        if ((spec.criticality != pgp::SubpacketCriticality::RejectCriticalNotation) ||
+            (subpkt->type() != spec.type)) {
             continue;
         }
         auto &notation = dynamic_cast<pgp::pkt::sigsub::NotationData &>(*subpkt);
@@ -1937,6 +2471,14 @@ Key::validate_binding(SignatureInfo &        sinfo,
         sinfo.validity.add_error(RNP_ERROR_SIG_WRONG_BIND_TYPE);
         return;
     }
+    /* Primary Key Binding signature is a statement by the subkey itself (RFC 9580,
+     * Section 5.2.1.9). Do not validate a signature issued by another key against the
+     * subkey's material. */
+    if (!is_issuer(*sub->signature(), subkey.fp())) {
+        RNP_LOG("invalid primary key binding signature's signer");
+        sinfo.validity.add_error(RNP_ERROR_SIG_INVALID_BINDING);
+        return;
+    }
 
     hash = signature_hash_binding(*sub->signature(), pkt(), subkey.pkt());
     SignatureInfo bindinfo;
@@ -2014,7 +2556,8 @@ Key::validate_self_signatures(Key &primary, const SecurityContext &ctx)
 bool
 Key::validate_desig_revokes(KeyStore &keyring)
 {
-    if (revokers_.empty()) {
+    refresh_revokers();
+    if (proj_.revokers.empty()) {
         return false;
     }
     bool refresh = false;
@@ -2057,8 +2600,17 @@ Key::validate_primary(KeyStore &keyring)
 
     /* consider public key as valid on this level if it is not expired and has at least one
      * valid self-signature, and is not revoked */
-    validity_.reset();
-    validity_.validated = true;
+    proj_.validity.reset();
+    proj_.validity.validated = true;
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* draft-ietf-openpgp-persistent-symmetric-keys, section 6.1: a persistent
+     * symmetric key has no self-signature, cannot expire and cannot be
+     * revoked, so it is valid as long as its material is. */
+    if (pkt_.alg == PGP_PKA_PERSISTENT_SYMMETRIC) {
+        proj_.validity.valid = true;
+        return;
+    }
+#endif
     bool has_cert = false;
     bool has_expired = false;
     /* check whether key is revoked */
@@ -2093,12 +2645,12 @@ Key::validate_primary(KeyStore &keyring)
 
     /* we have at least one non-expiring key self-signature */
     if (has_cert) {
-        validity_.valid = true;
+        proj_.validity.valid = true;
         return;
     }
     /* we have valid self-signature which expires key */
     if (has_expired) {
-        validity_.expired = true;
+        proj_.validity.expired = true;
         return;
     }
 
@@ -2113,11 +2665,23 @@ Key::validate_primary(KeyStore &keyring)
         if (!sig) {
             continue;
         }
-        /* check whether subkey is expired - then do not mark key as valid */
-        if (sub->expired_with(*sig, now)) {
+        /* A revoked subkey must not make the stripped primary valid. */
+        bool sub_revoked = false;
+        for (size_t j = 0; j < sub->sig_count(); j++) {
+            auto &ssig = sub->get_sig(j);
+            if (ssig.validity.valid() && sub->is_revocation(ssig) &&
+                sub->is_authorized(ssig)) {
+                sub_revoked = true;
+                break;
+            }
+        }
+        if (sub_revoked) {
             continue;
         }
-        validity_.valid = true;
+        /* Subkey expiration affects only the subkey itself, not the primary key: a
+         * stripped key (no userids/certifications) must not become invalid just because
+         * its subkeys expired (issue #1829). */
+        proj_.validity.valid = true;
         return;
     }
 }
@@ -2127,8 +2691,8 @@ Key::validate_subkey(Key *primary, const SecurityContext &ctx)
 {
     /* consider subkey as valid on this level if it has valid primary key, its latest binding
      * signature is not expired, and it is not revoked. */
-    validity_.reset();
-    validity_.validated = true;
+    proj_.validity.reset();
+    proj_.validity.validated = true;
     if (!primary || (!primary->valid() && !primary->expired())) {
         return;
     }
@@ -2147,16 +2711,16 @@ Key::validate_subkey(Key *primary, const SecurityContext &ctx)
         return;
     }
     if (expired_with(*binding, ctx.time())) {
-        validity_.expired = true;
+        proj_.validity.expired = true;
         return;
     }
-    validity_.valid = primary->valid();
+    proj_.validity.valid = primary->valid();
 }
 
 void
 Key::validate(KeyStore &keyring)
 {
-    validity_.reset();
+    proj_.validity.reset();
     if (!is_subkey()) {
         validate_primary(keyring);
         return;
@@ -2201,7 +2765,7 @@ Key::revalidate(KeyStore &keyring)
 void
 Key::mark_valid()
 {
-    validity_.mark_valid();
+    proj_.validity.mark_valid();
     for (auto &sigid : sigs_) {
         get_sig(sigid).validity.reset(true);
     }
@@ -2237,75 +2801,127 @@ Key::sign_init(RNG &                rng,
 #endif
 }
 
-void
-Key::sign_cert(const pgp_key_pkt_t &   key,
-               const pgp_userid_pkt_t &uid,
-               pgp::pkt::Signature &   sig,
-               SecurityContext &       ctx)
+static void
+check_key_sign_policy(const Key &signer, pgp_hash_alg_t halg, const SecurityContext &ctx)
 {
+    if (ctx.profile.hash_level(halg, ctx.time(), SecurityAction::SignKey) <
+        SecurityLevel::Default) {
+        RNP_LOG("Refusing key signature with weak hash algorithm %d", (int) halg);
+        throw rnp_exception(RNP_ERROR_SIG_WEAK_HASH);
+    }
+    if (ctx.profile.level(
+          FeatureType::PublicKey, signer.alg(), ctx.time(), SecurityAction::SignKey) <
+        SecurityLevel::Default) {
+        RNP_LOG("Refusing key signature with deprecated/disallowed algorithm %d",
+                (int) signer.alg());
+        throw rnp_exception(RNP_ERROR_DEPRECATED_ALGORITHM);
+    }
+}
+
+static void
+calculate_key_signature(Key &                          signer,
+                        pgp::pkt::Signature &          sig,
+                        rnp::Hash &                    hash,
+                        SecurityContext &              ctx,
+                        const pgp_password_provider_t *provider)
+{
+    if (signer.is_on_token() && provider) {
+        rnp::smartcard::SignerContext token_ctx{&signer, provider};
+        rnp_external_signer_t         token_signer;
+        token_signer.cb = rnp::smartcard::signer_cb;
+        token_signer.app_ctx = &token_ctx;
+        signature_calculate_external(
+          sig, signer.fp(), *signer.material(), token_signer, hash, ctx);
+        return;
+    }
+    signature_calculate(sig, *signer.material(), hash, ctx);
+}
+
+void
+Key::sign_cert(const pgp_key_pkt_t &          key,
+               const pgp_userid_pkt_t &       uid,
+               pgp::pkt::Signature &          sig,
+               SecurityContext &              ctx,
+               const pgp_password_provider_t *provider)
+{
+    check_key_sign_policy(*this, sig.halg, ctx);
     sig.fill_hashed_data();
     auto hash = signature_hash_certification(sig, key, uid);
-    signature_calculate(sig, *pkt_.material, *hash, ctx);
+    calculate_key_signature(*this, sig, *hash, ctx, provider);
 }
 
 void
-Key::sign_direct(const pgp_key_pkt_t &key, pgp::pkt::Signature &sig, SecurityContext &ctx)
+Key::sign_direct(const pgp_key_pkt_t &          key,
+                 pgp::pkt::Signature &          sig,
+                 SecurityContext &              ctx,
+                 const pgp_password_provider_t *provider)
 {
+    check_key_sign_policy(*this, sig.halg, ctx);
     sig.fill_hashed_data();
     auto hash = signature_hash_direct(sig, key);
-    signature_calculate(sig, *pkt_.material, *hash, ctx);
+    calculate_key_signature(*this, sig, *hash, ctx, provider);
 }
 
 void
-Key::sign_binding(const pgp_key_pkt_t &key, pgp::pkt::Signature &sig, SecurityContext &ctx)
+Key::sign_binding(const pgp_key_pkt_t &          key,
+                  pgp::pkt::Signature &          sig,
+                  SecurityContext &              ctx,
+                  const pgp_password_provider_t *provider)
 {
+    check_key_sign_policy(*this, sig.halg, ctx);
     sig.fill_hashed_data();
     auto hash = is_primary() ? signature_hash_binding(sig, pkt(), key) :
                                signature_hash_binding(sig, key, pkt());
-    signature_calculate(sig, *pkt_.material, *hash, ctx);
+    calculate_key_signature(*this, sig, *hash, ctx, provider);
 }
 
 void
-Key::gen_revocation(const Revocation &   rev,
-                    pgp_hash_alg_t       hash,
-                    const pgp_key_pkt_t &key,
-                    pgp::pkt::Signature &sig,
-                    SecurityContext &    ctx)
+Key::gen_revocation(const Revocation &             rev,
+                    pgp_hash_alg_t                 hash,
+                    const pgp_key_pkt_t &          key,
+                    pgp::pkt::Signature &          sig,
+                    SecurityContext &              ctx,
+                    const pgp_password_provider_t *provider)
 {
     sign_init(ctx.rng, sig, hash, ctx.time(), key.version);
     sig.set_type(is_primary_key_pkt(key.tag) ? PGP_SIG_REV_KEY : PGP_SIG_REV_SUBKEY);
     sig.set_revocation_reason(rev.code, rev.reason);
 
     if (is_primary_key_pkt(key.tag)) {
-        sign_direct(key, sig, ctx);
+        sign_direct(key, sig, ctx, provider);
     } else {
-        sign_binding(key, sig, ctx);
+        sign_binding(key, sig, ctx, provider);
     }
 }
 
 void
-Key::sign_subkey_binding(Key &                sub,
-                         pgp::pkt::Signature &sig,
-                         SecurityContext &    ctx,
-                         bool                 subsign)
+Key::sign_subkey_binding(Key &                          sub,
+                         pgp::pkt::Signature &          sig,
+                         SecurityContext &              ctx,
+                         bool                           subsign,
+                         const pgp_password_provider_t *provider)
 {
     if (!is_primary()) {
         throw rnp_exception(RNP_ERROR_BAD_PARAMETERS);
     }
-    sign_binding(sub.pkt(), sig, ctx);
+    sign_binding(sub.pkt(), sig, ctx, provider);
     /* add primary key binding subpacket if requested */
     if (subsign) {
         pgp::pkt::Signature embsig;
         sub.sign_init(ctx.rng, embsig, sig.halg, ctx.time(), sub.version());
         embsig.set_type(PGP_SIG_PRIMARY);
-        sub.sign_binding(pkt(), embsig, ctx);
+        sub.sign_binding(pkt(), embsig, ctx, provider);
         sig.set_embedded_sig(embsig);
     }
 }
 
 #if defined(ENABLE_CRYPTO_REFRESH)
 void
-Key::add_direct_sig(CertParams &cert, pgp_hash_alg_t hash, SecurityContext &ctx, Key *pubkey)
+Key::add_direct_sig(CertParams &                   cert,
+                    pgp_hash_alg_t                 hash,
+                    SecurityContext &              ctx,
+                    Key *                          pubkey,
+                    const pgp_password_provider_t *provider)
 {
     // We only support modifying v4 and newer keys
     if (pkt().version < PGP_V4) {
@@ -2317,7 +2933,7 @@ Key::add_direct_sig(CertParams &cert, pgp_hash_alg_t hash, SecurityContext &ctx,
     sign_init(ctx.rng, sig, hash, ctx.time(), pkt().version);
     sig.set_type(PGP_SIG_DIRECT);
     cert.populate(sig);
-    sign_direct(pkt_, sig, ctx);
+    sign_direct(pkt_, sig, ctx, provider);
 
     add_sig(sig, UserID::None);
     refresh_data(ctx);
@@ -2330,7 +2946,43 @@ Key::add_direct_sig(CertParams &cert, pgp_hash_alg_t hash, SecurityContext &ctx,
 #endif
 
 void
-Key::add_uid_cert(CertParams &cert, pgp_hash_alg_t hash, SecurityContext &ctx, Key *pubkey)
+Key::add_uid_pkt_cert(pgp_userid_pkt_t &             uid,
+                      CertParams &                   cert,
+                      pgp_hash_alg_t                 hash,
+                      SecurityContext &              ctx,
+                      Key *                          pubkey,
+                      const pgp_password_provider_t *provider)
+{
+    pgp::pkt::Signature sig;
+    sign_init(ctx.rng, sig, hash, ctx.time(), pkt().version);
+    sig.set_type(PGP_CERT_POSITIVE);
+    cert.populate(sig);
+    try {
+        sign_cert(pkt_, uid, sig, ctx, provider);
+    } catch (const std::exception &e) {
+        RNP_LOG("Failed to certify: %s", e.what());
+        throw;
+    }
+    /* add uid/attr and signature to the key and pubkey, if non-NULL.
+     * pubkey may be the same key as this (e.g. secret-only keyring), in
+     * which case the uid/attr and signature were already added above. */
+    uids_.emplace_back(uid);
+    add_sig(sig, uid_count() - 1);
+    refresh_data(ctx);
+    if (!pubkey || pubkey == this) {
+        return;
+    }
+    pubkey->uids_.emplace_back(uid);
+    pubkey->add_sig(sig, pubkey->uid_count() - 1);
+    pubkey->refresh_data(ctx);
+}
+
+void
+Key::add_uid_cert(CertParams &                   cert,
+                  pgp_hash_alg_t                 hash,
+                  SecurityContext &              ctx,
+                  Key *                          pubkey,
+                  const pgp_password_provider_t *provider)
 {
     if (cert.userid.empty()) {
         /* todo: why not to allow empty uid? */
@@ -2364,26 +3016,54 @@ Key::add_uid_cert(CertParams &cert, pgp_hash_alg_t hash, SecurityContext &ctx, K
     }
 
     /* Fill the transferable userid */
-    pgp_userid_pkt_t    uid;
-    pgp::pkt::Signature sig;
-    sign_init(ctx.rng, sig, hash, ctx.time(), pkt().version);
-    cert.populate(uid, sig);
-    try {
-        sign_cert(pkt_, uid, sig, ctx);
-    } catch (const std::exception &e) {
-        RNP_LOG("Failed to certify: %s", e.what());
-        throw;
+    pgp_userid_pkt_t uid;
+    cert.populate(uid);
+    add_uid_pkt_cert(uid, cert, hash, ctx, pubkey, provider);
+}
+
+void
+Key::add_photo_cert(const std::vector<uint8_t> &   photo,
+                    CertParams &                   cert,
+                    pgp_hash_alg_t                 hash,
+                    SecurityContext &              ctx,
+                    Key *                          pubkey,
+                    const pgp_password_provider_t *provider)
+{
+    if (photo.empty()) {
+        RNP_LOG("wrong parameters");
+        throw rnp_exception(RNP_ERROR_BAD_PARAMETERS);
     }
-    /* add uid and signature to the key and pubkey, if non-NULL */
-    uids_.emplace_back(uid);
-    add_sig(sig, uid_count() - 1);
-    refresh_data(ctx);
-    if (!pubkey) {
-        return;
+    // user attributes are only valid for primary keys, not subkeys
+    if (!is_primary()) {
+        RNP_LOG("cannot add a photo to a subkey");
+        throw rnp_exception(RNP_ERROR_BAD_STATE);
     }
-    pubkey->uids_.emplace_back(uid);
-    pubkey->add_sig(sig, pubkey->uid_count() - 1);
-    pubkey->refresh_data(ctx);
+    // this isn't really valid for this format
+    if (format == KeyFormat::G10) {
+        RNP_LOG("Unsupported key store type");
+        throw rnp_exception(RNP_ERROR_BAD_STATE);
+    }
+    // We only support modifying v4 and newer keys
+    if (pkt().version < PGP_V4) {
+        RNP_LOG("adding a photo to V2/V3 key is not supported");
+        throw rnp_exception(RNP_ERROR_BAD_STATE);
+    }
+    if (has_primary_uid() && cert.primary) {
+        RNP_LOG("changing the primary userid is not supported");
+        throw rnp_exception(RNP_ERROR_BAD_STATE);
+    }
+
+    pgp_userid_pkt_t uid;
+    uid.tag = PGP_PKT_USER_ATTR;
+    if (!build_photo_attribute(photo, uid.uid)) {
+        RNP_LOG("failed to build photo attribute");
+        throw rnp_exception(RNP_ERROR_BAD_PARAMETERS);
+    }
+    if (uid_idx(uid) != UserID::None) {
+        RNP_LOG("key already has this photo");
+        throw rnp_exception(RNP_ERROR_BAD_PARAMETERS);
+    }
+    add_uid_pkt_cert(uid, cert, hash, ctx, pubkey, provider);
 }
 
 void
@@ -2423,23 +3103,23 @@ void
 Key::update_revocation(Signature &sig)
 {
     /* use the revocation which limits key validity most: compromised one, or the earliest */
-    if (revoked_) {
-        if (revocation_.code == PGP_REVOCATION_COMPROMISED) {
+    if (proj_.revoked) {
+        if (proj_.revocation.code == PGP_REVOCATION_COMPROMISED) {
             return;
         }
         if ((sig.sig.revocation_code() != PGP_REVOCATION_COMPROMISED) &&
-            (get_sig(revocation_.sigid).sig.creation() <= sig.sig.creation())) {
+            (get_sig(proj_.revocation.sigid).sig.creation() <= sig.sig.creation())) {
             return;
         }
     }
-    revoked_ = true;
-    revocation_ = Revocation(sig);
+    proj_.revoked = true;
+    proj_.revocation = Revocation(sig);
 }
 
 void
 Key::refresh_revokers()
 {
-    revokers_.clear();
+    proj_.revokers.clear();
     for (auto &sigid : sigs_) {
         auto &sig = get_sig(sigid);
         /* pick designated revokers only from direct-key signatures */
@@ -2453,10 +3133,47 @@ Key::refresh_revokers()
     }
 }
 
+/* Returns true if the userid is re-certified after the revocation signature, i.e. it has a
+ * valid, non-expired self-certification with the later creation time. Such a userid is not
+ * considered as revoked anymore, matching the GnuPG's behaviour, see issue #1499. */
+bool
+Key::is_uid_recertified(const Signature &rev, const SecurityContext &ctx) const
+{
+    /* Revocation because of the key material compromise may not be overridden by the later
+     * self-certification, unlike GnuPG does: as the secret key could be in hands of an
+     * attacker, this would allow to 'unrevoke' the userid. */
+    if (rev.sig.revocation_code() == PGP_REVOCATION_COMPROMISED) {
+        return false;
+    }
+    if (rev.uid >= uid_count()) {
+        return false;
+    }
+    auto &uid = get_uid(rev.uid);
+    for (size_t idx = 0; idx < uid.sig_count(); idx++) {
+        auto &sig = get_sig(uid.get_sig(idx));
+        /* conditions are the same as for the userid validity, see refresh_data() */
+        if (!sig.validity.valid() || !is_self_cert(sig) || sig.expired(ctx.time())) {
+            continue;
+        }
+        if (sig.sig.creation() > rev.sig.creation()) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void
-Key::refresh_revocations()
+Key::refresh_revocations(const SecurityContext &ctx)
 {
     clear_revokes();
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* draft-ietf-openpgp-persistent-symmetric-keys, section 6.1: a persistent
+     * symmetric key cannot be revoked, so revocation signatures over it are
+     * ignored. */
+    if (pkt_.alg == PGP_PKA_PERSISTENT_SYMMETRIC) {
+        return;
+    }
+#endif
     for (auto &sigid : sigs_) {
         auto &sig = get_sig(sigid);
         if (!sig.validity.valid() || !is_authorized(sig)) {
@@ -2475,8 +3192,12 @@ Key::refresh_revocations()
             if (uid.revoked) {
                 continue;
             }
-            uid.revoked = true;
-            uid.revocation = Revocation(sig);
+            /* userid, which was re-certified after the revocation, is not considered as
+             * revoked, see issue #1499 */
+            if (is_uid_recertified(sig, ctx)) {
+                continue;
+            }
+            uid.set_revocation(Revocation(sig));
         }
     }
 }
@@ -2491,42 +3212,42 @@ Key::refresh_data(const SecurityContext &ctx)
     /* validate self-signatures if not done yet */
     validate_self_signatures(ctx);
     /* key expiration */
-    expiration_ = 0;
+    proj_.expiration = 0;
     /* if we have direct-key signature, then it has higher priority */
     auto dirsig = latest_selfsig(UserID::None);
     if (dirsig) {
-        expiration_ = dirsig->sig.key_expiration();
+        proj_.expiration = dirsig->sig.key_expiration();
     }
     /* if we have primary uid and it is more restrictive, then use it as well */
     auto prisig = latest_selfsig(UserID::Primary);
     if (prisig && prisig->sig.key_expiration() &&
-        (!expiration_ || (prisig->sig.key_expiration() < expiration_))) {
-        expiration_ = prisig->sig.key_expiration();
+        (!proj_.expiration || (prisig->sig.key_expiration() < proj_.expiration))) {
+        proj_.expiration = prisig->sig.key_expiration();
     }
     /* if we don't have direct-key sig and primary uid, use the latest self-cert */
     auto latest = latest_selfsig(UserID::Any);
     if (!dirsig && !prisig && latest) {
-        expiration_ = latest->sig.key_expiration();
+        proj_.expiration = latest->sig.key_expiration();
     }
     /* key flags: check in direct-key sig first, then primary uid, and then latest */
     if (dirsig && dirsig->sig.has_subpkt(PGP_SIG_SUBPKT_KEY_FLAGS)) {
-        flags_ = dirsig->sig.key_flags();
+        proj_.flags = dirsig->sig.key_flags();
     } else if (prisig && prisig->sig.has_subpkt(PGP_SIG_SUBPKT_KEY_FLAGS)) {
-        flags_ = prisig->sig.key_flags();
+        proj_.flags = prisig->sig.key_flags();
     } else if (latest && latest->sig.has_subpkt(PGP_SIG_SUBPKT_KEY_FLAGS)) {
-        flags_ = latest->sig.key_flags();
+        proj_.flags = latest->sig.key_flags();
     } else {
-        flags_ = pgp_pk_alg_capabilities(alg());
+        proj_.flags = pgp_pk_alg_capabilities(alg());
     }
     /* designated revokers */
     refresh_revokers();
     /* revocation(s) */
-    refresh_revocations();
+    refresh_revocations(ctx);
     /* valid till */
-    valid_till_ = valid_till_common(expired());
+    proj_.valid_till = valid_till_common(expired());
     /* userid validities */
     for (auto &uid : uids_) {
-        uid.valid = false;
+        uid.set_valid(false);
     }
     for (auto &sigid : sigs_) {
         auto &sig = get_sig(sigid);
@@ -2538,19 +3259,19 @@ Key::refresh_data(const SecurityContext &ctx)
         if (sig.uid >= uid_count()) {
             continue;
         }
-        get_uid(sig.uid).valid = true;
+        get_uid(sig.uid).set_valid(true);
     }
     /* check whether uid is revoked */
     for (auto &uid : uids_) {
         if (uid.revoked) {
-            uid.valid = false;
+            uid.set_valid(false);
         }
     }
     /* primary userid: use latest one which is not overridden by later non-primary selfsig */
-    uid0_set_ = false;
+    proj_.uid0_set = false;
     if (prisig && get_uid(prisig->uid).valid) {
-        uid0_ = prisig->uid;
-        uid0_set_ = true;
+        proj_.uid0 = prisig->uid;
+        proj_.uid0_set = true;
     }
     return true;
 }
@@ -2564,12 +3285,12 @@ Key::refresh_data(Key *primary, const SecurityContext &ctx)
     }
     auto sig = latest_binding(primary);
     /* subkey expiration */
-    expiration_ = sig ? sig->sig.key_expiration() : 0;
+    proj_.expiration = sig ? sig->sig.key_expiration() : 0;
     /* subkey flags */
     if (sig && sig->sig.has_subpkt(PGP_SIG_SUBPKT_KEY_FLAGS)) {
-        flags_ = sig->sig.key_flags();
+        proj_.flags = sig->sig.key_flags();
     } else {
-        flags_ = pgp_pk_alg_capabilities(alg());
+        proj_.flags = pgp_pk_alg_capabilities(alg());
     }
     /* revocation */
     clear_revokes();
@@ -2587,10 +3308,10 @@ Key::refresh_data(Key *primary, const SecurityContext &ctx)
     }
     /* valid till */
     if (primary) {
-        valid_till_ =
+        proj_.valid_till =
           std::min(primary->valid_till(), valid_till_common(expired() || primary->expired()));
     } else {
-        valid_till_ = valid_till_common(expired());
+        proj_.valid_till = valid_till_common(expired());
     }
     return true;
 }
@@ -2598,13 +3319,14 @@ Key::refresh_data(Key *primary, const SecurityContext &ctx)
 void
 Key::merge_validity(const pgp_validity_t &src)
 {
-    validity_.valid = validity_.valid && src.valid;
+    proj_.validity.valid = proj_.validity.valid && src.valid;
     /* We may safely leave validated status only if both merged keys are valid && validated.
      * Otherwise we'll need to revalidate. For instance, one validated but invalid key may add
      * revocation signature, or valid key may add certification to the invalid one. */
-    validity_.validated = validity_.valid && validity_.validated && src.validated;
+    proj_.validity.validated =
+      proj_.validity.valid && proj_.validity.validated && src.validated;
     /* if expired is true at least in one case then valid and validated are false */
-    validity_.expired = false;
+    proj_.validity.expired = false;
 }
 
 bool
@@ -2613,10 +3335,17 @@ Key::merge(const Key &src)
     assert(!is_subkey());
     assert(!src.is_subkey());
 
-    /* if src is secret key then merged key will become secret as well. */
-    if (src.is_secret() && !is_secret()) {
-        pkt_ = src.pkt();
-        rawpkt_ = src.rawpkt();
+    /* if src is secret key then merged key will become secret as well. Offline secret key
+     * stub, i.e. the one with the key material cut out or stored on the smartcard, is
+     * replaced by the key with the actual material, see issue #1990. Only a key of the
+     * same storage format is taken: the raw packet is written back verbatim, so a packet
+     * of a key imported from a GPG file must not end up in a key of the GnuPG (G10)
+     * format home directory. */
+    if ((src.format == format) && src.is_secret() &&
+        (!is_secret() || (!has_secret() && src.has_secret()))) {
+        pkt_ = src.pkt_;
+        rawpkt_ = src.rawpkt_;
+        refresh_packet_projections();
         /* no subkey processing here - they are separated from the main key */
     }
 
@@ -2653,10 +3382,11 @@ Key::merge(const Key &src)
 
     /* check whether key was unlocked and assign secret key data */
     if (src.is_secret() && !src.is_locked() && (!is_secret() || is_locked())) {
-        pkt().material = src.pkt().material->clone();
+        pkt_.material = src.pkt_.material->clone();
+        refresh_packet_projections();
     }
     /* copy validity status */
-    merge_validity(src.validity_);
+    merge_validity(src.proj_.validity);
     return true;
 }
 
@@ -2666,10 +3396,16 @@ Key::merge(const Key &src, Key *primary)
     assert(is_subkey());
     assert(src.is_subkey());
 
-    /* if src is secret key then merged key will become secret as well. */
-    if (src.is_secret() && !is_secret()) {
-        pkt_ = src.pkt();
-        rawpkt_ = src.rawpkt();
+    /* if src is secret key then merged key will become secret as well. Offline secret key
+     * stub, i.e. the one with the key material cut out or stored on the smartcard, is
+     * replaced by the key with the actual material, see issue #1990. Only a key of the
+     * same storage format is taken, as the raw packet is written back in the key's own
+     * format. */
+    if ((src.format == format) && src.is_secret() &&
+        (!is_secret() || (!has_secret() && src.has_secret()))) {
+        pkt_ = src.pkt_;
+        rawpkt_ = src.rawpkt_;
+        refresh_packet_projections();
     }
 
     /* add subkey binding signatures */
@@ -2682,10 +3418,11 @@ Key::merge(const Key &src, Key *primary)
 
     /* check whether key was unlocked and assign secret key data */
     if (src.is_secret() && !src.is_locked() && (!is_secret() || is_locked())) {
-        pkt().material = src.pkt().material->clone();
+        pkt_.material = src.pkt_.material->clone();
+        refresh_packet_projections();
     }
     /* copy validity status */
-    merge_validity(src.validity_);
+    merge_validity(src.proj_.validity);
     /* link subkey fps */
     if (primary) {
         primary->link_subkey_fp(*this);
@@ -2697,83 +3434,12 @@ Key::merge(const Key &src, Key *primary)
 pgp_key_flags_t
 pgp_pk_alg_capabilities(pgp_pubkey_alg_t alg)
 {
-    switch (alg) {
-    case PGP_PKA_RSA:
-        return pgp_key_flags_t(PGP_KF_SIGN | PGP_KF_CERTIFY | PGP_KF_AUTH | PGP_KF_ENCRYPT);
-
-    case PGP_PKA_RSA_SIGN_ONLY:
-        // deprecated, but still usable
-        return PGP_KF_SIGN;
-
-    case PGP_PKA_RSA_ENCRYPT_ONLY:
-        // deprecated, but still usable
-        return PGP_KF_ENCRYPT;
-
-    case PGP_PKA_ELGAMAL_ENCRYPT_OR_SIGN: /* deprecated */
-        // These are no longer permitted per the RFC
-        return PGP_KF_NONE;
-
-    case PGP_PKA_DSA:
-    case PGP_PKA_ECDSA:
-    case PGP_PKA_EDDSA:
-        return pgp_key_flags_t(PGP_KF_SIGN | PGP_KF_CERTIFY | PGP_KF_AUTH);
-
-#if defined(ENABLE_CRYPTO_REFRESH)
-    case PGP_PKA_ED25519:
-    case PGP_PKA_ED448:
-        return pgp_key_flags_t(PGP_KF_SIGN | PGP_KF_CERTIFY | PGP_KF_AUTH);
-    case PGP_PKA_X25519:
-    case PGP_PKA_X448:
-        return PGP_KF_ENCRYPT;
-#endif
-
-    case PGP_PKA_SM2:
-        return pgp_key_flags_t(PGP_KF_SIGN | PGP_KF_CERTIFY | PGP_KF_AUTH | PGP_KF_ENCRYPT);
-
-    case PGP_PKA_ECDH:
-    case PGP_PKA_ELGAMAL:
-        return PGP_KF_ENCRYPT;
-
-#if defined(ENABLE_PQC)
-    case PGP_PKA_KYBER768_X25519:
-#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_KYBER1024_X448:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_KYBER768_P384:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_KYBER1024_P521:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_KYBER768_BP384:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_KYBER1024_BP512:
-#endif
-        return PGP_KF_ENCRYPT;
-#endif
-
-#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
-    case PGP_PKA_DILITHIUM3_ED25519:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_DILITHIUM5_ED448:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_DILITHIUM3_P384:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_DILITHIUM5_P521:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_DILITHIUM3_BP384:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_DILITHIUM5_BP512:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_SPHINCSPLUS_SHAKE_128f:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_SPHINCSPLUS_SHAKE_128s:
-        FALLTHROUGH_STATEMENT;
-    case PGP_PKA_SPHINCSPLUS_SHAKE_256s:
-        return pgp_key_flags_t(PGP_KF_SIGN | PGP_KF_CERTIFY | PGP_KF_AUTH);
-#endif
-
-    default:
+    const rnp::registry::AlgInfo *info =
+      rnp::registry::find_pk_by_id(static_cast<unsigned>(alg));
+    if (!info) {
         RNP_LOG("unknown pk alg: %d\n", alg);
         return PGP_KF_NONE;
     }
+    return static_cast<pgp_key_flags_t>(
+      rnp::registry::pk_key_flags_by_id(static_cast<unsigned>(alg)));
 }

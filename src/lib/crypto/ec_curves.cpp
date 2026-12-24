@@ -240,7 +240,8 @@ static const Curve ec_curves[] = {
 #if defined(CRYPTO_BACKEND_BOTAN)
     "sm2p256v1",
 #elif defined(CRYPTO_BACKEND_OPENSSL)
-    "sm2",
+    /* OpenSSL's short name for the SM2 curve is uppercased */
+    "SM2",
 #endif
     "SM2 P-256",
 #if defined(ENABLE_SM2)

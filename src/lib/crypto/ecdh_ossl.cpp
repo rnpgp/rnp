@@ -26,6 +26,7 @@
 
 #include <string>
 #include <cassert>
+#include <algorithm>
 #include "ecdh.h"
 #include "ecdh_utils.h"
 #include "ec_ossl.h"
@@ -64,8 +65,41 @@ validate_key(rnp::RNG &rng, const ec::Key &key, bool secret)
     return ec::validate_key(key, secret);
 }
 
+bool
+x25519_pubkey_matches_secret(const ec::Key &key)
+{
+    if (key.curve != PGP_CURVE_25519) {
+        return true;
+    }
+    if ((key.p.size() != 33) || (key.p[0] != 0x40) || (key.x.size() != 32)) {
+        return false;
+    }
+
+    /* OpenSSL tweaks the secret key bits while calculating the public key, so it would not
+     * match the stored one if the latter was calculated from the non-tweaked scalar. */
+    rnp::secure_bytes prkey(key.x.data(), key.x.data() + key.x.size());
+    /* need to reverse byte order since in mpi we have big-endian */
+    std::reverse(prkey.begin(), prkey.end());
+    rnp::ossl::evp::PKey evpkey(
+      EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519, NULL, prkey.data(), prkey.size()));
+    if (!evpkey) {
+        RNP_LOG("Failed to load 25519 secret key: %lu", ERR_peek_last_error());
+        return false;
+    }
+    /* the public key is returned in the little-endian order, which is the way it is stored
+     * in the mpi after the 0x40 prefix, see ec::Key::generate_x25519() */
+    uint8_t pubkey[32] = {0};
+    size_t  publen = sizeof(pubkey);
+    if (EVP_PKEY_get_raw_public_key(evpkey.get(), pubkey, &publen) <= 0 ||
+        (publen != sizeof(pubkey))) {
+        RNP_LOG("Failed to calculate 25519 public key: %lu", ERR_peek_last_error());
+        return false;
+    }
+    return !memcmp(pubkey, key.p.data() + 1, publen);
+}
+
 static rnp_result_t
-derive_kek(rnp::secure_bytes &         x,
+derive_kek(const rnp::secure_bytes &   x,
            const ec::Key &             key,
            const std::vector<uint8_t> &fp,
            rnp::secure_bytes &         kek)
@@ -87,8 +121,8 @@ derive_kek(rnp::secure_bytes &         x,
     }
     auto other_info =
       kdf_other_info_serialize(*curve_desc, fp, key.kdf_hash_alg, key.key_wrap_alg);
-    // Self-check
-    assert(other_info.size() == curve_desc->OID.size() + 46);
+    // Self-check; the fingerprint is 20 octets for a v4 key and 32 for a v6 key
+    assert(other_info.size() == curve_desc->OID.size() + 26 + fp.size());
     // Derive KEK, using the KDF from SP800-56A
     rnp::secure_array<uint8_t, PGP_MAX_HASH_SIZE> dgst;
     assert(hash_len <= PGP_MAX_HASH_SIZE);
@@ -236,6 +270,33 @@ derive_secret(rnp::ossl::evp::PKey &sec, rnp::ossl::evp::PKey &peer, rnp::secure
     return true;
 }
 
+rnp_result_t
+derive_shared_secret(const ec::Key &key, const Encrypted &in, rnp::secure_bytes &secret)
+{
+    if (!key.x.size()) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    auto ephkey = ec::load_key(in.p, nullptr, key.curve);
+    if (!ephkey) {
+        RNP_LOG("Failed to load ephemeral public key.");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    auto pkey = ec::load_key(key.p, &key.x, key.curve);
+    if (!pkey) {
+        /* LCOV_EXCL_START */
+        RNP_LOG("Failed to load secret key.");
+        return RNP_ERROR_BAD_PARAMETERS;
+        /* LCOV_EXCL_END */
+    }
+    if (!derive_secret(pkey, ephkey, secret)) {
+        /* LCOV_EXCL_START */
+        RNP_LOG("ECDH derivation failed.");
+        return RNP_ERROR_GENERIC;
+        /* LCOV_EXCL_END */
+    }
+    return RNP_SUCCESS;
+}
+
 static size_t
 ecdh_kek_len(pgp_symm_alg_t wrap_alg)
 {
@@ -364,6 +425,50 @@ decrypt_pkcs5(rnp::secure_bytes &out, const Encrypted &in, const ec::Key &key)
     /* here we got x value in sec, deriving kek */
     rnp::secure_bytes kek(keklen, 0);
     auto              ret = derive_kek(sec, key, in.fp, kek);
+    if (ret) {
+        /* LCOV_EXCL_START */
+        RNP_LOG("Failed to derive KEK.");
+        return ret;
+        /* LCOV_EXCL_END */
+    }
+    /* do RFC 3394 AES key unwrap */
+    rnp::secure_bytes mpad(MAX_SESSION_KEY_SIZE, 0);
+    ret = rfc3394_unwrap(mpad, in.m, kek, key.key_wrap_alg);
+    if (ret) {
+        /* LCOV_EXCL_START */
+        RNP_LOG("Failed to unwrap key.");
+        return ret;
+        /* LCOV_EXCL_END */
+    }
+    /* remove PKCS#7 padding */
+    if (!unpad_pkcs7(mpad)) {
+        /* LCOV_EXCL_START */
+        RNP_LOG("Failed to unpad key.");
+        return RNP_ERROR_GENERIC;
+        /* LCOV_EXCL_END */
+    }
+    out.assign(mpad.begin(), mpad.end());
+    return RNP_SUCCESS;
+}
+
+rnp_result_t
+decrypt_pkcs5_with_secret(rnp::secure_bytes &      out,
+                          const Encrypted &        in,
+                          const ec::Key &          key,
+                          const rnp::secure_bytes &shared_secret)
+{
+    /* check whether we have valid wrap_alg before doing heavy operations */
+    size_t keklen = ecdh_kek_len(key.key_wrap_alg);
+    if (!keklen) {
+        RNP_LOG("Unsupported key wrap algorithm: %d", (int) key.key_wrap_alg);
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
+    if (!shared_secret.size()) {
+        return RNP_ERROR_GENERIC;
+    }
+    /* derive KEK from the already calculated ECDH shared secret */
+    rnp::secure_bytes kek(keklen, 0);
+    auto              ret = derive_kek(shared_secret, key, in.fp, kek);
     if (ret) {
         /* LCOV_EXCL_START */
         RNP_LOG("Failed to derive KEK.");

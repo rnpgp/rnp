@@ -6,6 +6,9 @@ on:
     - cron: '0 9 * * *'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   scan:
     runs-on: ubuntu-latest
@@ -17,17 +20,18 @@ jobs:
         run: |
           apt-get -y update
           apt-get -y install git bash build-essential autoconf automake clang cmake \
-                     zlib1g-dev libbz2-dev libbotan-3-dev asciidoctor curl
+                     zlib1g-dev libbz2-dev libbotan-3-dev asciidoctor curl file
 
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
           submodules: true
+          persist-credentials: false
 
       - name: Configure
         run: |
-          echo CORES="$(nproc --all)" >> $GITHUB_ENV
+          echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
           cmake -B build   -DBUILD_SHARED_LIBS=ON      \
                            -DCRYPTO_BACKEND=botan      \
                            -DDOWNLOAD_GTEST=Off        \
@@ -35,7 +39,7 @@ jobs:
                            -DCMAKE_BUILD_TYPE=Release  .
 
       - name: Coverity Scan
-        uses: vapier/coverity-scan-action@v1
+        uses: vapier/coverity-scan-action@8fe7b0af23cbbd4eced5f63dcd2384640eaa5d49 # v1
         with:
           email: packaging@ribose.com
           token: ${{ secrets.COVERITY_SCAN_TOKEN }}

@@ -38,13 +38,13 @@
 #define CFG_ARMOR_DATA_TYPE "armor_type" /* armor data type, used with ``enarmor`` option */
 #define CFG_COMMAND "command"            /* command to execute over input data */
 #define CFG_DETACHED "detached"          /* produce the detached signature */
+#define CFG_TEXT "text"                  /* create canonical text signatures */
 #define CFG_CLEARTEXT "cleartext"        /* cleartext signing should be used */
 #define CFG_SIGN_NEEDED "sign_needed"    /* signing is needed during data protection */
 #define CFG_OUTFILE "outfile"            /* name/path of the output file */
 #define CFG_NO_OUTPUT "no_output"        /* do not output any data - just verify or process */
 #define CFG_INFILE "infile"              /* name/path of the input file */
 #define CFG_SETFNAME "setfname"          /* file name to embed into the literal data packet */
-#define CFG_RESULTS "results"            /* name/path for results, not used right now */
 #define CFG_KEYSTOREFMT "keystorefmt"    /* keyring format : GPG, G10, KBX */
 #define CFG_COREDUMPS "coredumps"        /* enable/disable core dumps. 1 or 0. */
 #define CFG_NEEDSSECKEY "needsseckey"    /* needs secret key for the ongoing operation */
@@ -71,37 +71,47 @@
 #define CFG_S2K_MSEC "s2k-msec"     /* number of milliseconds S2K should target */
 #define CFG_ENCRYPT_PK "encrypt_pk" /* public key should be used during encryption */
 #define CFG_ENCRYPT_SK "encrypt_sk" /* password encryption should be used */
-#define CFG_IO_RESS "ress"          /* results stream */
+#define CFG_IO_RESS "ress"          /* results stream (see --results) */
 #define CFG_NUMBITS "numbits"       /* number of bits in generated key */
 #define CFG_EXPERT "expert"         /* expert key generation mode */
 #define CFG_ZLEVEL "zlevel"         /* compression level: 0..9 (0 for no compression) */
 #define CFG_ZALG "zalg"             /* compression algorithm: zip, zlib or bzip2 */
 #define CFG_AEAD "aead"             /* if nonzero then AEAD encryption mode, int */
-#define CFG_AEAD_CHUNK "aead_chunk" /* AEAD chunk size bits, int from 0 to 56 */
+#define CFG_AEAD_CHUNK "aead_chunk" /* AEAD chunk size bits, int from 0 to 16 */
 #define CFG_KEYSTORE_DISABLED \
-    "disable_keystore"              /* indicates whether keystore must be initialized */
-#define CFG_FORCE "force"           /* force command to succeed operation */
-#define CFG_SECRET "secret"         /* indicates operation on secret key */
-#define CFG_WITH_SIGS "with-sigs"   /* list keys with signatures */
-#define CFG_JSON "json"             /* list packets with JSON output */
-#define CFG_GRIPS "grips"           /* dump grips when dumping key packets */
-#define CFG_MPIS "mpis"             /* dump MPI values when dumping packets */
-#define CFG_RAW "raw"               /* dump raw packet contents */
-#define CFG_REV_TYPE "rev-type"     /* revocation reason code */
-#define CFG_REV_REASON "rev-reason" /* revocation reason human-readable string */
-#define CFG_PERMISSIVE "permissive" /* ignore bad packets during key import */
+    "disable_keystore"            /* indicates whether keystore must be initialized */
+#define CFG_FORCE "force"         /* force command to succeed operation */
+#define CFG_SECRET "secret"       /* indicates operation on secret key */
+#define CFG_WITH_SIGS "with-sigs" /* list keys with signatures */
+#define CFG_JSON "json"           /* list packets with JSON output */
+#define CFG_GRIPS "grips"         /* dump grips when dumping key packets */
+#define CFG_MPIS "mpis"           /* dump MPI values when dumping packets */
+#define CFG_RAW "raw"             /* dump raw packet contents (not with strip-confidential) */
+#define CFG_STRIP_CONFIDENTIAL "strip-confidential" /* mask confidential dump values */
+#define CFG_DUMP_DECRYPT "dump-decrypt" /* decrypt encrypted packets when dumping them */
+#define CFG_REV_TYPE "rev-type"         /* revocation reason code */
+#define CFG_REV_REASON "rev-reason"     /* revocation reason human-readable string */
+#define CFG_PERMISSIVE "permissive"     /* ignore bad packets during key import */
 #define CFG_NOTTY "notty" /* disable tty usage and do input/output via stdin/stdout */
+
+/* print additional information about the ongoing operation */
+#define CFG_VERBOSE "verbose"
 #define CFG_FIX_25519_BITS "fix-25519-bits"   /* fix Cv25519 secret key via --edit-key */
 #define CFG_CHK_25519_BITS "check-25519-bits" /* check Cv25519 secret key bits */
 #define CFG_ADD_SUBKEY "add-subkey"           /* add subkey to existing primary */
+#define CFG_ADD_PHOTO "add-photo"             /* add photo ID to existing primary */
 #define CFG_SET_KEY_EXPIRE "key-expire"       /* set/update key expiration time */
 #define CFG_SOURCE "source"                   /* source for the detached signature */
 #define CFG_NOWRAP "no-wrap"  /* do not wrap the output in a literal data packet */
 #define CFG_CURTIME "curtime" /* date or timestamp to override the system's time */
 #define CFG_ALLOW_OLD_CIPHERS \
     "allow-old-ciphers" /* Allow to use 64-bit ciphers (CAST5, 3DES, IDEA, BLOWFISH) */
+#define CFG_ALLOW_LEGACY_ENCRYPTION \
+    "allow-legacy-encryption" /* Allow deprecated PKCS#1 v1.5 public-key encryption */
 #define CFG_ALLOW_HIDDEN "allow-hidden"           /* allow hidden recipients */
 #define CFG_ALLOW_UNPROTECTED "allow-unprotected" /* allow SED packets without MDC */
+#define CFG_SECURITY_PROFILE \
+    "security-profile" /* security preset: classical, hybrid, pq-only */
 
 /* rnp keyring setup variables */
 #define CFG_KR_PUB_FORMAT "kr-pub-format"
@@ -109,6 +119,8 @@
 #define CFG_KR_PUB_PATH "kr-pub-path"
 #define CFG_KR_SEC_PATH "kr-sec-path"
 #define CFG_KR_DEF_KEY "kr-def-key"
+#define CFG_KR_NO_EMPTY_NOTICE \
+    "kr-no-empty-notice" /* do not report an empty keyring directory */
 
 /* key generation variables */
 #define CFG_KG_PRIMARY_ALG "kg-primary-alg"
@@ -124,6 +136,8 @@
 #define CFG_KG_SUBKEY_2_BITS "kg-subkey-2-bits"
 #define CFG_KG_SUBKEY_2_CURVE "kg-subkey-2-curve"
 #define CFG_KG_SUBKEY_2_EXPIRATION "kg-subkey-2-expiration"
+#define CFG_NO_PQC_SIGN_SUBKEY \
+    "no-pqc-sign-subkey" /* do not prefer the signer's PQC signing subkey */
 #endif
 #define CFG_KG_HASH "kg-hash"
 #define CFG_KG_PROT_HASH "kg-prot-hash"

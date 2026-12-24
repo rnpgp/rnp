@@ -35,6 +35,7 @@
 #include <type_traits>
 
 #include <rnp/rnp_def.h>
+#include <rnp/rnp.h>
 #include "crypto/common.h"
 #include "sec_profile.hpp"
 
@@ -206,11 +207,11 @@ typedef struct pgp_seipdv2_hdr_t {
 
 /** litdata_type_t */
 typedef enum {
-    PGP_LDT_BINARY = 'b',
-    PGP_LDT_TEXT = 't',
-    PGP_LDT_UTF8 = 'u',
+    PGP_LDT_LOCAL2 = '1',
     PGP_LDT_LOCAL = 'l',
-    PGP_LDT_LOCAL2 = '1'
+    PGP_LDT_UTF8 = 'u',
+    PGP_LDT_TEXT = 't',
+    PGP_LDT_BINARY = 'b'
 } pgp_litdata_enum;
 
 typedef struct rnp_key_protection_params_t {
@@ -218,6 +219,27 @@ typedef struct rnp_key_protection_params_t {
     pgp_cipher_mode_t cipher_mode;
     unsigned          iterations;
     pgp_hash_alg_t    hash_alg;
+    /* Argon2 parameters for v6 secret key protection (RFC 9580).
+     * Zero value means "use the default" for each field. */
+    unsigned argon2_t;
+    unsigned argon2_p;
+    unsigned argon2_m_kib;
 } rnp_key_protection_params_t;
+
+/* External signer state, using the public FFI callback type. */
+typedef struct rnp_external_signer_t {
+    rnp_external_signer_cb cb;
+    void *                 app_ctx;
+
+    rnp_external_signer_t() : cb(NULL), app_ctx(NULL){};
+} rnp_external_signer_t;
+
+/* External decryptor state, using the public FFI callback type. */
+typedef struct rnp_external_decryptor_t {
+    rnp_external_decryptor_cb cb;
+    void *                    app_ctx;
+
+    rnp_external_decryptor_t() : cb(NULL), app_ctx(NULL){};
+} rnp_external_decryptor_t;
 
 #endif /* TYPES_H_ */

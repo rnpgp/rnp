@@ -1,0 +1,8 @@
+{
+  "exit": 2,
+  "stdout": [],
+  "stderr": [
+    "Bad compression level: 10. Should be 0..9",
+    ""
+  ]
+}

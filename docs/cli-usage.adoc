@@ -144,12 +144,16 @@ signed message.
 
 [source,console]
 ----
-rnp --encrypt --homedir=${keyringdir} ${filename}
+rnp --encrypt --allow-legacy-encryption --homedir=${keyringdir} ${filename}
 ----
 
 =>
 
 Creates `${filename}.gpg`, which is an encrypted OpenPGP message.
+
+NOTE: Legacy PKCS#1 v1.5 public-key encryption (RSA and ElGamal) is rejected
+by default. The `--allow-legacy-encryption` flag above opts in for an RSA key;
+use a modern encryption key (such as EdDSA/ECDH) to encrypt without it.
 
 
 == Decrypt

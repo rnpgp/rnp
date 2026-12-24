@@ -1,0 +1,231 @@
+[
+  {
+    "name": "help_long",
+    "description": "Long help prints the version banner and usage and exits 0",
+    "argv": ["--help"]
+  },
+  {
+    "name": "help_short",
+    "description": "Short help alias matches --help",
+    "argv": ["-h"]
+  },
+  {
+    "name": "version_long",
+    "description": "Long version prints the version banner and supported algorithms",
+    "argv": ["--version"]
+  },
+  {
+    "name": "version_short",
+    "description": "Short version alias matches --version",
+    "argv": ["-V"]
+  },
+  {
+    "name": "capabilities",
+    "description": "Capability report JSON; build-dependent version and availability fields are normalized",
+    "argv": ["--capabilities"]
+  },
+  {
+    "name": "no_args",
+    "description": "No arguments prints the usage and exits 2",
+    "argv": []
+  },
+  {
+    "name": "unknown_option_long",
+    "description": "Unknown long option reports a getopt diagnostic and usage, exit 1",
+    "argv": ["--bogus"]
+  },
+  {
+    "name": "unknown_option_short",
+    "description": "Unknown short option reports a getopt diagnostic and usage, exit 1",
+    "argv": ["-Q"]
+  },
+  {
+    "name": "missing_value_long",
+    "description": "Long option without its required argument is rejected by getopt",
+    "argv": ["--cipher"]
+  },
+  {
+    "name": "missing_value_short",
+    "description": "Short option without its required argument is rejected by getopt",
+    "argv": ["-r"]
+  },
+  {
+    "name": "conflicting_commands",
+    "description": "Conflicting commands fail with exit 2",
+    "argv": ["-s", "-d"]
+  },
+  {
+    "name": "conflicting_sign_help_quirk",
+    "description": "Current behaviour: --sign combined with --help is reported as conflicting commands",
+    "argv": ["-s", "--help"]
+  },
+  {
+    "name": "enarmor_invalid_argument",
+    "description": "Invalid --enarmor type is a validation failure",
+    "argv": ["--enarmor=bogus"]
+  },
+  {
+    "name": "enarmor_stdin",
+    "description": "--enarmor writes deterministic ASCII armor for standard input",
+    "argv": ["--enarmor"],
+    "stdin": "golden test input\n"
+  },
+  {
+    "name": "enarmor_sign_stdout",
+    "description": "--enarmor=sign with --output - writes signature armor to stdout",
+    "argv": ["--enarmor=sign", "--output", "-"],
+    "stdin": "hello\n"
+  },
+  {
+    "name": "dearmor_stdin",
+    "description": "--dearmor strips armor from standard input and writes binary data to stdout",
+    "argv": ["--dearmor", "--output", "-"],
+    "stdin": "-----BEGIN PGP MESSAGE-----\r\n\r\nbm90IG9wZW5wZ3A=\r\n=1vj0\r\n-----END PGP MESSAGE-----\r\n"
+  },
+  {
+    "name": "dearmor_invalid_stdin",
+    "description": "Invalid dearmor input exits non-zero without output",
+    "argv": ["--dearmor"],
+    "stdin": "not armored\n"
+  },
+  {
+    "name": "dearmor_missing_input",
+    "description": "Missing dearmor input file is reported as a failure",
+    "argv": ["--dearmor", "missing.asc"]
+  },
+  {
+    "name": "aead_invalid",
+    "description": "Unknown --aead algorithm is a validation failure",
+    "argv": ["--aead=bogus"]
+  },
+  {
+    "name": "aead_chunk_bits_invalid_bound",
+    "description": "Out-of-range --aead-chunk-bits value is rejected",
+    "argv": ["--aead-chunk-bits", "17"]
+  },
+  {
+    "name": "aead_chunk_bits_invalid_text",
+    "description": "Non-numeric --aead-chunk-bits value is rejected",
+    "argv": ["--aead-chunk-bits=abc"]
+  },
+  {
+    "name": "passwords_invalid_zero",
+    "description": "--passwords 0 is rejected",
+    "argv": ["--passwords", "0"]
+  },
+  {
+    "name": "passwords_invalid_text",
+    "description": "Non-numeric --passwords value is rejected",
+    "argv": ["--passwords", "abc"]
+  },
+  {
+    "name": "s2k_iterations_invalid",
+    "description": "--s2k-iterations 0 is rejected",
+    "argv": ["--s2k-iterations", "0"]
+  },
+  {
+    "name": "s2k_msec_invalid",
+    "description": "--s2k-msec 0 is rejected",
+    "argv": ["--s2k-msec", "0"]
+  },
+  {
+    "name": "hash_invalid",
+    "description": "Unknown --hash algorithm is rejected",
+    "argv": ["--hash", "BOGUS"]
+  },
+  {
+    "name": "cipher_invalid",
+    "description": "Unknown --cipher algorithm is rejected",
+    "argv": ["--cipher", "BOGUS"]
+  },
+  {
+    "name": "hash_alias_help",
+    "description": "Hyphenated hash alias (SHA-256) is accepted",
+    "argv": ["--hash", "SHA-256", "--help"]
+  },
+  {
+    "name": "cipher_alias_help",
+    "description": "Hyphenated cipher alias (AES-128) is accepted",
+    "argv": ["--cipher", "AES-128", "--help"]
+  },
+  {
+    "name": "empty_recipient_quirk",
+    "description": "Current behaviour: an empty -r logs an error but parsing continues",
+    "argv": ["-r", "", "--help"]
+  },
+  {
+    "name": "bad_compression_level_quirk",
+    "description": "Current behaviour: an out-of-range -z logs an error but parsing continues",
+    "argv": ["-z", "10", "--help"]
+  },
+  {
+    "name": "debug_deprecated_quirk",
+    "description": "Deprecated --debug option warns and is ignored",
+    "argv": ["--debug", "yes", "--help"]
+  },
+  {
+    "name": "option_aliases_help",
+    "description": "Undocumented-style option aliases are accepted by the parser",
+    "argv": ["--ascii", "--armour", "--detached", "--expiry", "1y", "--home", "{HOME}", "--no-wrap", "--zip", "--zlib", "--bzip", "--bzip2", "--help"]
+  },
+  {
+    "name": "repeated_password_help",
+    "description": "Repeated scalar options are accepted; the last value wins",
+    "argv": ["--password", "first", "--password", "second", "--help"]
+  },
+  {
+    "name": "repeated_recipients_order",
+    "description": "Repeated recipients are processed in argv order (first missing recipient is reported)",
+    "argv": ["--recipient", "alice", "--recipient", "bob", "--homedir", "{HOME}", "--encrypt", "input.txt"]
+  },
+  {
+    "name": "repeated_userids_order",
+    "description": "Repeated userids are processed in argv order (first missing signer is reported)",
+    "argv": ["--userid", "alice", "--userid", "bob", "--homedir", "{HOME}", "--sign", "input.txt"]
+  },
+  {
+    "name": "repeated_homedir_last_wins",
+    "description": "Repeated --homedir uses the last value",
+    "argv": ["--homedir", "{WORKDIR}/missing-home", "--homedir", "{HOME}", "--verify", "input.txt"]
+  },
+  {
+    "name": "verify_empty_keystore",
+    "description": "Verification with an empty homedir reports the empty keyring and fails",
+    "argv": ["--homedir", "{HOME}", "--verify", "input.txt"]
+  },
+  {
+    "name": "encrypt_empty_keystore",
+    "description": "Encryption with an empty homedir fails while building the recipient list",
+    "argv": ["--homedir", "{HOME}", "--encrypt", "input.txt"]
+  },
+  {
+    "name": "sign_empty_keystore",
+    "description": "Signing with an empty homedir fails while building the signing key list",
+    "argv": ["--homedir", "{HOME}", "--sign", "input.txt"]
+  },
+  {
+    "name": "verify_missing_input",
+    "description": "Verification of a missing input file fails",
+    "argv": ["--homedir", "{HOME}", "--verify", "missing.asc"]
+  },
+  {
+    "name": "keyfile_missing",
+    "description": "Missing --keyfile is reported before the operation starts",
+    "argv": ["--keyfile", "missing.asc", "--verify", "input.txt"]
+  },
+  {
+    "name": "keystore_format_invalid",
+    "description": "Unknown --keystore-format is rejected during keystore setup",
+    "argv": ["--keystore-format", "BOGUS", "--homedir", "{HOME}", "--verify", "input.txt"]
+  },
+  {
+    "name": "list_packets_missing_input",
+    "description": "--list-packets reports a missing input path",
+    "argv": ["--list-packets", "missing.asc"]
+  },
+  {
+    "name": "decrypt_list_packets_order",
+    "description": "--list-packets with --decrypt enables decryption of dumped packets",
+    "argv": ["--homedir", "{HOME}", "--list-packets", "--decrypt", "input.txt"]
+  }
+]

@@ -38,6 +38,7 @@
 #include "stream-def.h"
 #include "stream-armor.h"
 #include "stream-packet.h"
+#include "packet_metadata.hpp"
 #include "str-utils.h"
 #include "crypto/hash.hpp"
 #include "utils.h"
@@ -358,7 +359,7 @@ armor_read_padding(pgp_source_t &src, size_t *read)
 
         *read = stlen;
         src.skip(stlen);
-        return src.skip_eol();
+        return src.skip_eol_tolerant();
     } else if (stlen == 5) {
         *read = 0;
         return true;
@@ -421,10 +422,12 @@ armor_read_crc(pgp_source_armored_param_t *param)
         return false;
     }
 
-    for (int i = 0; i < 4; i++) {
-        if ((dec[i] = B64DEC[(uint8_t) crc[i + 1]]) >= 64) {
+    for (size_t i = 0; i < sizeof(dec); i++) {
+        const uint8_t value = B64DEC[(uint8_t) crc[i + 1]];
+        if (value >= 64) {
             return false;
         }
+        dec[i] = value;
     }
 
     param->readcrc[0] = (dec[0] << 2) | ((dec[1] >> 4) & 0x0F);
@@ -434,7 +437,7 @@ armor_read_crc(pgp_source_armored_param_t *param)
     param->has_crc = true;
 
     param->readsrc->skip(5);
-    return param->readsrc->skip_eol();
+    return param->readsrc->skip_eol_tolerant();
 }
 
 static bool
@@ -452,7 +455,7 @@ armor_read_trailer(pgp_source_armored_param_t *param)
     }
     param->readsrc->skip(st.size());
     (void) param->readsrc->skip_chars("\t ");
-    (void) param->readsrc->skip_eol();
+    (void) param->readsrc->skip_eol_tolerant();
     return true;
 }
 
@@ -748,27 +751,11 @@ rnp_armor_guess_type(pgp_source_t *src)
         return PGP_ARMORED_UNKNOWN;
     }
 
-    switch (get_packet_type(ptag)) {
-    case PGP_PKT_PK_SESSION_KEY:
-    case PGP_PKT_SK_SESSION_KEY:
-    case PGP_PKT_ONE_PASS_SIG:
-    case PGP_PKT_SE_DATA:
-    case PGP_PKT_SE_IP_DATA:
-    case PGP_PKT_COMPRESSED:
-    case PGP_PKT_LITDATA:
-    case PGP_PKT_MARKER:
-        return PGP_ARMORED_MESSAGE;
-    case PGP_PKT_PUBLIC_KEY:
-    case PGP_PKT_PUBLIC_SUBKEY:
-        return PGP_ARMORED_PUBLIC_KEY;
-    case PGP_PKT_SECRET_KEY:
-    case PGP_PKT_SECRET_SUBKEY:
-        return PGP_ARMORED_SECRET_KEY;
-    case PGP_PKT_SIGNATURE:
-        return PGP_ARMORED_SIGNATURE;
-    default:
+    int type = get_packet_type(ptag);
+    if (type < 0) {
         return PGP_ARMORED_UNKNOWN;
     }
+    return pgp::packet_spec(static_cast<pgp_pkt_type_t>(type)).armor;
 }
 
 static pgp_armored_msg_t
@@ -790,13 +777,20 @@ rnp_armored_guess_type_by_readahead(pgp_source_t *src)
                      false)) {
         return PGP_ARMORED_UNKNOWN;
     }
-    rnp_result_t res = init_armored_src(&armorsrc, &memsrc);
-    if (res) {
-        memsrc.close();
-        RNP_LOG("failed to parse armored data");
-        return PGP_ARMORED_UNKNOWN;
+    pgp_armored_msg_t guessed = PGP_ARMORED_UNKNOWN;
+    {
+        /* The readahead window may cut a valid armored message in half, so
+         * this speculative parse must not report a missing CRC line or a
+         * wrong trailer: the real parse that follows logs real problems
+         * (issue #1801). */
+        rnp::LogStop logstop;
+        rnp_result_t res = init_armored_src(&armorsrc, &memsrc);
+        if (res) {
+            memsrc.close();
+            return PGP_ARMORED_UNKNOWN;
+        }
+        guessed = rnp_armor_guess_type(&armorsrc);
     }
-    pgp_armored_msg_t guessed = rnp_armor_guess_type(&armorsrc);
     armorsrc.close();
     memsrc.close();
     return guessed;
@@ -907,6 +901,9 @@ armor_parse_headers(pgp_source_armored_param_t *param)
     std::vector<char> header(ARMORED_PEEK_BUF_SIZE, '\0');
 
     do {
+        /* stray carriage returns may be left after the previous line, e.g. in
+         * files round-tripped through windows text mode */
+        (void) param->readsrc->skip_chars("\r");
         size_t hdrlen = 0;
         if (!param->readsrc->peek_line(header.data(), header.size(), &hdrlen)) {
             /* if line is too long let's cut it to the reasonable size */
@@ -923,11 +920,11 @@ armor_parse_headers(pgp_source_armored_param_t *param)
             }
             param->readsrc->skip(hdrlen);
             if (rnp::is_blank_line(header.data(), hdrlen)) {
-                return param->readsrc->skip_eol();
+                return param->readsrc->skip_eol_tolerant();
             }
         } else {
             /* empty line - end of the headers */
-            return param->readsrc->skip_eol();
+            return param->readsrc->skip_eol_tolerant();
         }
 
         std::string hdrst(header.begin(), header.begin() + hdrlen);
@@ -938,7 +935,7 @@ armor_parse_headers(pgp_source_armored_param_t *param)
             RNP_LOG("unknown header '%s'", hdrst.c_str());
         }
 
-        if (!param->readsrc->skip_eol()) {
+        if (!param->readsrc->skip_eol_tolerant()) {
             return false;
         }
     } while (1);
@@ -977,7 +974,7 @@ init_armored_src(pgp_source_t *src, pgp_source_t *readsrc, bool noheaders)
         goto finish;
     }
     /* eol */
-    if (!param->readsrc->skip_eol()) {
+    if (!param->readsrc->skip_eol_tolerant()) {
         RNP_LOG("no eol after the armor header");
         errcode = RNP_ERROR_BAD_FORMAT;
         goto finish;
@@ -1236,7 +1233,7 @@ armored_dst_close(pgp_dest_t *dst, bool discard)
 }
 
 rnp_result_t
-init_armored_dst(pgp_dest_t *dst, pgp_dest_t *writedst, pgp_armored_msg_t msgtype)
+init_armored_dst(pgp_dest_t *dst, pgp_dest_t *writedst, pgp_armored_msg_t msgtype, bool crlf)
 {
     try {
         *dst = pgp_dest_t();
@@ -1269,8 +1266,8 @@ init_armored_dst(pgp_dest_t *dst, pgp_dest_t *writedst, pgp_armored_msg_t msgtyp
     }
     /* create crc context */
     param->crc_ctx = rnp::CRC24::create();
-    param->eol[0] = CH_CR;
-    param->eol[1] = CH_LF;
+    param->eol[0] = crlf ? CH_CR : CH_LF;
+    param->eol[1] = crlf ? CH_LF : 0;
     param->llen = 76; /* must be multiple of 4 */
     /* armor header */
     armor_write_message_header(param, false);
@@ -1374,6 +1371,11 @@ rnp_armor_source(pgp_source_t *src, pgp_dest_t *dst, pgp_armored_msg_t msgtype)
         RNP_LOG("armoring failed");
     }
 
+    if (!res) {
+        /* report the flush/finish failure instead of silently succeeding
+         * while the data may not have been saved at all (issue #1168) */
+        res = dst_finish(&armordst);
+    }
     dst_close(&armordst, res != RNP_SUCCESS);
     return res;
 }
@@ -1388,10 +1390,10 @@ ArmoredSource::ArmoredSource(pgp_source_t &readsrc, uint32_t flags)
     : Source(), readsrc_(readsrc), multiple_(false)
 {
     /* Do not dearmor already armored stream */
-    bool already = readsrc_.type == PGP_STREAM_ARMORED;
+    bool already = readsrc_->type == PGP_STREAM_ARMORED;
     /* Check for base64 source: no multiple streams allowed */
     if (!already && (flags & AllowBase64) && (readsrc.is_base64())) {
-        auto res = init_armored_src(&src_, &readsrc_, true);
+        auto res = init_armored_src(&src_, &readsrc_.get(), true);
         if (res) {
             RNP_LOG("Failed to parse base64 data.");
             throw rnp::rnp_exception(res);
@@ -1401,7 +1403,7 @@ ArmoredSource::ArmoredSource(pgp_source_t &readsrc, uint32_t flags)
     }
     /* Check for armored source */
     if (!already && readsrc.is_armored()) {
-        auto res = init_armored_src(&src_, &readsrc_);
+        auto res = init_armored_src(&src_, &readsrc_.get());
         if (res) {
             RNP_LOG("Failed to parse armored data.");
             throw rnp::rnp_exception(res);
@@ -1421,19 +1423,20 @@ ArmoredSource::ArmoredSource(pgp_source_t &readsrc, uint32_t flags)
 void
 ArmoredSource::restart()
 {
-    if (!armored_ || readsrc_.eof() || readsrc_.error()) {
+    if (!armored_ || readsrc_->eof() || readsrc_->error()) {
         return;
     }
-    src_.close();
-    auto res = init_armored_src(&src_, &readsrc_);
+    close();
+    auto res = init_armored_src(&src_, &readsrc_.get());
     if (res) {
         throw rnp::rnp_exception(res);
     }
+    closed_ = false;
 }
 
 pgp_source_t &
 ArmoredSource::src()
 {
-    return armored_ ? src_ : readsrc_;
+    return armored_ ? src_ : readsrc_.get();
 }
 } // namespace rnp

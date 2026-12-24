@@ -332,7 +332,13 @@ if(CRYPTO_BACKEND_BOTAN)
   # instead of failing the compile. Both flags go off together: the
   # source list compiles exdsa_ecdhkem.cpp when either one is enabled.
   # The FFI loader probe links the library, unlike the module macro checks.
-  set(CMAKE_REQUIRED_LIBRARIES ${BOTAN_LIBRARIES})
+  # A static Botan archive depends on the thread library: on glibc Linux the
+  # probe's link dies inside Botan's own thread users (pthread_setname_np,
+  # pthread_create, ...) unless -lpthread is carried along, which would make
+  # check_cxx_symbol_exists() report false and silently drop both gated
+  # features (#2667). macOS folds pthread into libSystem and never sees this.
+  find_package(Threads REQUIRED)
+  set(CMAKE_REQUIRED_LIBRARIES ${BOTAN_LIBRARIES} Threads::Threads)
   check_cxx_symbol_exists("botan_pubkey_load_ecdsa_sec1" "botan/ffi.h" _botan_has_sec1_loaders)
   set(CMAKE_REQUIRED_LIBRARIES)
   if(NOT _botan_has_sec1_loaders)
@@ -427,8 +433,15 @@ if(CRYPTO_BACKEND_OPENSSL)
     set(ENABLE_AEAD_GCM Off CACHE STRING "Auto -> Off as no support" FORCE)
     set(ENABLE_AEAD_OCB Off)
   endif()
-  openssl_nope(ENABLE_SM2 "it's on our roadmap, see https://github.com/rnpgp/rnp/issues/1877")
-  #resolve_feature_state(ENABLE_SM2 "SM2;SM3;SM4-ECB")
+  if(CRYPTO_BACKEND_OPENSSL3)
+    resolve_feature_state(ENABLE_SM2 "SM2;SM3;SM4-ECB")
+  else()
+    # LibreSSL ships none of SM2, SM3 and SM4. OpenSSL 1.1.1 does have them, but its
+    # RSA methods only accept a fixed list of digests which does not include SM3, so
+    # an RSA primary key can neither bind an SM2 subkey nor verify such a binding.
+    # Keep the feature off for both, see https://github.com/rnpgp/rnp/issues/1877.
+    openssl_nope(ENABLE_SM2 "it needs OpenSSL 3.0+, which is the first release whose RSA methods accept SM3, see https://github.com/rnpgp/rnp/issues/1877")
+  endif()
   openssl_nope(ENABLE_TWOFISH "Twofish isn't and won't be supported by OpenSSL, see https://github.com/openssl/openssl/issues/2046")
   if(CRYPTO_BACKEND_OPENSSL3)
     # Argon2 KDFs are available since OpenSSL 3.2
@@ -452,7 +465,7 @@ configure_file(config.h.in config.h)
 # generate a version.h
 configure_file(version.h.in version.h)
 # append enabled features defines
-set(HAS_FEATURES BRAINPOOL IDEA BLOWFISH CAST5 RIPEMD160 AEAD AEAD_EAX AEAD_GCM AEAD_OCB SM2 TWOFISH)
+set(HAS_FEATURES BRAINPOOL IDEA BLOWFISH CAST5 RIPEMD160 AEAD AEAD_EAX AEAD_GCM AEAD_OCB SM2 TWOFISH G10)
 list(SORT HAS_FEATURES)
 set(HAS_FEATURES_MACROS "")
 foreach(FEATURE ${HAS_FEATURES})
@@ -489,6 +502,7 @@ if(CRYPTO_BACKEND_OPENSSL)
     crypto/symmetric_ossl.cpp
     crypto/signatures.cpp
     crypto/mem_ossl.cpp
+    crypto/secure_bytes.cpp
     crypto/cipher.cpp
     crypto/cipher_ossl.cpp
   )
@@ -497,7 +511,6 @@ if(CRYPTO_BACKEND_OPENSSL)
   endif()
   if(ENABLE_CRYPTO_REFRESH OR ENABLE_PQC)
     list(APPEND CRYPTO_SOURCES
-        crypto/secure_bytes.cpp
         crypto/hkdf.cpp
         crypto/hkdf_ossl.cpp
         crypto/ed25519_ed448_ossl.cpp
@@ -542,6 +555,7 @@ elseif(CRYPTO_BACKEND_BOTAN)
     crypto/symmetric.cpp
     crypto/signatures.cpp
     crypto/mem.cpp
+    crypto/secure_bytes.cpp
     crypto/cipher.cpp
     crypto/cipher_botan.cpp
   )
@@ -550,7 +564,6 @@ elseif(CRYPTO_BACKEND_BOTAN)
   endif()
   if(ENABLE_CRYPTO_REFRESH OR ENABLE_PQC)
     list(APPEND CRYPTO_SOURCES
-        crypto/secure_bytes.cpp
         crypto/exdsa_ecdhkem.cpp
         crypto/x25519_x448.cpp
         crypto/ed25519_ed448.cpp
@@ -578,8 +591,10 @@ else()
   message(FATAL_ERROR "Unknown crypto backend: ${CRYPTO_BACKEND}.")
 endif()
 list(APPEND CRYPTO_SOURCES crypto/backend_version.cpp)
+# Backend-independent: the single-source algorithm registry.
+list(APPEND CRYPTO_SOURCES crypto/alg_registry.cpp)
 
-# sha11collisiondetection sources
+# SHA-1 with collision detection
 list(APPEND CRYPTO_SOURCES crypto/hash_sha1cd.cpp crypto/sha1cd/sha1.c crypto/sha1cd/ubc_check.c)
 
 
@@ -588,6 +603,15 @@ if(ENABLE_CRYPTO_REFRESH)
   list(APPEND CRYPTO_REFRESH_SOURCES
     ../librepgp/v2_seipd.cpp
     )
+endif()
+
+# The G10 key store needs the sexpp library, so a build without it
+# (ENABLE_G10=Off, see issue #2252) compiles a stub instead: the symbols stay in
+# place, and the G10 operations fail instead of doing nothing silently.
+if(ENABLE_G10)
+  set(LIBREKEY_G10_SOURCES ../librekey/key_store_g10.cpp)
+else()
+  set(LIBREKEY_G10_SOURCES ../librekey/key_store_g10_disabled.cpp)
 endif()
 
 add_library(librnp-obj OBJECT
@@ -604,7 +628,7 @@ add_library(librnp-obj OBJECT
   ${CRYPTO_REFRESH_SOURCES}
 
   # librekey
-  ../librekey/key_store_g10.cpp
+  ${LIBREKEY_G10_SOURCES}
   ../librekey/key_store_kbx.cpp
   ../librekey/key_store_pgp.cpp
   ../librekey/rnp_key_store.cpp
@@ -622,6 +646,7 @@ add_library(librnp-obj OBJECT
   entropy_encoding.cpp
   pass-provider.cpp
   rawpacket.cpp
+  packet_metadata.cpp
   sig_subpacket.cpp
   key_material.cpp
   enc_material.cpp
@@ -630,18 +655,11 @@ add_library(librnp-obj OBJECT
   userid.cpp
   keygen.cpp
   key.cpp
+  smartcard.cpp
+  pkcs11.cpp
+  ffi-operations.cpp
   rnp.cpp
 )
-
-get_target_property(_comp_options librnp-obj COMPILE_OPTIONS)
-string(REGEX MATCH "\\-fsanitize=[a-z,]*undefined" _comp_sanitizers "${_comp_options}" "${CMAKE_C_FLAGS}")
-if (ENABLE_SANITIZERS OR _comp_sanitizers)
-  # sha1cd attempts to use unaligned access for optimisations on intel CPUs
-  # CFLAGS is checked as sanitizers may be enabled without CMake var
-  set_source_files_properties(crypto/sha1cd/sha1.c
-    PROPERTIES COMPILE_DEFINITIONS "SHA1DC_FORCE_ALIGNED_ACCESS"
-  )
-endif()
 
 set_target_properties(librnp-obj PROPERTIES POSITION_INDEPENDENT_CODE ON)
 # Expose FIPS mode to the C++ sources as the RNP_FIPS_MODE preprocessor macro.
@@ -661,16 +679,24 @@ target_include_directories(librnp-obj
   PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${PROJECT_SOURCE_DIR}/src"
-    "${SEXPP_INCLUDE_DIRS}"
 )
+if(ENABLE_G10)
+  target_include_directories(librnp-obj PRIVATE "${SEXPP_INCLUDE_DIRS}")
+endif()
 target_link_libraries(librnp-obj PRIVATE)
+if (CMAKE_DL_LIBS)
+  target_link_libraries(librnp-obj PRIVATE ${CMAKE_DL_LIBS})
+endif()
 if (CRYPTO_BACKEND_BOTAN)
   target_link_libraries(librnp-obj PRIVATE Botan::Botan)
 elseif (CRYPTO_BACKEND_OPENSSL)
   target_link_libraries(librnp-obj PRIVATE OpenSSL::Crypto)
 endif()
 
-target_link_libraries(librnp-obj PRIVATE ${SEXPP_TARGET})
+# sexpp is needed for the G10 key store only
+if(ENABLE_G10)
+  target_link_libraries(librnp-obj PRIVATE ${SEXPP_TARGET})
+endif()
 
 set_target_properties(librnp-obj PROPERTIES CXX_VISIBILITY_PRESET hidden)
 if (TARGET BZip2::BZip2)
@@ -730,7 +756,9 @@ foreach (prop LINK_LIBRARIES INTERFACE_LINK_LIBRARIES INCLUDE_DIRECTORIES INTERF
   if (NOT val MATCHES "-NOTFOUND$")
     if (BUILD_SHARED_LIBS)
       set_property(TARGET librnp-static PROPERTY ${prop} ${val})
-      list(REMOVE_ITEM val "$<LINK_ONLY:${SEXPP_TARGET}>")
+      if(ENABLE_G10)
+        list(REMOVE_ITEM val "$<LINK_ONLY:${SEXPP_TARGET}>")
+      endif()
       set_property(TARGET librnp PROPERTY ${prop} ${val})
     else()
       set_property(TARGET librnp PROPERTY ${prop} ${val})
@@ -739,15 +767,12 @@ foreach (prop LINK_LIBRARIES INTERFACE_LINK_LIBRARIES INCLUDE_DIRECTORIES INTERF
 
 endforeach()
 
-set(EXPERIMENTAL_FEATURES "")
+set(FEATURE_DEFINES "")
 if (ENABLE_CRYPTO_REFRESH)
-  set(EXPERIMENTAL_FEATURES "${EXPERIMENTAL_FEATURES}\n#define RNP_EXPERIMENTAL_CRYPTO_REFRESH\n")
+  set(FEATURE_DEFINES "${FEATURE_DEFINES}\n#define RNP_CRYPTO_REFRESH\n")
 endif()
 if(ENABLE_PQC)
-  set(EXPERIMENTAL_FEATURES "${EXPERIMENTAL_FEATURES}\n#define RNP_EXPERIMENTAL_PQC\n")
-endif()
-if(NOT EXPERIMENTAL_FEATURES STREQUAL "")
-  message(WARNING "One or more experimental features are enabled. Use it on your own risk.")
+  set(FEATURE_DEFINES "${FEATURE_DEFINES}\n#define RNP_PQC\n")
 endif()
 
 generate_export_header(librnp
@@ -756,7 +781,7 @@ generate_export_header(librnp
   EXPORT_FILE_NAME rnp/rnp_export.h
   STATIC_DEFINE RNP_STATIC
   INCLUDE_GUARD_NAME RNP_EXPORT
-  CUSTOM_CONTENT_FROM_VARIABLE EXPERIMENTAL_FEATURES
+  CUSTOM_CONTENT_FROM_VARIABLE FEATURE_DEFINES
 )
 
 # This has precedence and can cause some confusion when the binary
@@ -801,22 +826,18 @@ if (BUILD_SHARED_LIBS)
   endif(WIN32)
 else(BUILD_SHARED_LIBS)
 # static libraries
-# install libsexpp unless system-installed libsexpp is used
-  if (SYSTEM_LIBSEXPP)
-    install(TARGETS librnp
-      EXPORT rnp-targets
-      ARCHIVE
-        DESTINATION  "${CMAKE_INSTALL_LIBDIR}"
-        COMPONENT development
-    )
-  else (SYSTEM_LIBSEXPP)
-    install(TARGETS librnp sexpp
+# libsexpp is installed as well, unless the G10 key store is disabled or a
+# system-installed libsexpp is used
+  set(LIBRNP_STATIC_INSTALL_TARGETS librnp)
+  if (ENABLE_G10 AND NOT SYSTEM_LIBSEXPP)
+    list(APPEND LIBRNP_STATIC_INSTALL_TARGETS sexpp)
+  endif ()
+  install(TARGETS ${LIBRNP_STATIC_INSTALL_TARGETS}
     EXPORT rnp-targets
     ARCHIVE
       DESTINATION  "${CMAKE_INSTALL_LIBDIR}"
       COMPONENT development
     )
-  endif (SYSTEM_LIBSEXPP)
 endif(BUILD_SHARED_LIBS)
 
 # install headers
@@ -911,7 +932,11 @@ endif ()
 # A shared librnp has sexpp linked in, and a static librnp built with the
 # bundled sexpp is exported together with it (rnp::sexpp), so sexpp is an
 # external dependency only for a static librnp built with SYSTEM_LIBSEXPP.
-if (NOT BUILD_SHARED_LIBS AND SYSTEM_LIBSEXPP)
+# A build without the G10 key store does not use sexpp at all.
+if (NOT ENABLE_G10)
+  set(RNP_CONFIG_SEXPP_DEPENDENCY
+      "# sexpp is not used: the G10 key store is disabled in this build")
+elseif (NOT BUILD_SHARED_LIBS AND SYSTEM_LIBSEXPP)
   set(RNP_CONFIG_SEXPP_DEPENDENCY "find_dependency(sexpp 0.8.7)")
 else ()
   set(RNP_CONFIG_SEXPP_DEPENDENCY
@@ -1007,4 +1032,8 @@ endif()
 # Build and install man page
 if (ENABLE_DOC)
   add_adoc_man("${CMAKE_CURRENT_SOURCE_DIR}/librnp.3.adoc" ${RNP_VERSION})
+endif()
+
+if (ENABLE_SOPV)
+  include("${CMAKE_CURRENT_SOURCE_DIR}/../sopv/sopv.cmake")
 endif()

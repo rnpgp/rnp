@@ -30,6 +30,9 @@ on:
       - 'release/**'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   dispatch:
     name: Dispatch dependent repositories
@@ -40,7 +43,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Dispatch dependent repositories
-        uses: peter-evans/repository-dispatch@v4
+        uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4
         with:
           token: ${{ secrets.RNP_CI_PAT_TOKEN }}
           repository: rnpgp/${{ matrix.repo }}

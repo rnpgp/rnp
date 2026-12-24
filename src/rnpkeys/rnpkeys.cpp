@@ -1,26 +1,23 @@
 /*
- * Copyright (c) 2017-2023, [Ribose Inc](https://www.ribose.com).
- * Copyright (c) 2009 The NetBSD Foundation, Inc.
+ * Copyright (c) 2017-2026, Ribose Inc.
  * All rights reserved.
- *
- * This code is originally derived from software contributed to
- * The NetBSD Foundation by Alistair Crooks (agc@netbsd.org), and
- * carried further by Ribose Inc (https://www.ribose.com).
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
  * are met:
+ *
  * 1. Redistributions of source code must retain the above copyright
  *    notice, this list of conditions and the following disclaimer.
+ *
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
  *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
- * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
- * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS
- * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+ * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
  * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
  * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
  * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
@@ -28,134 +25,19 @@
  * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
  * POSSIBILITY OF SUCH DAMAGE.
  */
+
 /* Command line program to perform rnp operations */
 
 #ifdef _MSC_VER
 #include "uniwin.h"
-#else
-#include <getopt.h>
 #endif
 #include <string.h>
 #include <stdarg.h>
+#include "cli/cli_options.h"
 #include "rnpkeys.h"
+#include "defaults.h"
 #include "str-utils.h"
 #include <set>
-
-const char *usage =
-  "Manipulate OpenPGP keys and keyrings.\n"
-  "Usage: rnpkeys --command [options] [files]\n"
-  "Commands:\n"
-  "  -h, --help              This help message.\n"
-  "  -V, --version           Print RNP version information.\n"
-  "  -g, --generate-key      Generate a new keypair (default is RSA).\n"
-  "    --userid              Specify key's userid.\n"
-  "    --alg                 Set primary key algorithm (default is RSA).\n"
-  "    --sub-alg             Add a subkey with the specified algorithm.\n"
-  "    --expert              Select key type, size, and additional parameters.\n"
-  "    --numbits             Override default key size (2048).\n"
-  "    --expiration          Set key and subkey expiration time.\n"
-  "    --cipher              Set cipher used to encrypt a secret key.\n"
-  "    --hash                Set hash which is used for key derivation.\n"
-  "    --allow-weak-hash     Allow usage of a weak hash algorithm.\n"
-  "    --allow-sha1-key-sigs Allow usage of a SHA-1 key signatures.\n"
-  "  -l, --list-keys         List keys in the keyrings.\n"
-  "    --secret              List secret keys instead of public ones.\n"
-  "    --with-sigs           List signatures as well.\n"
-  "  --import                Import keys or signatures.\n"
-  "  --import-keys           Import keys.\n"
-  "  --import-sigs           Import signatures.\n"
-  "    --permissive          Skip erroring keys/sigs instead of failing.\n"
-  "  --export-key            Export a key.\n"
-  "    --secret              Export a secret key instead of a public.\n"
-  "  --export-autocrypt-key  Export a key in Autocrypt format.\n"
-  "    --userid              Override which UID to embed in the Autocrypt export.\n"
-  "  --export-rev            Export a key's revocation.\n"
-  "    --rev-type            Set revocation type.\n"
-  "    --rev-reason          Human-readable reason for revocation.\n"
-  "  --revoke-key            Revoke a key specified.\n"
-  "  --remove-key            Remove a key specified.\n"
-  "  --edit-key              Edit key properties.\n"
-  "    --add-subkey          Add new subkey.\n"
-  "    --check-cv25519-bits  Check whether Cv25519 subkey bits are correct.\n"
-  "    --fix-cv25519-bits    Fix Cv25519 subkey bits.\n"
-  "    --set-expire          Set key expiration time.\n"
-  "\n"
-  "Other options:\n"
-  "  --homedir               Override home directory (default is ~/.rnp/).\n"
-  "  --password              Password, which should be used during operation.\n"
-  "  --pass-fd               Read password(s) from the file descriptor.\n"
-  "  --force                 Force operation (like secret key removal).\n"
-  "  --keyfile               Load key(s) only from the file specified.\n"
-  "  --output [file, -]      Write data to the specified file or stdout.\n"
-  "  --overwrite             Overwrite output file without a prompt.\n"
-  "  --notty                 Do not write anything to the TTY.\n"
-  "  --current-time          Override system's time.\n"
-  "  --allow-old-ciphers     Allow to use 64-bit ciphers (CAST5, 3DES, IDEA, BLOWFISH).\n"
-  "\n"
-  "See man page for a detailed listing and explanation.\n"
-  "\n";
-
-struct option options[] = {
-  /* key-management commands */
-  {"list-keys", no_argument, NULL, CMD_LIST_KEYS},
-  {"export", no_argument, NULL, CMD_EXPORT_KEY},
-  {"export-key", optional_argument, NULL, CMD_EXPORT_KEY},
-  {"export-autocrypt-key", optional_argument, NULL, CMD_EXPORT_AUTOCRYPT_KEY},
-  {"import", no_argument, NULL, CMD_IMPORT},
-  {"import-key", no_argument, NULL, CMD_IMPORT_KEYS},
-  {"import-keys", no_argument, NULL, CMD_IMPORT_KEYS},
-  {"import-sigs", no_argument, NULL, CMD_IMPORT_SIGS},
-  {"gen", optional_argument, NULL, CMD_GENERATE_KEY},
-  {"gen-key", optional_argument, NULL, CMD_GENERATE_KEY},
-  {"generate", optional_argument, NULL, CMD_GENERATE_KEY},
-  {"generate-key", optional_argument, NULL, CMD_GENERATE_KEY},
-  {"export-rev", no_argument, NULL, CMD_EXPORT_REV},
-  {"export-revocation", no_argument, NULL, CMD_EXPORT_REV},
-  {"revoke-key", no_argument, NULL, CMD_REVOKE_KEY},
-  {"remove-key", no_argument, NULL, CMD_REMOVE_KEY},
-  {"edit-key", no_argument, NULL, CMD_EDIT_KEY},
-  /* debugging commands */
-  {"help", no_argument, NULL, CMD_HELP},
-  {"version", no_argument, NULL, CMD_VERSION},
-  {"debug", required_argument, NULL, OPT_DEBUG},
-  /* options */
-  {"coredumps", no_argument, NULL, OPT_COREDUMPS},
-  {"keystore-format", required_argument, NULL, OPT_KEY_STORE_FORMAT},
-  {"userid", required_argument, NULL, OPT_USERID},
-  {"with-sigs", no_argument, NULL, OPT_WITH_SIGS},
-  {"hash", required_argument, NULL, OPT_HASH_ALG},
-  {"home", required_argument, NULL, OPT_HOMEDIR},
-  {"homedir", required_argument, NULL, OPT_HOMEDIR},
-  {"numbits", required_argument, NULL, OPT_NUMBITS},
-  {"alg", required_argument, NULL, OPT_ALG},
-  {"sub-alg", required_argument, NULL, OPT_SUB_ALG},
-  {"s2k-iterations", required_argument, NULL, OPT_S2K_ITER},
-  {"s2k-msec", required_argument, NULL, OPT_S2K_MSEC},
-  {"expiration", required_argument, NULL, OPT_EXPIRATION},
-  {"pass-fd", required_argument, NULL, OPT_PASSWDFD},
-  {"password", required_argument, NULL, OPT_PASSWD},
-  {"results", required_argument, NULL, OPT_RESULTS},
-  {"cipher", required_argument, NULL, OPT_CIPHER},
-  {"expert", no_argument, NULL, OPT_EXPERT},
-  {"output", required_argument, NULL, OPT_OUTPUT},
-  {"overwrite", no_argument, NULL, OPT_OVERWRITE},
-  {"force", no_argument, NULL, OPT_FORCE},
-  {"secret", no_argument, NULL, OPT_SECRET},
-  {"rev-type", required_argument, NULL, OPT_REV_TYPE},
-  {"rev-reason", required_argument, NULL, OPT_REV_REASON},
-  {"permissive", no_argument, NULL, OPT_PERMISSIVE},
-  {"notty", no_argument, NULL, OPT_NOTTY},
-  {"fix-cv25519-bits", no_argument, NULL, OPT_FIX_25519_BITS},
-  {"check-cv25519-bits", no_argument, NULL, OPT_CHK_25519_BITS},
-  {"add-subkey", no_argument, NULL, OPT_ADD_SUBKEY},
-  {"set-expire", required_argument, NULL, OPT_SET_EXPIRE},
-  {"current-time", required_argument, NULL, OPT_CURTIME},
-  {"allow-old-ciphers", no_argument, NULL, OPT_ALLOW_OLD_CIPHERS},
-  {"allow-weak-hash", no_argument, NULL, OPT_ALLOW_WEAK_HASH},
-  {"allow-sha1-key-sigs", no_argument, NULL, OPT_ALLOW_SHA1},
-  {"keyfile", required_argument, NULL, OPT_KEYFILE},
-  {NULL, 0, NULL, 0},
-};
 
 /* list keys */
 static bool
@@ -170,7 +52,8 @@ print_keys_info(cli_rnp_t *rnp, FILE *fp, const char *filter)
         fprintf(fp, "Key(s) not found.\n");
         return false;
     }
-    fprintf(fp, "%d key%s found\n", (int) keys.size(), (keys.size() == 1) ? "" : "s");
+    const char *plural = keys.size() == 1 ? "" : "s";
+    fprintf(fp, "%d key%s found\n", (int) keys.size(), plural);
     for (auto key : keys) {
         cli_rnp_print_key_info(fp, rnp->ffi, key, psecret, psigs);
     }
@@ -179,6 +62,40 @@ print_keys_info(cli_rnp_t *rnp, FILE *fp, const char *filter)
     /* clean up */
     clear_key_handles(keys);
     return true;
+}
+
+/* Under --verbose, report which key rnpkeys is about to process, so a failure in the
+ * middle of a multi-key import can be traced to the specific key (see issue #1146). */
+static void
+verbose_processing_key(const rnp_cfg &cfg, size_t keynum, const std::string &inname)
+{
+    if (!cfg.get_bool(CFG_VERBOSE)) {
+        return;
+    }
+    ERR_MSG("Processing key %zu from '%s'.", keynum, inname.c_str());
+}
+
+/* Under --verbose, report at which key the import stopped, naming the last key which was
+ * processed successfully. */
+static void
+verbose_stopped_at_key(const rnp_cfg &    cfg,
+                       size_t             keynum,
+                       const std::string &inname,
+                       const std::string &prev_fprint)
+{
+    if (!cfg.get_bool(CFG_VERBOSE)) {
+        return;
+    }
+    if (prev_fprint.empty()) {
+        ERR_MSG("Stopped at key %zu from '%s', no keys were processed before it.",
+                keynum,
+                inname.c_str());
+    } else {
+        ERR_MSG("Stopped at key %zu from '%s', which follows the key with fingerprint %s.",
+                keynum,
+                inname.c_str(),
+                prev_fprint.c_str());
+    }
 }
 
 static bool
@@ -191,6 +108,10 @@ import_keys(cli_rnp_t *rnp, rnp_input_t input, const std::string &inname)
     bool                  updated = false;
     size_t                unchanged_keys = 0;
     size_t                processed_keys = 0;
+    /* number of the last successfully processed key, starts from 1 */
+    size_t keynum = 0;
+    /* fingerprint of the last successfully processed key */
+    std::string last_fprint;
 
     uint32_t flags = RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SECRET_KEYS |
                      RNP_LOAD_SAVE_SINGLE | RNP_LOAD_SAVE_BASE64;
@@ -211,13 +132,18 @@ import_keys(cli_rnp_t *rnp, rnp_input_t input, const std::string &inname)
         if (ret && updated) {
             /* some keys were imported, but then error occurred */
             ERR_MSG("warning: not all data was processed.");
+            verbose_stopped_at_key(rnp->cfg(), keynum + 1, inname, last_fprint);
             res = true;
             break;
         }
         if (ret) {
             ERR_MSG("failed to import key(s) from %s, stopping.", inname.c_str());
+            verbose_stopped_at_key(rnp->cfg(), keynum + 1, inname, last_fprint);
             break;
         }
+        /* the key is announced only once it is imported: the attempt which hits the end
+         * of the input does not correspond to a key */
+        verbose_processing_key(rnp->cfg(), ++keynum, inname);
 
         // print information about imported key(s)
         nlohmann::ordered_json jso;
@@ -242,6 +168,9 @@ import_keys(cli_rnp_t *rnp, rnp_input_t input, const std::string &inname)
               keyinfo.contains("fingerprint") && keyinfo["fingerprint"].is_string() ?
                      keyinfo["fingerprint"].get_ptr<const std::string *>()->c_str() :
                      nullptr;
+            if (fphex) {
+                last_fprint = fphex;
+            }
 
             if (pub_status == "new") {
                 new_pub_keys.insert(fphex);
@@ -290,6 +219,8 @@ import_keys(cli_rnp_t *rnp, rnp_input_t input, const std::string &inname)
         // save public and secret keyrings
         if (!cli_rnp_save_keyrings(rnp)) {
             ERR_MSG("failed to save keyrings");
+            /* keys were imported to the memory only, so the operation is failed */
+            res = false;
         }
     }
     return res;
@@ -375,6 +306,12 @@ import(cli_rnp_t *rnp, const std::string &spec, int cmd)
         rnp_buffer_destroy(contents);
     }
 
+    if (rnp->cfg().get_bool(CFG_VERBOSE)) {
+        ERR_MSG("Importing %s from '%s'.",
+                (cmd == CMD_IMPORT_SIGS) ? "signatures" : "keys",
+                spec.c_str());
+    }
+
     bool res = false;
     switch (cmd) {
     case CMD_IMPORT_KEYS:
@@ -388,14 +325,6 @@ import(cli_rnp_t *rnp, const std::string &spec, int cmd)
     }
     rnp_input_destroy(input);
     return res;
-}
-
-/* print a usage message */
-void
-print_usage(const char *usagemsg)
-{
-    cli_rnp_print_praise();
-    puts(usagemsg);
 }
 
 /* do a command once for a specified file 'f' */
@@ -470,186 +399,20 @@ rnp_cmd(cli_rnp_t *rnp, optdefs_t cmd, const char *f)
         }
         return rnp->edit_key(f);
     }
+    case CMD_SHOW_PHOTO: {
+        if (!f) {
+            ERR_MSG("You need to specify a key to extract the photo from.");
+            return false;
+        }
+        return rnp->show_photo(f);
+    }
     case CMD_VERSION:
         cli_rnp_print_praise();
         return true;
     case CMD_HELP:
     default:
-        print_usage(usage);
-        return true;
-    }
-}
-
-/* set the option */
-bool
-setoption(rnp_cfg &cfg, optdefs_t *cmd, int val, const char *arg)
-{
-    switch (val) {
-    case OPT_COREDUMPS:
-#ifdef _WIN32
-        ERR_MSG("warning: --coredumps doesn't make sense on windows systems.");
-#endif
-        cfg.set_bool(CFG_COREDUMPS, true);
-        return true;
-    case CMD_GENERATE_KEY:
-        cfg.set_bool(CFG_NEEDSSECKEY, true);
-        *cmd = (optdefs_t) val;
-        return true;
-    case OPT_EXPERT:
-        cfg.set_bool(CFG_EXPERT, true);
-        return true;
-    case CMD_LIST_KEYS:
-    case CMD_EXPORT_KEY:
-    case CMD_EXPORT_AUTOCRYPT_KEY:
-    case CMD_EXPORT_REV:
-    case CMD_REVOKE_KEY:
-    case CMD_REMOVE_KEY:
-    case CMD_EDIT_KEY:
-    case CMD_IMPORT:
-    case CMD_IMPORT_KEYS:
-    case CMD_IMPORT_SIGS:
-    case CMD_HELP:
-    case CMD_VERSION:
-        *cmd = (optdefs_t) val;
-        return true;
-    /* options */
-    case OPT_KEY_STORE_FORMAT:
-        cfg.set_str(CFG_KEYSTOREFMT, arg);
-        return true;
-    case OPT_USERID:
-        cfg.add_str(CFG_USERID, arg);
-        return true;
-    case OPT_HOMEDIR:
-        cfg.set_str(CFG_HOMEDIR, arg);
-        return true;
-    case OPT_NUMBITS: {
-        int bits = 0;
-        if (!rnp::str_to_int(arg, bits) || (bits < 1024) || (bits > 16384)) {
-            ERR_MSG("wrong bits value: %s", arg);
-            return false;
-        }
-        cfg.set_int(CFG_NUMBITS, bits);
-        return true;
-    }
-    case OPT_ALG:
-        cfg.set_str(CFG_KG_PRIMARY_ALG, arg);
-        return true;
-    case OPT_SUB_ALG:
-        cfg.set_str(CFG_KG_SUBKEY_ALG, arg);
-        return true;
-    case OPT_ALLOW_WEAK_HASH:
-        cfg.set_bool(CFG_WEAK_HASH, true);
-        return true;
-    case OPT_ALLOW_SHA1:
-        cfg.set_bool(CFG_ALLOW_SHA1, true);
-        return true;
-    case OPT_HASH_ALG:
-        return cli_rnp_set_hash(cfg, arg);
-    case OPT_S2K_ITER: {
-        int iterations = atoi(arg);
-        if (!iterations) {
-            ERR_MSG("Wrong iterations value: %s", arg);
-            return false;
-        }
-        cfg.set_int(CFG_S2K_ITER, iterations);
-        return true;
-    }
-    case OPT_EXPIRATION:
-        cfg.set_str(CFG_KG_PRIMARY_EXPIRATION, arg);
-        cfg.set_str(CFG_KG_SUBKEY_EXPIRATION, arg);
-#if defined(ENABLE_PQC)
-        cfg.set_str(CFG_KG_SUBKEY_2_EXPIRATION, arg);
-#endif
-        return true;
-    case OPT_S2K_MSEC: {
-        int msec = 0;
-        if (!rnp::str_to_int(arg, msec) || !msec) {
-            ERR_MSG("Invalid s2k msec value: %s", arg);
-            return false;
-        }
-        cfg.set_int(CFG_S2K_MSEC, msec);
-        return true;
-    }
-    case OPT_PASSWDFD:
-        cfg.set_str(CFG_PASSFD, arg);
-        return true;
-    case OPT_PASSWD:
-        cfg.set_str(CFG_PASSWD, arg);
-        return true;
-    case OPT_RESULTS:
-        cfg.set_str(CFG_IO_RESS, arg);
-        return true;
-    case OPT_CIPHER:
-        return cli_rnp_set_cipher(cfg, arg);
-    case OPT_DEBUG:
-        ERR_MSG("Option --debug is deprecated, ignoring.");
-        return true;
-    case OPT_OUTPUT:
-        if (!arg) {
-            ERR_MSG("No output filename argument provided");
-            return false;
-        }
-        cfg.set_str(CFG_OUTFILE, arg);
-        return true;
-    case OPT_OVERWRITE:
-        cfg.set_bool(CFG_OVERWRITE, true);
-        return true;
-    case OPT_FORCE:
-        cfg.set_bool(CFG_FORCE, true);
-        return true;
-    case OPT_SECRET:
-        cfg.set_bool(CFG_SECRET, true);
-        return true;
-    case OPT_WITH_SIGS:
-        cfg.set_bool(CFG_WITH_SIGS, true);
-        return true;
-    case OPT_REV_TYPE: {
-        std::string revtype = arg;
-        if (revtype == "0") {
-            revtype = "no";
-        } else if (revtype == "1") {
-            revtype = "superseded";
-        } else if (revtype == "2") {
-            revtype = "compromised";
-        } else if (revtype == "3") {
-            revtype = "retired";
-        }
-        cfg.set_str(CFG_REV_TYPE, revtype);
-        return true;
-    }
-    case OPT_REV_REASON:
-        cfg.set_str(CFG_REV_REASON, arg);
-        return true;
-    case OPT_PERMISSIVE:
-        cfg.set_bool(CFG_PERMISSIVE, true);
-        return true;
-    case OPT_NOTTY:
-        cfg.set_bool(CFG_NOTTY, true);
-        return true;
-    case OPT_FIX_25519_BITS:
-        cfg.set_bool(CFG_FIX_25519_BITS, true);
-        return true;
-    case OPT_CHK_25519_BITS:
-        cfg.set_bool(CFG_CHK_25519_BITS, true);
-        return true;
-    case OPT_CURTIME:
-        cfg.set_str(CFG_CURTIME, arg);
-        return true;
-    case OPT_ALLOW_OLD_CIPHERS:
-        cfg.set_bool(CFG_ALLOW_OLD_CIPHERS, true);
-        return true;
-    case OPT_ADD_SUBKEY:
-        cfg.set_bool(CFG_ADD_SUBKEY, true);
-        return true;
-    case OPT_SET_EXPIRE:
-        cfg.set_str(CFG_SET_KEY_EXPIRE, arg);
-        return true;
-    case OPT_KEYFILE:
-        cfg.set_str(CFG_KEYFILE, arg);
-        cfg.set_bool(CFG_KEYSTORE_DISABLED, true);
-        return true;
-    default:
-        *cmd = CMD_HELP;
+        cli_rnp_print_praise();
+        fputs(cli::render_help(cli::App::Rnpkeys).c_str(), stdout);
         return true;
     }
 }
@@ -660,6 +423,12 @@ rnpkeys_init(cli_rnp_t &rnp, const rnp_cfg &cfg)
     rnp_cfg rnpcfg;
     rnpcfg.load_defaults();
     rnpcfg.set_int(CFG_NUMBITS, DEFAULT_RSA_NUMBITS);
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    if ((cfg.get_str(CFG_KG_PRIMARY_ALG) == RNP_ALGNAME_PERSISTENT_SYMMETRIC) &&
+        !cfg.has(CFG_NUMBITS)) {
+        rnpcfg.set_int(CFG_NUMBITS, 256);
+    }
+#endif
     rnpcfg.set_str(CFG_IO_RESS, "<stdout>");
     rnpcfg.copy(cfg);
 

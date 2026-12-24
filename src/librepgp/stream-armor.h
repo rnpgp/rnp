@@ -56,7 +56,8 @@ rnp_result_t init_armored_src(pgp_source_t *src,
  **/
 rnp_result_t init_armored_dst(pgp_dest_t *      dst,
                               pgp_dest_t *      writedst,
-                              pgp_armored_msg_t msgtype);
+                              pgp_armored_msg_t msgtype,
+                              bool              crlf = true);
 
 /* @brief Dearmor the source, outputting binary data
  * @param src initialized source with armored data
@@ -102,9 +103,9 @@ rnp_result_t armored_dst_set_line_length(pgp_dest_t *dst, size_t llen);
 namespace rnp {
 
 class ArmoredSource : public Source {
-    pgp_source_t &readsrc_;
-    bool          armored_;
-    bool          multiple_;
+    BorrowedSource readsrc_;
+    bool           armored_;
+    bool           multiple_;
 
   public:
     static const uint32_t AllowBinary;
@@ -129,15 +130,17 @@ class ArmoredSource : public Source {
 };
 
 class ArmoredDest : public Dest {
-    pgp_dest_t &writedst_;
+    BorrowedDest writedst_;
 
   public:
     ArmoredDest(const ArmoredDest &) = delete;
     ArmoredDest(ArmoredDest &&) = delete;
 
-    ArmoredDest(pgp_dest_t &writedst, pgp_armored_msg_t msgtype) : Dest(), writedst_(writedst)
+    /* crlf = false selects LF-only line endings; the reader accepts both. */
+    ArmoredDest(pgp_dest_t &writedst, pgp_armored_msg_t msgtype, bool crlf = true)
+        : Dest(), writedst_(writedst)
     {
-        auto ret = init_armored_dst(&dst_, &writedst_, msgtype);
+        auto ret = init_armored_dst(&dst_, &writedst_.get(), msgtype, crlf);
         if (ret) {
             throw rnp::rnp_exception(ret);
         }
@@ -145,7 +148,7 @@ class ArmoredDest : public Dest {
 
     ~ArmoredDest()
     {
-        if (!discard_) {
+        if (!discard_ && !closed_) {
             dst_finish(&dst_);
         }
     }

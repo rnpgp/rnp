@@ -34,6 +34,9 @@
  */
 TEST_F(rnp_tests, test_load_g23)
 {
+    if (!g10_enabled()) {
+        GTEST_SKIP() << "G10 key store support is disabled in this build";
+    }
     rnp::KeyProvider key_provider(rnp_key_provider_store);
 
     /* another store */
@@ -45,35 +48,32 @@ TEST_F(rnp_tests, test_load_g23)
     key_provider.userdata = pub_store;
     assert_true(sec_store->load(&key_provider));
 
-#ifdef CRYPTO_BACKEND_BOTAN
-    /*  GnuPG extended key format requires AEAD support that is available for BOTAN backend
-       only https://github.com/rnpgp/rnp/issues/1642 (???)
-    */
-    /* dsa/elg key */
-    assert_true(test_load_gpg_check_key(pub_store, sec_store, "2651229E2D4DADF5"));
-    assert_true(test_load_gpg_check_key(pub_store, sec_store, "740AB758FAF0D5B7"));
+    /* The GnuPG extended key format protects the keys with the OCB mode, which is not
+     * implemented by every backend. */
+    if (ocb_mode_supported()) {
+        /* dsa/elg key */
+        assert_true(test_load_gpg_check_key(pub_store, sec_store, "2651229E2D4DADF5"));
+        assert_true(test_load_gpg_check_key(pub_store, sec_store, "740AB758FAF0D5B7"));
 
-    /* rsa/rsa key */
-    assert_true(test_load_gpg_check_key(pub_store, sec_store, "D1EF5C27C1F76F88"));
-    assert_true(test_load_gpg_check_key(pub_store, sec_store, "1F4E4EBC86A6E667"));
+        /* rsa/rsa key */
+        assert_true(test_load_gpg_check_key(pub_store, sec_store, "D1EF5C27C1F76F88"));
+        assert_true(test_load_gpg_check_key(pub_store, sec_store, "1F4E4EBC86A6E667"));
 
-    /* ed25519 key */
-    assert_true(test_load_gpg_check_key(pub_store, sec_store, "4F92A7A7B285CA0F"));
+        /* ed25519 key */
+        assert_true(test_load_gpg_check_key(pub_store, sec_store, "4F92A7A7B285CA0F"));
 
-    /* ed25519/cv25519 key */
-    assert_true(test_load_gpg_check_key(pub_store, sec_store, "0C96377D972E906C"));
-    assert_true(test_load_gpg_check_key(pub_store, sec_store, "8270B09D57420327"));
+        /* ed25519/cv25519 key */
+        assert_true(test_load_gpg_check_key(pub_store, sec_store, "0C96377D972E906C"));
+        assert_true(test_load_gpg_check_key(pub_store, sec_store, "8270B09D57420327"));
 
-    /* p-256/p-256 key */
-    assert_true(test_load_gpg_check_key(pub_store, sec_store, "AA1DEBEA6C10FCC6"));
-    assert_true(test_load_gpg_check_key(pub_store, sec_store, "8F511690EADC47F8"));
+        /* p-256/p-256 key */
+        assert_true(test_load_gpg_check_key(pub_store, sec_store, "AA1DEBEA6C10FCC6"));
+        assert_true(test_load_gpg_check_key(pub_store, sec_store, "8F511690EADC47F8"));
 
-    /* p-384/p-384 key */
-    assert_true(test_load_gpg_check_key(pub_store, sec_store, "62774CDB7B085FB6"));
-    assert_true(test_load_gpg_check_key(pub_store, sec_store, "F0D076E2A3876399"));
-#else
-    assert_false(test_load_gpg_check_key(pub_store, sec_store, "2651229E2D4DADF5"));
-#endif // CRYPTO_BACKEND_BOTAN
+        /* p-384/p-384 key */
+        assert_true(test_load_gpg_check_key(pub_store, sec_store, "62774CDB7B085FB6"));
+        assert_true(test_load_gpg_check_key(pub_store, sec_store, "F0D076E2A3876399"));
+    }
 
     /* Wrong id -- no public key*/
     assert_false(test_load_gpg_check_key(pub_store, sec_store, "2651229E2D4DADF6"));

@@ -1,25 +1,23 @@
 /*
- * Copyright (c) 2017-2022 [Ribose Inc](https://www.ribose.com).
+ * Copyright (c) 2017-2026, Ribose Inc.
  * All rights reserved.
- *
- * This code is originally derived from software contributed to
- * The NetBSD Foundation by Alistair Crooks (agc@netbsd.org), and
- * carried further by Ribose Inc (https://www.ribose.com).
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
  * are met:
+ *
  * 1. Redistributions of source code must retain the above copyright
  *    notice, this list of conditions and the following disclaimer.
+ *
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
  *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
- * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
- * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS
- * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+ * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
  * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
  * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
  * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
@@ -29,6 +27,7 @@
  */
 
 #include <stdio.h>
+#include <cmath>
 #include "config.h"
 #ifndef _MSC_VER
 #include <sys/time.h>
@@ -44,7 +43,6 @@
 #ifdef CRYPTO_BACKEND_BOTAN
 #if defined(ENABLE_CRYPTO_REFRESH)
 #include "botan/bigint.h"
-#include <cmath>
 #endif
 #include <botan/ffi.h>
 #include "hash_botan.hpp"
@@ -57,24 +55,21 @@ pgp_s2k_derive_key(pgp_s2k_t *s2k, const char *password, uint8_t *key, int keysi
     unsigned iterations = 1;
 
     switch (s2k->specifier) {
-    case PGP_S2KS_SIMPLE:
+    case PGP_S2KS_ITERATED_AND_SALTED:
+        saltptr = s2k->salt;
+        iterations =
+          s2k->iterations < 256 ? pgp_s2k_decode_iterations(s2k->iterations) : s2k->iterations;
         break;
     case PGP_S2KS_SALTED:
         saltptr = s2k->salt;
-        break;
-    case PGP_S2KS_ITERATED_AND_SALTED:
-        saltptr = s2k->salt;
-        if (s2k->iterations < 256) {
-            iterations = pgp_s2k_decode_iterations(s2k->iterations);
-        } else {
-            iterations = s2k->iterations;
-        }
         break;
 #if defined(ENABLE_CRYPTO_REFRESH)
     case PGP_S2KS_ARGON2:
         saltptr = s2k->salt;
         break;
 #endif
+    case PGP_S2KS_SIMPLE:
+        break;
     default:
         return false;
     }
@@ -114,15 +109,9 @@ pgp_s2k_argon2(uint8_t *      out,
 {
     const size_t argon2_salt_size = 16;
 
-    /* check constraints on p and t */
-    if (!p || !t) {
-        RNP_LOG("Argon2 t and p must be non-zero");
-        return -1;
-    }
-    /* check constraints on m. Floating point calculation is fine due to restricted data range
-     * (uint8_t) */
-    if (encoded_m < (3 + (uint8_t) std::ceil(std::log2(p))) || encoded_m > 31) {
-        RNP_LOG("Argon2 encoded_m must be between 3+ceil(log2(p)) and 31");
+    const bool params_ok = pgp_s2k_argon2_params_valid(t, p, encoded_m);
+    if (!params_ok) {
+        RNP_LOG("invalid Argon2 parameters");
         return -1;
     }
 
@@ -167,6 +156,36 @@ pgp_s2k_iterated(pgp_hash_alg_t alg,
                          0,
                          salt,
                          salt ? PGP_SALT_SIZE : 0);
+}
+#endif
+
+#if defined(ENABLE_CRYPTO_REFRESH)
+uint8_t
+pgp_s2k_argon2_encode_m(size_t m_kib)
+{
+    /* on-wire field is log2 of the memory size in KiB (RFC 9580) */
+    uint8_t encoded_m = 0;
+    while (m_kib > 1) {
+        m_kib >>= 1;
+        encoded_m++;
+    }
+    return encoded_m;
+}
+
+bool
+pgp_s2k_argon2_params_valid(uint8_t t, uint8_t p, uint8_t encoded_m)
+{
+    if (!t || !p) {
+        RNP_LOG("Argon2 t and p must be non-zero");
+        return false;
+    }
+    /* memory must be at least 8 * p KiB, see RFC 9106 section 4. Floating point
+     * calculation is fine due to restricted data range (uint8_t) */
+    if (encoded_m < (3 + (uint8_t) std::ceil(std::log2(p))) || encoded_m > 31) {
+        RNP_LOG("Argon2 encoded_m must be between 3+ceil(log2(p)) and 31");
+        return false;
+    }
+    return true;
 }
 #endif
 

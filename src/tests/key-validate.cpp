@@ -97,13 +97,15 @@ TEST_F(rnp_tests, test_key_validate)
     assert_true(pubring->load());
     assert_true(all_keys_valid(pubring));
 
-    secring =
-      new rnp::KeyStore("data/keyrings/3/private-keys-v1.d", global_ctx, rnp::KeyFormat::G10);
-    rnp::KeyProvider key_provider(rnp_key_provider_store, pubring);
-    assert_true(secring->load(&key_provider));
-    assert_true(all_keys_valid(secring));
+    if (g10_enabled()) {
+        secring = new rnp::KeyStore(
+          "data/keyrings/3/private-keys-v1.d", global_ctx, rnp::KeyFormat::G10);
+        rnp::KeyProvider key_provider(rnp_key_provider_store, pubring);
+        assert_true(secring->load(&key_provider));
+        assert_true(all_keys_valid(secring));
+        delete secring;
+    }
     delete pubring;
-    delete secring;
 
     pubring = new rnp::KeyStore("data/keyrings/4/pubring.pgp", global_ctx);
     assert_true(pubring->load());
@@ -886,6 +888,96 @@ TEST_F(rnp_tests, test_subkey_revocation_compromised_priority)
     delete secring;
 }
 
+/* Add certification revocation signature for the userid */
+static void
+add_uid_revocation(rnp::Key &            key,
+                   uint32_t              uid,
+                   uint64_t              creation,
+                   pgp_revocation_type_t code,
+                   rnp::SecurityContext &ctx)
+{
+    pgp::pkt::Signature rev;
+    key.sign_init(ctx.rng, rev, PGP_HASH_SHA256, creation, key.version());
+    rev.set_type(PGP_SIG_REV_CERT);
+    rev.set_revocation_reason(code, "");
+    key.sign_cert(key.pkt(), key.get_uid(uid).pkt, rev, ctx);
+    key.add_sig(rev, uid);
+}
+
+/* Add userid self-certification signature, issued at the specified time */
+static void
+add_uid_certification(rnp::Key &            key,
+                      uint32_t              uid,
+                      uint64_t              creation,
+                      uint32_t              expiration,
+                      rnp::SecurityContext &ctx)
+{
+    pgp::pkt::Signature cert;
+    key.sign_init(ctx.rng, cert, PGP_HASH_SHA256, creation, key.version());
+    cert.set_type(PGP_CERT_POSITIVE);
+    cert.set_key_flags(key.flags());
+    cert.set_expiration(expiration);
+    key.sign_cert(key.pkt(), key.get_uid(uid).pkt, cert, ctx);
+    key.add_sig(cert, uid);
+}
+
+TEST_F(rnp_tests, test_uid_revocation_recertified)
+{
+    auto secring = new rnp::KeyStore(KEYSIG_PATH "alice-sub-sec.pgp", global_ctx);
+    assert_true(secring->load());
+    rnp::Key *key = nullptr;
+    assert_non_null(key = rnp_tests_key_search(secring, "Alice <alice@rnp>"));
+    pgp_password_provider_t pprov(string_copy_password_callback, (void *) "password");
+    assert_true(key->unlock(pprov));
+    uint64_t       now = global_ctx.time();
+    const uint32_t uid = 0;
+
+    /* userid, certified after the revocation, is not considered as revoked anymore, see
+     * issue #1499 */
+    add_uid_revocation(*key, uid, now - 100, PGP_REVOCATION_NO_LONGER_VALID, global_ctx);
+    key->revalidate(*secring);
+    assert_true(key->get_uid(uid).revoked);
+    assert_false(key->get_uid(uid).valid);
+
+    add_uid_certification(*key, uid, now - 50, 0, global_ctx);
+    key->revalidate(*secring);
+    assert_false(key->get_uid(uid).revoked);
+    assert_true(key->get_uid(uid).valid);
+    assert_true(key->valid());
+    assert_false(key->expired());
+
+    /* revocation, issued after the certification, revokes userid again */
+    add_uid_revocation(*key, uid, now - 10, PGP_REVOCATION_NO_LONGER_VALID, global_ctx);
+    key->revalidate(*secring);
+    assert_true(key->get_uid(uid).revoked);
+    assert_false(key->get_uid(uid).valid);
+    assert_int_equal(key->get_uid(uid).revocation.code, PGP_REVOCATION_NO_LONGER_VALID);
+
+    /* expired certification does not make userid valid again */
+    add_uid_certification(*key, uid, now - 5, 1, global_ctx);
+    key->revalidate(*secring);
+    assert_true(key->get_uid(uid).revoked);
+    assert_false(key->get_uid(uid).valid);
+
+    /* certification, issued after the revocation, makes userid valid again */
+    add_uid_certification(*key, uid, now, 0, global_ctx);
+    key->revalidate(*secring);
+    assert_false(key->get_uid(uid).revoked);
+    assert_true(key->get_uid(uid).valid);
+
+    /* ... unless the key material was compromised: such a revocation could not be overridden
+     * by the later self-signature since it could be issued by an attacker */
+    add_uid_revocation(*key, uid, now + 1, PGP_REVOCATION_COMPROMISED, global_ctx);
+    add_uid_certification(*key, uid, now + 2, 0, global_ctx);
+    key->revalidate(*secring);
+    assert_true(key->get_uid(uid).revoked);
+    assert_false(key->get_uid(uid).valid);
+    assert_int_equal(key->get_uid(uid).revocation.code, PGP_REVOCATION_COMPROMISED);
+
+    key->lock();
+    delete secring;
+}
+
 static pgp::pkt::sigsub::IssuerFingerprint *
 hashed_issuer_fp(pgp::pkt::Signature &sig)
 {
@@ -1158,3 +1250,287 @@ TEST_F(rnp_tests, test_issuer_fp_version_v6)
     assert_non_null(store.search(*search));
 }
 #endif
+
+TEST_F(rnp_tests, test_stripped_key_expired_subkey_validity)
+{
+    const uint64_t now = 1600000000;
+    global_ctx.set_time(now);
+
+    auto test_stripped = [&](bool primary_selfsig) {
+        rnp::KeygenParams keygen(PGP_PKA_RSA, global_ctx);
+        auto &            rsa = dynamic_cast<pgp::RSAKeyParams &>(keygen.key_params());
+        rsa.set_bits(1024);
+        rnp::CertParams cert;
+        cert.userid = "stripped@rnp";
+        rnp::Key sec;
+        rnp::Key pub;
+        assert_true(keygen.generate(cert, sec, pub));
+
+        /* A stripped key has no userids/certifications; optionally it still carries the
+         * primary key's own direct-key self-signature. */
+        if (primary_selfsig) {
+            pgp::pkt::Signature dirsig;
+            sec.sign_init(global_ctx.rng, dirsig, PGP_HASH_SHA256, now, sec.version());
+            dirsig.set_type(PGP_SIG_DIRECT);
+            dirsig.set_key_flags(PGP_KF_CERTIFY | PGP_KF_SIGN);
+            sec.sign_direct(sec.pkt(), dirsig, global_ctx);
+            sec.add_sig(dirsig, rnp::UserID::None);
+            pub.add_sig(dirsig, rnp::UserID::None);
+        }
+
+        /* Add a subkey whose binding expires in 100 seconds. */
+        rnp::Key           subsec;
+        rnp::Key           subpub;
+        rnp::BindingParams binding;
+        binding.flags = PGP_KF_ENCRYPT;
+        binding.key_expiration = 100;
+        pgp_password_provider_t prov = {};
+        assert_true(keygen.generate(binding, sec, pub, subsec, subpub, prov));
+
+        /* Strip the userid and its certification. */
+        sec.del_uid(0);
+        pub.del_uid(0);
+        assert_int_equal(pub.uid_count(), 0);
+
+        rnp::KeyStore keyring(global_ctx);
+        auto *        stored = keyring.add_key(pub);
+        assert_non_null(stored);
+        assert_non_null(keyring.add_key(subpub));
+        stored->revalidate(keyring);
+
+        assert_true(stored->valid());
+        assert_false(stored->expired());
+        auto *stored_sub = keyring.get_subkey(*stored, 0);
+        assert_non_null(stored_sub);
+        assert_true(stored_sub->valid());
+        assert_false(stored_sub->expired());
+
+        /* Advance past the subkey binding expiration. The primary key's validity does
+         * not derive from subkey expiration, so it stays valid; only the subkey
+         * expires. */
+        global_ctx.set_time(now + 1000);
+        stored->revalidate(keyring);
+
+        assert_true(stored->valid());
+        assert_false(stored->expired());
+        assert_int_equal(stored->subkey_count(), 1);
+        stored_sub = keyring.get_subkey(*stored, 0);
+        assert_non_null(stored_sub);
+        assert_false(stored_sub->valid());
+        assert_true(stored_sub->expired());
+        assert_int_equal(stored_sub->expiration(), 100);
+        /* the expired subkey's binding signature itself is still valid */
+        auto *bind_sig = stored_sub->latest_binding();
+        assert_non_null(bind_sig);
+        assert_true(bind_sig->validity.valid());
+        global_ctx.set_time(now);
+    };
+
+    /* stripped key with the primary key's own self-signature */
+    test_stripped(true);
+    /* stripped key with only subkey bindings (like the case8 fixture) */
+    test_stripped(false);
+
+    /* Negative cases: a stripped key must stay invalid when there is no valid
+     * subkey binding or when its only subkey is revoked. */
+    auto test_negative = [&](int mode) {
+        rnp::KeygenParams keygen(PGP_PKA_RSA, global_ctx);
+        auto &            rsa = dynamic_cast<pgp::RSAKeyParams &>(keygen.key_params());
+        rsa.set_bits(1024);
+        rnp::CertParams cert;
+        cert.userid = "stripped-neg@rnp";
+        rnp::Key sec;
+        rnp::Key pub;
+        assert_true(keygen.generate(cert, sec, pub));
+
+        rnp::Key           subsec;
+        rnp::Key           subpub;
+        rnp::BindingParams binding;
+        binding.flags = PGP_KF_ENCRYPT;
+        pgp_password_provider_t prov = {};
+        assert_true(keygen.generate(binding, sec, pub, subsec, subpub, prov));
+
+        if (mode == 0) {
+            /* remove the subkey binding entirely */
+            clear_key_sigs(subpub);
+        } else if (mode == 1) {
+            /* replace the binding with one signed by an unrelated key */
+            rnp::KeygenParams otherkeygen(PGP_PKA_RSA, global_ctx);
+            auto &otherrsa = dynamic_cast<pgp::RSAKeyParams &>(otherkeygen.key_params());
+            otherrsa.set_bits(1024);
+            rnp::CertParams othercert;
+            othercert.userid = "other@rnp";
+            rnp::Key othersec;
+            rnp::Key otherpub;
+            assert_true(otherkeygen.generate(othercert, othersec, otherpub));
+            clear_key_sigs(subpub);
+            pgp::pkt::Signature bad;
+            othersec.sign_init(global_ctx.rng, bad, PGP_HASH_SHA256, now, othersec.version());
+            bad.set_type(PGP_SIG_SUBKEY);
+            othersec.sign_binding(subpub.pkt(), bad, global_ctx);
+            subpub.add_sig(bad);
+        } else {
+            /* revoke the only subkey */
+            add_key_revocation(sec, subpub, now, PGP_REVOCATION_SUPERSEDED, global_ctx);
+        }
+
+        sec.del_uid(0);
+        pub.del_uid(0);
+        rnp::KeyStore keyring(global_ctx);
+        auto *        stored = keyring.add_key(pub);
+        assert_non_null(stored);
+        assert_non_null(keyring.add_key(subpub));
+        stored->revalidate(keyring);
+        assert_false(stored->valid());
+        assert_false(stored->expired());
+        auto *stored_sub = keyring.get_subkey(*stored, 0);
+        assert_non_null(stored_sub);
+        assert_false(stored_sub->valid());
+        if (mode == 2) {
+            assert_true(stored_sub->revoked());
+        }
+    };
+    test_negative(0);
+    test_negative(1);
+    test_negative(2);
+    global_ctx.set_time(0);
+}
+
+TEST_F(rnp_tests, test_key_projections_re_sign_and_replace)
+{
+    rnp::KeyStore secring("data/test_key_validity/alice-sign-sub-sec.pgp", global_ctx);
+    assert_true(secring.load());
+    rnp::Key *key = nullptr;
+    for (auto &k : secring.keys) {
+        if (k.is_primary() && k.is_secret()) {
+            key = &k;
+            break;
+        }
+    }
+    assert_non_null(key);
+    rnp::Key *sub = secring.get_subkey(*key, 0);
+    assert_non_null(sub);
+    assert_true(key->valid());
+    assert_true(sub->valid());
+
+    pgp_password_provider_t pprov(string_copy_password_callback, (void *) "password");
+    assert_true(key->unlock(pprov));
+
+    const auto fp_before = key->fp();
+    const auto grip_before = key->grip();
+    const auto keyid_before = key->keyid();
+    const auto flags_before = key->flags();
+    const auto sub_fp_before = sub->fp();
+    const auto sub_grip_before = sub->grip();
+    const auto sub_flags_before = sub->flags();
+
+    /* Re-sign the primary key's self-signatures: derived projections are rebuilt
+     * while the key identity and status stay coherent. */
+    const uint32_t new_expiry = 0xFFFFFF00u;
+    assert_rnp_success(pgp_key_set_expiration(key, key, new_expiry, pprov, global_ctx));
+    assert_false(key->validated());
+    key->revalidate(secring);
+    assert_int_equal(key->expiration(), new_expiry);
+    assert_int_equal(key->flags(), flags_before);
+    assert_true(key->fp() == fp_before);
+    assert_true(key->grip() == grip_before);
+    assert_true(key->keyid() == keyid_before);
+    assert_true(key->valid());
+    assert_true(key->get_uid(0).valid);
+    assert_int_equal(key->valid_till(), (uint64_t) key->creation() + new_expiry);
+
+    /* Re-sign the subkey binding. */
+    const uint32_t sub_expiry = 0xFFFF0000u;
+    assert_rnp_success(
+      pgp_subkey_set_expiration(sub, key, sub, sub_expiry, pprov, global_ctx));
+    assert_false(sub->validated());
+    sub->revalidate(secring);
+    assert_int_equal(sub->expiration(), sub_expiry);
+    assert_int_equal(sub->flags(), sub_flags_before);
+    assert_true(sub->fp() == sub_fp_before);
+    assert_true(sub->grip() == sub_grip_before);
+    assert_true(sub->valid());
+    const uint64_t sub_bound = (uint64_t) sub->creation() + sub_expiry;
+    assert_int_equal(sub->valid_till(),
+                     key->valid_till() < sub_bound ? key->valid_till() : sub_bound);
+
+    /* Replacing a signature invalidates the cached projections until refreshed. */
+    rnp::Key   copy(*key);
+    const auto sigid = copy.get_sig(0).sigid;
+    const auto oldsig = copy.get_sig(0).sig;
+    copy.replace_sig(sigid, oldsig);
+    assert_int_equal(copy.flags(), 0);
+    assert_int_equal(copy.expiration(), 0);
+    assert_false(copy.validated());
+    assert_false(copy.valid());
+    assert_false(copy.get_uid(0).valid);
+    assert_true(copy.refresh_data(global_ctx));
+    assert_false(copy.validated());
+    assert_int_equal(copy.expiration(), new_expiry);
+    assert_int_equal(copy.flags(), flags_before);
+    assert_true(copy.get_uid(0).valid);
+
+    /* Deleting a signature also invalidates derived projections. */
+    rnp::Key   copy2(*key);
+    const auto del_id = copy2.get_sig(0).sigid;
+    assert_true(copy2.del_sig(del_id));
+    assert_int_equal(copy2.flags(), 0);
+    assert_int_equal(copy2.expiration(), 0);
+    assert_false(copy2.validated());
+    assert_false(copy2.valid());
+    assert_false(copy2.get_uid(0).valid);
+}
+
+TEST_F(rnp_tests, test_key_projections_packet_change)
+{
+    rnp::KeyStore alice("data/test_key_validity/alice-pub.asc", global_ctx);
+    assert_true(alice.load());
+    rnp::KeyStore basil("data/test_key_validity/basil-pub.asc", global_ctx);
+    assert_true(basil.load());
+    rnp::Key *alice_key = nullptr;
+    rnp::Key *basil_key = nullptr;
+    for (auto &k : alice.keys) {
+        if (k.is_primary()) {
+            alice_key = &k;
+        }
+    }
+    for (auto &k : basil.keys) {
+        if (k.is_primary()) {
+            basil_key = &k;
+        }
+    }
+    assert_non_null(alice_key);
+    assert_non_null(basil_key);
+    assert_true(alice_key->valid());
+    assert_true(alice_key->get_uid(0).valid);
+
+    /* Replacing the key packet with another key updates fingerprint/grip and
+     * invalidates signature-derived projections. */
+    rnp::Key   copy(*alice_key);
+    const auto old_fp = copy.fp();
+    copy.set_pkt(basil_key->pkt());
+    assert_true(copy.fp() == basil_key->fp());
+    assert_true(copy.fp() != old_fp);
+    assert_true(copy.grip() == basil_key->grip());
+    assert_true(copy.keyid() == basil_key->keyid());
+    assert_false(copy.valid());
+    assert_false(copy.validated());
+    assert_false(copy.revoked());
+    assert_int_equal(copy.flags(), 0);
+    assert_int_equal(copy.expiration(), 0);
+    assert_false(copy.get_uid(0).valid);
+    assert_false(copy.has_primary_uid());
+
+    /* A packet update which keeps the key identity (e.g. secret protection
+     * metadata) must not discard the derived projections. */
+    rnp::Key      same(*alice_key);
+    pgp_key_pkt_t pkt = same.pkt();
+    pkt.sec_protection.s2k.usage = PGP_S2KU_ENCRYPTED_AND_HASHED;
+    same.set_pkt(pkt);
+    assert_true(same.fp() == alice_key->fp());
+    assert_true(same.grip() == alice_key->grip());
+    assert_true(same.valid());
+    assert_true(same.get_uid(0).valid);
+    assert_int_equal(same.flags(), alice_key->flags());
+    assert_int_equal(same.expiration(), alice_key->expiration());
+}

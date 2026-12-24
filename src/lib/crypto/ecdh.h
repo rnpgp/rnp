@@ -51,6 +51,25 @@ class Encrypted {
 rnp_result_t validate_key(rnp::RNG &rng, const ec::Key &key, bool secret);
 
 /*
+ * @brief   Checks that the Curve25519 public key corresponds to the secret key, i.e. that
+ *          the public key was calculated from the secret scalar with the tweaked bits.
+ *
+ * Some implementations, e.g. GnuPG backed by libgcrypt, calculate the public key from the
+ * secret scalar as is, without tweaking its bits. rnp's backends tweak the bits during the
+ * calculations, so such a key pair is inconsistent for rnp: the shared secret, calculated
+ * using the secret key, would not match the one of the other side. Also, tweaking the stored
+ * bits of such a secret key would make it unusable. See
+ * https://dev.gnupg.org/T5464 and https://github.com/rnpgp/rnp/issues/1989.
+ *
+ * @param   key         ec key with both public and secret parts filled in
+ *
+ * @return  true if the public key matches the secret key, or the curve is not Curve25519
+ *          so the check is not applicable
+ * @return  false otherwise
+ */
+bool x25519_pubkey_matches_secret(const ec::Key &key);
+
+/*
  * @brief   Sets hash algorithm and key wrapping algo
  *          based on curve_id
  *
@@ -103,6 +122,25 @@ rnp_result_t encrypt_pkcs5(rnp::RNG &               rng,
  * @return RNP_ERROR_GENERIC decryption failed or implementation error
  */
 rnp_result_t decrypt_pkcs5(rnp::secure_bytes &out, const Encrypted &in, const ec::Key &key);
+
+/*
+ * Decrypt a session key as in decrypt_pkcs5() but with the ECDH shared secret
+ * already computed (for example by a smartcard). Only the curve and KDF/wrap
+ * parameters of key are used; its private key is not required.
+ *
+ * @param shared_secret the raw ECDH shared secret, padded to the curve field size
+ */
+rnp_result_t decrypt_pkcs5_with_secret(rnp::secure_bytes &      out,
+                                       const Encrypted &        in,
+                                       const ec::Key &          key,
+                                       const rnp::secure_bytes &shared_secret);
+
+/* Compute the raw ECDH shared secret between key and the ephemeral public point in in.
+ * Exposed for testing decrypt_pkcs5_with_secret() and for backends that obtain the
+ * shared secret from external hardware. */
+rnp_result_t derive_shared_secret(const ec::Key &    key,
+                                  const Encrypted &  in,
+                                  rnp::secure_bytes &secret);
 } // namespace ecdh
 } // namespace pgp
 

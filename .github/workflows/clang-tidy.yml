@@ -28,9 +28,15 @@
 name: clang-tidy
 
 on:
+  # Tiered CI (integration gate): the full matrix runs on the merge queue
+  # (integrated state), on release branches, and nightly (where scheduled).
+  # Direct pushes to main are validated by the smoke tier (ubuntu/macos/
+  # windows-native fast legs). INERT until the owner enables the merge
+  # queue in branch protection - see merge-queue.yml setup checklist.
+  merge_group:
+    types: [checks_requested]
   push:
     branches:
-      - main
       - 'release/**'
     paths-ignore:
       - '/*.sh'
@@ -45,28 +51,22 @@ on:
       - 'flake.lock'
       - '.github/workflows/*.yml'
       - '!.github/workflows/clang-tidy.yml'
-  pull_request:
-    paths-ignore:
-      - '/*.sh'
-      - '/.*'
-      - '/_*'
-      - 'Brewfile'
-      - 'docs/**'
-      - 'include/**'
-      - '**.adoc'
-      - '**.md'
-      - '**.nix'
-      - 'flake.lock'
+  # clang-tidy is advisory static analysis; it runs on the merge queue,
+  # on release branches, and stays dispatchable on demand.
 
 concurrency:
   group: '${{ github.workflow }}-${{ github.job }}-${{ github.head_ref || github.ref_name }}'
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   run:
     name: clang-tidy (${{ matrix.backend }})
     runs-on: ubuntu-latest
-    container: ghcr.io/rnpgp/ci-rnp-debian-sid-amd64
+    # First-party rnpgp image that tracks the rebuilt toolchains.
+    container: ghcr.io/rnpgp/ci-rnp-debian-sid-amd64 # zizmor: ignore[unpinned-images]
     strategy:
       fail-fast: false
       matrix:
@@ -87,10 +87,11 @@ jobs:
               libbotan-3-dev libssl-dev
 
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 1
           submodules: true
+          persist-credentials: false
 
       - name: Configure
         env:
@@ -111,30 +112,32 @@ jobs:
           # too many findings to flip this on all at once. Tighten
           # incrementally by adding checks to .clang-tidy.
           LC_ALL: C.UTF-8
-        run: cmake --build build --parallel $(nproc) 2>&1 | tee clang-tidy.log || true
+        run: cmake --build build --parallel "$(nproc)" 2>&1 | tee clang-tidy.log || true
 
       - name: Summarise clang-tidy findings
         if: always()
         continue-on-error: true
         run: |
-          echo "## clang-tidy summary" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          if [ ! -f clang-tidy.log ]; then
-            echo "_Build did not produce clang-tidy.log (configure or build step may have failed)._" >> $GITHUB_STEP_SUMMARY
-            exit 0
-          fi
-          total=$(grep -cE "warning: .* \[" clang-tidy.log || echo 0)
-          echo "Total findings: **${total}**" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "Top 10 check categories:" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          grep -oE "\[[a-z0-9.-]+\]$" clang-tidy.log | sort | uniq -c | sort -rn | head -10 | \
-            awk '{printf "- %s: %s\n", $2, $1}' >> $GITHUB_STEP_SUMMARY || \
-            echo "_No findings recorded._" >> $GITHUB_STEP_SUMMARY
+          {
+            echo "## clang-tidy summary"
+            echo ""
+            if [ ! -f clang-tidy.log ]; then
+              echo "_Build did not produce clang-tidy.log (configure or build step may have failed)._"
+              exit 0
+            fi
+            total=$(grep -cE "warning: .* \[" clang-tidy.log || echo 0)
+            echo "Total findings: **${total}**"
+            echo ""
+            echo "Top 10 check categories:"
+            echo ""
+            grep -oE "\[[a-z0-9.-]+\]$" clang-tidy.log | sort | uniq -c | sort -rn | head -10 | \
+              awk '{printf "- %s: %s\n", $2, $1}' || \
+              echo "_No findings recorded._"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload full log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: clang-tidy-${{ matrix.backend }}-log
           path: clang-tidy.log

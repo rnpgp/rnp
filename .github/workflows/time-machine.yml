@@ -24,9 +24,16 @@
 
 name: time-machine
 on:
+  # Tiered CI (integration gate): the full matrix runs on the merge queue
+  # (integrated state), on release branches, and nightly (where scheduled).
+  # Direct pushes to main are validated by the smoke tier (ubuntu/macos/
+  # windows-native fast legs). INERT until the owner enables the merge
+  # queue in branch protection - see merge-queue.yml setup checklist.
+  merge_group:
+    types: [checks_requested]
   push:
     branches:
-      - main
+      - 'release/**'
     paths-ignore:
       - '/*.sh'
       - '/.*'
@@ -41,21 +48,8 @@ on:
       - 'version.txt'
       - '.github/workflows/*.yml'
       - '!.github/workflows/time-machine.yml'
-  pull_request:
-    paths-ignore:
-      - '/*.sh'
-      - '/.*'
-      - '/_*'
-      - 'Brewfile'
-      - 'docs/**'
-      - 'include/**'
-      - '**.adoc'
-      - '**.md'
-      - '**.nix'
-      - 'flake.lock'
-      - 'version.txt'
-      - '.github/workflows/*.yml'
-      - '!.github/workflows/time-machine.yml'
+  # Retro-macos compatibility builds run on the merge queue, on release
+  # branches, and stay dispatchable on demand.
   workflow_dispatch:
 
 concurrency:
@@ -64,6 +58,9 @@ concurrency:
 
 env:
   RNP_LOG_CONSOLE: 1
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -83,17 +80,20 @@ jobs:
           - { name: 'Fedora 40', container: 'fedora-40-amd64', backend: 'Botan'   }
           - { name: 'Fedora 40', container: 'fedora-40-amd64', backend: 'OpenSSL' }
 
-    container: ghcr.io/rnpgp/ci-rnp-${{ matrix.image.container }}
+    # First-party rnpgp image that tracks the rebuilt toolchains.
+    container: ghcr.io/rnpgp/ci-rnp-${{ matrix.image.container }} # zizmor: ignore[unpinned-images]
 
     env: ${{ matrix.env }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: true
+          persist-credentials: false
 
       - name: Setup ccache
-        uses: actions/cache@v4
+        # zizmor: ignore[cache-poisoning] only write-access triggers can write these caches
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.ccache
           key: ccache-${{ matrix.image.container }}-${{ matrix.env.CC }}-${{ github.run_id }}
@@ -107,16 +107,16 @@ jobs:
           /opt/tools/tools.sh select_gpg_version_for_gha 'system'
           /opt/tools/tools.sh select_botan_version_for_gha 'system'
 
-          echo CORES="$(nproc --all)" >> $GITHUB_ENV
+          echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
 
           # Use ccache if available (container-agnostic: falls back gracefully)
           if command -v ccache >/dev/null 2>&1; then
             ccache --set-config=max_size=500M 2>/dev/null || true
             ccache --set-config=compression=true 2>/dev/null || true
-            echo "CCACHE_DIR=$HOME/.ccache" >> $GITHUB_ENV
-            echo "RNP_CCACHE_LAUNCHER=-DCMAKE_CXX_COMPILER_LAUNCHER=ccache" >> $GITHUB_ENV
+            echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
+            echo "RNP_CCACHE_LAUNCHER=-DCMAKE_CXX_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
           else
-            echo "RNP_CCACHE_LAUNCHER=" >> $GITHUB_ENV
+            echo "RNP_CCACHE_LAUNCHER=" >> "$GITHUB_ENV"
           fi
           useradd rnpuser
           printf "\nrnpuser\tALL=(ALL)\tNOPASSWD:\tALL" > /etc/sudoers.d/rnpuser
@@ -124,21 +124,24 @@ jobs:
 
       - name: Configure
         run: |
-          cmake -B build                                           \
-                -DBUILD_SHARED_LIBS=ON                             \
-                -DDOWNLOAD_GTEST=ON                                \
-                ${RNP_CCACHE_LAUNCHER:-}                           \
-                -DCMAKE_BUILD_TYPE=Release                         \
-                -DCRYPTO_BACKEND=${{ matrix.image.backend }}
+          CMAKE_ARGS=(-B build \
+                      -DBUILD_SHARED_LIBS=ON \
+                      -DDOWNLOAD_GTEST=ON \
+                      -DCMAKE_BUILD_TYPE=Release \
+                      "-DCRYPTO_BACKEND=${{ matrix.image.backend }}")
+          if [ -n "${RNP_CCACHE_LAUNCHER:-}" ]; then
+            CMAKE_ARGS+=("${RNP_CCACHE_LAUNCHER}")
+          fi
+          cmake "${CMAKE_ARGS[@]}"
 
       - name: Build
-        run: cmake --build build --parallel ${{ env.CORES }}
+        run: cmake --build build --parallel "${CORES}"
 
       - name: Archive build files
         run: tar -czvf build.tar.gz build
 
       - name: Upload build files
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: 'build-${{ matrix.env.CC }}-${{ matrix.image.backend }}'
           path: 'build.tar.gz'
@@ -165,7 +168,8 @@ jobs:
           - '+1y'
           - '+5y'
 
-    container: ghcr.io/rnpgp/ci-rnp-${{ matrix.image.container }}
+    # First-party rnpgp image that tracks the rebuilt toolchains.
+    container: ghcr.io/rnpgp/ci-rnp-${{ matrix.image.container }} # zizmor: ignore[unpinned-images]
 
     env: ${{ matrix.env }}
     steps:
@@ -173,9 +177,10 @@ jobs:
         run: dnf -y install libfaketime
 
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: true
+          persist-credentials: false
 
       - name: Setup environment
         run: |
@@ -185,23 +190,23 @@ jobs:
           /opt/tools/tools.sh select_gpg_version_for_gha 'system'
           /opt/tools/tools.sh select_botan_version_for_gha 'system'
 
-          echo CORES="$(nproc --all)" >> $GITHUB_ENV
+          echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
 
           # Use ccache if available (container-agnostic: falls back gracefully)
           if command -v ccache >/dev/null 2>&1; then
             ccache --set-config=max_size=500M 2>/dev/null || true
             ccache --set-config=compression=true 2>/dev/null || true
-            echo "CCACHE_DIR=$HOME/.ccache" >> $GITHUB_ENV
-            echo "RNP_CCACHE_LAUNCHER=-DCMAKE_CXX_COMPILER_LAUNCHER=ccache" >> $GITHUB_ENV
+            echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
+            echo "RNP_CCACHE_LAUNCHER=-DCMAKE_CXX_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
           else
-            echo "RNP_CCACHE_LAUNCHER=" >> $GITHUB_ENV
+            echo "RNP_CCACHE_LAUNCHER=" >> "$GITHUB_ENV"
           fi
           useradd rnpuser
           printf "\nrnpuser\tALL=(ALL)\tNOPASSWD:\tALL" > /etc/sudoers.d/rnpuser
           printf "\nrnpuser\tsoft\tnproc\tunlimited\n" > /etc/security/limits.d/30-rnpuser.conf
 
       - name: Download build files
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: 'build-${{ matrix.env.CC }}-${{ matrix.image.backend }}'
 
@@ -211,7 +216,7 @@ jobs:
       - name: Configure fake time
         run: |
           set -o errexit -o pipefail -o noclobber -o nounset
-          echo FAKETIME="${{ matrix.date-offset }}" >> $GITHUB_ENV
+          echo FAKETIME="${{ matrix.date-offset }}" >> "$GITHUB_ENV"
 
       - name: Test
         run: |
@@ -219,6 +224,6 @@ jobs:
           mkdir -p "build/Testing/Temporary"
           cp "cmake/CTestCostData.txt" "build/Testing/Temporary"
           export PATH="$PWD/build/src/lib:$PATH"
-          chown -R rnpuser:rnpuser $PWD
+          chown -R rnpuser:rnpuser "$PWD"
           echo Running tests for "$(LD_PRELOAD=/usr/lib64/faketime/libfaketime.so.1 date)"
           exec su rnpuser -c "LD_PRELOAD=/usr/lib64/faketime/libfaketime.so.1 ctest --parallel 1 --test-dir build --output-on-failure -E '_slow$'"

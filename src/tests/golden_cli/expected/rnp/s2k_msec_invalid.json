@@ -1,0 +1,8 @@
+{
+  "exit": 2,
+  "stdout": [],
+  "stderr": [
+    "Invalid s2k msec value: 0",
+    ""
+  ]
+}

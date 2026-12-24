@@ -45,6 +45,7 @@
 #endif
 #endif
 #include <cassert>
+#include <string>
 
 namespace rnp {
 
@@ -68,55 +69,61 @@ const char *
 backend_version()
 {
 #if defined(CRYPTO_BACKEND_BOTAN)
-    static char version[32] = {};
-    if (!version[0]) {
-        snprintf(version,
-                 sizeof(version),
-                 "%u.%u.%u",
-                 botan_version_major(),
-                 botan_version_minor(),
-                 botan_version_patch());
-    }
-    return version;
+    /* Function-local static initialization is thread-safe since C++11 */
+    static const std::string version = [] {
+        try {
+            char buf[32];
+            snprintf(buf,
+                     sizeof(buf),
+                     "%u.%u.%u",
+                     botan_version_major(),
+                     botan_version_minor(),
+                     botan_version_patch());
+            return std::string(buf);
+        } catch (...) {
+            return std::string("unknown");
+        }
+    }();
+    return version.c_str();
 #elif defined(CRYPTO_BACKEND_OPENSSL)
     /* Use regexp to retrieve version (second word) from version string
      * like "OpenSSL 1.1.1l  24 Aug 2021" or "LibreSSL 4.3.2". */
-    static char version[32] = {};
-    if (version[0]) {
-        return version;
-    }
-    const char *   reg = "(OpenSSL|LibreSSL) (([0-9]+\\.[0-9]+\\.[0-9]+)[a-z]*(-[a-z0-9]+)*)";
+    static const std::string version = []() -> std::string {
+        try {
+            const char *reg =
+              "(OpenSSL|LibreSSL) (([0-9]+\\.[0-9]+\\.[0-9]+)[a-z]*(-[a-z0-9]+)*)";
+            const char *ver = OpenSSL_version(OPENSSL_VERSION);
 #ifndef RNP_USE_STD_REGEX
-    static regex_t r;
-    regmatch_t     matches[5];
-    const char *   ver = OpenSSL_version(OPENSSL_VERSION);
-
-    if (!strlen(version)) {
-        if (regcomp(&r, reg, REG_EXTENDED) != 0) {
-            RNP_LOG("failed to compile regexp");
+            regex_t     r;
+            if (regcomp(&r, reg, REG_EXTENDED) != 0) {
+                RNP_LOG("failed to compile regexp");
+                return "unknown";
+            }
+            regmatch_t matches[5];
+            int        res = regexec(&r, ver, 5, matches, 0);
+            regfree(&r);
+            if (res != 0) {
+                RNP_LOG("regexec() failed on %s: %d", ver, res);
+                return "unknown";
+            }
+            const size_t start = matches[2].rm_so;
+            const size_t length = matches[2].rm_eo - start;
+            return std::string(ver + start, length);
+#else
+            std::regex  re(reg, std::regex_constants::extended);
+            std::smatch result;
+            std::string v = ver;
+            if (!std::regex_search(v, result, re)) {
+                RNP_LOG("std::regex_search failed on \"%s\"", v.c_str());
+                return "unknown";
+            }
+            return result[2].str();
+#endif
+        } catch (...) {
             return "unknown";
         }
-    }
-    int res = regexec(&r, ver, 5, matches, 0);
-    if (res != 0) {
-        RNP_LOG("regexec() failed on %s: %d", ver, res);
-        return "unknown";
-    }
-    assert(sizeof(version) > matches[2].rm_eo - matches[2].rm_so);
-    memcpy(version, ver + matches[2].rm_so, matches[2].rm_eo - matches[2].rm_so);
-    version[matches[2].rm_eo - matches[2].rm_so] = '\0';
-#else
-    static std::regex re(reg, std::regex_constants::extended);
-    std::smatch       result;
-    std::string       ver = OpenSSL_version(OPENSSL_VERSION);
-    if (!std::regex_search(ver, result, re)) {
-        RNP_LOG("std::regex_search failed on \"%s\"", ver.c_str());
-        return "unknown";
-    }
-    assert(sizeof(version) > result[2].str().size());
-    strncpy(version, result[2].str().c_str(), sizeof(version) - 1);
-#endif
-    return version;
+    }();
+    return version.c_str();
 #else
 #error "Unknown backend"
 #endif

@@ -25,12 +25,31 @@
  */
 
 #include "sec_profile.hpp"
+#include "crypto/alg_registry.h"
 #include "types.h"
 #include "defaults.h"
 #include <ctime>
 #include <algorithm>
+#include <cstring>
 
 namespace rnp {
+static int
+canonical_feature(FeatureType type, int feature) noexcept
+{
+    if (type != FeatureType::PublicKey) {
+        return feature;
+    }
+    switch (feature) {
+    case PGP_PKA_RSA_ENCRYPT_ONLY:
+    case PGP_PKA_RSA_SIGN_ONLY:
+        return PGP_PKA_RSA;
+    case PGP_PKA_ELGAMAL_ENCRYPT_OR_SIGN:
+        return PGP_PKA_ELGAMAL;
+    default:
+        return feature;
+    }
+}
+
 bool
 SecurityRule::operator==(const SecurityRule &src) const
 {
@@ -50,7 +69,12 @@ SecurityRule::matches(FeatureType    ftype,
                       uint64_t       ftime,
                       SecurityAction faction) const noexcept
 {
-    if ((type != ftype) || (feature != fval) || (from > ftime)) {
+    if ((type != ftype) || (from > ftime)) {
+        return false;
+    }
+    if ((feature != fval) &&
+        !((type == FeatureType::PublicKey) &&
+          (canonical_feature(type, feature) == canonical_feature(ftype, fval)))) {
         return false;
     }
     return (action == SecurityAction::Any) || (faction == SecurityAction::Any) ||
@@ -80,12 +104,64 @@ SecurityProfile::add_rule(SecurityRule &&rule)
 bool
 SecurityProfile::del_rule(const SecurityRule &rule)
 {
+    auto same_rule = [rule](const SecurityRule &item) {
+        if ((item.type != rule.type) || (item.from != rule.from) ||
+            (item.level != rule.level) || (item.override != rule.override) ||
+            (item.action != rule.action)) {
+            return false;
+        }
+        if (item.feature == rule.feature) {
+            return true;
+        }
+        return (rule.type == FeatureType::PublicKey) &&
+               (canonical_feature(rule.type, item.feature) ==
+                canonical_feature(rule.type, rule.feature));
+    };
     size_t old_size = rules_.size();
-    rules_.erase(std::remove_if(rules_.begin(),
-                                rules_.end(),
-                                [rule](const SecurityRule &item) { return item == rule; }),
-                 rules_.end());
+    rules_.erase(std::remove_if(rules_.begin(), rules_.end(), same_rule), rules_.end());
     return old_size != rules_.size();
+}
+
+bool
+SecurityProfile::set_preset(SecurityPreset preset)
+{
+    /* Remove the rules added by the previous preset call (if any). */
+    for (const auto &old : preset_rules_) {
+        auto it = std::find(rules_.begin(), rules_.end(), old);
+        if (it != rules_.end()) {
+            rules_.erase(it);
+        }
+    }
+    preset_rules_.clear();
+    if (preset == SecurityPreset::Hybrid) {
+        return true;
+    }
+    if ((preset != SecurityPreset::Classical) && (preset != SecurityPreset::PqOnly)) {
+        return false;
+    }
+    /* The classical preset disables the post-quantum algorithms; the post-quantum
+     * preset disables the classical ones. Classification uses the algorithm
+     * registry's NIST quantum security level (0 for classical algorithms). */
+    const bool               disable_pqc = preset == SecurityPreset::Classical;
+    size_t                   count = 0;
+    const registry::AlgInfo *algs = registry::algorithms(&count);
+    for (size_t i = 0; i < count; i++) {
+        const auto &info = algs[i];
+        if (!registry::is_public_key(info.type)) {
+            continue;
+        }
+        const bool pqc = info.quantum_level != 0;
+        if (pqc != disable_pqc) {
+            continue;
+        }
+        for (size_t c = 0; (c < registry::MAX_CODES) && info.codes[c].spec; c++) {
+            SecurityRule rule(
+              FeatureType::PublicKey, info.codes[c].id, SecurityLevel::Disabled);
+            rules_.push_back(rule);
+            preset_rules_.push_back(rule);
+        }
+    }
+    return true;
 }
 
 void
@@ -94,7 +170,13 @@ SecurityProfile::clear_rules(FeatureType type, int feature)
     rules_.erase(std::remove_if(rules_.begin(),
                                 rules_.end(),
                                 [type, feature](const SecurityRule &item) {
-                                    return (item.type == type) && (item.feature == feature);
+                                    if (item.type != type) {
+                                        return false;
+                                    }
+                                    return (item.feature == feature) ||
+                                           ((type == FeatureType::PublicKey) &&
+                                            (canonical_feature(type, item.feature) ==
+                                             canonical_feature(type, feature)));
                                 }),
                  rules_.end());
 }
@@ -129,24 +211,86 @@ SecurityProfile::has_rule(FeatureType    type,
     return false;
 }
 
+static int
+action_specificity(SecurityAction rule_action, SecurityAction query_action) noexcept
+{
+    if (query_action == SecurityAction::Any) {
+        return rule_action != SecurityAction::Any;
+    }
+    return (rule_action == query_action) ? 2 : 1;
+}
+
+/* Select the matching rule for the given evaluation time and action.
+ *
+ * Ranking, from highest to lowest:
+ *  - override rules before regular rules; among overrides, exact action over
+ *    wildcard action, later `from` first, then the most recently added rule;
+ *  - `Disabled` regular rules before any other regular rule (an algorithm
+ *    disabled by the profile cannot be re-enabled without an override);
+ *  - other regular rules by later `from`, then stricter level, then the most
+ *    recently added rule.
+ */
+static const SecurityRule *
+select_rule(const std::vector<SecurityRule> &rules,
+            FeatureType                      type,
+            int                              value,
+            uint64_t                         time,
+            SecurityAction                   action) noexcept
+{
+    const SecurityRule *best_override = nullptr;
+    size_t              best_override_idx = 0;
+    const SecurityRule *best_disabled = nullptr;
+    const SecurityRule *best = nullptr;
+
+    for (size_t idx = 0; idx < rules.size(); idx++) {
+        const auto &rule = rules[idx];
+        if (!rule.matches(type, value, time, action)) {
+            continue;
+        }
+        if (rule.override) {
+            if (!best_override) {
+                best_override = &rule;
+                best_override_idx = idx;
+                continue;
+            }
+            int rule_spec = action_specificity(rule.action, action);
+            int best_spec = action_specificity(best_override->action, action);
+            if ((rule_spec > best_spec) ||
+                ((rule_spec == best_spec) &&
+                 ((rule.from > best_override->from) ||
+                  ((rule.from == best_override->from) && (idx > best_override_idx))))) {
+                best_override = &rule;
+                best_override_idx = idx;
+            }
+            continue;
+        }
+        if (rule.level == SecurityLevel::Disabled) {
+            if (!best_disabled || (rule.from > best_disabled->from)) {
+                best_disabled = &rule;
+            }
+            continue;
+        }
+        if (!best || (rule.from > best->from) ||
+            ((rule.from == best->from) && (rule.level < best->level))) {
+            best = &rule;
+        }
+    }
+    if (best_override) {
+        return best_override;
+    }
+    if (best_disabled) {
+        return best_disabled;
+    }
+    return best;
+}
+
 const SecurityRule &
 SecurityProfile::get_rule(FeatureType    type,
                           int            value,
                           uint64_t       time,
                           SecurityAction action) const
 {
-    const SecurityRule *res = nullptr;
-    for (auto &rule : rules_) {
-        if (!rule.matches(type, value, time, action)) {
-            continue;
-        }
-        if (rule.override) {
-            return rule;
-        }
-        if (!res || (res->from < rule.from)) {
-            res = &rule;
-        }
-    }
+    const SecurityRule *res = select_rule(rules_, type, value, time, action);
     if (!res) {
         throw rnp::rnp_exception(RNP_ERROR_BAD_PARAMETERS);
     }
@@ -154,20 +298,21 @@ SecurityProfile::get_rule(FeatureType    type,
 }
 
 SecurityLevel
+SecurityProfile::level(FeatureType    type,
+                       int            value,
+                       uint64_t       time,
+                       SecurityAction action) const noexcept
+{
+    const SecurityRule *res = select_rule(rules_, type, value, time, action);
+    return res ? res->level : def_level();
+}
+
+SecurityLevel
 SecurityProfile::hash_level(pgp_hash_alg_t hash,
                             uint64_t       time,
                             SecurityAction action) const noexcept
 {
-    if (!has_rule(FeatureType::Hash, hash, time, action)) {
-        return def_level();
-    }
-
-    try {
-        return get_rule(FeatureType::Hash, hash, time, action).level;
-    } catch (const std::exception &e) {
-        /* this should never happen however we need to satisfy noexcept specifier */
-        return def_level();
-    }
+    return level(FeatureType::Hash, hash, time, action);
 }
 
 SecurityLevel
@@ -182,68 +327,75 @@ SecurityProfile::rules() const noexcept
     return rules_;
 }
 
+static bool
+alg_type_matches_feature(registry::AlgType atype, FeatureType feature) noexcept
+{
+    switch (feature) {
+    case FeatureType::Hash:
+        return atype == registry::AlgType::Hash;
+    case FeatureType::Cipher:
+        return atype == registry::AlgType::SymmetricCipher;
+    case FeatureType::PublicKey:
+        return (atype == registry::AlgType::PublicKey) || (atype == registry::AlgType::Kem);
+    }
+    return false;
+}
+
+static bool
+append_profile_rules(SecurityProfile &profile, BuiltinProfile id)
+{
+    const BuiltinProfileSpec *spec = builtin_profile_by_id(id);
+    if (!spec) {
+        return false;
+    }
+    if ((spec->base != BuiltinProfile::None) && !append_profile_rules(profile, spec->base)) {
+        return false;
+    }
+    size_t                    rule_count = 0;
+    const BuiltinProfileRule *rows = builtin_profile_rules(&rule_count);
+    for (size_t i = 0; i < rule_count; i++) {
+        const BuiltinProfileRule &row = rows[i];
+        if ((row.profile != id) || !builtin_profile_rule_enabled(row)) {
+            continue;
+        }
+        const registry::AlgInfo *info = registry::find(row.algorithm);
+        if (!info || !alg_type_matches_feature(info->type, row.feature)) {
+            continue;
+        }
+        for (size_t c = 0; (c < registry::MAX_CODES) && info->codes[c].spec; c++) {
+            int feature = info->codes[c].code;
+            if ((row.feature == FeatureType::PublicKey) && (feature == 0) &&
+                (strcmp(row.algorithm, RNP_ALGNAME_PERSISTENT_SYMMETRIC) == 0)) {
+                feature = PGP_PKA_PERSISTENT_SYMMETRIC;
+            }
+            SecurityRule rule(row.feature, feature, row.level, row.from, row.action);
+            rule.override = row.override;
+            profile.add_rule(rule);
+        }
+    }
+    return true;
+}
+
+SecurityProfile
+compile_security_profile(BuiltinProfile profile)
+{
+    SecurityProfile result;
+    if (profile != BuiltinProfile::None) {
+        append_profile_rules(result, profile);
+    }
+    return result;
+}
+
 SecurityContext::SecurityContext() : time_(0), prov_state_(NULL), rng(RNG::Type::DRBG)
 {
     /* Initialize crypto provider if needed (currently only for OpenSSL 3.0) */
     if (!rnp::backend_init(&prov_state_)) {
         throw rnp::rnp_exception(RNP_ERROR_BAD_STATE);
     }
-    /* Mark SHA-1 data signature insecure since 2019-01-19, as GnuPG does */
-    profile.add_rule({FeatureType::Hash,
-                      PGP_HASH_SHA1,
-                      SecurityLevel::Insecure,
-                      1547856000,
-                      SecurityAction::VerifyData});
-    /* Mark SHA-1 key signature insecure since 2024-01-19 by default */
-    profile.add_rule({FeatureType::Hash,
-                      PGP_HASH_SHA1,
-                      SecurityLevel::Insecure,
-                      1705629600,
-                      SecurityAction::VerifyKey});
-    /* Mark MD5 insecure since 2012-01-01 */
-    profile.add_rule({FeatureType::Hash, PGP_HASH_MD5, SecurityLevel::Insecure, 1325376000});
-    /* Mark CAST5, 3DES, IDEA, BLOWFISH insecure since 2024-10-01*/
-    profile.add_rule({FeatureType::Cipher, PGP_SA_CAST5, SecurityLevel::Insecure, 1727730000});
-    profile.add_rule(
-      {FeatureType::Cipher, PGP_SA_TRIPLEDES, SecurityLevel::Insecure, 1727730000});
-    profile.add_rule({FeatureType::Cipher, PGP_SA_IDEA, SecurityLevel::Insecure, 1727730000});
-    profile.add_rule(
-      {FeatureType::Cipher, PGP_SA_BLOWFISH, SecurityLevel::Insecure, 1727730000});
-#if defined(ENABLE_CRYPTO_REFRESH)
-    /* Mark RIPEMD insecure since 2024-01-19 by default */
-    profile.add_rule(
-      {FeatureType::Hash, PGP_HASH_RIPEMD, SecurityLevel::Insecure, 1705629600});
-#endif
 #if defined(RNP_FIPS_MODE)
-    /*
-     * FIPS-compliant defaults: mark non-FIPS-approved algorithms as Disabled
-     * (not merely Insecure) so they cannot be used at all. These rules have
-     * from = 0, so they apply to objects regardless of creation time. The
-     * caller may still relax individual rules via rnp_add_security_rule() with
-     * the RNP_SECURITY_OVERRIDE flag, but the defaults are intentionally
-     * strict. See docs/security.adoc for the certification boundary.
-     *
-     * Note: this enforces rnp's policy on top of OpenSSL's validated module.
-     * It does not by itself make rnp a FIPS-validated module.
-     */
-    /* Non-FIPS symmetric algorithms */
-    profile.add_rule({FeatureType::Cipher, PGP_SA_TWOFISH, SecurityLevel::Disabled, 0});
-    profile.add_rule({FeatureType::Cipher, PGP_SA_CAST5, SecurityLevel::Disabled, 0});
-    profile.add_rule({FeatureType::Cipher, PGP_SA_IDEA, SecurityLevel::Disabled, 0});
-    profile.add_rule({FeatureType::Cipher, PGP_SA_BLOWFISH, SecurityLevel::Disabled, 0});
-    profile.add_rule({FeatureType::Cipher, PGP_SA_SM4, SecurityLevel::Disabled, 0});
-    /* Non-FIPS hash algorithms */
-    profile.add_rule({FeatureType::Hash, PGP_HASH_MD5, SecurityLevel::Disabled, 0});
-    profile.add_rule({FeatureType::Hash, PGP_HASH_SHA1, SecurityLevel::Disabled, 0});
-    profile.add_rule({FeatureType::Hash, PGP_HASH_RIPEMD, SecurityLevel::Disabled, 0});
-    /* Non-FIPS public-key algorithms. DSA is FIPS-approved but only with
-     * approved key sizes; that size gating is enforced separately during key
-     * generation/use, not via a blanket rule here. */
-    profile.add_rule({FeatureType::PublicKey, PGP_PKA_EDDSA, SecurityLevel::Disabled, 0});
-    profile.add_rule({FeatureType::PublicKey, PGP_PKA_SM2, SecurityLevel::Disabled, 0});
-    profile.add_rule({FeatureType::PublicKey, PGP_PKA_ELGAMAL, SecurityLevel::Disabled, 0});
-    profile.add_rule(
-      {FeatureType::PublicKey, PGP_PKA_ELGAMAL_ENCRYPT_OR_SIGN, SecurityLevel::Disabled, 0});
+    profile = compile_security_profile(BuiltinProfile::Fips);
+#else
+    profile = compile_security_profile(BuiltinProfile::Default);
 #endif
 }
 

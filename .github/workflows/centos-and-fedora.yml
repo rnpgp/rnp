@@ -1,8 +1,14 @@
 name: centos-and-fedora
 on:
+  # Tiered CI (integration gate): the full matrix runs on the merge queue
+  # (integrated state), on release branches, and nightly (where scheduled).
+  # Direct pushes to main are validated by the smoke tier (ubuntu/macos/
+  # windows-native fast legs). INERT until the owner enables the merge
+  # queue in branch protection - see merge-queue.yml setup checklist.
+  merge_group:
+    types: [checks_requested]
   push:
     branches:
-      - main
       - 'release/**'
     paths-ignore:
       - '/*.sh'
@@ -18,19 +24,55 @@ on:
       - 'version.txt'
       - '.github/workflows/*.yml'
       - '!.github/workflows/centos-and-fedora.yml'
+  # Tiered CI (Tier 3 nightly + optional tier): full container coverage runs
+  # on the merge queue (integrated state), on release branches nightly on a schedule. A
+  # positive-path pull_request trigger keeps an automatic PR feedback loop
+  # for CI-script/workflow changes while keeping the workflow OFF the
+  # required-check surface (never a merge gate). Full matrix on any ref:
+  #   gh workflow run centos-and-fedora.yml --ref <pr-branch> [-f container=...]
+  schedule:
+    # Nightly, staggered from the other Tier 3 workflows
+    - cron: '31 2 * * *'
+  workflow_dispatch:
+    inputs:
+      container:
+        description: 'Limit to one container image (empty = full matrix)'
+        required: false
+        type: choice
+        default: 'all'
+        options:
+          - 'all'
+          - 'centos-9-amd64'
+          - 'fedora-39-amd64'
+          - 'fedora-40-amd64'
+          - 'fedora-43-amd64'
+          - 'fedora-44-amd64'
+          - 'fedora-rawhide-amd64'
+          - 'redhat-8-ubi'
+          - 'redhat-9-ubi'
+      backend:
+        description: 'Limit to one crypto backend (empty = full matrix)'
+        required: false
+        type: choice
+        default: 'all'
+        options:
+          - 'all'
+          - 'Botan'
+          - 'Botan3'
+          - 'OpenSSL'
+      build_mode:
+        description: 'Limit to one build mode (empty = full matrix)'
+        required: false
+        type: choice
+        default: 'all'
+        options:
+          - 'all'
+          - 'normal'
+          - 'sanitize'
+          - 'coverage'
   pull_request:
-    paths-ignore:
-      - '/*.sh'
-      - '/.*'
-      - '/_*'
-      - 'Brewfile'
-      - 'docs/**'
-      - 'include/**'
-      - '**.adoc'
-      - '**.md'
-      - '**.nix'
-      - 'flake.lock'
-      - 'version.txt'
+    paths:
+      - 'ci/**'
 
 concurrency:
   group: '${{ github.workflow }}-${{ github.job }}-${{ github.head_ref || github.ref_name }}'
@@ -41,149 +83,201 @@ env:
   RNP_LOG_CONSOLE: 1
   CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
+permissions:
+  contents: read
+
 jobs:
+  # Computes the tests matrix for this event:
+  # - workflow_dispatch: the full matrix, optionally narrowed by inputs
+  #   (e.g. gh workflow run centos-and-fedora.yml --ref <branch> -f container=centos-9-amd64).
+  # - push (release branches), schedule, pull_request, merge_group: the
+  #   full matrix, identical to the historical static definition (3 compiler/build-mode
+  #   pairs x 13 images + 6 coverage include pairs = 45 legs).
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      legs: ${{ steps.legs.outputs.legs }}
+    steps:
+      - id: legs
+        env:
+          EVENT: ${{ github.event_name }}
+          IN_CONTAINER: ${{ inputs.container }}
+          IN_BACKEND: ${{ inputs.backend }}
+          IN_BUILD_MODE: ${{ inputs.build_mode }}
+        run: |
+          set -eu
+          export EVENT IN_CONTAINER IN_BACKEND IN_BUILD_MODE
+          legs_json=$(python3 - <<'PY'
+          import json, os, sys
+
+          event = os.environ["EVENT"]
+
+          def filt(name):
+              v = os.environ.get(name, "")
+              return "" if v in ("", "all") else v
+
+          f_container = filt("IN_CONTAINER")
+          f_backend = filt("IN_BACKEND")
+          f_build_mode = filt("IN_BUILD_MODE")
+
+          # Keep in sync with the historical static matrix (Tier 2).
+          envs = [
+              {"cc": "gcc",   "cxx": "g++",      "build_mode": "normal",   "shared_libs": "on"},
+              {"cc": "gcc",   "cxx": "g++",      "build_mode": "sanitize", "shared_libs": "on"},
+              {"cc": "clang", "cxx": "clang++",  "build_mode": "sanitize", "shared_libs": "on"},
+          ]
+          # All containers have gpg stable and lts installed; centos-9 has
+          # botan 2.19.3, fedora-39 botan 2.19.4. See rnpgp/rnp-ci-containers.
+          images = [
+              {"name": "CentOS 9",       "container": "centos-9-amd64",       "backend": "Botan",   "botan_ver": "system", "gpg_ver": "system"},
+              {"name": "CentOS 9",       "container": "centos-9-amd64",       "backend": "Botan",   "botan_ver": "system", "gpg_ver": "lts", "sm2": "Off"},
+              {"name": "Fedora 43",      "container": "fedora-43-amd64",      "backend": "Botan",   "botan_ver": "system", "gpg_ver": "system"},
+              # Fedora 44 ships both botan2 (default) and botan3 -- test both.
+              {"name": "Fedora 44",      "container": "fedora-44-amd64",      "backend": "Botan",   "botan_ver": "system", "gpg_ver": "system"},
+              {"name": "Fedora 44",      "container": "fedora-44-amd64",      "backend": "Botan3",  "botan_ver": "system", "gpg_ver": "system"},
+              {"name": "Fedora rawhide", "container": "fedora-rawhide-amd64", "backend": "Botan",   "botan_ver": "system", "gpg_ver": "system"},
+              # Upstream Botan head: allow-failure (may be broken upstream).
+              {"name": "Fedora 40 head", "container": "fedora-40-amd64",      "backend": "Botan",   "botan_ver": "head",   "gpg_ver": "system", "allow_failure": True},
+              {"name": "CentOS 9",       "container": "centos-9-amd64",       "backend": "OpenSSL",                        "gpg_ver": "lts"},
+              {"name": "Fedora 43",      "container": "fedora-43-amd64",      "backend": "OpenSSL",                        "gpg_ver": "system"},
+              {"name": "Fedora 44",      "container": "fedora-44-amd64",      "backend": "OpenSSL",                        "gpg_ver": "system"},
+              # Fedora 44 ships OpenSSL 3.5 (ML-KEM/ML-DSA/SLH-DSA): PQC must
+              # configure here rather than silently fall back.
+              {"name": "Fedora 44",      "container": "fedora-44-amd64",      "backend": "OpenSSL",                        "gpg_ver": "system", "pqc": "On"},
+              {"name": "RHEL 8",         "container": "redhat-8-ubi",         "backend": "OpenSSL",                        "gpg_ver": "system"},
+              {"name": "RHEL 9",         "container": "redhat-9-ubi",         "backend": "OpenSSL",                        "gpg_ver": "system"},
+          ]
+
+          legs = []
+          for env in envs:
+              for image in images:
+                  leg = dict(image)
+                  leg.update(env)
+                  legs.append(leg)
+          legs += [
+              # Coverage report for the Botan 2.x backend.
+              {"name": "CentOS 9 Coverage",  "container": "centos-9-amd64",  "gpg_ver": "stable", "backend": "Botan",   "botan_ver": "system",
+               "cc": "gcc", "cxx": "g++", "build_mode": "coverage", "shared_libs": "on"},
+              # Coverage report for the Botan 3.x backend.
+              {"name": "Fedora 40 Coverage", "container": "fedora-40-amd64", "gpg_ver": "stable", "backend": "Botan",   "botan_ver": "3.3.0",
+               "cc": "gcc", "cxx": "g++", "build_mode": "coverage", "shared_libs": "on"},
+              # Coverage report for the OpenSSL 3.0 backend.
+              {"name": "Fedora 40 Coverage", "container": "fedora-40-amd64", "gpg_ver": "stable", "backend": "OpenSSL",
+               "cc": "gcc", "cxx": "g++", "build_mode": "coverage", "shared_libs": "on"},
+              # Coverage report for OpenSSL with disabled algos.
+              {"name": "Fedora 40 Coverage", "container": "fedora-40-amd64", "gpg_ver": "stable", "backend": "OpenSSL",
+               "idea": "Off", "sm2": "Off", "two": "Off", "blow": "Off", "rmd": "Off", "bp": "Off",
+               "cc": "gcc", "cxx": "g++", "build_mode": "coverage", "shared_libs": "on"},
+              # Coverage report for Botan with disabled algos.
+              {"name": "Fedora 40 Coverage", "container": "fedora-40-amd64", "gpg_ver": "stable", "backend": "Botan",
+               "idea": "Off", "sm2": "Off", "two": "Off", "blow": "Off", "rmd": "Off", "bp": "Off", "botan_ver": "",
+               "cc": "gcc", "cxx": "g++", "build_mode": "coverage", "shared_libs": "on"},
+              # Coverage report for OpenSSL 1.1.1 within RHEL 8.
+              {"name": "RHEL 8 Coverage",    "container": "redhat-8-ubi",    "gpg_ver": "stable", "backend": "OpenSSL",
+               "cc": "gcc", "cxx": "g++", "build_mode": "coverage", "shared_libs": "on"},
+          ]
+
+          if event == "workflow_dispatch":
+              legs = [l for l in legs if not f_container or l["container"] == f_container]
+              legs = [l for l in legs if not f_backend or l["backend"] == f_backend]
+              legs = [l for l in legs if not f_build_mode or l["build_mode"] == f_build_mode]
+
+          print("%d legs for %s" % (len(legs), event), file=sys.stderr)
+          print(json.dumps(legs))
+
+          PY
+          )
+          echo "legs=${legs_json}" >> "$GITHUB_OUTPUT"
+
   tests:
-    name: ${{ matrix.image.name }} [CC ${{ matrix.env.CC }}; backend ${{ matrix.image.backend }} ${{ matrix.image.botan_ver }}; gpg ${{ matrix.image.gpg_ver }}; build ${{ matrix.env.BUILD_MODE }}; SM2 ${{ matrix.image.sm2 }}; IDEA ${{ matrix.image.idea }}; PQC ${{ matrix.image.pqc || 'Auto' }}]
+    name: ${{ matrix.name }} [CC ${{ matrix.cc }}; backend ${{ matrix.backend }} ${{ matrix.botan_ver }}; gpg ${{ matrix.gpg_ver }}; build ${{ matrix.build_mode }}; SM2 ${{ matrix.sm2 }}; IDEA ${{ matrix.idea }}; PQC ${{ matrix.pqc || 'Auto' }}]
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    continue-on-error: ${{ matrix.image.allow_failure || false }}
+    continue-on-error: ${{ matrix.allow_failure || false }}
+    needs: matrix
     strategy:
       fail-fast: false
       matrix:
-        env:
-          - { CC: gcc,   CXX: g++,     BUILD_MODE: normal,   SHARED_LIBS: on  }
-#   normal --> Release build; sanitize --> Debug build so theoretically test conditions are different
-#         - { CC: clang, CXX: clang++, BUILD_MODE: normal   }
-          - { CC: clang, CXX: clang++, BUILD_MODE: sanitize, SHARED_LIBS: on   }
+        include: ${{ fromJSON(needs.matrix.outputs.legs) }}
 
-# All cotainers have gpg stable and lts installed
-# centos-9-amd64 has botan 2.19.3 installed
-# fedora-39-amd64 has botan 2.19.4  installed
-# Any other version has to be built explicitly !
-# Pls refer to https://github.com/rnpgp/rnp-ci-containers#readme for more image details
-        image:
-          # === Botan 2.x coverage (per @remicollet #2420: RHEL/CentOS/Fedora ship botan2 2.12.1-2.19.5) ===
-          - { name: 'CentOS 9',  container: 'centos-9-amd64',  backend: 'Botan', botan_ver: 'system',             gpg_ver: 'system' }
-          - { name: 'CentOS 9',  container: 'centos-9-amd64',  backend: 'Botan', botan_ver: 'system',   sm2: Off, gpg_ver: 'lts'    }
-          - { name: 'Fedora 43', container: 'fedora-43-amd64', backend: 'Botan', botan_ver: 'system',             gpg_ver: 'system' }
-          # === Botan 3.x coverage (per @remicollet #2420: Fedora 44+ and rawhide ship botan3 3.9.0+) ===
-          # Fedora 44 ships both botan2 (default) and botan3 -- test both.
-          - { name: 'Fedora 44', container: 'fedora-44-amd64', backend: 'Botan',  botan_ver: 'system',            gpg_ver: 'system' }
-          - { name: 'Fedora 44', container: 'fedora-44-amd64', backend: 'Botan3', botan_ver: 'system',            gpg_ver: 'system' }
-          - { name: 'Fedora rawhide', container: 'fedora-rawhide-amd64', backend: 'Botan', botan_ver: 'system',    gpg_ver: 'system' }
-          # === Upstream Botan head -- catches breakage like the BOTAN_UNUSED removal ===
-          # Marked allow-failure since Botan HEAD may be broken upstream (not rnp's bug);
-          # the leg still runs to surface upstream regressions but doesn't block PRs.
-          - { name: 'Fedora 40 head', container: 'fedora-40-amd64', backend: 'Botan', botan_ver: 'head',          gpg_ver: 'system', allow_failure: true }
-          # === OpenSSL backend ===
-          - { name: 'CentOS 9',  container: 'centos-9-amd64',  backend: 'OpenSSL',           gpg_ver: 'lts'    }
-          - { name: 'Fedora 43', container: 'fedora-43-amd64', backend: 'OpenSSL',           gpg_ver: 'system' }
-          - { name: 'Fedora 44', container: 'fedora-44-amd64', backend: 'OpenSSL',           gpg_ver: 'system' }
-          # === OpenSSL backend with the post-quantum algorithms as a hard requirement ===
-          # Fedora 44 ships OpenSSL 3.5 (ML-KEM, ML-DSA and SLH-DSA providers), so the
-          # configure must fail here rather than silently fall back to non-PQC builds.
-          - { name: 'Fedora 44', container: 'fedora-44-amd64', backend: 'OpenSSL',           gpg_ver: 'system', pqc: On }
-          - { name: 'RHEL 8',    container: 'redhat-8-ubi',    backend: 'OpenSSL',           gpg_ver: 'system' }
-          - { name: 'RHEL 9',    container: 'redhat-9-ubi',    backend: 'OpenSSL',           gpg_ver: 'system' }
-          # === Dropped per #2420 ===
-          # EOL distros (replaced by F43/F44 above):
-          #   - Fedora 39 system / OpenSSL
-          #   - Fedora 40 system / OpenSSL (F40 container retained for head from-source leg)
-          # From-source legs for versions no current distro ships:
-          #   - botan_ver: '3.1.1'  (Fedora 40 from-source)
-          #   - botan_ver: '3.3.0'  (Fedora 40 Coverage from-source -- pre-built in container, kept as Coverage leg below)
-          #   - botan_ver: '3.6.0'  (Fedora 40 from-source, pqc: On)
-          # Target legs pending workflow reorganization (Debian sid / openSUSE TW / Alpine edge
-          # belong in debian.yml / opensuse.yml / new alpine.yml, not centos-and-fedora.yml):
-          #   - Debian sid:    container 'debian-sid-amd64'         -> botan 3.12.0 (system)
-          #   - openSUSE TW:   container 'opensuse-tumbleweed-amd64' -> botan 3.11.x (system)
-          #   - Alpine edge:   container 'alpine-edge-amd64'        -> botan 3.12.0 (system)
+    # First-party rnpgp image that tracks the rebuilt toolchains.
+    container: ghcr.io/rnpgp/ci-rnp-${{ matrix.container }} # zizmor: ignore[unpinned-images]
 
-        include:
-          # Coverage report for Botan 2.x backend
-          - image: { name: 'CentOS 9 Coverage', container: 'centos-9-amd64', gpg_ver: stable, backend: Botan, botan_ver: 'system'  }
-            env:   { CC: gcc, CXX: g++, BUILD_MODE: coverage,   SHARED_LIBS: on  }
-          # Coverage report for Botan 3.x backend
-          - image: { name: 'Fedora 40 Coverage', container: 'fedora-40-amd64', gpg_ver: stable, backend: Botan, botan_ver: '3.3.0' }
-            env:   { CC: gcc, CXX: g++, BUILD_MODE: coverage,   SHARED_LIBS: on  }
-          # Coverage report for OpenSSL 3.0 backend
-          - image: { name: 'Fedora 40 Coverage', container: 'fedora-40-amd64', gpg_ver: stable, backend: OpenSSL }
-            env:   { CC: gcc, CXX: g++, BUILD_MODE: coverage,   SHARED_LIBS: on  }
-          # Coverage report for OpenSSL 3.0 backend with disabled algos
-          - image: { name: 'Fedora 40 Coverage', container: 'fedora-40-amd64', gpg_ver: stable, backend: OpenSSL, idea: Off, sm2: Off, two: Off, blow: Off, rmd: Off, bp: Off }
-            env:   { CC: gcc, CXX: g++, BUILD_MODE: coverage,   SHARED_LIBS: on  }
-          # Coverage report for Botan backend with disabled algos
-          - image: { name: 'Fedora 40 Coverage', container: 'fedora-40-amd64', gpg_ver: stable, backend: Botan, idea: Off, sm2: Off, two: Off, blow: Off, rmd: Off, bp: Off }
-            env:   { CC: gcc, CXX: g++, BUILD_MODE: coverage,   SHARED_LIBS: on  }
-          # Coverage report for OpenSSL 1.1.1 backend within RHEL 8
-          - image: { name: 'RHEL 8 Coverage', container: 'redhat-8-ubi', gpg_ver: stable, backend: OpenSSL }
-            env:   { CC: gcc, CXX: g++, BUILD_MODE: coverage,   SHARED_LIBS: on  }
-          # Coverage report for PQC - not running yet due to very low coverage
-          #- image: { name: 'Fedora 40 PQC Coverage', container: 'fedora-40-amd64', gpg_ver: stable, backend: Botan, botan_ver: '3.3.0', pqc: On }
-          #  env:   { CC: gcc, CXX: g++, BUILD_MODE: coverage,   SHARED_LIBS: off }
-
-    container: ghcr.io/rnpgp/ci-rnp-${{ matrix.image.container }}
-
-    env: ${{ matrix.env }}
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
+      BUILD_MODE: ${{ matrix.build_mode }}
+      SHARED_LIBS: ${{ matrix.shared_libs }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: true
+          persist-credentials: false
 
       - name: Setup ccache
-        uses: actions/cache@v4
+        # zizmor: ignore[cache-poisoning] only write-access triggers can write these caches
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.ccache
-          key: ccache-${{ matrix.image.container }}-${{ matrix.env.CC }}-${{ github.run_id }}
+          key: ccache-${{ matrix.container }}-${{ matrix.cc }}-${{ github.run_id }}
           restore-keys: |
-            ccache-${{ matrix.image.container }}-${{ matrix.env.CC }}-
+            ccache-${{ matrix.container }}-${{ matrix.cc }}-
       - name: Setup environment
         run: |
           set -o errexit -o pipefail -o noclobber -o nounset
 
-          /opt/tools/tools.sh select_crypto_backend_for_gha ${{ matrix.image.backend }}
-          /opt/tools/tools.sh select_gpg_version_for_gha ${{ matrix.image.gpg_ver }}
-          /opt/tools/tools.sh select_botan_version_for_gha ${{ matrix.image.botan_ver }}
+          /opt/tools/tools.sh select_crypto_backend_for_gha ${{ matrix.backend }}
+          /opt/tools/tools.sh select_gpg_version_for_gha ${{ matrix.gpg_ver }}
+          /opt/tools/tools.sh select_botan_version_for_gha ${{ matrix.botan_ver }}
 
-          echo "ENABLE_SM2=${{ matrix.image.sm2 }}" >> $GITHUB_ENV
-          echo "ENABLE_IDEA=${{ matrix.image.idea }}" >> $GITHUB_ENV
-          echo "ENABLE_TWOFISH=${{ matrix.image.two }}" >> $GITHUB_ENV
-          echo "ENABLE_BLOWFISH=${{ matrix.image.blow }}" >> $GITHUB_ENV
-          echo "ENABLE_RIPEMD160=${{ matrix.image.rmd }}" >> $GITHUB_ENV
-          echo "ENABLE_BRAINPOOL=${{ matrix.image.bp }}" >> $GITHUB_ENV
-          echo "ENABLE_PQC=${{ matrix.image.pqc }}" >> $GITHUB_ENV
+          {
+            echo "ENABLE_SM2=${{ matrix.sm2 }}"
+            echo "ENABLE_IDEA=${{ matrix.idea }}"
+            echo "ENABLE_TWOFISH=${{ matrix.two }}"
+            echo "ENABLE_BLOWFISH=${{ matrix.blow }}"
+            echo "ENABLE_RIPEMD160=${{ matrix.rmd }}"
+            echo "ENABLE_BRAINPOOL=${{ matrix.bp }}"
+            echo "ENABLE_PQC=${{ matrix.pqc }}"
+            echo "CORES=$(nproc --all)"
 
-          echo CORES="$(nproc --all)" >> $GITHUB_ENV
-
-          # Use ccache if available (container-agnostic: falls back gracefully)
-          if command -v ccache >/dev/null 2>&1; then
-            ccache --set-config=max_size=500M 2>/dev/null || true
-            ccache --set-config=compression=true 2>/dev/null || true
-            echo "CCACHE_DIR=$HOME/.ccache" >> $GITHUB_ENV
-            echo "RNP_CCACHE_LAUNCHER=-DCMAKE_CXX_COMPILER_LAUNCHER=ccache" >> $GITHUB_ENV
-          else
-            echo "RNP_CCACHE_LAUNCHER=" >> $GITHUB_ENV
-          fi
+            # Use ccache if available (container-agnostic: falls back gracefully)
+            if command -v ccache >/dev/null 2>&1; then
+              ccache --set-config=max_size=500M 2>/dev/null || true
+              ccache --set-config=compression=true 2>/dev/null || true
+              echo "CCACHE_DIR=$HOME/.ccache"
+              echo "RNP_CCACHE_LAUNCHER=-DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            else
+              echo "RNP_CCACHE_LAUNCHER="
+            fi
+          } >> "$GITHUB_ENV"
           useradd rnpuser
           printf "\nrnpuser\tALL=(ALL)\tNOPASSWD:\tALL" > /etc/sudoers.d/rnpuser
           printf "\nrnpuser\tsoft\tnproc\tunlimited\n" > /etc/security/limits.d/30-rnpuser.conf
 
+      # The minimal images ship without the GCC sanitizer runtime libraries
+      # (clang bundles its own). Install them for the GCC sanitize legs.
+      - name: Install GCC sanitizer runtimes
+        if: matrix.build_mode == 'sanitize' && matrix.cc == 'gcc'
+        run: dnf -y install libasan libubsan liblsan
+
       # Need to build HEAD version since it is always different
       - name: Build gpg head
-        if:   matrix.image.gpg_ver == 'head'
+        if:   matrix.gpg_ver == 'head'
         run:  /opt/tools/tools.sh build_and_install_gpg head
 
       - name: Cache botan head build
-        if:   matrix.image.botan_ver == 'head'
+        if:   matrix.botan_ver == 'head'
         id:   cache-botan-head
-        uses: actions/cache@v4
+        # zizmor: ignore[cache-poisoning] only write-access triggers can write these caches
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: /opt/botan/head
-          key:  botan-head-${{ matrix.image.container }}-${{ github.run_id }}
+          key:  botan-head-${{ matrix.container }}-${{ github.run_id }}
 
       - name: Build botan head
-        if:   matrix.image.botan_ver == 'head' && steps.cache-botan-head.outputs.cache-hit != 'true'
+        if:   matrix.botan_ver == 'head' && steps.cache-botan-head.outputs.cache-hit != 'true'
         run: |
           /opt/tools/tools.sh build_and_install_botan head
 
@@ -191,24 +285,24 @@ jobs:
         run: |
           set -o errexit -o pipefail -o noclobber -o nounset
 
-          [[ "${{ env.BUILD_MODE }}" = "coverage" ]] && cov_opt=(-DENABLE_COVERAGE=yes)
-          [[ "${{ env.BUILD_MODE }}" = "sanitize" ]] && san_opt=(-DENABLE_SANITIZERS=yes)
+          cmake_args=(-B build \
+                      "-DBUILD_SHARED_LIBS=${SHARED_LIBS}" \
+                      -DDOWNLOAD_GTEST=ON \
+                      -DCMAKE_BUILD_TYPE=Release \
+                      "-DCRYPTO_BACKEND=${{ matrix.backend }}")
 
-          [ -n "$ENABLE_SM2" ] && sm2_opt=(-DENABLE_SM2="$ENABLE_SM2")
-          [ -n "$ENABLE_IDEA" ] && idea_opt=(-DENABLE_IDEA="$ENABLE_IDEA")
-          [ -n "$ENABLE_TWOFISH" ] && two_opt=(-DENABLE_TWOFISH="$ENABLE_TWOFISH")
-          [ -n "$ENABLE_BLOWFISH" ] && blow_opt=(-DENABLE_BLOWFISH="$ENABLE_BLOWFISH")
-          [ -n "$ENABLE_RIPEMD160" ] && rmd_opt=(-DENABLE_RIPEMD160="$ENABLE_RIPEMD160")
-          [ -n "$ENABLE_BRAINPOOL" ] && bp_opt=(-DENABLE_BRAINPOOL="$ENABLE_BRAINPOOL")
-          [ -n "$ENABLE_PQC" ] && pqc_opt=(-DENABLE_PQC="$ENABLE_PQC" -DENABLE_CRYPTO_REFRESH="$ENABLE_PQC")
+          if [ -n "${RNP_CCACHE_LAUNCHER:-}" ]; then cmake_args+=("$RNP_CCACHE_LAUNCHER"); fi
+          [ -n "$ENABLE_SM2" ] && cmake_args+=(-DENABLE_SM2="$ENABLE_SM2")
+          [ -n "$ENABLE_IDEA" ] && cmake_args+=(-DENABLE_IDEA="$ENABLE_IDEA")
+          [ -n "$ENABLE_TWOFISH" ] && cmake_args+=(-DENABLE_TWOFISH="$ENABLE_TWOFISH")
+          [ -n "$ENABLE_BLOWFISH" ] && cmake_args+=(-DENABLE_BLOWFISH="$ENABLE_BLOWFISH")
+          [ -n "$ENABLE_RIPEMD160" ] && cmake_args+=(-DENABLE_RIPEMD160="$ENABLE_RIPEMD160")
+          [ -n "$ENABLE_BRAINPOOL" ] && cmake_args+=(-DENABLE_BRAINPOOL="$ENABLE_BRAINPOOL")
+          [ -n "$ENABLE_PQC" ] && cmake_args+=(-DENABLE_PQC="$ENABLE_PQC" -DENABLE_CRYPTO_REFRESH="$ENABLE_PQC")
+          [[ "${BUILD_MODE}" = "coverage" ]] && cmake_args+=(-DENABLE_COVERAGE=yes)
+          [[ "${BUILD_MODE}" = "sanitize" ]] && cmake_args+=(-DENABLE_SANITIZERS=yes)
 
-          cmake -B build                                           \
-                -DBUILD_SHARED_LIBS=${{ env.SHARED_LIBS }}         \
-                -DDOWNLOAD_GTEST=ON                                \
-                ${RNP_CCACHE_LAUNCHER:-}                           \
-                -DCMAKE_BUILD_TYPE=Release                         \
-                -DCRYPTO_BACKEND=${{ matrix.image.backend }}       \
-                ${sm2_opt:-} ${idea_opt:-} ${two_opt:-} ${blow_opt:-} ${rmd_opt:-} ${bp_opt:-} ${pqc_opt[@]:-} ${cov_opt:-} ${san_opt:-} .
+          cmake "${cmake_args[@]}" .
 
       - name: Build
         run: cmake --build build --parallel ${{ env.CORES }}
@@ -218,7 +312,7 @@ jobs:
           mkdir -p "build/Testing/Temporary"
           cp "cmake/CTestCostData.txt" "build/Testing/Temporary"
           export PATH="$PWD/build/src/lib:$PATH"
-          chown -R rnpuser:rnpuser $PWD
+          chown -R rnpuser:rnpuser "$PWD"
           # Some minimal Fedora rawhide containers don't install util-linux,
           # so `su` is missing. Fall back to `sudo -u` which every
           # container in this matrix installs explicitly.
@@ -236,7 +330,7 @@ jobs:
           # The keyserver connection fails intermittently, so retry a few
           # times before giving up and failing the coverage upload.
           keyserver_ok=0
-          for attempt in 1 2 3 4 5; do
+          for _ in 1 2 3 4 5; do
             if curl -fsS --connect-timeout 15 'https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x27034e7fdb850e0bbc2c62ff806bb28aed779869' | gpg --no-default-keyring --keyring trustedkeys.gpg --import; then
               keyserver_ok=1
               break
@@ -259,10 +353,11 @@ jobs:
 
       - name: Checkout shell test framework
         if: env.BUILD_MODE != 'coverage' && env.SHARED_LIBS == 'on'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: kward/shunit2
           path: ci/tests/shunit2
+          persist-credentials: false
 
       - name: Run additional ci tests
         if: env.BUILD_MODE != 'coverage' && env.SHARED_LIBS == 'on'
@@ -270,7 +365,8 @@ jobs:
 
   package-source:
     runs-on: ubuntu-latest
-    container: ghcr.io/rnpgp/ci-rnp-${{ matrix.image.container }}
+    # First-party rnpgp image that tracks the rebuilt toolchains.
+    container: ghcr.io/rnpgp/ci-rnp-${{ matrix.image.container }} # zizmor: ignore[unpinned-images]
     timeout-minutes: 30
 #    needs: tests
     strategy:
@@ -288,9 +384,10 @@ jobs:
         run:  yum -y install rpm-build
 
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: true
+          persist-credentials: false
 
       - name: Configure
         run: cmake -B build -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF
@@ -299,14 +396,14 @@ jobs:
         run:  cpack -B build/SRPM -G RPM --config build/CPackSourceConfig.cmake
 
       - name: Upload SRPM
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: 'SRPM ${{ matrix.image.name }}'
           path: 'build/SRPM/*.src.rpm'
           retention-days: 5
 
       - name: Stash packaging tests
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: 'tests-${{ matrix.image.name }}'
           path: 'ci/tests/**'
@@ -314,7 +411,8 @@ jobs:
 
   package:
     runs-on: ubuntu-latest
-    container: ghcr.io/rnpgp/ci-rnp-${{ matrix.image.container }}
+    # First-party rnpgp image that tracks the rebuilt toolchains.
+    container: ghcr.io/rnpgp/ci-rnp-${{ matrix.image.container }} # zizmor: ignore[unpinned-images]
     timeout-minutes: 30
     needs: package-source
     strategy:
@@ -331,7 +429,7 @@ jobs:
         run:  yum -y install rpm-build
 
       - name: Download SRPM
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: 'SRPM ${{ matrix.image.name }}'
           path: ~/rpmbuild/SRPMS
@@ -351,7 +449,7 @@ jobs:
         run: cpack -G RPM -B ~/rpmbuild/SOURCES/RPMS --config ~/rpmbuild/SOURCES/BUILD/CPackConfig.cmake
 
       - name: Upload Artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: 'RPM ${{ matrix.image.name}}'
           path: '~/rpmbuild/SOURCES/RPMS/*.rpm'
@@ -396,19 +494,20 @@ jobs:
         run:  sudo yum -y install findutils
 
       - name: Download rnp rpms
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: 'RPM ${{ matrix.image.name}}'
 
       - name: Checkout shell test framework
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: kward/shunit2
           path: ci/tests/shunit2
+          persist-credentials: false
 
       - name: Unstash tests
         if: matrix.image.container != 'centos:7'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: tests-${{ matrix.image.name }}
           path: ci/tests
@@ -427,7 +526,8 @@ jobs:
           chmod +x ci/tests/ci-tests.sh
           sudo yum -y localinstall librnp0-0*.*.rpm librnp0-devel-0*.*.rpm rnp0-0*.*.rpm
           ci/tests/ci-tests.sh
-          sudo yum -y erase $(rpm -qa  | grep rnp)
+          mapfile -t rnp_rpks < <(rpm -qa | grep rnp)
+          sudo yum -y erase "${rnp_rpks[@]}"
 
       - name: Setup minimalistic build environment
         run:  |

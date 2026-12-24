@@ -25,6 +25,7 @@
 add_library(rnp-common OBJECT
   str-utils.cpp
   file-utils.cpp
+  env-utils.cpp
   time-utils.cpp
 )
 

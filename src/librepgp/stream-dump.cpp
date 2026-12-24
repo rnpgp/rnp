@@ -43,189 +43,86 @@
 #include "stream-packet.h"
 #include "stream-parse.h"
 #include "types.h"
-#include "ctype.h"
+#include "crypto/alg_registry.h"
 #include "crypto/symmetric.h"
 #include "crypto/s2k.h"
 #include "fingerprint.hpp"
 #include "key.hpp"
 #include "json-utils.h"
+#include "packet_metadata.hpp"
 #include <algorithm>
 #ifndef __STDC_FORMAT_MACROS
 #define __STDC_FORMAT_MACROS
 #endif
 #include <cinttypes>
 
-static const id_str_pair packet_tag_map[] = {
-  {PGP_PKT_RESERVED, "Reserved"},
-  {PGP_PKT_PK_SESSION_KEY, "Public-Key Encrypted Session Key"},
-  {PGP_PKT_SIGNATURE, "Signature"},
-  {PGP_PKT_SK_SESSION_KEY, "Symmetric-Key Encrypted Session Key"},
-  {PGP_PKT_ONE_PASS_SIG, "One-Pass Signature"},
-  {PGP_PKT_SECRET_KEY, "Secret Key"},
-  {PGP_PKT_PUBLIC_KEY, "Public Key"},
-  {PGP_PKT_SECRET_SUBKEY, "Secret Subkey"},
-  {PGP_PKT_COMPRESSED, "Compressed Data"},
-  {PGP_PKT_SE_DATA, "Symmetrically Encrypted Data"},
-  {PGP_PKT_MARKER, "Marker"},
-  {PGP_PKT_LITDATA, "Literal Data"},
-  {PGP_PKT_TRUST, "Trust"},
-  {PGP_PKT_USER_ID, "User ID"},
-  {PGP_PKT_PUBLIC_SUBKEY, "Public Subkey"},
-  {PGP_PKT_RESERVED2, "reserved2"},
-  {PGP_PKT_RESERVED3, "reserved3"},
-  {PGP_PKT_USER_ATTR, "User Attribute"},
-  {PGP_PKT_SE_IP_DATA, "Symmetric Encrypted and Integrity Protected Data"},
-  {PGP_PKT_MDC, "Modification Detection Code"},
-  {PGP_PKT_AEAD_ENCRYPTED, "AEAD Encrypted Data Packet"},
-  {PGP_PKT_PADDING, "Padding"},
-  {0x00, NULL},
-};
-
 static const id_str_pair sig_type_map[] = {
-  {PGP_SIG_BINARY, "Signature of a binary document"},
   {PGP_SIG_TEXT, "Signature of a canonical text document"},
-  {PGP_SIG_STANDALONE, "Standalone signature"},
+  {PGP_SIG_BINARY, "Signature of a binary document"},
+  {PGP_CERT_POSITIVE, "Positive User ID certification"},
   {PGP_CERT_GENERIC, "Generic User ID certification"},
   {PGP_CERT_PERSONA, "Personal User ID certification"},
   {PGP_CERT_CASUAL, "Casual User ID certification"},
-  {PGP_CERT_POSITIVE, "Positive User ID certification"},
-  {PGP_SIG_SUBKEY, "Subkey Binding Signature"},
+  {PGP_SIG_STANDALONE, "Standalone signature"},
   {PGP_SIG_PRIMARY, "Primary Key Binding Signature"},
+  {PGP_SIG_SUBKEY, "Subkey Binding Signature"},
   {PGP_SIG_DIRECT, "Direct-key signature"},
-  {PGP_SIG_REV_KEY, "Key revocation signature"},
-  {PGP_SIG_REV_SUBKEY, "Subkey revocation signature"},
   {PGP_SIG_REV_CERT, "Certification revocation signature"},
-  {PGP_SIG_TIMESTAMP, "Timestamp signature"},
+  {PGP_SIG_REV_SUBKEY, "Subkey revocation signature"},
+  {PGP_SIG_REV_KEY, "Key revocation signature"},
   {PGP_SIG_3RD_PARTY, "Third-Party Confirmation signature"},
+  {PGP_SIG_TIMESTAMP, "Timestamp signature"},
   {0x00, NULL},
 };
 
-static const id_str_pair sig_subpkt_type_map[] = {
-  {PGP_SIG_SUBPKT_CREATION_TIME, "signature creation time"},
-  {PGP_SIG_SUBPKT_EXPIRATION_TIME, "signature expiration time"},
-  {PGP_SIG_SUBPKT_EXPORT_CERT, "exportable certification"},
-  {PGP_SIG_SUBPKT_TRUST, "trust signature"},
-  {PGP_SIG_SUBPKT_REGEXP, "regular expression"},
-  {PGP_SIG_SUBPKT_REVOCABLE, "revocable"},
-  {PGP_SIG_SUBPKT_KEY_EXPIRY, "key expiration time"},
-  {PGP_SIG_SUBPKT_PREFERRED_SKA, "preferred symmetric algorithms"},
-  {PGP_SIG_SUBPKT_REVOCATION_KEY, "revocation key"},
-  {PGP_SIG_SUBPKT_ISSUER_KEY_ID, "issuer key ID"},
-  {PGP_SIG_SUBPKT_NOTATION_DATA, "notation data"},
-  {PGP_SIG_SUBPKT_PREFERRED_HASH, "preferred hash algorithms"},
-  {PGP_SIG_SUBPKT_PREF_COMPRESS, "preferred compression algorithms"},
-  {PGP_SIG_SUBPKT_KEYSERV_PREFS, "key server preferences"},
-  {PGP_SIG_SUBPKT_PREF_KEYSERV, "preferred key server"},
-  {PGP_SIG_SUBPKT_PRIMARY_USER_ID, "primary user ID"},
-  {PGP_SIG_SUBPKT_POLICY_URI, "policy URI"},
-  {PGP_SIG_SUBPKT_KEY_FLAGS, "key flags"},
-  {PGP_SIG_SUBPKT_SIGNERS_USER_ID, "signer's user ID"},
-  {PGP_SIG_SUBPKT_REVOCATION_REASON, "reason for revocation"},
-  {PGP_SIG_SUBPKT_FEATURES, "features"},
-  {PGP_SIG_SUBPKT_SIGNATURE_TARGET, "signature target"},
-  {PGP_SIG_SUBPKT_EMBEDDED_SIGNATURE, "embedded signature"},
-  {PGP_SIG_SUBPKT_ISSUER_FPR, "issuer fingerprint"},
-  {PGP_SIG_SUBPKT_PREFERRED_AEAD, "preferred AEAD algorithms"},
-#if defined(ENABLE_CRYPTO_REFRESH)
-  {PGP_SIG_SUBPKT_INTENDED_RECIPIENT_FP, "intended recipient fingerprint"},
-#endif
-  {0x00, NULL},
-};
+static const char *
+dump_name_pubkey(unsigned id)
+{
+    if (id == PGP_PKA_RESERVED_DH) {
+        return "Reserved for DH (X9.42)";
+    }
+    const char *name = rnp::registry::pk_display_name(id);
+    return name ? name : "Unknown";
+}
 
-static const id_str_pair key_type_map[] = {
-  {PGP_PKT_SECRET_KEY, "Secret key"},
-  {PGP_PKT_PUBLIC_KEY, "Public key"},
-  {PGP_PKT_SECRET_SUBKEY, "Secret subkey"},
-  {PGP_PKT_PUBLIC_SUBKEY, "Public subkey"},
-  {0x00, NULL},
-};
+static const char *
+dump_name_hash(unsigned id)
+{
+    const char *name = rnp::registry::display_name(rnp::registry::AlgType::Hash, id);
+    return name ? name : "Unknown";
+}
 
-static const id_str_pair pubkey_alg_map[] = {
-  {PGP_PKA_RSA, "RSA (Encrypt or Sign)"},
-  {PGP_PKA_RSA_ENCRYPT_ONLY, "RSA (Encrypt-Only)"},
-  {PGP_PKA_RSA_SIGN_ONLY, "RSA (Sign-Only)"},
-  {PGP_PKA_ELGAMAL, "Elgamal (Encrypt-Only)"},
-  {PGP_PKA_DSA, "DSA"},
-  {PGP_PKA_ECDH, "ECDH"},
-  {PGP_PKA_ECDSA, "ECDSA"},
-  {PGP_PKA_ELGAMAL_ENCRYPT_OR_SIGN, "Elgamal"},
-  {PGP_PKA_RESERVED_DH, "Reserved for DH (X9.42)"},
-  {PGP_PKA_EDDSA, "EdDSA"},
-  {PGP_PKA_SM2, "SM2"},
-#if defined(ENABLE_CRYPTO_REFRESH)
-  {PGP_PKA_ED25519, "Ed25519"},
-  {PGP_PKA_X25519, "X25519"},
-  {PGP_PKA_ED448, "Ed448"},
-  {PGP_PKA_X448, "X448"},
-#endif
-#if defined(ENABLE_PQC)
-  {PGP_PKA_KYBER768_X25519, "ML-KEM-768 + X25519"},
-#endif
-#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
-  {PGP_PKA_KYBER1024_X448, "ML-KEM-1024 + X448"},
-  {PGP_PKA_KYBER768_P384, "ML-KEM-768 + NIST P-384"},
-  {PGP_PKA_KYBER1024_P521, "ML-KEM-1024 + NIST P-521"},
-  {PGP_PKA_KYBER768_BP384, "ML-KEM-768 + brainpoolP384r1"},
-  {PGP_PKA_KYBER1024_BP512, "ML-KEM-1024 + brainpoolP512r1"},
-  {PGP_PKA_DILITHIUM3_ED25519, "ML-DSA-65 + Ed25519"},
-  {PGP_PKA_DILITHIUM5_ED448, "ML-DSA-87 + Ed448"},
-  {PGP_PKA_DILITHIUM3_P384, "ML-DSA-65 + NIST P-384"},
-  {PGP_PKA_DILITHIUM5_P521, "ML-DSA-87 + NIST P-521"},
-  {PGP_PKA_DILITHIUM3_BP384, "ML-DSA-65 + brainpoolP384r1"},
-  {PGP_PKA_DILITHIUM5_BP512, "ML-DSA-87 + brainpoolP512r1"},
-  {PGP_PKA_SPHINCSPLUS_SHAKE_128f, "SLH-DSA-SHAKE-128f"},
-  {PGP_PKA_SPHINCSPLUS_SHAKE_128s, "SLH-DSA-SHAKE-128s"},
-  {PGP_PKA_SPHINCSPLUS_SHAKE_256s, "SLH-DSA-SHAKE-256s"},
-#endif
-  {0x00, NULL},
-};
+static const char *
+dump_name_symm(unsigned id)
+{
+    if (id == PGP_SA_PLAINTEXT) {
+        return "Plaintext";
+    }
+    const char *name =
+      rnp::registry::display_name(rnp::registry::AlgType::SymmetricCipher, id);
+    return name ? name : "Unknown";
+}
 
-static const id_str_pair symm_alg_map[] = {
-  {PGP_SA_PLAINTEXT, "Plaintext"},
-  {PGP_SA_IDEA, "IDEA"},
-  {PGP_SA_TRIPLEDES, "TripleDES"},
-  {PGP_SA_CAST5, "CAST5"},
-  {PGP_SA_BLOWFISH, "Blowfish"},
-  {PGP_SA_AES_128, "AES-128"},
-  {PGP_SA_AES_192, "AES-192"},
-  {PGP_SA_AES_256, "AES-256"},
-  {PGP_SA_TWOFISH, "Twofish"},
-  {PGP_SA_CAMELLIA_128, "Camellia-128"},
-  {PGP_SA_CAMELLIA_192, "Camellia-192"},
-  {PGP_SA_CAMELLIA_256, "Camellia-256"},
-  {PGP_SA_SM4, "SM4"},
-  {0x00, NULL},
-};
-
-static const id_str_pair hash_alg_map[] = {
-  {PGP_HASH_MD5, "MD5"},
-  {PGP_HASH_SHA1, "SHA1"},
-  {PGP_HASH_RIPEMD, "RIPEMD160"},
-  {PGP_HASH_SHA256, "SHA256"},
-  {PGP_HASH_SHA384, "SHA384"},
-  {PGP_HASH_SHA512, "SHA512"},
-  {PGP_HASH_SHA224, "SHA224"},
-  {PGP_HASH_SM3, "SM3"},
-  {PGP_HASH_SHA3_256, "SHA3-256"},
-  {PGP_HASH_SHA3_512, "SHA3-512"},
-  {0x00, NULL},
-};
+static const char *
+dump_name_aead(unsigned id)
+{
+    const char *name = rnp::registry::display_name(rnp::registry::AlgType::Aead, id);
+    return name ? name : "Unknown";
+}
 
 static const id_str_pair z_alg_map[] = {
-  {PGP_C_NONE, "Uncompressed"},
-  {PGP_C_ZIP, "ZIP"},
-  {PGP_C_ZLIB, "ZLib"},
   {PGP_C_BZIP2, "BZip2"},
+  {PGP_C_ZLIB, "ZLib"},
+  {PGP_C_ZIP, "ZIP"},
+  {PGP_C_NONE, "Uncompressed"},
   {0x00, NULL},
 };
 
-static const id_str_pair aead_alg_map[] = {
-  {PGP_AEAD_NONE, "None"},
-  {PGP_AEAD_EAX, "EAX"},
-  {PGP_AEAD_OCB, "OCB"},
-  {PGP_AEAD_GCM, "GCM"},
-  {0x00, NULL},
-};
+static const char *
+dump_name_z(unsigned id)
+{
+    return id_str_pair::lookup(z_alg_map, (int) id, "Unknown");
+}
 
 static const id_str_pair revoc_reason_map[] = {
   {PGP_REVOCATION_NO_REASON, "No reason"},
@@ -261,12 +158,12 @@ indent_dst_write(pgp_dest_t *dst, const void *buf, size_t len)
             param->lstart = false;
         }
 
-        for (size_t i = 0; i < len; i++) {
-            if ((line[i] == '\n') || (i == len - 1)) {
-                dst_write(param->writedst, line, i + 1);
-                param->lstart = line[i] == '\n';
-                line += i + 1;
-                len -= i + 1;
+        for (size_t idx = 0; idx < len; idx++) {
+            if ((line[idx] == '\n') || (idx == len - 1)) {
+                dst_write(param->writedst, line, idx + 1);
+                param->lstart = line[idx] == '\n';
+                line += idx + 1;
+                len -= idx + 1;
                 break;
             }
         }
@@ -363,7 +260,7 @@ dst_print_vec(pgp_dest_t &                dst,
 static void
 dst_print_palg(pgp_dest_t &dst, const char *name, pgp_pubkey_alg_t palg)
 {
-    const char *palg_name = id_str_pair::lookup(pubkey_alg_map, palg, "Unknown");
+    const char *palg_name = dump_name_pubkey((unsigned) palg);
     if (!name) {
         name = "public key algorithm";
     }
@@ -374,7 +271,7 @@ dst_print_palg(pgp_dest_t &dst, const char *name, pgp_pubkey_alg_t palg)
 static void
 dst_print_halg(pgp_dest_t &dst, const char *name, pgp_hash_alg_t halg)
 {
-    const char *halg_name = id_str_pair::lookup(hash_alg_map, halg, "Unknown");
+    const char *halg_name = dump_name_hash((unsigned) halg);
     if (!name) {
         name = "hash algorithm";
     }
@@ -385,7 +282,7 @@ dst_print_halg(pgp_dest_t &dst, const char *name, pgp_hash_alg_t halg)
 static void
 dst_print_salg(pgp_dest_t &dst, const char *name, pgp_symm_alg_t salg)
 {
-    const char *salg_name = id_str_pair::lookup(symm_alg_map, salg, "Unknown");
+    const char *salg_name = dump_name_symm((unsigned) salg);
     if (!name) {
         name = "symmetric algorithm";
     }
@@ -396,7 +293,7 @@ dst_print_salg(pgp_dest_t &dst, const char *name, pgp_symm_alg_t salg)
 static void
 dst_print_aalg(pgp_dest_t &dst, const char *name, pgp_aead_alg_t aalg)
 {
-    const char *aalg_name = id_str_pair::lookup(aead_alg_map, aalg, "Unknown");
+    const char *aalg_name = dump_name_aead((unsigned) aalg);
     if (!name) {
         name = "aead algorithm";
     }
@@ -407,7 +304,7 @@ dst_print_aalg(pgp_dest_t &dst, const char *name, pgp_aead_alg_t aalg)
 static void
 dst_print_zalg(pgp_dest_t &dst, const char *name, pgp_compression_type_t zalg)
 {
-    const char *zalg_name = id_str_pair::lookup(z_alg_map, zalg, "Unknown");
+    const char *zalg_name = dump_name_z((unsigned) zalg);
     if (!name) {
         name = "compression algorithm";
     }
@@ -427,12 +324,12 @@ static void
 dst_print_algs(pgp_dest_t &                dst,
                const std::string &         name,
                const std::vector<uint8_t> &algs,
-               const id_str_pair           map[])
+               const char *(*lookup)(unsigned) )
 {
     dst_printf(dst, "%s: ", name.c_str());
     for (size_t i = 0; i < algs.size(); i++) {
         auto comma = i + 1 < algs.size() ? ", " : "";
-        dst_printf(dst, "%s%s", id_str_pair::lookup(map, algs[i], "Unknown"), comma);
+        dst_printf(dst, "%s%s", lookup(algs[i]), comma);
     }
     dst_printf(dst, " (");
     for (size_t i = 0; i < algs.size(); i++) {
@@ -478,6 +375,54 @@ dst_print_fp(pgp_dest_t &            dst,
              bool                    size = true)
 {
     dst_print_hex(dst, name, fp.data(), fp.size(), size);
+}
+
+/* Placeholder substituted for a user ID when confidential values are stripped */
+static const char *const HIDDEN_UID = "hidden";
+/* Placeholder substituted for raw/unknown binary data when stripped */
+static const char *const HIDDEN_RAW = "hidden";
+
+void
+rnp::DumpContextDst::print_keyid(const std::string &name, const pgp::KeyID &keyid)
+{
+    if (!strip_confidential) {
+        dst_print_keyid(dst, name, keyid);
+        return;
+    }
+    auto token = confidential_token("keyid", keyid.data(), keyid.size());
+    dst_printf(dst, "%s: %s\n", name.c_str(), token.c_str());
+}
+
+void
+rnp::DumpContextDst::print_fp(const std::string &name, const pgp::Fingerprint &fp, bool size)
+{
+    if (!strip_confidential) {
+        dst_print_fp(dst, name, fp, size);
+        return;
+    }
+    auto token = confidential_token("fingerprint", fp.data(), fp.size());
+    if (size) {
+        dst_printf(dst, "%s: %s (%d bytes)\n", name.c_str(), token.c_str(), (int) fp.size());
+    } else {
+        dst_printf(dst, "%s: %s\n", name.c_str(), token.c_str());
+    }
+}
+
+void
+rnp::DumpContextDst::print_grip(const pgp::KeyGrip &grip)
+{
+    if (!strip_confidential) {
+        dst_print_hex(dst, "grip", grip.data(), grip.size(), false);
+        return;
+    }
+    auto token = confidential_token("grip", grip.data(), grip.size());
+    dst_printf(dst, "grip: %s\n", token.c_str());
+}
+
+void
+rnp::DumpContextDst::print_userid(const std::string &name, const std::string &uid)
+{
+    dst_print_str(dst, name.c_str(), strip_confidential ? std::string(HIDDEN_UID) : uid);
 }
 
 static void
@@ -546,32 +491,34 @@ dst_print_expiration(pgp_dest_t &dst, const char *name, uint32_t seconds)
     }
 }
 
-#define LINELEN 16
+static constexpr size_t HEXDUMP_WIDTH = 16;
+
+static void
+dump_hex_row(pgp_dest_t &dst, const uint8_t *row, size_t count, size_t offset)
+{
+    char text[HEXDUMP_WIDTH + 1];
+
+    dst_printf(dst, "%.5zu | ", offset);
+    for (size_t col = 0; col < HEXDUMP_WIDTH; col++) {
+        if (col < count) {
+            const uint8_t byte = row[col];
+            dst_printf(dst, "%.02x ", byte);
+            text[col] = (byte >= 0x20 && byte <= 0x7e) ? static_cast<char>(byte) : '.';
+        } else {
+            dst_printf(dst, "   ");
+            text[col] = ' ';
+        }
+    }
+    text[HEXDUMP_WIDTH] = '\0';
+    dst_printf(dst, " | %s\n", text);
+}
 
 static void
 dst_hexdump(pgp_dest_t &dst, const uint8_t *src, size_t length)
 {
-    size_t i;
-    char   line[LINELEN + 1];
-
-    for (i = 0; i < length; i++) {
-        if (i % LINELEN == 0) {
-            dst_printf(dst, "%.5zu | ", i);
-        }
-        dst_printf(dst, "%.02x ", (uint8_t) src[i]);
-        line[i % LINELEN] = (isprint(src[i])) ? src[i] : '.';
-        if (i % LINELEN == LINELEN - 1) {
-            line[LINELEN] = 0x0;
-            dst_printf(dst, " | %s\n", line);
-        }
-    }
-    if (i % LINELEN != 0) {
-        for (; i % LINELEN != 0; i++) {
-            dst_printf(dst, "   ");
-            line[i % LINELEN] = ' ';
-        }
-        line[LINELEN] = 0x0;
-        dst_printf(dst, " | %s\n", line);
+    for (size_t offset = 0; offset < length; offset += HEXDUMP_WIDTH) {
+        const size_t row_size = std::min(length - offset, HEXDUMP_WIDTH);
+        dump_hex_row(dst, src + offset, row_size, offset);
     }
 }
 
@@ -632,18 +579,212 @@ init_dump_limited_src(pgp_source_t *src, pgp_source_t *readsrc, dump_budget_t *b
     return RNP_SUCCESS;
 }
 
+/* Source which reads the buffered data (session key packets followed by the
+ * encrypted packet header) first, then passes the reads through to the underlying
+ * source, limited to the rest of the encrypted packet. Used by the dump layer to
+ * decrypt the encrypted packet which follows the already dumped PKESK/SKESK
+ * packets, without consuming anything from the underlying source until the
+ * decryption is successfully initialized. */
+typedef struct dump_decrypt_src_param_t {
+    pgp_source_t * readsrc; /* underlying source with the encrypted packet */
+    const uint8_t *mem;     /* session key packets + encrypted packet header */
+    size_t         memlen;  /* total length of the buffered data */
+    size_t         mempos;  /* read position in the buffered data */
+    size_t         skiplen; /* length of the readsrc data covered by mem */
+    bool           skipped; /* whether readsrc was already skipped over skiplen */
+    size_t         limit;   /* maximum number of bytes passed through to readsrc */
+    size_t         passed;  /* number of bytes passed through to readsrc */
+} dump_decrypt_src_param_t;
+
+static bool
+dump_decrypt_src_read(pgp_source_t *src, void *buf, size_t len, size_t *readres)
+{
+    auto   param = static_cast<dump_decrypt_src_param_t *>(src->param);
+    size_t read = 0;
+    if (param->mempos < param->memlen) {
+        read = std::min(len, param->memlen - param->mempos);
+        memcpy(buf, param->mem + param->mempos, read);
+        param->mempos += read;
+    }
+    if ((read < len) && (param->passed < param->limit)) {
+        if (param->skiplen && !param->skipped) {
+            /* skip the part of the readsrc which is already buffered in mem */
+            param->readsrc->skip(param->skiplen);
+            param->skipped = true;
+        }
+        size_t rd = std::min(len - read, param->limit - param->passed);
+        if (!param->readsrc->read((uint8_t *) buf + read, rd, &rd)) {
+            return false;
+        }
+        param->passed += rd;
+        read += rd;
+    }
+    *readres = read;
+    return true;
+}
+
+static void
+dump_decrypt_src_close(pgp_source_t *src)
+{
+    free(src->param);
+}
+
+static rnp_result_t
+init_dump_decrypt_src(pgp_source_t * src,
+                      pgp_source_t * readsrc,
+                      const uint8_t *mem,
+                      size_t         memlen,
+                      size_t         skiplen,
+                      size_t         limit)
+{
+    if (!init_src_common(src, sizeof(dump_decrypt_src_param_t))) {
+        return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+    }
+    auto param = static_cast<dump_decrypt_src_param_t *>(src->param);
+    param->readsrc = readsrc;
+    param->mem = mem;
+    param->memlen = memlen;
+    param->skiplen = skiplen;
+    param->limit = limit;
+    src->raw_read = dump_decrypt_src_read;
+    src->raw_close = dump_decrypt_src_close;
+    src->type = PGP_STREAM_PARLEN_PACKET;
+    return RNP_SUCCESS;
+}
+
 void
 DumpContext::copy_params(const DumpContext &ctx)
 {
     dump_mpi = ctx.dump_mpi;
     dump_packets = ctx.dump_packets;
     dump_grips = ctx.dump_grips;
+    strip_confidential = ctx.strip_confidential;
     /* this could be called only from upper layer dumper */
     layers = ctx.layers;
     stream_pkts = ctx.stream_pkts;
     failures = ctx.failures;
     dumped_pkts = ctx.dumped_pkts;
     zbudget = ctx.zbudget;
+    confidential_mask = ctx.confidential_mask;
+    /* decrypt params are inherited by the nested layers, while collected session
+     * key packets are not: each layer collects its own ones */
+    pass_provider = ctx.pass_provider;
+    key_provider = ctx.key_provider;
+    rnpctx = ctx.rnpctx;
+}
+
+std::string
+DumpContext::confidential_token(const char *kind, const uint8_t *data, size_t len)
+{
+    if (!confidential_mask) {
+        confidential_mask = std::make_shared<confidential_mask_t>();
+    }
+    std::string key(kind);
+    key.push_back(':');
+    key.append(reinterpret_cast<const char *>(data), len);
+    auto it = confidential_mask->tokens.find(key);
+    if (it != confidential_mask->tokens.end()) {
+        return it->second;
+    }
+    size_t      id = ++confidential_mask->next_ids[kind];
+    std::string token = std::string("hidden-") + kind + "-" + std::to_string(id);
+    confidential_mask->tokens.emplace(std::move(key), token);
+    return token;
+}
+
+bool
+DumpContext::decrypt_enabled() const
+{
+    return rnpctx && pass_provider && key_provider;
+}
+
+void
+DumpContext::stash_session_key_pkt(pgp_packet_hdr_t &hdr)
+{
+    if (!decrypt_enabled() || hdr.partial || hdr.indeterminate) {
+        return;
+    }
+    size_t len = hdr.hdr_len + hdr.pkt_len;
+    if ((len >= PGP_INPUT_CACHE_SIZE) || (skey_pkts.size() + len > MAXIMUM_DUMP_SKEY_DATA)) {
+        if (!skey_overflow) {
+            RNP_LOG("too much session key packet data to buffer, decryption may fail.");
+            skey_overflow = true;
+        }
+        return;
+    }
+    skey_pkts.resize(skey_pkts.size() + len);
+    size_t read = 0;
+    if (!src.peek(skey_pkts.data() + skey_pkts.size() - len, len, &read) || (read < len)) {
+        skey_pkts.resize(skey_pkts.size() - len);
+    }
+}
+
+rnp_result_t
+DumpContext::init_decrypt_src(pgp_parse_handler_t &   handler,
+                              rnp::Source &           dsrc,
+                              rnp::Source &           esrc,
+                              const pgp_packet_hdr_t &hdr,
+                              std::vector<uint8_t> &  buf)
+{
+    /* Buffer the session key packets together with the encrypted packet header, so
+     * nothing is consumed from the underlying source unless the decryption is
+     * successfully initialized and the failed attempt may be recovered with the
+     * plain packet skip. */
+    buf.assign(skey_pkts.begin(), skey_pkts.end());
+    uint8_t prefix[128];
+    size_t  total = hdr.hdr_len + hdr.pkt_len;
+    /* never buffer more than the encrypted packet itself, so the packets which
+     * follow it do not leak into the decrypted stream */
+    size_t want =
+      (hdr.partial || hdr.indeterminate) ? sizeof(prefix) : std::min(sizeof(prefix), total);
+    size_t plen = 0;
+    if (!src.peek(prefix, want, &plen)) {
+        return RNP_ERROR_READ;
+    }
+    buf.insert(buf.end(), prefix, prefix + plen);
+
+    /* limit the passthrough to the rest of the encrypted packet, so the packets
+     * which follow it are not consumed. Partial and indeterminate packets are
+     * naturally bounded by the end of the decrypted stream. */
+    size_t limit =
+      (hdr.partial || hdr.indeterminate) ? (size_t) -1 : (total > plen ? total - plen : 0);
+
+    rnp_result_t ret = init_dump_decrypt_src(
+      &dsrc.src(), &src, buf.data(), buf.size(), total > plen ? plen : total, limit);
+    if (ret) {
+        return ret;
+    }
+
+    handler.password_provider = pass_provider;
+    handler.key_provider = key_provider;
+    handler.ctx = rnpctx;
+    return init_encrypted_src(&handler, &esrc.src(), &dsrc.src());
+}
+
+void
+DumpContext::finish_decrypt_src(rnp::Source &dsrc, const pgp_packet_hdr_t &hdr)
+{
+    if (hdr.partial || hdr.indeterminate) {
+        /* the source was consumed up to the end of the packet */
+        return;
+    }
+    auto   dparam = static_cast<dump_decrypt_src_param_t *>(dsrc.src().param);
+    size_t consumed = dparam ? ((dparam->skipped ? dparam->skiplen : 0) + dparam->passed) : 0;
+    size_t total = hdr.hdr_len + hdr.pkt_len;
+    src.skip(total > consumed ? total - consumed : 0);
+}
+
+bool
+DumpContext::peek_aead_hdr(pgp_aead_hdr_t &hdr, const pgp_packet_hdr_t &pkthdr)
+{
+    uint8_t encpkt[64] = {0};
+    size_t  len = 0;
+    if (!src.peek(encpkt, sizeof(encpkt), &len) || (len <= pkthdr.hdr_len)) {
+        return false;
+    }
+
+    rnp::MemorySource memsrc(encpkt + pkthdr.hdr_len, len - pkthdr.hdr_len, false);
+    return get_aead_src_hdr(&memsrc.src(), &hdr);
 }
 
 bool
@@ -703,181 +844,279 @@ DumpContextDst::~DumpContextDst()
     }
 }
 
+class DumpContextDst::SubpacketDumper final : public pkt::sigsub::Visitor {
+    DumpContextDst &ctx;
+    const char *    sname;
+
+  public:
+    SubpacketDumper(DumpContextDst &actx, const char *aname) : ctx(actx), sname(aname)
+    {
+    }
+
+    void
+    visit(const pkt::sigsub::Raw &subpkt) override
+    {
+        if (ctx.strip_confidential) {
+            dst_printf(ctx.dst, "%s: %s\n", sname, HIDDEN_RAW);
+        } else if (!ctx.dump_packets) {
+            indent_dest_increase(ctx.dst);
+            dst_hexdump(ctx.dst, subpkt.data());
+            indent_dest_decrease(ctx.dst);
+        }
+    }
+
+    void
+    visit(const pkt::sigsub::CreationTime &subpkt) override
+    {
+        dst_print_time(ctx.dst, sname, subpkt.time());
+    }
+
+    void
+    visit(const pkt::sigsub::ExpirationTime &subpkt) override
+    {
+        dst_print_expiration(ctx.dst, sname, subpkt.time());
+    }
+
+    void
+    visit(const pkt::sigsub::ExportableCert &subpkt) override
+    {
+        dst_printf(ctx.dst, "%s: %d\n", sname, subpkt.exportable());
+    }
+
+    void
+    visit(const pkt::sigsub::Trust &subpkt) override
+    {
+        dst_printf(ctx.dst,
+                   "%s: amount %" PRIu8 ", level %" PRIu8 "\n",
+                   sname,
+                   subpkt.amount(),
+                   subpkt.level());
+    }
+
+    void
+    visit(const pkt::sigsub::RegExp &subpkt) override
+    {
+        dst_print_str(ctx.dst, sname, subpkt.regexp());
+    }
+
+    void
+    visit(const pkt::sigsub::Revocable &subpkt) override
+    {
+        dst_printf(ctx.dst, "%s: %d\n", sname, subpkt.revocable());
+    }
+
+    void
+    visit(const pkt::sigsub::KeyExpirationTime &subpkt) override
+    {
+        dst_print_expiration(ctx.dst, sname, subpkt.time());
+    }
+
+    void
+    visit(const pkt::sigsub::PreferredSymmetric &subpkt) override
+    {
+        dst_print_algs(
+          ctx.dst, "preferred symmetric algorithms", subpkt.algs(), dump_name_symm);
+    }
+
+    void
+    visit(const pkt::sigsub::RevocationKey &subpkt) override
+    {
+        dst_printf(ctx.dst, "%s\n", sname);
+        dst_printf(ctx.dst, "class: %" PRIu8 "\n", subpkt.rev_class());
+        dst_print_palg(ctx.dst, NULL, subpkt.alg());
+        ctx.print_fp("fingerprint", subpkt.fp());
+    }
+
+    void
+    visit(const pkt::sigsub::IssuerKeyID &subpkt) override
+    {
+        ctx.print_keyid(sname, subpkt.keyid());
+    }
+
+    void
+    visit(const pkt::sigsub::NotationData &subpkt) override
+    {
+        if (subpkt.human_readable()) {
+            dst_printf(ctx.dst, "%s: %s = ", sname, subpkt.name().c_str());
+            dst_printf(ctx.dst,
+                       "%.*s\n",
+                       (int) subpkt.value().size(),
+                       (const char *) subpkt.value().data());
+        } else {
+            char hex[64];
+            vsnprinthex(hex, sizeof(hex), subpkt.value().data(), subpkt.value().size());
+            dst_printf(ctx.dst, "%s: %s = ", sname, subpkt.name().c_str());
+            dst_printf(ctx.dst, "0x%s (%zu bytes)\n", hex, subpkt.value().size());
+        }
+    }
+
+    void
+    visit(const pkt::sigsub::PreferredHash &subpkt) override
+    {
+        dst_print_algs(ctx.dst, "preferred hash algorithms", subpkt.algs(), dump_name_hash);
+    }
+
+    void
+    visit(const pkt::sigsub::PreferredCompress &subpkt) override
+    {
+        dst_print_algs(
+          ctx.dst, "preferred compression algorithms", subpkt.algs(), dump_name_z);
+    }
+
+    void
+    visit(const pkt::sigsub::KeyserverPrefs &subpkt) override
+    {
+        dst_printf(ctx.dst, "%s\n", sname);
+        dst_printf(ctx.dst, "no-modify: %d\n", subpkt.no_modify());
+    }
+
+    void
+    visit(const pkt::sigsub::PreferredKeyserver &subpkt) override
+    {
+        dst_print_str(ctx.dst, sname, subpkt.keyserver());
+    }
+
+    void
+    visit(const pkt::sigsub::PrimaryUserID &subpkt) override
+    {
+        dst_printf(ctx.dst, "%s: %d\n", sname, subpkt.primary());
+    }
+
+    void
+    visit(const pkt::sigsub::PolicyURI &subpkt) override
+    {
+        dst_print_str(ctx.dst, sname, subpkt.URI());
+    }
+
+    void
+    visit(const pkt::sigsub::KeyFlags &subpkt) override
+    {
+        uint8_t flg = subpkt.flags();
+        dst_printf(ctx.dst, "%s: 0x%02x ( ", sname, flg);
+        dst_printf(ctx.dst, "%s", flg ? "" : "none");
+        dst_printf(ctx.dst, "%s", flg & PGP_KF_CERTIFY ? "certify " : "");
+        dst_printf(ctx.dst, "%s", flg & PGP_KF_SIGN ? "sign " : "");
+        dst_printf(ctx.dst, "%s", flg & PGP_KF_ENCRYPT_COMMS ? "encrypt_comm " : "");
+        dst_printf(ctx.dst, "%s", flg & PGP_KF_ENCRYPT_STORAGE ? "encrypt_storage " : "");
+        dst_printf(ctx.dst, "%s", flg & PGP_KF_SPLIT ? "split " : "");
+        dst_printf(ctx.dst, "%s", flg & PGP_KF_AUTH ? "auth " : "");
+        dst_printf(ctx.dst, "%s", flg & PGP_KF_SHARED ? "shared " : "");
+        dst_printf(ctx.dst, ")\n");
+    }
+
+    void
+    visit(const pkt::sigsub::SignersUserID &subpkt) override
+    {
+        ctx.print_userid(sname, subpkt.signer());
+    }
+
+    void
+    visit(const pkt::sigsub::RevocationReason &subpkt) override
+    {
+        auto reason = id_str_pair::lookup(revoc_reason_map, subpkt.code(), "Unknown");
+        dst_printf(ctx.dst, "%s: %" PRIu8 " (%s)\n", sname, subpkt.code(), reason);
+        dst_print_str(ctx.dst, "message", subpkt.reason());
+    }
+
+    void
+    visit(const pkt::sigsub::Features &subpkt) override
+    {
+        dst_printf(ctx.dst, "%s: 0x%02x ( ", sname, subpkt.features());
+        dst_printf(ctx.dst, "%s", subpkt.features() & PGP_KEY_FEATURE_MDC ? "mdc " : "");
+        dst_printf(ctx.dst, "%s", subpkt.features() & PGP_KEY_FEATURE_AEAD ? "aead " : "");
+        dst_printf(ctx.dst, "%s", subpkt.features() & PGP_KEY_FEATURE_V5 ? "v5 keys " : "");
+#if defined(ENABLE_CRYPTO_REFRESH)
+        dst_printf(
+          ctx.dst, "%s", subpkt.features() & PGP_KEY_FEATURE_SEIPDV2 ? "SEIPD v2 " : "");
+#endif
+        dst_printf(ctx.dst, ")\n");
+    }
+
+    void
+    visit(const pkt::sigsub::EmbeddedSignature &subpkt) override
+    {
+        dst_printf(ctx.dst, "%s:\n", sname);
+        pkt::Signature sig(*subpkt.signature());
+        ctx.dump_signature_pkt(sig);
+    }
+
+    void
+    visit(const pkt::sigsub::IssuerFingerprint &subpkt) override
+    {
+        ctx.print_fp(sname, subpkt.fp());
+    }
+
+#if defined(ENABLE_CRYPTO_REFRESH)
+    void
+    visit(const pkt::sigsub::IntendedRecipientFingerprint &subpkt) override
+    {
+        ctx.print_fp("intended recipient fingerprint", subpkt.fp());
+    }
+#endif
+
+    void
+    visit(const pkt::sigsub::PreferredAEAD &subpkt) override
+    {
+        dst_print_algs(ctx.dst, "preferred aead algorithms", subpkt.algs(), dump_name_aead);
+    }
+
+    void
+    visit(const pkt::sigsub::ReplacementKey &subpkt) override
+    {
+        /* The replacement-key subpacket carries target key fingerprints. */
+        dst_printf(ctx.dst,
+                   "%s: class 0x%02x%s\n",
+                   sname,
+                   subpkt.raw_class(),
+                   subpkt.backward_references() ? " (backward references)" : "");
+        for (const auto &target : subpkt.targets()) {
+            dst_printf(ctx.dst, "target key version: %" PRIu8 "\n", target.version);
+            if (!target.fingerprint.empty()) {
+                if (ctx.strip_confidential) {
+                    auto token = ctx.confidential_token(
+                      "fingerprint", target.fingerprint.data(), target.fingerprint.size());
+                    dst_printf(ctx.dst,
+                               "target fingerprint: %s (%zu bytes)\n",
+                               token.c_str(),
+                               target.fingerprint.size());
+                } else {
+                    dst_print_hex(ctx.dst,
+                                  "target fingerprint",
+                                  target.fingerprint.data(),
+                                  target.fingerprint.size(),
+                                  true);
+                }
+            }
+            if (!target.imprint.empty()) {
+                if (ctx.strip_confidential) {
+                    auto token = ctx.confidential_token(
+                      "imprint", target.imprint.data(), target.imprint.size());
+                    dst_printf(ctx.dst, "target imprint: %s\n", token.c_str());
+                } else {
+                    dst_print_hex(ctx.dst,
+                                  "target imprint",
+                                  target.imprint.data(),
+                                  target.imprint.size(),
+                                  true);
+                }
+            }
+            if (!target.raw.empty()) {
+                if (ctx.strip_confidential) {
+                    dst_printf(ctx.dst, "target data: %s\n", HIDDEN_RAW);
+                } else {
+                    dst_print_hex(
+                      ctx.dst, "target data", target.raw.data(), target.raw.size(), true);
+                }
+            }
+        }
+    }
+};
+
 void
 DumpContextDst::dump_signature_subpacket(const pkt::sigsub::Raw &subpkt)
 {
-    auto sname = id_str_pair::lookup(sig_subpkt_type_map, subpkt.raw_type(), "Unknown");
-
-    switch (subpkt.type()) {
-    case pkt::sigsub::Type::CreationTime: {
-        auto &sub = dynamic_cast<const pkt::sigsub::CreationTime &>(subpkt);
-        dst_print_time(dst, sname, sub.time());
-        break;
-    }
-    case pkt::sigsub::Type::ExpirationTime: {
-        auto &sub = dynamic_cast<const pkt::sigsub::ExpirationTime &>(subpkt);
-        dst_print_expiration(dst, sname, sub.time());
-        break;
-    }
-    case pkt::sigsub::Type::ExportableCert: {
-        auto &sub = dynamic_cast<const pkt::sigsub::ExportableCert &>(subpkt);
-        dst_printf(dst, "%s: %d\n", sname, sub.exportable());
-        break;
-    }
-    case pkt::sigsub::Type::Trust: {
-        auto &sub = dynamic_cast<const pkt::sigsub::Trust &>(subpkt);
-        dst_printf(
-          dst, "%s: amount %" PRIu8 ", level %" PRIu8 "\n", sname, sub.amount(), sub.level());
-        break;
-    }
-    case pkt::sigsub::Type::RegExp: {
-        auto &sub = dynamic_cast<const pkt::sigsub::RegExp &>(subpkt);
-        dst_print_str(dst, sname, sub.regexp());
-        break;
-    }
-    case pkt::sigsub::Type::Revocable: {
-        auto &sub = dynamic_cast<const pkt::sigsub::Revocable &>(subpkt);
-        dst_printf(dst, "%s: %d\n", sname, sub.revocable());
-        break;
-    }
-    case pkt::sigsub::Type::KeyExpirationTime: {
-        auto &sub = dynamic_cast<const pkt::sigsub::KeyExpirationTime &>(subpkt);
-        dst_print_expiration(dst, sname, sub.time());
-        break;
-    }
-    case pkt::sigsub::Type::PreferredSymmetric: {
-        auto &sub = dynamic_cast<const pkt::sigsub::PreferredSymmetric &>(subpkt);
-        dst_print_algs(dst, "preferred symmetric algorithms", sub.algs(), symm_alg_map);
-        break;
-    }
-    case pkt::sigsub::Type::RevocationKey: {
-        auto &sub = dynamic_cast<const pkt::sigsub::RevocationKey &>(subpkt);
-        dst_printf(dst, "%s\n", sname);
-        dst_printf(dst, "class: %" PRIu8 "\n", sub.rev_class());
-        dst_print_palg(dst, NULL, sub.alg());
-        dst_print_fp(dst, "fingerprint", sub.fp());
-        break;
-    }
-    case pkt::sigsub::Type::IssuerKeyID: {
-        auto &sub = dynamic_cast<const pkt::sigsub::IssuerKeyID &>(subpkt);
-        dst_print_keyid(dst, sname, sub.keyid());
-        break;
-    }
-    case pkt::sigsub::Type::NotationData: {
-        auto &sub = dynamic_cast<const pkt::sigsub::NotationData &>(subpkt);
-        if (sub.human_readable()) {
-            dst_printf(dst, "%s: %s = ", sname, sub.name().c_str());
-            dst_printf(
-              dst, "%.*s\n", (int) sub.value().size(), (const char *) sub.value().data());
-        } else {
-            char hex[64];
-            vsnprinthex(hex, sizeof(hex), sub.value().data(), sub.value().size());
-            dst_printf(dst, "%s: %s = ", sname, sub.name().c_str());
-            dst_printf(dst, "0x%s (%zu bytes)\n", hex, sub.value().size());
-        }
-        break;
-    }
-    case pkt::sigsub::Type::PreferredHash: {
-        auto &sub = dynamic_cast<const pkt::sigsub::PreferredHash &>(subpkt);
-        dst_print_algs(dst, "preferred hash algorithms", sub.algs(), hash_alg_map);
-        break;
-    }
-    case pkt::sigsub::Type::PreferredCompress: {
-        auto &sub = dynamic_cast<const pkt::sigsub::PreferredCompress &>(subpkt);
-        dst_print_algs(dst, "preferred compression algorithms", sub.algs(), z_alg_map);
-        break;
-    }
-    case pkt::sigsub::Type::KeyserverPrefs: {
-        auto &sub = dynamic_cast<const pkt::sigsub::KeyserverPrefs &>(subpkt);
-        dst_printf(dst, "%s\n", sname);
-        dst_printf(dst, "no-modify: %d\n", sub.no_modify());
-        break;
-    }
-    case pkt::sigsub::Type::PreferredKeyserver: {
-        auto &sub = dynamic_cast<const pkt::sigsub::PreferredKeyserver &>(subpkt);
-        dst_print_str(dst, sname, sub.keyserver());
-        break;
-    }
-    case pkt::sigsub::Type::PrimaryUserID: {
-        auto &sub = dynamic_cast<const pkt::sigsub::PrimaryUserID &>(subpkt);
-        dst_printf(dst, "%s: %d\n", sname, sub.primary());
-        break;
-    }
-    case pkt::sigsub::Type::PolicyURI: {
-        auto &sub = dynamic_cast<const pkt::sigsub::PolicyURI &>(subpkt);
-        dst_print_str(dst, sname, sub.URI());
-        break;
-    }
-    case pkt::sigsub::Type::KeyFlags: {
-        auto &  sub = dynamic_cast<const pkt::sigsub::KeyFlags &>(subpkt);
-        uint8_t flg = sub.flags();
-        dst_printf(dst, "%s: 0x%02x ( ", sname, flg);
-        dst_printf(dst, "%s", flg ? "" : "none");
-        dst_printf(dst, "%s", flg & PGP_KF_CERTIFY ? "certify " : "");
-        dst_printf(dst, "%s", flg & PGP_KF_SIGN ? "sign " : "");
-        dst_printf(dst, "%s", flg & PGP_KF_ENCRYPT_COMMS ? "encrypt_comm " : "");
-        dst_printf(dst, "%s", flg & PGP_KF_ENCRYPT_STORAGE ? "encrypt_storage " : "");
-        dst_printf(dst, "%s", flg & PGP_KF_SPLIT ? "split " : "");
-        dst_printf(dst, "%s", flg & PGP_KF_AUTH ? "auth " : "");
-        dst_printf(dst, "%s", flg & PGP_KF_SHARED ? "shared " : "");
-        dst_printf(dst, ")\n");
-        break;
-    }
-    case pkt::sigsub::Type::SignersUserID: {
-        auto &sub = dynamic_cast<const pkt::sigsub::SignersUserID &>(subpkt);
-        dst_print_str(dst, sname, sub.signer());
-        break;
-    }
-    case pkt::sigsub::Type::RevocationReason: {
-        auto &sub = dynamic_cast<const pkt::sigsub::RevocationReason &>(subpkt);
-        auto  reason = id_str_pair::lookup(revoc_reason_map, sub.code(), "Unknown");
-        dst_printf(dst, "%s: %" PRIu8 " (%s)\n", sname, sub.code(), reason);
-        dst_print_str(dst, "message", sub.reason());
-        break;
-    }
-    case pkt::sigsub::Type::Features: {
-        auto &sub = dynamic_cast<const pkt::sigsub::Features &>(subpkt);
-        dst_printf(dst, "%s: 0x%02x ( ", sname, sub.features());
-        dst_printf(dst, "%s", sub.features() & PGP_KEY_FEATURE_MDC ? "mdc " : "");
-        dst_printf(dst, "%s", sub.features() & PGP_KEY_FEATURE_AEAD ? "aead " : "");
-        dst_printf(dst, "%s", sub.features() & PGP_KEY_FEATURE_V5 ? "v5 keys " : "");
-#if defined(ENABLE_CRYPTO_REFRESH)
-        dst_printf(dst, "%s", sub.features() & PGP_KEY_FEATURE_SEIPDV2 ? "SEIPD v2 " : "");
-#endif
-        dst_printf(dst, ")\n");
-        break;
-    }
-    case pkt::sigsub::Type::EmbeddedSignature: {
-        auto &sub = dynamic_cast<const pkt::sigsub::EmbeddedSignature &>(subpkt);
-        dst_printf(dst, "%s:\n", sname);
-        pkt::Signature sig(*sub.signature());
-        dump_signature_pkt(sig);
-        break;
-    }
-    case pkt::sigsub::Type::IssuerFingerprint: {
-        auto &sub = dynamic_cast<const pkt::sigsub::IssuerFingerprint &>(subpkt);
-        dst_print_fp(dst, sname, sub.fp());
-        break;
-    }
-#if defined(ENABLE_CRYPTO_REFRESH)
-    case pkt::sigsub::Type::IntendedRecipientFingerprint: {
-        auto &sub = dynamic_cast<const pkt::sigsub::IntendedRecipientFingerprint &>(subpkt);
-        dst_print_fp(dst, "intended recipient fingerprint", sub.fp());
-        break;
-    }
-#endif
-    case pkt::sigsub::Type::PreferredAEAD: {
-        auto &sub = dynamic_cast<const pkt::sigsub::PreferredAEAD &>(subpkt);
-        dst_print_algs(dst, "preferred aead algorithms", sub.algs(), aead_alg_map);
-        break;
-    }
-    default:
-        if (!dump_packets) {
-            indent_dest_increase(dst);
-            dst_hexdump(dst, subpkt.data());
-            indent_dest_decrease(dst);
-        }
-    }
+    SubpacketDumper dumper(*this, subpacket_name(subpkt.raw_type()));
+    accept_subpacket(subpkt, dumper);
 }
 
 void
@@ -893,7 +1132,7 @@ DumpContextDst::dump_signature_subpackets(const pkt::Signature &sig, bool hashed
         dst_printf(
           dst, ":type %" PRIu8 ", len %zu", subpkt->raw_type(), subpkt->data().size());
         dst_printf(dst, "%s\n", subpkt->critical() ? ", critical" : "");
-        if (dump_packets) {
+        if (dump_packets && !strip_confidential) {
             dst_printf(dst, ":subpacket contents:\n");
             indent_dest_increase(dst);
             dst_hexdump(dst, subpkt->data());
@@ -916,7 +1155,7 @@ DumpContextDst::dump_signature_pkt(const pkt::Signature &sig)
     dst_print_sig_type(dst, "type", sig.type());
     if (sig.version < PGP_V4) {
         dst_print_time(dst, "creation time", sig.creation_time);
-        dst_print_keyid(dst, "signing key id", sig.signer);
+        print_keyid("signing key id", sig.signer);
     }
     dst_print_palg(dst, NULL, sig.palg);
     dst_print_halg(dst, NULL, sig.halg);
@@ -947,9 +1186,9 @@ DumpContextDst::dump_signature_pkt(const pkt::Signature &sig)
     }
     /* LCOV_EXCL_END */
     switch (sig.palg) {
-    case PGP_PKA_RSA:
+    case PGP_PKA_RSA_SIGN_ONLY:
     case PGP_PKA_RSA_ENCRYPT_ONLY:
-    case PGP_PKA_RSA_SIGN_ONLY: {
+    case PGP_PKA_RSA: {
         auto &rsa = dynamic_cast<const RSASigMaterial &>(*material);
         dst_print_mpi(dst, "rsa s", rsa.sig.s, dump_mpi);
         break;
@@ -1027,7 +1266,7 @@ DumpContextDst::dump_signature_pkt(const pkt::Signature &sig)
 rnp_result_t
 DumpContextDst::dump_signature()
 {
-    dst_printf(dst, "Signature packet\n");
+    dst_printf(dst, "%s", packet_spec(PGP_PKT_SIGNATURE).text_title);
     pkt::Signature sig;
     auto           ret = sig.parse(src);
     if (ret) {
@@ -1047,9 +1286,9 @@ DumpContextDst::dump_key_material(const KeyMaterial *material)
         return;
     }
     switch (material->alg()) {
-    case PGP_PKA_RSA:
+    case PGP_PKA_RSA_SIGN_ONLY:
     case PGP_PKA_RSA_ENCRYPT_ONLY:
-    case PGP_PKA_RSA_SIGN_ONLY: {
+    case PGP_PKA_RSA: {
         auto &rsa = dynamic_cast<const RSAKeyMaterial &>(*material);
         dst_print_mpi(dst, "rsa n", rsa.n(), dump_mpi);
         dst_print_mpi(dst, "rsa e", rsa.e(), dump_mpi);
@@ -1178,7 +1417,8 @@ DumpContextDst::dump_key()
         return ret;
     }
 
-    dst_printf(dst, "%s packet\n", id_str_pair::lookup(key_type_map, key.tag, "Unknown"));
+    const auto &spec = packet_spec(key.tag);
+    dst_printf(dst, "%s", spec.text_title ? spec.text_title : "Unknown packet\n");
     indent_dest_increase(dst);
 
     dst_printf(dst, "version: %d\n", (int) key.version);
@@ -1230,10 +1470,10 @@ DumpContextDst::dump_key()
 
     try {
         Fingerprint fp(key);
-        dst_print_keyid(dst, "keyid", fp.keyid());
+        print_keyid("keyid", fp.keyid());
 
         if (dump_grips) {
-            dst_print_fp(dst, "fingerprint", fp, false);
+            print_fp("fingerprint", fp, false);
         }
     } catch (const std::exception &e) {
         dst_printf(dst, "failed to calculate fingerprint and/or keyid\n");
@@ -1242,7 +1482,7 @@ DumpContextDst::dump_key()
     if (dump_grips) {
         if (key.material) {
             KeyGrip grip = key.material->grip();
-            dst_print_hex(dst, "grip", grip.data(), grip.size(), false);
+            print_grip(grip);
         } else {
             dst_printf(dst, "grip: failed to calculate\n");
         }
@@ -1261,31 +1501,24 @@ DumpContextDst::dump_userid()
         return ret;
     }
 
-    const char *utype = NULL;
-    switch (uid.tag) {
-    case PGP_PKT_USER_ID:
-        utype = "UserID";
-        break;
-    case PGP_PKT_USER_ATTR:
-        utype = "UserAttr";
-        break;
-    default:
-        utype = "Unknown user id";
-    }
-
-    dst_printf(dst, "%s packet\n", utype);
+    const auto &spec = packet_spec(uid.tag);
+    dst_printf(dst, "%s", spec.text_title ? spec.text_title : "Unknown user id packet\n");
     indent_dest_increase(dst);
 
-    switch (uid.tag) {
-    case PGP_PKT_USER_ID:
+    if (spec.has_flag(PACKET_USER_ID)) {
         dst_printf(dst, "id: ");
-        dst_write(dst, uid.uid);
+        if (strip_confidential) {
+            dst_printf(dst, "%s", HIDDEN_UID);
+        } else {
+            dst_write(dst, uid.uid);
+        }
         dst_printf(dst, "\n");
-        break;
-    case PGP_PKT_USER_ATTR:
-        dst_printf(dst, "id: (%zu bytes of data)\n", uid.uid.size());
-        break;
-    default:;
+    } else if (spec.has_flag(PACKET_USER_ATTR)) {
+        if (strip_confidential) {
+            dst_printf(dst, "userattr: %s\n", HIDDEN_UID);
+        } else {
+            dst_printf(dst, "id: (%zu bytes of data)\n", uid.uid.size());
+        }
     }
 
     indent_dest_decrease(dst);
@@ -1305,27 +1538,27 @@ DumpContextDst::dump_pk_session_key()
         return RNP_ERROR_BAD_FORMAT;
     }
 
-    dst_printf(dst, "Public-key encrypted session key packet\n");
+    dst_printf(dst, "%s", packet_spec(PGP_PKT_PK_SESSION_KEY).text_title);
     indent_dest_increase(dst);
 
     dst_printf(dst, "version: %d\n", (int) pkey.version);
 #if defined(ENABLE_CRYPTO_REFRESH)
     if (pkey.version == PGP_PKSK_V6) {
-        dst_print_fp(dst, "fingerprint", pkey.fp);
+        print_fp("fingerprint", pkey.fp);
     } else {
-        dst_print_keyid(dst, "key id", pkey.key_id);
+        print_keyid("key id", pkey.key_id);
     }
 #else
-    dst_print_keyid(dst, "key id", pkey.key_id);
+    print_keyid("key id", pkey.key_id);
 #endif
     dst_print_palg(dst, NULL, pkey.alg);
     dst_printf(dst, "encrypted material:\n");
     indent_dest_increase(dst);
 
     switch (pkey.alg) {
-    case PGP_PKA_RSA:
+    case PGP_PKA_RSA_SIGN_ONLY:
     case PGP_PKA_RSA_ENCRYPT_ONLY:
-    case PGP_PKA_RSA_SIGN_ONLY: {
+    case PGP_PKA_RSA: {
         auto &rsa = dynamic_cast<const RSAEncMaterial &>(*material).enc;
         dst_print_mpi(dst, "rsa m", rsa.m, dump_mpi);
         break;
@@ -1406,7 +1639,7 @@ DumpContextDst::dump_sk_session_key()
         return ret;
     }
 
-    dst_printf(dst, "Symmetric-key encrypted session key packet\n");
+    dst_printf(dst, "%s", packet_spec(PGP_PKT_SK_SESSION_KEY).text_title);
     indent_dest_increase(dst);
     dst_printf(dst, "version: %d\n", (int) skey.version);
     dst_print_salg(dst, NULL, skey.alg);
@@ -1423,47 +1656,109 @@ DumpContextDst::dump_sk_session_key()
     return RNP_SUCCESS;
 }
 
-rnp_result_t
-DumpContextDst::dump_aead_encrypted()
+static void
+dst_print_aead_hdr(pgp_dest_t &dst, const pgp_aead_hdr_t &aead)
 {
-    dst_printf(dst, "AEAD-encrypted data packet\n");
+    dst_printf(dst, "version: %d\n", (int) aead.version);
+    dst_print_salg(dst, NULL, aead.ealg);
+    dst_print_aalg(dst, NULL, aead.aalg);
+    dst_printf(dst, "chunk size: %d\n", (int) aead.csize);
+    dst_print_hex(dst, "initialization vector", aead.iv, aead.ivlen, true);
+}
+
+rnp_result_t
+DumpContextDst::dump_aead_encrypted(pgp_packet_hdr_t &hdr)
+{
+    dst_printf(dst, "%s", packet_spec(PGP_PKT_AEAD_ENCRYPTED).text_title);
 
     pgp_aead_hdr_t aead{};
+    if (decrypt_enabled() && !skey_pkts.empty()) {
+        /* Do not consume the packet as it is decrypted below */
+        if (!peek_aead_hdr(aead, hdr)) {
+            dst_printf(dst, "ERROR: failed to read AEAD header\n");
+            skey_pkts.clear();
+            return RNP_ERROR_READ;
+        }
+        indent_dest_increase(dst);
+        dst_print_aead_hdr(dst, aead);
+        indent_dest_decrease(dst);
+        return dump_decrypted(hdr);
+    }
+
     if (!get_aead_hdr(aead)) {
         dst_printf(dst, "ERROR: failed to read AEAD header\n");
         return RNP_ERROR_READ;
     }
 
     indent_dest_increase(dst);
-
-    dst_printf(dst, "version: %d\n", (int) aead.version);
-    dst_print_salg(dst, NULL, aead.ealg);
-    dst_print_aalg(dst, NULL, aead.aalg);
-    dst_printf(dst, "chunk size: %d\n", (int) aead.csize);
-    dst_print_hex(dst, "initialization vector", aead.iv, aead.ivlen, true);
-
+    dst_print_aead_hdr(dst, aead);
     indent_dest_decrease(dst);
+    skey_pkts.clear();
     return RNP_SUCCESS;
 }
 
+/* Attempt to decrypt the encrypted packet hdr (with the header already dumped by
+ * the caller) and dump the decrypted packet sequence. Otherwise skip the contents
+ * of the packet. */
 rnp_result_t
-DumpContextDst::dump_encrypted(int tag)
+DumpContextDst::dump_decrypted(pgp_packet_hdr_t &hdr)
 {
-    switch (tag) {
-    case PGP_PKT_SE_DATA:
-        dst_printf(dst, "Symmetrically-encrypted data packet\n\n");
-        break;
-    case PGP_PKT_SE_IP_DATA:
-        dst_printf(dst, "Symmetrically-encrypted integrity protected data packet\n\n");
-        break;
-    case PGP_PKT_AEAD_ENCRYPTED:
-        return dump_aead_encrypted();
-    default:
-        dst_printf(dst, "Unknown encrypted data packet\n\n");
-        break;
+    if (!decrypt_enabled() || skey_pkts.empty()) {
+        skey_pkts.clear();
+        return stream_skip_packet(&src);
     }
 
-    return stream_skip_packet(&src);
+    pgp_parse_handler_t  handler = {};
+    rnp::Source          dsrc;
+    rnp::Source          esrc;
+    std::vector<uint8_t> buf;
+    rnp_result_t         ret = init_decrypt_src(handler, dsrc, esrc, hdr, buf);
+    skey_pkts.clear();
+    if (ret) {
+        /* nothing was consumed from the underlying source during the attempt */
+        indent_dest_increase(dst);
+        dst_printf(dst, ":failed to decrypt packet, dumping it without contents\n");
+        indent_dest_decrease(dst);
+        return stream_skip_packet(&src);
+    }
+
+    ret = dump_decrypted_contents(esrc);
+    /* position the underlying source after the consumed encrypted packet */
+    finish_decrypt_src(dsrc, hdr);
+    return ret;
+}
+
+rnp_result_t
+DumpContextDst::dump_decrypted_contents(rnp::Source &esrc)
+{
+    indent_dest_increase(dst);
+    dst_printf(dst, "Decrypted contents:\n");
+
+    rnp_result_t ret = RNP_SUCCESS;
+    {
+        std::unique_ptr<DumpContextDst> ctx(new DumpContextDst(esrc.src(), dst));
+        ctx->copy_params(*this);
+        ret = ctx->dump(true);
+        copy_params(*ctx);
+    }
+
+    /* validate integrity of the decrypted data */
+    rnp_result_t fret = esrc.src().finish();
+    if (fret) {
+        dst_printf(dst, ":integrity check failed\n");
+    }
+
+    indent_dest_decrease(dst);
+    return ret;
+}
+
+rnp_result_t
+DumpContextDst::dump_encrypted(pgp_packet_hdr_t &hdr)
+{
+    const auto &spec = packet_spec(hdr.tag);
+    dst_printf(
+      dst, "%s", spec.text_title ? spec.text_title : "Unknown encrypted data packet\n\n");
+    return dump_decrypted(hdr);
 }
 
 rnp_result_t
@@ -1475,7 +1770,7 @@ DumpContextDst::dump_one_pass()
         return ret;
     }
 
-    dst_printf(dst, "One-pass signature packet\n");
+    dst_printf(dst, "%s", packet_spec(PGP_PKT_ONE_PASS_SIG).text_title);
     indent_dest_increase(dst);
 
     dst_printf(dst, "version: %d\n", (int) onepass.version);
@@ -1488,11 +1783,11 @@ DumpContextDst::dump_one_pass()
     }
 #endif
     if (onepass.version == PGP_OPS_V3) {
-        dst_print_keyid(dst, "signing key id", onepass.keyid);
+        print_keyid("signing key id", onepass.keyid);
     }
 #if defined(ENABLE_CRYPTO_REFRESH)
     if (onepass.version == PGP_OPS_V6) {
-        dst_print_fp(dst, "signing key fingerprint", onepass.fp);
+        print_fp("signing key fingerprint", onepass.fp);
     }
 #endif
     dst_printf(dst, "nested: %d\n", (int) onepass.nested);
@@ -1514,7 +1809,7 @@ DumpContextDst::dump_compressed()
         return ret;
     }
 
-    dst_printf(dst, "Compressed data packet\n");
+    dst_printf(dst, "%s", packet_spec(PGP_PKT_COMPRESSED).text_title);
     indent_dest_increase(dst);
 
     uint8_t zalg = 0;
@@ -1544,7 +1839,7 @@ DumpContextDst::dump_literal()
         return ret;
     }
 
-    dst_printf(dst, "Literal data packet\n");
+    dst_printf(dst, "%s", packet_spec(PGP_PKT_LITDATA).text_title);
     indent_dest_increase(dst);
 
     auto &lhdr = get_literal_src_hdr(lsrc.src());
@@ -1570,7 +1865,7 @@ DumpContextDst::dump_literal()
 rnp_result_t
 DumpContextDst::dump_marker()
 {
-    dst_printf(dst, "Marker packet\n");
+    dst_printf(dst, "%s", packet_spec(PGP_PKT_MARKER).text_title);
     indent_dest_increase(dst);
     auto ret = stream_parse_marker(src);
     dst_printf(dst, "contents: %s\n", ret ? "invalid" : PGP_MARKER_CONTENTS);
@@ -1578,12 +1873,134 @@ DumpContextDst::dump_marker()
     return ret;
 }
 
+class DumpContextDst::PacketDumper final : public pgp::PacketVisitor {
+    DumpContextDst &ctx;
+    bool            aborted_{};
+    rnp_result_t    abort_result_{RNP_SUCCESS};
+
+  public:
+    explicit PacketDumper(DumpContextDst &actx) : ctx(actx)
+    {
+    }
+
+    bool
+    aborted() const noexcept
+    {
+        return aborted_;
+    }
+
+    rnp_result_t
+    abort_result() const noexcept
+    {
+        return abort_result_;
+    }
+
+    void
+    note_stream_packet() override
+    {
+        ctx.stream_pkts++;
+    }
+
+    rnp_result_t
+    visit_signature(pgp_packet_hdr_t &) override
+    {
+        return ctx.dump_signature();
+    }
+
+    rnp_result_t
+    visit_key(pgp_packet_hdr_t &) override
+    {
+        return ctx.dump_key();
+    }
+
+    rnp_result_t
+    visit_userid(pgp_packet_hdr_t &) override
+    {
+        return ctx.dump_userid();
+    }
+
+    rnp_result_t
+    visit_pk_session_key(pgp_packet_hdr_t &) override
+    {
+        return ctx.dump_pk_session_key();
+    }
+
+    rnp_result_t
+    visit_sk_session_key(pgp_packet_hdr_t &) override
+    {
+        return ctx.dump_sk_session_key();
+    }
+
+    rnp_result_t
+    visit_encrypted(pgp_packet_hdr_t &hdr) override
+    {
+        return ctx.dump_encrypted(hdr);
+    }
+
+    rnp_result_t
+    visit_aead_encrypted(pgp_packet_hdr_t &hdr) override
+    {
+        return ctx.dump_aead_encrypted(hdr);
+    }
+
+    rnp_result_t
+    visit_one_pass(pgp_packet_hdr_t &) override
+    {
+        return ctx.dump_one_pass();
+    }
+
+    rnp_result_t
+    visit_compressed(pgp_packet_hdr_t &) override
+    {
+        return ctx.dump_compressed();
+    }
+
+    rnp_result_t
+    visit_literal(pgp_packet_hdr_t &) override
+    {
+        return ctx.dump_literal();
+    }
+
+    rnp_result_t
+    visit_marker(pgp_packet_hdr_t &) override
+    {
+        return ctx.dump_marker();
+    }
+
+    rnp_result_t
+    visit_unhandled(pgp_packet_hdr_t &hdr) override
+    {
+        dst_printf(ctx.dst, "Skipping unhandled pkt: %d\n\n", (int) hdr.tag);
+        return stream_skip_packet(&ctx.src);
+    }
+
+    rnp_result_t
+    visit_unknown(pgp_packet_hdr_t &hdr) override
+    {
+        dst_printf(ctx.dst, "Skipping Unknown pkt: %d\n\n", (int) hdr.tag);
+        auto ret = stream_skip_packet(&ctx.src);
+        if (ret) {
+            aborted_ = true;
+            abort_result_ = ret;
+            return ret;
+        }
+        if (++ctx.failures > MAXIMUM_ERROR_PKTS) {
+            RNP_LOG("too many packet dump errors or unknown packets.");
+            aborted_ = true;
+            abort_result_ = RNP_ERROR_BAD_FORMAT;
+            return RNP_ERROR_BAD_FORMAT;
+        }
+        return ret;
+    }
+};
+
 rnp_result_t
 DumpContextDst::dump_raw_packets()
 {
     char         msg[1024 + PGP_MAX_HEADER_SIZE] = {0};
     char         smsg[128] = {0};
     rnp_result_t ret = RNP_ERROR_GENERIC;
+    PacketDumper dumper(*this);
 
     if (src.eof()) {
         return RNP_SUCCESS;
@@ -1651,61 +2068,16 @@ DumpContextDst::dump_raw_packets()
             dst_printf(dst, "\n");
         }
 
-        switch (hdr.tag) {
-        case PGP_PKT_SIGNATURE:
-            ret = dump_signature();
-            break;
-        case PGP_PKT_SECRET_KEY:
-        case PGP_PKT_PUBLIC_KEY:
-        case PGP_PKT_SECRET_SUBKEY:
-        case PGP_PKT_PUBLIC_SUBKEY:
-            ret = dump_key();
-            break;
-        case PGP_PKT_USER_ID:
-        case PGP_PKT_USER_ATTR:
-            ret = dump_userid();
-            break;
-        case PGP_PKT_PK_SESSION_KEY:
-            ret = dump_pk_session_key();
-            break;
-        case PGP_PKT_SK_SESSION_KEY:
-            ret = dump_sk_session_key();
-            break;
-        case PGP_PKT_SE_DATA:
-        case PGP_PKT_SE_IP_DATA:
-        case PGP_PKT_AEAD_ENCRYPTED:
-            stream_pkts++;
-            ret = dump_encrypted(hdr.tag);
-            break;
-        case PGP_PKT_ONE_PASS_SIG:
-            ret = dump_one_pass();
-            break;
-        case PGP_PKT_COMPRESSED:
-            stream_pkts++;
-            ret = dump_compressed();
-            break;
-        case PGP_PKT_LITDATA:
-            stream_pkts++;
-            ret = dump_literal();
-            break;
-        case PGP_PKT_MARKER:
-            ret = dump_marker();
-            break;
-        case PGP_PKT_TRUST:
-        case PGP_PKT_MDC:
-            dst_printf(dst, "Skipping unhandled pkt: %d\n\n", (int) hdr.tag);
-            ret = stream_skip_packet(&src);
-            break;
-        default:
-            dst_printf(dst, "Skipping Unknown pkt: %d\n\n", (int) hdr.tag);
-            ret = stream_skip_packet(&src);
-            if (ret) {
-                return ret;
-            }
-            if (++failures > MAXIMUM_ERROR_PKTS) {
-                RNP_LOG("too many packet dump errors or unknown packets.");
-                return ret;
-            }
+        /* collect the session key packets for the decryption of the encrypted
+         * packet which follows them */
+        const auto &spec = packet_spec(hdr.tag);
+        if (spec.has_flag(PACKET_SESSION_KEY)) {
+            stash_session_key_pkt(hdr);
+        }
+
+        ret = dispatch_packet(spec, dumper, hdr);
+        if (dumper.aborted()) {
+            return dumper.abort_result();
         }
 
         if (ret) {
@@ -1746,7 +2118,15 @@ DumpContextDst::dump(bool raw_only)
         bool         first = true;
         while (true) {
             if (armor.eof() && armor.multiple()) {
-                armor.restart();
+                try {
+                    armor.restart();
+                } catch (const rnp::rnp_exception &) {
+                    /* Anything after the armor trailer which is not another armor
+                     * header is trailing data (e.g. a blank line or a mail
+                     * signature). End the dump there instead of failing the whole
+                     * operation, as issue #2675 shows. */
+                    break;
+                }
             }
             if (armor.eof()) {
                 break;
@@ -1802,6 +2182,21 @@ obj_add_intstr_json(nlohmann::ordered_json &obj,
 }
 
 static bool
+obj_add_alg_intstr_json(nlohmann::ordered_json &obj,
+                        const char *            name,
+                        int                     val,
+                        const char *(*lookup)(unsigned) )
+{
+    if (!rnp::json::add(obj, name, val)) {
+        return false; // LCOV_EXCL_LINE
+    }
+    char        namestr[64] = {0};
+    const char *str = lookup((unsigned) val);
+    snprintf(namestr, sizeof(namestr), "%s.str", name);
+    return rnp::json::add(obj, namestr, str);
+}
+
+static bool
 obj_add_mpi_json(nlohmann::ordered_json &obj, const char *name, const mpi &mpi, bool contents)
 {
     char strname[64] = {0};
@@ -1840,13 +2235,13 @@ static bool
 subpacket_obj_add_algs(nlohmann::ordered_json &    obj,
                        const char *                name,
                        const std::vector<uint8_t> &algs,
-                       const id_str_pair           map[])
+                       const char *(*lookup)(unsigned) )
 {
     auto &jso_algs = obj[name] = nlohmann::ordered_json::array();
     for (auto &alg : algs) {
         jso_algs.push_back((int) alg);
     }
-    if (!map) {
+    if (!lookup) {
         return true;
     }
 
@@ -1855,7 +2250,7 @@ subpacket_obj_add_algs(nlohmann::ordered_json &    obj,
 
     auto &jso_str = obj[strname] = nlohmann::ordered_json::array();
     for (auto &alg : algs) {
-        if (!rnp::json::array_add(jso_str, id_str_pair::lookup(map, alg, "Unknown"))) {
+        if (!rnp::json::array_add(jso_str, lookup(alg))) {
             return false; // LCOV_EXCL_LINE
         }
     }
@@ -1883,7 +2278,7 @@ obj_add_s2k_json(nlohmann::ordered_json &obj, pgp_s2k_t *s2k)
     if (s2k->specifier == PGP_S2KS_EXPERIMENTAL) {
         return rnp::json::add_hex(s2k_obj, "unknown experimental", s2k->experimental);
     }
-    if (!obj_add_intstr_json(s2k_obj, "hash algorithm", s2k->hash_alg, hash_alg_map)) {
+    if (!obj_add_alg_intstr_json(s2k_obj, "hash algorithm", s2k->hash_alg, dump_name_hash)) {
         return false; // LCOV_EXCL_LINE
     }
     if (((s2k->specifier == PGP_S2KS_SALTED) ||
@@ -1901,166 +2296,357 @@ obj_add_s2k_json(nlohmann::ordered_json &obj, pgp_s2k_t *s2k)
 }
 
 bool
-DumpContextJson::dump_signature_subpacket(const pkt::sigsub::Raw &subpkt,
-                                          nlohmann::ordered_json &obj)
+DumpContextJson::add_keyid(nlohmann::ordered_json &obj,
+                           const char *            name,
+                           const pgp::KeyID &      keyid)
 {
-    switch (subpkt.type()) {
-    case pkt::sigsub::Type::CreationTime: {
-        auto &sub = dynamic_cast<const pkt::sigsub::CreationTime &>(subpkt);
-        return rnp::json::add(obj, "creation time", (uint64_t) sub.time());
+    if (!strip_confidential) {
+        return rnp::json::add(obj, name, keyid);
     }
-    case pkt::sigsub::Type::ExpirationTime: {
-        auto &sub = dynamic_cast<const pkt::sigsub::ExpirationTime &>(subpkt);
-        return rnp::json::add(obj, "expiration time", (uint64_t) sub.time());
+    return rnp::json::add(obj, name, confidential_token("keyid", keyid.data(), keyid.size()));
+}
+
+bool
+DumpContextJson::add_fp(nlohmann::ordered_json &obj,
+                        const char *            name,
+                        const pgp::Fingerprint &fp)
+{
+    if (!strip_confidential) {
+        return rnp::json::add(obj, name, fp);
     }
-    case pkt::sigsub::Type::ExportableCert: {
-        auto &sub = dynamic_cast<const pkt::sigsub::ExportableCert &>(subpkt);
-        return rnp::json::add(obj, "exportable", sub.exportable());
+    return rnp::json::add(obj, name, confidential_token("fingerprint", fp.data(), fp.size()));
+}
+
+bool
+DumpContextJson::add_grip(nlohmann::ordered_json &obj,
+                          const char *            name,
+                          const pgp::KeyGrip &    grip)
+{
+    if (!strip_confidential) {
+        return rnp::json::add_hex(obj, name, grip.data(), grip.size());
     }
-    case pkt::sigsub::Type::Trust: {
-        auto &sub = dynamic_cast<const pkt::sigsub::Trust &>(subpkt);
-        return rnp::json::add(obj, "amount", (int) sub.amount()) &&
-               rnp::json::add(obj, "level", (int) sub.level());
+    return rnp::json::add(obj, name, confidential_token("grip", grip.data(), grip.size()));
+}
+
+bool
+DumpContextJson::add_userid_string(nlohmann::ordered_json &obj,
+                                   const char *            name,
+                                   const uint8_t *         data,
+                                   size_t                  len)
+{
+    if (strip_confidential) {
+        return rnp::json::add(obj, name, HIDDEN_UID);
     }
-    case pkt::sigsub::Type::RegExp: {
-        auto &sub = dynamic_cast<const pkt::sigsub::RegExp &>(subpkt);
-        return rnp::json::add(obj, "regexp", sub.regexp());
+    return rnp::json::add(obj, name, (const char *) data, len);
+}
+
+class DumpContextJson::SubpacketDumper final : public pkt::sigsub::Visitor {
+    DumpContextJson &       ctx;
+    nlohmann::ordered_json &obj;
+    bool                    ok{true};
+
+  public:
+    SubpacketDumper(DumpContextJson &actx, nlohmann::ordered_json &aobj) : ctx(actx), obj(aobj)
+    {
     }
-    case pkt::sigsub::Type::Revocable: {
-        auto &sub = dynamic_cast<const pkt::sigsub::Revocable &>(subpkt);
-        return rnp::json::add(obj, "revocable", sub.revocable());
+
+    bool
+    result() const noexcept
+    {
+        return ok;
     }
-    case pkt::sigsub::Type::KeyExpirationTime: {
-        auto &sub = dynamic_cast<const pkt::sigsub::KeyExpirationTime &>(subpkt);
-        return rnp::json::add(obj, "key expiration", (uint64_t) sub.time());
+
+    void
+    visit(const pkt::sigsub::Raw &subpkt) override
+    {
+        if (ctx.strip_confidential) {
+            ok = rnp::json::add(obj, "raw", HIDDEN_RAW);
+            return;
+        }
+        if (!ctx.dump_packets) {
+            ok = rnp::json::add_hex(obj, "raw", subpkt.data());
+        }
     }
-    case pkt::sigsub::Type::PreferredSymmetric: {
-        auto &sub = dynamic_cast<const pkt::sigsub::PreferredSymmetric &>(subpkt);
-        return subpacket_obj_add_algs(obj, "algorithms", sub.algs(), symm_alg_map);
+
+    void
+    visit(const pkt::sigsub::CreationTime &subpkt) override
+    {
+        ok = rnp::json::add(obj, "creation time", (uint64_t) subpkt.time());
     }
-    case pkt::sigsub::Type::PreferredHash: {
-        auto &sub = dynamic_cast<const pkt::sigsub::PreferredHash &>(subpkt);
-        return subpacket_obj_add_algs(obj, "algorithms", sub.algs(), hash_alg_map);
+
+    void
+    visit(const pkt::sigsub::ExpirationTime &subpkt) override
+    {
+        ok = rnp::json::add(obj, "expiration time", (uint64_t) subpkt.time());
     }
-    case pkt::sigsub::Type::PreferredCompress: {
-        auto &sub = dynamic_cast<const pkt::sigsub::PreferredCompress &>(subpkt);
-        return subpacket_obj_add_algs(obj, "algorithms", sub.algs(), z_alg_map);
+
+    void
+    visit(const pkt::sigsub::ExportableCert &subpkt) override
+    {
+        ok = rnp::json::add(obj, "exportable", subpkt.exportable());
     }
-    case pkt::sigsub::Type::PreferredAEAD: {
-        auto &sub = dynamic_cast<const pkt::sigsub::PreferredAEAD &>(subpkt);
-        return subpacket_obj_add_algs(obj, "algorithms", sub.algs(), aead_alg_map);
+
+    void
+    visit(const pkt::sigsub::Trust &subpkt) override
+    {
+        ok = rnp::json::add(obj, "amount", (int) subpkt.amount()) &&
+             rnp::json::add(obj, "level", (int) subpkt.level());
     }
-    case pkt::sigsub::Type::RevocationKey: {
-        auto &sub = dynamic_cast<const pkt::sigsub::RevocationKey &>(subpkt);
-        return rnp::json::add(obj, "class", (int) sub.rev_class()) &&
-               rnp::json::add(obj, "algorithm", (int) sub.alg()) &&
-               rnp::json::add(obj, "fingerprint", sub.fp());
+
+    void
+    visit(const pkt::sigsub::RegExp &subpkt) override
+    {
+        ok = rnp::json::add(obj, "regexp", subpkt.regexp());
     }
-    case pkt::sigsub::Type::IssuerKeyID: {
-        auto &sub = dynamic_cast<const pkt::sigsub::IssuerKeyID &>(subpkt);
-        return rnp::json::add(obj, "issuer keyid", sub.keyid());
+
+    void
+    visit(const pkt::sigsub::Revocable &subpkt) override
+    {
+        ok = rnp::json::add(obj, "revocable", subpkt.revocable());
     }
-    case pkt::sigsub::Type::KeyserverPrefs: {
-        auto &sub = dynamic_cast<const pkt::sigsub::KeyserverPrefs &>(subpkt);
-        return rnp::json::add(obj, "no-modify", sub.no_modify());
+
+    void
+    visit(const pkt::sigsub::KeyExpirationTime &subpkt) override
+    {
+        ok = rnp::json::add(obj, "key expiration", (uint64_t) subpkt.time());
     }
-    case pkt::sigsub::Type::PreferredKeyserver: {
-        auto &sub = dynamic_cast<const pkt::sigsub::PreferredKeyserver &>(subpkt);
-        return rnp::json::add(obj, "uri", sub.keyserver());
+
+    void
+    visit(const pkt::sigsub::PreferredSymmetric &subpkt) override
+    {
+        ok = subpacket_obj_add_algs(obj, "algorithms", subpkt.algs(), dump_name_symm);
     }
-    case pkt::sigsub::Type::PrimaryUserID: {
-        auto &sub = dynamic_cast<const pkt::sigsub::PrimaryUserID &>(subpkt);
-        return rnp::json::add(obj, "primary", sub.primary());
+
+    void
+    visit(const pkt::sigsub::PreferredHash &subpkt) override
+    {
+        ok = subpacket_obj_add_algs(obj, "algorithms", subpkt.algs(), dump_name_hash);
     }
-    case pkt::sigsub::Type::PolicyURI: {
-        auto &sub = dynamic_cast<const pkt::sigsub::PolicyURI &>(subpkt);
-        return rnp::json::add(obj, "uri", sub.URI());
+
+    void
+    visit(const pkt::sigsub::PreferredCompress &subpkt) override
+    {
+        ok = subpacket_obj_add_algs(obj, "algorithms", subpkt.algs(), dump_name_z);
     }
-    case pkt::sigsub::Type::KeyFlags: {
-        auto &  sub = dynamic_cast<const pkt::sigsub::KeyFlags &>(subpkt);
-        uint8_t flg = sub.flags();
+
+    void
+    visit(const pkt::sigsub::PreferredAEAD &subpkt) override
+    {
+        ok = subpacket_obj_add_algs(obj, "algorithms", subpkt.algs(), dump_name_aead);
+    }
+
+    void
+    visit(const pkt::sigsub::RevocationKey &subpkt) override
+    {
+        ok = rnp::json::add(obj, "class", (int) subpkt.rev_class()) &&
+             rnp::json::add(obj, "algorithm", (int) subpkt.alg()) &&
+             ctx.add_fp(obj, "fingerprint", subpkt.fp());
+    }
+
+    void
+    visit(const pkt::sigsub::IssuerKeyID &subpkt) override
+    {
+        ok = ctx.add_keyid(obj, "issuer keyid", subpkt.keyid());
+    }
+
+    void
+    visit(const pkt::sigsub::KeyserverPrefs &subpkt) override
+    {
+        ok = rnp::json::add(obj, "no-modify", subpkt.no_modify());
+    }
+
+    void
+    visit(const pkt::sigsub::PreferredKeyserver &subpkt) override
+    {
+        ok = rnp::json::add(obj, "uri", subpkt.keyserver());
+    }
+
+    void
+    visit(const pkt::sigsub::PrimaryUserID &subpkt) override
+    {
+        ok = rnp::json::add(obj, "primary", subpkt.primary());
+    }
+
+    void
+    visit(const pkt::sigsub::PolicyURI &subpkt) override
+    {
+        ok = rnp::json::add(obj, "uri", subpkt.URI());
+    }
+
+    void
+    visit(const pkt::sigsub::KeyFlags &subpkt) override
+    {
+        uint8_t flg = subpkt.flags();
         if (!rnp::json::add(obj, "flags", (int) flg)) {
-            return false; // LCOV_EXCL_LINE
+            ok = false; // LCOV_EXCL_LINE
+            return;
         }
         auto &jso_flg = obj["flags.str"] = nlohmann::ordered_json::array();
         if ((flg & PGP_KF_CERTIFY) && !rnp::json::array_add(jso_flg, "certify")) {
-            return false; // LCOV_EXCL_LINE
+            ok = false; // LCOV_EXCL_LINE
+            return;
         }
         if ((flg & PGP_KF_SIGN) && !rnp::json::array_add(jso_flg, "sign")) {
-            return false; // LCOV_EXCL_LINE
+            ok = false; // LCOV_EXCL_LINE
+            return;
         }
         if ((flg & PGP_KF_ENCRYPT_COMMS) && !rnp::json::array_add(jso_flg, "encrypt_comm")) {
-            return false; // LCOV_EXCL_LINE
+            ok = false; // LCOV_EXCL_LINE
+            return;
         }
         if ((flg & PGP_KF_ENCRYPT_STORAGE) &&
             !rnp::json::array_add(jso_flg, "encrypt_storage")) {
-            return false; // LCOV_EXCL_LINE
+            ok = false; // LCOV_EXCL_LINE
+            return;
         }
         if ((flg & PGP_KF_SPLIT) && !rnp::json::array_add(jso_flg, "split")) {
-            return false; // LCOV_EXCL_LINE
+            ok = false; // LCOV_EXCL_LINE
+            return;
         }
         if ((flg & PGP_KF_AUTH) && !rnp::json::array_add(jso_flg, "auth")) {
-            return false; // LCOV_EXCL_LINE
+            ok = false; // LCOV_EXCL_LINE
+            return;
         }
         if ((flg & PGP_KF_SHARED) && !rnp::json::array_add(jso_flg, "shared")) {
-            return false; // LCOV_EXCL_LINE
+            ok = false; // LCOV_EXCL_LINE
+            return;
         }
-        return true;
     }
-    case pkt::sigsub::Type::SignersUserID: {
-        auto &sub = dynamic_cast<const pkt::sigsub::SignersUserID &>(subpkt);
-        return rnp::json::add(obj, "uid", sub.signer());
+
+    void
+    visit(const pkt::sigsub::SignersUserID &subpkt) override
+    {
+        ok = ctx.add_userid_string(
+          obj, "uid", (const uint8_t *) subpkt.signer().data(), subpkt.signer().size());
     }
-    case pkt::sigsub::Type::RevocationReason: {
-        auto &sub = dynamic_cast<const pkt::sigsub::RevocationReason &>(subpkt);
-        if (!obj_add_intstr_json(obj, "code", sub.code(), revoc_reason_map)) {
-            return false;
+
+    void
+    visit(const pkt::sigsub::RevocationReason &subpkt) override
+    {
+        if (!obj_add_intstr_json(obj, "code", subpkt.code(), revoc_reason_map)) {
+            ok = false;
+            return;
         }
-        return rnp::json::add(obj, "message", sub.reason());
+        ok = rnp::json::add(obj, "message", subpkt.reason());
     }
-    case pkt::sigsub::Type::Features: {
-        auto &sub = dynamic_cast<const pkt::sigsub::Features &>(subpkt);
-        return rnp::json::add(obj, "mdc", (bool) (sub.features() & PGP_KEY_FEATURE_MDC)) &&
-               rnp::json::add(obj, "aead", (bool) (sub.features() & PGP_KEY_FEATURE_AEAD)) &&
-               rnp::json::add(obj, "v5 keys", (bool) (sub.features() & PGP_KEY_FEATURE_V5));
+
+    void
+    visit(const pkt::sigsub::Features &subpkt) override
+    {
+        ok = rnp::json::add(obj, "mdc", (bool) (subpkt.features() & PGP_KEY_FEATURE_MDC)) &&
+             rnp::json::add(obj, "aead", (bool) (subpkt.features() & PGP_KEY_FEATURE_AEAD)) &&
+             rnp::json::add(obj, "v5 keys", (bool) (subpkt.features() & PGP_KEY_FEATURE_V5));
     }
-    case pkt::sigsub::Type::EmbeddedSignature: {
-        auto &sub = dynamic_cast<const pkt::sigsub::EmbeddedSignature &>(subpkt);
-        if (!sub.signature()) {
-            return false; // LCOV_EXCL_LINE
+
+    void
+    visit(const pkt::sigsub::EmbeddedSignature &subpkt) override
+    {
+        if (!subpkt.signature()) {
+            ok = false; // LCOV_EXCL_LINE
+            return;
         }
         auto &sig = obj["signature"] = nlohmann::ordered_json::object();
-        return !dump_signature_pkt(*sub.signature(), sig);
+        ok = !ctx.dump_signature_pkt(*subpkt.signature(), sig);
     }
-    case pkt::sigsub::Type::IssuerFingerprint: {
-        auto &sub = dynamic_cast<const pkt::sigsub::IssuerFingerprint &>(subpkt);
-        return rnp::json::add(obj, "fingerprint", sub.fp());
+
+    void
+    visit(const pkt::sigsub::IssuerFingerprint &subpkt) override
+    {
+        ok = ctx.add_fp(obj, "fingerprint", subpkt.fp());
     }
+
 #if defined(ENABLE_CRYPTO_REFRESH)
-    case pkt::sigsub::Type::IntendedRecipientFingerprint: {
-        auto &sub = dynamic_cast<const pkt::sigsub::IntendedRecipientFingerprint &>(subpkt);
-        return rnp::json::add(obj, "fingerprint", sub.fp());
+    void
+    visit(const pkt::sigsub::IntendedRecipientFingerprint &subpkt) override
+    {
+        ok = ctx.add_fp(obj, "fingerprint", subpkt.fp());
     }
 #endif
-    case pkt::sigsub::Type::NotationData: {
-        auto &sub = dynamic_cast<const pkt::sigsub::NotationData &>(subpkt);
-        if (!rnp::json::add(obj, "human", sub.human_readable()) ||
-            !rnp::json::add(obj, "name", sub.name())) {
-            return false; // LCOV_EXCL_LINE
+
+    void
+    visit(const pkt::sigsub::NotationData &subpkt) override
+    {
+        if (!rnp::json::add(obj, "human", subpkt.human_readable()) ||
+            !rnp::json::add(obj, "name", subpkt.name())) {
+            ok = false; // LCOV_EXCL_LINE
+            return;
         }
-        if (sub.human_readable()) {
-            return rnp::json::add(
-              obj, "value", (char *) sub.value().data(), sub.value().size());
+        if (subpkt.human_readable()) {
+            ok = rnp::json::add(
+              obj, "value", (char *) subpkt.value().data(), subpkt.value().size());
+            return;
         }
-        return rnp::json::add_hex(obj, "value", sub.value());
+        ok = rnp::json::add_hex(obj, "value", subpkt.value());
     }
-    default:
-        if (!dump_packets) {
-            return rnp::json::add_hex(obj, "raw", subpkt.data());
+
+    void
+    visit(const pkt::sigsub::ReplacementKey &subpkt) override
+    {
+        /* The replacement-key subpacket carries target key fingerprints. */
+        if (!rnp::json::add(obj, "class", (int) subpkt.raw_class()) ||
+            !rnp::json::add(obj, "backward references", subpkt.backward_references())) {
+            ok = false; // LCOV_EXCL_LINE
+            return;
         }
-        return true;
+        auto &targets = obj["targets"] = nlohmann::ordered_json::array();
+        for (const auto &target : subpkt.targets()) {
+            auto &jtarget = targets.emplace_back(nlohmann::ordered_json::object());
+            if (!rnp::json::add(jtarget, "version", (int) target.version)) {
+                ok = false; // LCOV_EXCL_LINE
+                return;
+            }
+            if (!target.fingerprint.empty()) {
+                if (ctx.strip_confidential) {
+                    if (!rnp::json::add(jtarget,
+                                        "fingerprint",
+                                        ctx.confidential_token("fingerprint",
+                                                               target.fingerprint.data(),
+                                                               target.fingerprint.size()))) {
+                        ok = false; // LCOV_EXCL_LINE
+                        return;
+                    }
+                } else if (!rnp::json::add_hex(jtarget, "fingerprint", target.fingerprint)) {
+                    ok = false; // LCOV_EXCL_LINE
+                    return;
+                }
+            }
+            if (!target.imprint.empty()) {
+                if (ctx.strip_confidential) {
+                    if (!rnp::json::add(jtarget,
+                                        "imprint",
+                                        ctx.confidential_token("imprint",
+                                                               target.imprint.data(),
+                                                               target.imprint.size()))) {
+                        ok = false; // LCOV_EXCL_LINE
+                        return;
+                    }
+                } else if (!rnp::json::add_hex(jtarget, "imprint", target.imprint)) {
+                    ok = false; // LCOV_EXCL_LINE
+                    return;
+                }
+            }
+            if (!target.raw.empty()) {
+                if (ctx.strip_confidential) {
+                    if (!rnp::json::add(jtarget, "raw", HIDDEN_RAW)) {
+                        ok = false; // LCOV_EXCL_LINE
+                        return;
+                    }
+                } else if (!rnp::json::add_hex(jtarget, "raw", target.raw)) {
+                    ok = false; // LCOV_EXCL_LINE
+                    return;
+                }
+            }
+        }
     }
-    return true;
+};
+
+bool
+DumpContextJson::dump_signature_subpacket(const pkt::sigsub::Raw &subpkt,
+                                          nlohmann::ordered_json &obj)
+{
+    SubpacketDumper dumper(*this, obj);
+    accept_subpacket(subpkt, dumper);
+    return dumper.result();
 }
 
 nlohmann::ordered_json
@@ -2071,8 +2657,8 @@ DumpContextJson::dump_signature_subpackets(const pkt::Signature &sig)
     for (auto &subpkt : sig.subpkts) {
         auto &jso_subpkt = res.emplace_back(nlohmann::ordered_json::object());
 
-        if (!obj_add_intstr_json(
-              jso_subpkt, "type", subpkt->raw_type(), sig_subpkt_type_map)) {
+        if (!rnp::json::add(jso_subpkt, "type", (int) subpkt->raw_type()) ||
+            !rnp::json::add(jso_subpkt, "type.str", subpacket_name(subpkt->raw_type()))) {
             return nlohmann::ordered_json(); // LCOV_EXCL_LINE
         }
         if (!rnp::json::add(jso_subpkt, "length", (int) subpkt->data().size())) {
@@ -2084,7 +2670,8 @@ DumpContextJson::dump_signature_subpackets(const pkt::Signature &sig)
         if (!rnp::json::add(jso_subpkt, "critical", subpkt->critical())) {
             return nlohmann::ordered_json(); // LCOV_EXCL_LINE
         }
-        if (dump_packets && !rnp::json::add_hex(jso_subpkt, "raw", subpkt->data())) {
+        if (dump_packets && !strip_confidential &&
+            !rnp::json::add_hex(jso_subpkt, "raw", subpkt->data())) {
             return nlohmann::ordered_json(); // LCOV_EXCL_LINE
         }
         if (!dump_signature_subpacket(*subpkt, jso_subpkt)) {
@@ -2108,14 +2695,14 @@ DumpContextJson::dump_signature_pkt(const pkt::Signature &sig, nlohmann::ordered
         if (!rnp::json::add(pkt, "creation time", (uint64_t) sig.creation_time)) {
             return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
         }
-        if (!rnp::json::add(pkt, "signer", sig.signer)) {
+        if (!add_keyid(pkt, "signer", sig.signer)) {
             return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
         }
     }
-    if (!obj_add_intstr_json(pkt, "algorithm", sig.palg, pubkey_alg_map)) {
+    if (!obj_add_alg_intstr_json(pkt, "algorithm", sig.palg, dump_name_pubkey)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
-    if (!obj_add_intstr_json(pkt, "hash algorithm", sig.halg, hash_alg_map)) {
+    if (!obj_add_alg_intstr_json(pkt, "hash algorithm", sig.halg, dump_name_hash)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
 
@@ -2138,9 +2725,9 @@ DumpContextJson::dump_signature_pkt(const pkt::Signature &sig, nlohmann::ordered
         return RNP_ERROR_BAD_PARAMETERS;
     }
     switch (sig.palg) {
-    case PGP_PKA_RSA:
+    case PGP_PKA_RSA_SIGN_ONLY:
     case PGP_PKA_RSA_ENCRYPT_ONLY:
-    case PGP_PKA_RSA_SIGN_ONLY: {
+    case PGP_PKA_RSA: {
         auto &rsa = dynamic_cast<const RSASigMaterial &>(*sigmaterial);
         if (!obj_add_mpi_json(material, "s", rsa.sig.s, dump_mpi)) {
             return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
@@ -2248,9 +2835,9 @@ DumpContextJson::dump_key_material(const KeyMaterial *material, nlohmann::ordere
         return false; // LCOV_EXCL_LINE
     }
     switch (material->alg()) {
-    case PGP_PKA_RSA:
+    case PGP_PKA_RSA_SIGN_ONLY:
     case PGP_PKA_RSA_ENCRYPT_ONLY:
-    case PGP_PKA_RSA_SIGN_ONLY: {
+    case PGP_PKA_RSA: {
         auto &rsa = dynamic_cast<const RSAKeyMaterial &>(*material);
         if (!obj_add_mpi_json(jso, "n", rsa.n(), dump_mpi) ||
             !obj_add_mpi_json(jso, "e", rsa.e(), dump_mpi)) {
@@ -2296,11 +2883,12 @@ DumpContextJson::dump_key_material(const KeyMaterial *material, nlohmann::ordere
         }
         /* ECDH-only fields */
         auto &ecdh = dynamic_cast<const ECDHKeyMaterial &>(*material);
-        if (!obj_add_intstr_json(jso, "hash algorithm", ecdh.kdf_hash_alg(), hash_alg_map)) {
+        if (!obj_add_alg_intstr_json(
+              jso, "hash algorithm", ecdh.kdf_hash_alg(), dump_name_hash)) {
             return false; // LCOV_EXCL_LINE
         }
-        if (!obj_add_intstr_json(
-              jso, "key wrap algorithm", ecdh.key_wrap_alg(), symm_alg_map)) {
+        if (!obj_add_alg_intstr_json(
+              jso, "key wrap algorithm", ecdh.key_wrap_alg(), dump_name_symm)) {
             return false; // LCOV_EXCL_LINE
         }
         return true;
@@ -2389,7 +2977,7 @@ DumpContextJson::dump_key(nlohmann::ordered_json &pkt)
     if ((key.version < PGP_V4) && !rnp::json::add(pkt, "v3 days", (int) key.v3_days)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
-    if (!obj_add_intstr_json(pkt, "algorithm", key.alg, pubkey_alg_map)) {
+    if (!obj_add_alg_intstr_json(pkt, "algorithm", key.alg, dump_name_pubkey)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
     if ((key.version == PGP_V5) &&
@@ -2414,8 +3002,8 @@ DumpContextJson::dump_key(nlohmann::ordered_json &pkt)
             return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
         }
         if (key.sec_protection.s2k.usage &&
-            !obj_add_intstr_json(
-              material, "symmetric algorithm", key.sec_protection.symm_alg, symm_alg_map)) {
+            !obj_add_alg_intstr_json(
+              material, "symmetric algorithm", key.sec_protection.symm_alg, dump_name_symm)) {
             return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
         }
         if ((key.version == PGP_V5) &&
@@ -2425,18 +3013,18 @@ DumpContextJson::dump_key(nlohmann::ordered_json &pkt)
     }
 
     Fingerprint fp(key);
-    if (!rnp::json::add(pkt, "keyid", fp.keyid())) {
+    if (!add_keyid(pkt, "keyid", fp.keyid())) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
 
-    if (dump_grips && !rnp::json::add(pkt, "fingerprint", fp)) {
+    if (dump_grips && !add_fp(pkt, "fingerprint", fp)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
 
     if (dump_grips) {
         if (key.material) {
             KeyGrip grip = key.material->grip();
-            if (!rnp::json::add_hex(pkt, "grip", grip.data(), grip.size())) {
+            if (!add_grip(pkt, "grip", grip)) {
                 return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
             }
         } else {
@@ -2455,18 +3043,19 @@ DumpContextJson::dump_user_id(nlohmann::ordered_json &pkt)
         return ret;
     }
 
-    switch (uid.tag) {
-    case PGP_PKT_USER_ID:
-        if (!rnp::json::add(pkt, "userid", (char *) uid.uid.data(), uid.uid.size())) {
+    const auto &spec = packet_spec(uid.tag);
+    if (spec.has_flag(PACKET_USER_ID)) {
+        if (!add_userid_string(pkt, "userid", uid.uid.data(), uid.uid.size())) {
             return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
         }
-        break;
-    case PGP_PKT_USER_ATTR:
-        if (!rnp::json::add_hex(pkt, "userattr", uid.uid.data(), uid.uid.size())) {
+    } else if (spec.has_flag(PACKET_USER_ATTR)) {
+        if (strip_confidential) {
+            if (!rnp::json::add(pkt, "userattr", HIDDEN_UID)) {
+                return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+            }
+        } else if (!rnp::json::add_hex(pkt, "userattr", uid.uid.data(), uid.uid.size())) {
             return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
         }
-        break;
-    default:;
     }
     return RNP_SUCCESS;
 }
@@ -2485,17 +3074,17 @@ DumpContextJson::dump_pk_session_key(nlohmann::ordered_json &pkt)
     }
 
     if (!rnp::json::add(pkt, "version", (int) pkey.version) ||
-        !rnp::json::add(pkt, "keyid", pkey.key_id) ||
-        !obj_add_intstr_json(pkt, "algorithm", pkey.alg, pubkey_alg_map)) {
+        !add_keyid(pkt, "keyid", pkey.key_id) ||
+        !obj_add_alg_intstr_json(pkt, "algorithm", pkey.alg, dump_name_pubkey)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
 
     auto &material = pkt["material"] = nlohmann::ordered_json::object();
 
     switch (pkey.alg) {
-    case PGP_PKA_RSA:
+    case PGP_PKA_RSA_SIGN_ONLY:
     case PGP_PKA_RSA_ENCRYPT_ONLY:
-    case PGP_PKA_RSA_SIGN_ONLY: {
+    case PGP_PKA_RSA: {
         auto &rsa = dynamic_cast<const RSAEncMaterial &>(*pkmaterial).enc;
         if (!obj_add_mpi_json(material, "m", rsa.m, dump_mpi)) {
             return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
@@ -2570,11 +3159,11 @@ DumpContextJson::dump_sk_session_key(nlohmann::ordered_json &pkt)
     }
 
     if (!rnp::json::add(pkt, "version", (int) skey.version) ||
-        !obj_add_intstr_json(pkt, "algorithm", skey.alg, symm_alg_map)) {
+        !obj_add_alg_intstr_json(pkt, "algorithm", skey.alg, dump_name_symm)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
     if ((skey.version == PGP_SKSK_V5) &&
-        !obj_add_intstr_json(pkt, "aead algorithm", skey.aalg, aead_alg_map)) {
+        !obj_add_alg_intstr_json(pkt, "aead algorithm", skey.aalg, dump_name_aead)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
     if (!obj_add_s2k_json(pkt, &skey.s2k)) {
@@ -2590,27 +3179,96 @@ DumpContextJson::dump_sk_session_key(nlohmann::ordered_json &pkt)
     return RNP_SUCCESS;
 }
 
-rnp_result_t
-DumpContextJson::dump_encrypted(nlohmann::ordered_json &pkt, pgp_pkt_type_t tag)
+static bool
+obj_add_aead_hdr_json(nlohmann::ordered_json &jso, const pgp_aead_hdr_t &aead)
 {
-    if (tag != PGP_PKT_AEAD_ENCRYPTED) {
-        /* packet header with tag is already in pkt */
-        return stream_skip_packet(&src);
-    }
+    return rnp::json::add(jso, "version", (int) aead.version) &&
+           obj_add_alg_intstr_json(jso, "algorithm", aead.ealg, dump_name_symm) &&
+           obj_add_alg_intstr_json(jso, "aead algorithm", aead.aalg, dump_name_aead) &&
+           rnp::json::add(jso, "chunk size", (int) aead.csize) &&
+           rnp::json::add_hex(jso, "aead iv", aead.iv, aead.ivlen);
+}
 
+rnp_result_t
+DumpContextJson::dump_encrypted(nlohmann::ordered_json &pkt, pgp_packet_hdr_t &hdr)
+{
+    /* packet header with tag is already in pkt */
+    return dump_decrypted(pkt, hdr);
+}
+
+rnp_result_t
+DumpContextJson::dump_aead_encrypted(nlohmann::ordered_json &pkt, pgp_packet_hdr_t &hdr)
+{
     /* dumping AEAD data */
     pgp_aead_hdr_t aead{};
+    if (decrypt_enabled() && !skey_pkts.empty()) {
+        /* Do not consume the packet as it is decrypted below */
+        if (!peek_aead_hdr(aead, hdr)) {
+            skey_pkts.clear();
+            return RNP_ERROR_READ;
+        }
+        if (!obj_add_aead_hdr_json(pkt, aead)) {
+            return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+        }
+        return dump_decrypted(pkt, hdr);
+    }
+
     if (!get_aead_hdr(aead)) {
         return RNP_ERROR_READ;
     }
-
-    if (!rnp::json::add(pkt, "version", (int) aead.version) ||
-        !obj_add_intstr_json(pkt, "algorithm", aead.ealg, symm_alg_map) ||
-        !obj_add_intstr_json(pkt, "aead algorithm", aead.aalg, aead_alg_map) ||
-        !rnp::json::add(pkt, "chunk size", (int) aead.csize) ||
-        !rnp::json::add_hex(pkt, "aead iv", aead.iv, aead.ivlen)) {
+    if (!obj_add_aead_hdr_json(pkt, aead)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
+    skey_pkts.clear();
+    return RNP_SUCCESS;
+}
+
+/* Attempt to decrypt the encrypted packet hdr (with the header already dumped by
+ * the caller) and dump the decrypted packet sequence. Otherwise skip the contents
+ * of the packet. */
+rnp_result_t
+DumpContextJson::dump_decrypted(nlohmann::ordered_json &pkt, pgp_packet_hdr_t &hdr)
+{
+    if (!decrypt_enabled() || skey_pkts.empty()) {
+        skey_pkts.clear();
+        return stream_skip_packet(&src);
+    }
+
+    pgp_parse_handler_t  handler = {};
+    rnp::Source          dsrc;
+    rnp::Source          esrc;
+    std::vector<uint8_t> buf;
+    rnp_result_t         ret = init_decrypt_src(handler, dsrc, esrc, hdr, buf);
+    skey_pkts.clear();
+    if (ret) {
+        /* nothing was consumed from the underlying source during the attempt */
+        RNP_LOG("failed to decrypt packet, dumping it without contents");
+        return stream_skip_packet(&src);
+    }
+
+    ret = dump_decrypted_contents(pkt, esrc);
+    /* position the underlying source after the consumed encrypted packet */
+    finish_decrypt_src(dsrc, hdr);
+    return ret;
+}
+
+rnp_result_t
+DumpContextJson::dump_decrypted_contents(nlohmann::ordered_json &pkt, rnp::Source &esrc)
+{
+    nlohmann::ordered_json contents;
+    DumpContextJson        ctx(esrc.src(), &contents);
+    ctx.copy_params(*this);
+    rnp_result_t ret = ctx.dump(true);
+    copy_params(ctx);
+    if (ret) {
+        return ret;
+    }
+    /* validate integrity of the decrypted data */
+    rnp_result_t fret = esrc.src().finish();
+    if (fret) {
+        RNP_LOG("integrity check of the decrypted data failed");
+    }
+    pkt["contents"] = std::move(contents);
     return RNP_SUCCESS;
 }
 
@@ -2629,10 +3287,11 @@ DumpContextJson::dump_one_pass(nlohmann::ordered_json &pkt)
     if (!obj_add_intstr_json(pkt, "type", onepass.type, sig_type_map)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
-    if (!obj_add_intstr_json(pkt, "hash algorithm", onepass.halg, hash_alg_map)) {
+    if (!obj_add_alg_intstr_json(pkt, "hash algorithm", onepass.halg, dump_name_hash)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
-    if (!obj_add_intstr_json(pkt, "public key algorithm", onepass.palg, pubkey_alg_map)) {
+    if (!obj_add_alg_intstr_json(
+          pkt, "public key algorithm", onepass.palg, dump_name_pubkey)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
 #if defined(ENABLE_CRYPTO_REFRESH)
@@ -2641,11 +3300,11 @@ DumpContextJson::dump_one_pass(nlohmann::ordered_json &pkt)
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
 #endif
-    if (onepass.version == PGP_OPS_V3 && !rnp::json::add(pkt, "signer", onepass.keyid)) {
+    if (onepass.version == PGP_OPS_V3 && !add_keyid(pkt, "signer", onepass.keyid)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
 #if defined(ENABLE_CRYPTO_REFRESH)
-    if (onepass.version == PGP_OPS_V6 && !rnp::json::add(pkt, "signer", onepass.fp)) {
+    if (onepass.version == PGP_OPS_V6 && !add_fp(pkt, "signer", onepass.fp)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
 #endif
@@ -2680,7 +3339,7 @@ DumpContextJson::dump_compressed(nlohmann::ordered_json &pkt)
 
     uint8_t zalg;
     get_compressed_src_alg(&zsrc->src(), &zalg);
-    if (!obj_add_intstr_json(pkt, "algorithm", zalg, z_alg_map)) {
+    if (!obj_add_alg_intstr_json(pkt, "algorithm", zalg, dump_name_z)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
 
@@ -2742,7 +3401,8 @@ DumpContextJson::dump_pkt_hdr(pgp_packet_hdr_t &hdr, nlohmann::ordered_json &pkt
     auto &jso_hdr = pkt["header"] = nlohmann::ordered_json::object();
 
     if (!rnp::json::add(jso_hdr, "offset", (uint64_t) src.readb) ||
-        !obj_add_intstr_json(jso_hdr, "tag", hdr.tag, packet_tag_map) ||
+        !rnp::json::add(jso_hdr, "tag", (int) hdr.tag) ||
+        !rnp::json::add(jso_hdr, "tag.str", packet_name(hdr.tag)) ||
         !rnp::json::add_hex(jso_hdr, "raw", hdr.hdr, hdr.hdr_len)) {
         return false; // LCOV_EXCL_LINE
     }
@@ -2756,6 +3416,126 @@ DumpContextJson::dump_pkt_hdr(pgp_packet_hdr_t &hdr, nlohmann::ordered_json &pkt
     }
     return true;
 }
+
+class DumpContextJson::PacketDumper final : public pgp::PacketVisitor {
+    DumpContextJson &       ctx;
+    nlohmann::ordered_json &pkt;
+    bool                    aborted_{};
+    rnp_result_t            abort_result_{RNP_SUCCESS};
+
+  public:
+    PacketDumper(DumpContextJson &actx, nlohmann::ordered_json &apkt) : ctx(actx), pkt(apkt)
+    {
+    }
+
+    bool
+    aborted() const noexcept
+    {
+        return aborted_;
+    }
+
+    rnp_result_t
+    abort_result() const noexcept
+    {
+        return abort_result_;
+    }
+
+    void
+    note_stream_packet() override
+    {
+        ctx.stream_pkts++;
+    }
+
+    rnp_result_t
+    visit_signature(pgp_packet_hdr_t &) override
+    {
+        return ctx.dump_signature(pkt);
+    }
+
+    rnp_result_t
+    visit_key(pgp_packet_hdr_t &) override
+    {
+        return ctx.dump_key(pkt);
+    }
+
+    rnp_result_t
+    visit_userid(pgp_packet_hdr_t &) override
+    {
+        return ctx.dump_user_id(pkt);
+    }
+
+    rnp_result_t
+    visit_pk_session_key(pgp_packet_hdr_t &) override
+    {
+        return ctx.dump_pk_session_key(pkt);
+    }
+
+    rnp_result_t
+    visit_sk_session_key(pgp_packet_hdr_t &) override
+    {
+        return ctx.dump_sk_session_key(pkt);
+    }
+
+    rnp_result_t
+    visit_encrypted(pgp_packet_hdr_t &hdr) override
+    {
+        return ctx.dump_encrypted(pkt, hdr);
+    }
+
+    rnp_result_t
+    visit_aead_encrypted(pgp_packet_hdr_t &hdr) override
+    {
+        return ctx.dump_aead_encrypted(pkt, hdr);
+    }
+
+    rnp_result_t
+    visit_one_pass(pgp_packet_hdr_t &) override
+    {
+        return ctx.dump_one_pass(pkt);
+    }
+
+    rnp_result_t
+    visit_compressed(pgp_packet_hdr_t &) override
+    {
+        return ctx.dump_compressed(pkt);
+    }
+
+    rnp_result_t
+    visit_literal(pgp_packet_hdr_t &) override
+    {
+        return ctx.dump_literal(pkt);
+    }
+
+    rnp_result_t
+    visit_marker(pgp_packet_hdr_t &) override
+    {
+        return ctx.dump_marker(pkt);
+    }
+
+    rnp_result_t
+    visit_unhandled(pgp_packet_hdr_t &) override
+    {
+        return stream_skip_packet(&ctx.src);
+    }
+
+    rnp_result_t
+    visit_unknown(pgp_packet_hdr_t &) override
+    {
+        auto ret = stream_skip_packet(&ctx.src);
+        if (ret) {
+            aborted_ = true;
+            abort_result_ = ret;
+            return ret;
+        }
+        if (++ctx.failures > MAXIMUM_ERROR_PKTS) {
+            RNP_LOG("too many packet dump errors or unknown packets.");
+            aborted_ = true;
+            abort_result_ = RNP_ERROR_BAD_FORMAT;
+            return abort_result_;
+        }
+        return ret;
+    }
+};
 
 rnp_result_t
 DumpContextJson::dump_raw_packets()
@@ -2806,59 +3586,17 @@ DumpContextJson::dump_raw_packets()
             }
         }
 
-        switch (hdr.tag) {
-        case PGP_PKT_SIGNATURE:
-            ret = dump_signature(pkt);
-            break;
-        case PGP_PKT_SECRET_KEY:
-        case PGP_PKT_PUBLIC_KEY:
-        case PGP_PKT_SECRET_SUBKEY:
-        case PGP_PKT_PUBLIC_SUBKEY:
-            ret = dump_key(pkt);
-            break;
-        case PGP_PKT_USER_ID:
-        case PGP_PKT_USER_ATTR:
-            ret = dump_user_id(pkt);
-            break;
-        case PGP_PKT_PK_SESSION_KEY:
-            ret = dump_pk_session_key(pkt);
-            break;
-        case PGP_PKT_SK_SESSION_KEY:
-            ret = dump_sk_session_key(pkt);
-            break;
-        case PGP_PKT_SE_DATA:
-        case PGP_PKT_SE_IP_DATA:
-        case PGP_PKT_AEAD_ENCRYPTED:
-            stream_pkts++;
-            ret = dump_encrypted(pkt, hdr.tag);
-            break;
-        case PGP_PKT_ONE_PASS_SIG:
-            ret = dump_one_pass(pkt);
-            break;
-        case PGP_PKT_COMPRESSED:
-            stream_pkts++;
-            ret = dump_compressed(pkt);
-            break;
-        case PGP_PKT_LITDATA:
-            stream_pkts++;
-            ret = dump_literal(pkt);
-            break;
-        case PGP_PKT_MARKER:
-            ret = dump_marker(pkt);
-            break;
-        case PGP_PKT_TRUST:
-        case PGP_PKT_MDC:
-            ret = stream_skip_packet(&src);
-            break;
-        default:
-            ret = stream_skip_packet(&src);
-            if (ret) {
-                return ret;
-            }
-            if (++failures > MAXIMUM_ERROR_PKTS) {
-                RNP_LOG("too many packet dump errors or unknown packets.");
-                return RNP_ERROR_BAD_FORMAT;
-            }
+        /* collect the session key packets for the decryption of the encrypted
+         * packet which follows them */
+        const auto &spec = packet_spec(hdr.tag);
+        if (spec.has_flag(PACKET_SESSION_KEY)) {
+            stash_session_key_pkt(hdr);
+        }
+
+        PacketDumper dumper(*this, pkt);
+        ret = dispatch_packet(spec, dumper, hdr);
+        if (dumper.aborted()) {
+            return dumper.abort_result();
         }
 
         if (ret) {
@@ -2898,7 +3636,13 @@ DumpContextJson::dump(bool raw_only)
         nlohmann::ordered_json res = nlohmann::ordered_json::array();
         while (true) {
             if (armor.eof() && armor.multiple()) {
-                armor.restart();
+                try {
+                    armor.restart();
+                } catch (const rnp::rnp_exception &) {
+                    /* Trailing data after the armor trailer is not another armored
+                     * message; stop here instead of failing (issue #2675). */
+                    break;
+                }
             }
             if (armor.eof()) {
                 break;

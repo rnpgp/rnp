@@ -1,0 +1,306 @@
+= Hardware tokens and smartcard keys
+
+== GnuPG smartcard stub keys
+
+When GnuPG moves a key to an OpenPGP smartcard (such as a YubiKey), it
+replaces the key's secret material in the keyring with a small stub that
+identifies the card. The stub is a secret key packet whose S2K protection
+uses usage 255 and experimental specifier 101 with the GNU smartcard
+extension (2), followed by the card serial number. The public key
+material, key ID, fingerprint and key grip are unchanged.
+
+rnp recognizes these stub keys on import and load:
+
+- `rnp_key_get_protection_type()` reports `GPG-Smartcard`.
+- `rnp_key_is_on_token(key, &result)` returns true for a key whose
+  secret material is stored on a token, and false for keys with locally
+  available secret material (including keys for which only the public
+  part is loaded).
+- `rnp_key_get_token_info(key, &json)` returns a JSON object describing
+  the token:
+
+[source,json]
+----
+{
+  "protection": "GPG-Smartcard",
+  "serial": "000102030405060708090A0B0C0D0E0F",
+  "serial length": 16
+}
+----
+
+`serial` is the card serial number stored in the stub as an uppercase hex
+string (empty if the stub carries none); `serial length` is its length in
+octets (stored lengths above 16 octets are truncated to 16 by the
+OpenPGP keyring format and the parsers). The OpenPGP card slot is not
+recorded in the stub: GnuPG and other card drivers match the key to the
+card by its key grip (available with `rnp_key_get_grip()`).
+
+== Errors for operations that need the token
+
+Without a matching PC/SC card, rnp cannot access the secret material of a
+smartcard stub key. Operations that would need it return
+`RNP_ERROR_KEY_ON_TOKEN` instead of a generic "no suitable key" error, so
+an application can tell the user to insert the token rather than report
+that no key exists:
+
+- signing with a stub key (`rnp_op_sign_add_signature()`, and the default
+  signing key lookup `rnp_key_get_default_key(key, "sign", ...)` when only
+  the stub is usable);
+- decrypting a public-key encrypted session key whose recipient key is a
+  stub key (`rnp_decrypt()` and `rnp_op_verify_*()`);
+- `rnp_key_unlock()`, `rnp_key_protect()`, `rnp_key_protect_ex()` and
+  `rnp_key_unprotect()` on a stub key;
+- certifying a user ID or photo, changing the expiration, or revoking a
+  key with a stub key (`rnp_key_add_uid()`, `rnp_key_add_photo()`,
+  `rnp_key_set_expiration()`, `rnp_key_revoke()`,
+  `rnp_key_export_revocation()`).
+
+When a usable local key exists (for example a signing subkey that is not
+on the card), rnp continues to select and use it as usual; the error is
+returned only when no local key can perform the operation. The key
+remains available for verification, encryption and public key export.
+
+When a matching card is present, signing and decryption are performed on
+the card (see the next section), and so are key certifications, expiration
+updates and revocations signed by a card-resident key. On-card key
+generation/import and PIN management are not implemented yet.
+
+== Using the key on the token
+
+rnp uses OpenPGP smartcards directly through PC/SC when a smartcard stack
+is available at runtime (macOS, Linux and Windows). No build-time
+dependency is required: the PC/SC library is loaded when a token stub
+key is used. When a stub key is used for signing or decryption and a card
+holding that key is present, rnp:
+
+- matches the card by the serial number stored in the stub (GnuPG's
+  serialization of the OpenPGP application identifier) and by the key
+  fingerprint in the card's fingerprint data objects;
+- asks for the user PIN through the password provider registered with
+  `rnp_ffi_set_pass_provider()` (the operation is `"sign"` or
+  `"decrypt"`, and the PIN is returned as the password); if the card's
+  PIN KDF (DO `00F9`) is enabled, the PIN is hashed as specified by the
+  OpenPGP card specification before verification;
+- performs the private-key operation on the card: `PSO: COMPUTE DIGITAL
+  SIGNATURE` for signing (RSA with the matching DigestInfo prefix, or the
+  digest directly for EdDSA/ECDSA) and `PSO: DECIPHER` for decryption
+  (RSA, or the ECDH shared secret; for ECDH rnp completes the RFC 6637
+  KDF and AES key unwrap after receiving the shared secret).
+
+Supported card key algorithms are RSA (signing and decryption), EdDSA and
+ECDSA (signing), and ECDH with Curve25519 and NIST/Brainpool curves
+(decryption). The card's algorithm attributes for the three key slots are
+read from the OpenPGP application data (DO `6E`); OpenPGP card version
+3.x, including the YubiKey OpenPGP applet, is supported.
+
+When the card is not present, is removed during the operation, or does
+not hold the key, the operation fails with `RNP_ERROR_KEY_ON_TOKEN`. A
+cancelled PIN prompt or a PIN rejected by the card fails with
+`RNP_ERROR_BAD_PASSWORD`; rnp never retries with a guessed PIN (a wrong
+PIN is verified by the card and decrements its retry counter).
+
+For tokens that are not PC/SC OpenPGP cards (remote key services, HSMs
+and other hardware), the external signer and decryptor callbacks remain
+available. Load the key with its public material (or a stub), mark the
+signing and/or decryption (sub)key as external with
+`rnp_key_set_external()`, and register callbacks:
+
+- `rnp_ffi_set_external_signer()` with `rnp_external_signer_cb()` —
+  receive the finished OpenPGP hash digest and return the signature
+  computed by the token;
+- `rnp_ffi_set_external_decryptor()` with `rnp_external_decryptor_cb()` —
+  receive the encrypted session-key material from the PKESK and return
+  the session-key block decrypted by the token.
+
+See link:develop/workflows.adoc[Common workflow patterns] for the
+callback contracts and wire formats.
+
+== Future post-quantum tokens
+
+An OpenPGP card advertises the algorithm of each key slot in its algorithm
+attribute templates (DO `C1`–`C3`). rnp parses the templates for the
+classical algorithms it supports and preserves the complete raw template
+(algorithm identifier, curve OID or parameters and any trailing bytes) for
+every slot, so a card advertising an unknown or newer algorithm can be
+recognised and described rather than misread.
+
+Post-quantum keys held by hardware can be used in two ways:
+
+* **External callbacks** — mark the public key (or stub) as external with
+  `rnp_key_set_external()` and register `rnp_ffi_set_external_signer()` /
+  `rnp_ffi_set_external_decryptor()`. The callback contracts already cover
+  the RFC 9980 ML-DSA composites, SLH-DSA and the ML-KEM composites (see
+  `include/rnp/rnp.h`), so an application that drives a post-quantum token
+  or key service can delegate its keys to rnp without a code change.
+* **PKCS#11** — the PKCS#11 key source delegates RSA, ECDSA, EdDSA and
+  ECDH operations to HSMs (`docs/hsm.adoc`). ML-DSA key generation and
+  signing and ML-KEM encapsulation and decapsulation are standard
+  `CK_MECHANISM` values (`CKM_ML_DSA`, `CKM_ML_KEM`), but OpenPGP
+  post-quantum keys are composites whose binding to PKCS#11 token objects
+  is not yet implemented; use the external callbacks above in the meantime.
+  A new OpenPGP card algorithm can be added with a handler in the card
+  driver for its APDU format (see Card algorithm handlers below).
+
+Algorithm identifiers for the post-quantum composites are tracked in the
+algorithm registry (`src/lib/crypto/alg_registry.h`): RFC 9980 assigns
+30–36, while the additional ML-KEM and ML-DSA composites (37–44) come from
+the current Internet-Draft and are not yet assigned by IANA.
+
+== Token management
+
+`rnp_token_open()` opens an OpenPGP card for management operations,
+either by the card serial (the hex string returned in the `"serial"`
+field of `rnp_key_get_token_info()`) or, with `NULL` or an empty serial,
+the first connected OpenPGP card. The returned `rnp_token_t` handle is
+used by the card lifecycle functions and released with
+`rnp_token_destroy()`:
+
+- `rnp_token_get_info(token, &json)` reports the live card state:
+
+[source,json]
+----
+{
+  "serial": "D2760001240100000006385311630000",
+  "version": "3.4",
+  "pin retries": {"user": 3, "reset": 0, "admin": 3},
+  "pin kdf": false,
+  "key import": true,
+  "algorithm attributes changeable": true,
+  "lifecycle": true,
+  "algorithm attributes": {"sign": "...", "decrypt": "...", "auth": "..."},
+  "fingerprints": {"sign": "...", "decrypt": "...", "auth": "..."}
+}
+----
+
+`pin retries` are the remaining retry counters (PW status bytes, DO
+`C4`); `pin kdf` shows whether the card PIN KDF (DO `00F9`) is enabled;
+`lifecycle` shows that the card supports `TERMINATE DF` / `ACTIVATE
+FILE`. The `algorithm attributes` and `fingerprints` objects carry the
+raw templates (DO `C1`-`C3`) and key fingerprints (DO `C5`/`C7`-`C9`)
+for the signature, decryption and authentication slots as uppercase hex
+strings (empty when not set).
+
+- `rnp_token_change_pin(token, "user" | "admin", old_pin, new_pin)`
+  changes PW1 or PW3 with `CHANGE REFERENCE DATA` (`00 24`). The old and
+  new PINs are hashed with the card's KDF data object when the PIN KDF
+  is enabled. A wrong old PIN consumes one retry of that PIN.
+- `rnp_token_reset_pin(token, admin_pin, new_pin)` verifies the admin
+  PIN and sends `RESET RETRY COUNTER` (`00 2C`, P1 `02`) to set a new
+  user PIN and restore its retry counter (this also unblocks a blocked
+  user PIN).
+- `rnp_token_set_kdf(token, admin_pin, enable)` writes the KDF data
+  object (DO `00F9`): enabling generates random salts and S2K hashes of
+  the default PINs (`123456` / `12345678`, SHA-256 over 7,864,320
+  bytes), disabling writes `81 01 00`. Cards that only accept a KDF data
+  object on a factory-fresh card (such as the YubiKey) refuse KDF
+  changes with `RNP_ERROR_BAD_STATE` once keys are stored; a factory
+  reset turns the KDF off again.
+- `rnp_token_erase(token, true)` factory-resets the card: it blocks PW1
+  and PW3, then sends `TERMINATE DF` (`E6`) and `ACTIVATE FILE` (`44`).
+  This destroys all keys, certificates and PINs stored on the card and
+  restores the default PINs; passing `confirm = false` returns
+  `RNP_ERROR_BAD_PARAMETERS` without touching the card.
+
+All PIN operations return `RNP_ERROR_BAD_PASSWORD` when the PIN is
+wrong or blocked, and PIN lengths are validated before any APDU is sent
+so that invalid input never consumes a retry. Cards that use PIN block
+format 2 are rejected with `RNP_ERROR_NOT_SUPPORTED`.
+
+Key pairs are managed on the card with:
+
+- `rnp_token_generate_key(token, params, admin_pin, &result)` runs
+  `GENERATE ASYMMETRIC KEY PAIR` (`00 47`) in the `"sign"`, `"decrypt"`
+  or `"auth"` slot. The JSON `params` optionally set the slot algorithm
+  attributes (RSA bits or EC curve); otherwise the card's current
+  attributes are used. The result carries the generated key as an
+  OpenPGP public key packet (a public subkey packet for the decryption
+  and authentication slots) and its v4 fingerprint; the fingerprint and
+  generation time are also stored on the card.
+- `rnp_token_import_key(token, slot, admin_pin, key)` moves a key with
+  locally available secret material onto the card slot with `PUT DATA`
+  odd (`00 DB`, Cardholder private key template DO `4D`). The card
+  algorithm attribute is changed when needed (RSA standard or CRT
+  format, ECDSA/ECDH/EdDSA with NIST, Brainpool or Curve25519 curves),
+  the fingerprint and generation time are stored, and the key's secret
+  packet in the keyring is replaced with a GnuPG smartcard stub: the
+  key handle keeps working, with signing and decryption performed on the
+  card. Importing overwrites any key already in the slot.
+
+Card PINs and keys are also used transparently by the normal key
+operations once a key is a stub: the PIN is requested through the rnp
+password provider, and the KDF is applied automatically when enabled.
+
+== Post-quantum note
+
+OpenPGP cards, including the YubiKey 5 series (firmware 5.8x, OpenPGP
+applet 3.4), support only classical algorithms; their firmware cannot be
+upgraded to add post-quantum algorithms. For post-quantum protection
+combine the card key with a post-quantum OpenPGP key — for example an
+ML-DSA-65+Ed25519 signing subkey and an ML-KEM-768+X25519 encryption
+subkey stored in software or on an HSM — and use multiple signatures and
+multiple recipients. rnp supports these composite algorithms when built
+with post-quantum support, and the external signer/decryptor callbacks
+can delegate their operations to a future post-quantum device or key
+service.
+
+== Card algorithm handlers
+
+The PC/SC driver implements RSA, ECDSA, ECDH and EdDSA card attributes
+directly. Cards advertising other algorithms (for example a future
+post-quantum applet) are still recognised: `rnp_token_get_info()` reports
+the raw algorithm attribute templates (DO `C1`-`C3`), and their keys do not
+match the built-in slot handling until a handler is registered.
+
+Integrators that build rnp can support a new card algorithm by subclassing
+`rnp::smartcard::AlgorithmHandler` and registering it with
+`rnp::smartcard::register_algorithm_handler()` (see `src/lib/smartcard.hpp`).
+A handler:
+
+- `matches()` a card algorithm attribute template (algorithm identifier,
+  OID and parameters);
+- maps the attribute to an OpenPGP public-key algorithm with `key_alg()`, so
+  that slot matching by fingerprint works for keys of that algorithm;
+- performs signing (`sign()`, receiving the OpenPGP digest and returning the
+  raw signature in the format documented for `rnp_external_signer_cb()`) and
+  PKESK decryption (`decrypt()`) through the `CardSession` APDU transport,
+  after the driver has verified the user PIN;
+- optionally generates a key pair (`generate()`) or imports key material
+  (`import_key()`) in the slot through the same `CardSession` transport,
+  after the driver has verified the admin PIN. After a successful import the
+  driver stores the key fingerprint and generation time objects and converts
+  the key in the keyring to a smartcard stub.
+
+Handlers are tried only when the built-in algorithm paths do not apply; they
+are consulted in registration order and the first matching handler is used.
+`rnp::smartcard::clear_algorithm_handlers()` removes all handlers (used by
+the unit tests). For applications that do not build rnp, the external signer
+and decryptor callbacks above remain the extension path.
+
+== Testing with a live card
+
+The APDU and TLV parsing is covered by unit tests that need no hardware.
+The opt-in live test (`test_ffi_smartcard_live`) signs, verifies, encrypts
+and decrypts with a connected OpenPGP card. It is skipped unless
+`RNP_TEST_SMARTCARD_FPR` is set to the fingerprint of a card-resident key
+and a GnuPG-exported stub key named `smartcard-stub.pgp` is present in the
+test working directory. `RNP_TEST_SMARTCARD_PIN` sets the user PIN
+(default `123456`). The opt-in token management live test
+(`test_ffi_smartcard_live_management`) runs when
+`RNP_TEST_SMARTCARD_SERIAL` is set to the card serial; it changes the
+user and admin PINs to temporary values and back, resets the user PIN,
+and exercises the PIN KDF when the card permits it
+(`RNP_TEST_SMARTCARD_ADMIN_PIN`, default `12345678`). Two further
+destructive live tests require explicit opt-in acknowledgement:
+`test_ffi_smartcard_live_erase` (`RNP_TEST_SMARTCARD_ERASE=1`) factory
+resets the card and verifies the PIN KDF on the factory-fresh card, and
+`test_ffi_smartcard_live_keys` (`RNP_TEST_SMARTCARD_WRITE=1`) overwrites
+the card key slots with an imported ECDSA/ECDH/RSA key and card
+generated keys. Because a card cannot be attached to hosted CI runners,
+run the live tests on a workstation with the card connected; CI only
+runs the hardware-free tests.
+
+== See also
+
+* `include/rnp/rnp.h` — FFI function reference.
+* link:develop/workflows.adoc[Common workflow patterns] — external signer
+  and decryptor delegation.

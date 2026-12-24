@@ -295,7 +295,7 @@ Key::decrypt_pkcs1(rnp::RNG &rng, rnp::secure_bytes &out, const Encrypted &in) c
     BN_set_flags(s, BN_FLG_CONSTTIME);
     if (!BN_mod_inverse(s, s, op.get(), ctx.get())) {
         /* LCOV_EXCL_START */
-        RNP_LOG("Failed to calculate inverse.");
+        RNP_LOG("Decryption failed");
         return RNP_ERROR_GENERIC;
         /* LCOV_EXCL_END */
     }
@@ -314,7 +314,7 @@ Key::decrypt_pkcs1(rnp::RNG &rng, rnp::secure_bytes &out, const Encrypted &in) c
     }
     /* unpad, handling skipped leftmost 0 case */
     if (!pkcs1v15_unpad(mm, out, mm.size() == p.size() - 1)) {
-        RNP_LOG("Unpad failed.");
+        RNP_LOG("Decryption failed");
         return RNP_ERROR_GENERIC;
     }
     mm.forget();

@@ -27,10 +27,13 @@
 #include "support.h"
 #include "rnp_tests.h"
 #include "str-utils.h"
+#include "file-utils.h"
+#include "env-utils.h"
 #include <librepgp/stream-ctx.h>
 #include "key.hpp"
 #include "librepgp/stream-armor.h"
 #include "ffi-priv-types.h"
+#include <crypto/cipher.hpp>
 
 #ifdef _MSC_VER
 #include "uniwin.h"
@@ -195,11 +198,16 @@ remove_cb(const char *fpath, const struct stat *sb, int typeflag, struct FTW *ft
 }
 #endif
 
-static const char *
+static std::string
 get_tmp()
 {
-    const char *tmp = getenv("TEMP");
-    return tmp ? tmp : "/tmp";
+    /* A copy is returned: getenv() may be invalidated by a concurrent
+     * environment modification (issue #2152). */
+    std::string tmp;
+    if (!rnp::getenv_utf8("TEMP", tmp) || tmp.empty()) {
+        tmp = "/tmp";
+    }
+    return tmp;
 }
 
 static bool
@@ -209,10 +217,10 @@ is_tmp_path(const char *path)
     if (!rlpath) {
         rlpath = strdup(path);
     }
-    const char *tmp = get_tmp();
-    char *      rltmp = realpath(tmp, NULL);
+    std::string tmp = get_tmp();
+    char *      rltmp = realpath(tmp.c_str(), NULL);
     if (!rltmp) {
-        rltmp = strdup(tmp);
+        rltmp = strdup(tmp.c_str());
     }
     bool res = rlpath && rltmp && !strncmp(rlpath, rltmp, strlen(rltmp));
     free(rlpath);
@@ -294,6 +302,8 @@ copy_recursively(const char *src, const char *dst)
 #else
     snprintf(buf, sizeof(buf), "xcopy \"%s\" \"%s\" /I /Q /E /Y", src, dst);
 #endif // _WIN32
+    // Test-support paths only (TMPDIR-derived); no untrusted input reaches here.
+    // codeql[cpp/command-line-injection]
     assert_int_equal(0, system(buf));
 #endif // WINSHELLAPI
 }
@@ -305,8 +315,9 @@ copy_recursively(const char *src, const char *dst)
 char *
 make_temp_dir()
 {
-    char rltmp[PATH_MAX] = {0};
-    if (!realpath(get_tmp(), rltmp)) {
+    char        rltmp[PATH_MAX] = {0};
+    std::string tmp = get_tmp();
+    if (!realpath(tmp.c_str(), rltmp)) {
         printf("Fatal: realpath on tmp folder failed. Error %d.\n", errno);
         return NULL;
     }
@@ -353,7 +364,8 @@ make_temp_dir()
 void
 clean_temp_dir(const char *path)
 {
-    if (!getenv("RNP_KEEP_TEMP")) {
+    std::string keep;
+    if (!rnp::getenv_utf8("RNP_KEEP_TEMP", keep)) {
         delete_recursively(path);
     }
 }
@@ -383,6 +395,16 @@ bool
 cmp_keyfp(const pgp::Fingerprint &fp, const std::string &val)
 {
     return bin_eq_hex(fp.data(), fp.size(), val.c_str());
+}
+
+bool
+ocb_mode_supported(void)
+{
+    /* the OCB mode, used by the G10/G23 key protection, is not implemented by every backend,
+     * LibreSSL does not have it for example */
+    static bool supported =
+      Cipher::encryption(PGP_SA_AES_128, PGP_CIPHER_MODE_OCB, 16) != NULL;
+    return supported;
 }
 
 void
@@ -463,8 +485,11 @@ setup_rnp_cfg(rnp_cfg &cfg, const char *ks_format, const char *homedir, int *pip
     /* setup keyring paths */
     if (homedir == NULL) {
         /* if we use default homedir then we append '.rnp' and create directory as well */
-        homedir = getenv("HOME");
-        paths_concat(homepath, sizeof(homepath), homedir, ".rnp", NULL);
+        std::string defhome = rnp::path::HOME();
+        if (defhome.empty()) {
+            return false;
+        }
+        paths_concat(homepath, sizeof(homepath), defhome.c_str(), ".rnp", NULL);
         if (!rnp_dir_exists(homepath)) {
             path_mkdir(0700, homepath, NULL);
         }
@@ -865,6 +890,11 @@ load_keys_internal(rnp_ffi_t          ffi,
                               input,
                               secret ? RNP_LOAD_SAVE_SECRET_KEYS : RNP_LOAD_SAVE_PUBLIC_KEYS);
     rnp_input_destroy(input);
+    if (res) {
+        /* Test fixtures contain legacy RSA/ElGamal keys; tests exercise
+         * encryption with them unless a test explicitly removes this rule. */
+        allow_legacy_encryption(ffi);
+    }
     return res;
 }
 
@@ -882,6 +912,36 @@ load_keys_kbx_g10(rnp_ffi_t ffi, const std::string &pub, const std::string &sec)
            load_keys_internal(ffi, "G10", sec, true);
 }
 
+bool
+allow_legacy_encryption(rnp_ffi_t ffi)
+{
+    size_t fips_enabled = 0;
+    if (rnp_is_fips_mode_enabled(ffi, &fips_enabled)) {
+        return false;
+    }
+    auto allow = [&](const char *name) {
+        uint32_t flags = RNP_SECURITY_ENCRYPT;
+        uint32_t level = 0;
+        if (!rnp_get_security_rule(
+              ffi, RNP_FEATURE_PK_ALG, name, (uint64_t) time(NULL), &flags, NULL, &level) &&
+            (flags & RNP_SECURITY_OVERRIDE) && (flags & RNP_SECURITY_ENCRYPT) &&
+            (level == RNP_SECURITY_DEFAULT)) {
+            return true;
+        }
+        return !rnp_add_security_rule(ffi,
+                                      RNP_FEATURE_PK_ALG,
+                                      name,
+                                      RNP_SECURITY_OVERRIDE | RNP_SECURITY_ENCRYPT,
+                                      0,
+                                      RNP_SECURITY_DEFAULT);
+    };
+    if (!allow("RSA")) {
+        return false;
+    }
+    /* ElGamal remains disabled in FIPS builds. */
+    return fips_enabled ? true : allow("ELGAMAL");
+}
+
 static bool
 import_keys(rnp_ffi_t ffi, const std::string &path, uint32_t flags)
 {
@@ -891,6 +951,9 @@ import_keys(rnp_ffi_t ffi, const std::string &path, uint32_t flags)
     }
     bool res = !rnp_import_keys(ffi, input, flags, NULL);
     rnp_input_destroy(input);
+    if (res) {
+        allow_legacy_encryption(ffi);
+    }
     return res;
 }
 
@@ -921,6 +984,9 @@ import_keys(rnp_ffi_t ffi, const uint8_t *data, size_t len, uint32_t flags)
     }
     bool res = !rnp_import_keys(ffi, input, flags, NULL);
     rnp_input_destroy(input);
+    if (res) {
+        allow_legacy_encryption(ffi);
+    }
     return res;
 }
 
@@ -1325,6 +1391,18 @@ bzip2_enabled()
 {
     bool enabled = false;
     return !rnp_supports_feature(RNP_FEATURE_COMP_ALG, "BZIP2", &enabled) && enabled;
+}
+
+/* Unlike the algorithm helpers above, the G10 key store is a compile-time
+ * option (ENABLE_G10, see issue #2252) and there is no FFI feature to probe. */
+bool
+g10_enabled()
+{
+#if defined(ENABLE_G10)
+    return true;
+#else
+    return false;
+#endif
 }
 
 bool

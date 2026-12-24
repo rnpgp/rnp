@@ -2,12 +2,12 @@
 .\"     Title: rnpkeys
 .\"    Author: RNP
 .\" Generator: Asciidoctor 2.0.26
-.\"      Date: 2026-12-04
+.\"      Date: 2026-12-20
 .\"    Manual: RNP Manual
 .\"    Source: RNP 0.18.1
 .\"  Language: English
 .\"
-.TH "RNPKEYS" "1" "2026-12-04" "RNP 0.18.1" "RNP Manual"
+.TH "RNPKEYS" "1" "2026-12-20" "RNP 0.18.1" "RNP Manual"
 .ie \n(.g .ds Aq \(aq
 .el       .ds Aq '
 .ss \n[.ss] 0
@@ -280,7 +280,8 @@ Additional options:
 .sp
 \fB\-\-numbits\fP
 .RS 4
-Overrides the default key size. For RSA it is \fB3072\fP bits.
+Overrides the default key size. For RSA it is \fB3072\fP bits; for a persistent
+symmetric key it selects \fB128\fP, \fB192\fP or \fB256\fP bits (default \fB256\fP).
 .RE
 .sp
 \fB\-\-alg\fP \fIALGORITHM\fP
@@ -417,7 +418,7 @@ Additional options:
 .sp
 \fB\-\-permissive\fP
 .RS 4
-Skip errored or unsupported packets during the import process.
+Skip errored or unsupported packets during the import process, and while loading the keyrings.
 .RE
 .RE
 .SS "KEY/SIGNATURE EXPORT"
@@ -520,6 +521,14 @@ Generate and add a new subkey to the existing primary key. All additional option
 \fB\-\-generate\-key\fP command apply for subkey generation as well, except \fB\-\-userid\fP.
 .RE
 .sp
+\fB\-\-add\-photo\fP \fIFILE\fP
+.RS 4
+Add a photo ID (a JPEG or PNG image from \fIFILE\fP) to the existing primary key as a
+User Attribute packet, with the corresponding self\-certification. Other image formats
+are rejected. PNG images are stored with encoding 2 (a GnuPG extension).
+Requires the secret key.
+.RE
+.sp
 \fB\-\-check\-cv25519\-bits\fP
 .RS 4
 Check whether least significant/most significant bits of Curve25519 ECDH subkey are correctly set.
@@ -544,6 +553,15 @@ Set key expiration time. See the description of the \fB\-\-expiration\fP option 
 Setting argument to 0 removes key expiration, the key would never expire. It is not recommended
 due to security reasons.
 .RE
+.RE
+.sp
+\fB\-\-showphoto\fP \fIKEY\fP
+.RS 4
+Extract the photo ID (image from a User Attribute packet) of the specified key.
+.br
+.sp
+The image is written to \fIstdout\fP by default, or to the file specified with \fB\-\-output\fP.
+If the key has no photo ID, the command fails.
 .RE
 .SS "OPTIONS"
 .sp
@@ -581,7 +599,8 @@ Specify size in bits for the generated key and subkey.
 .br
 .sp
 \fIbits\fP may be in range \fB1024\fP\-\fB16384\fP, as long as the public key algorithm
-does not place additional limits.
+does not place additional limits. For persistent symmetric keys only \fB128\fP,
+\fB192\fP or \fB256\fP are accepted, defaulting to \fB256\fP.
 .RE
 .sp
 \fB\-\-alg\fP \fIALGORITHM\fP
@@ -768,7 +787,7 @@ This applies to cases such as secret key removal, revoking an already revoked ke
 .sp
 \fB\-\-permissive\fP
 .RS 4
-Skip malformed or unknown keys/signatures during key import.
+Skip malformed or unknown keys/signatures during key import and keyring loading.
 .br
 .sp
 By default, \fBrnpkeys\fP will stop on the first erroring packet
@@ -880,11 +899,277 @@ By default RNP uses system\(cqs time in all signature/key checks, however in som
 .sp
 \fBTIME\fP could be specified in the ISO 8601\-1:2019 date format (\fIyyyy\-mm\-dd\fP), or in the UNIX timestamp format.
 .RE
+.sp
+\fB\-\-verbose\fP
+.RS 4
+Print additional information about the ongoing operation.
+.br
+.sp
+During the key import \fBrnpkeys\fP reports the number of the key it is about to process, and
+names the last successfully processed key if the import stops in the middle of the input.
+.RE
+.SS "Option summary"
+.sp
+\fB\-h\fP, \fB\-\-help\fP
+.RS 4
+This help message.
+.RE
+.sp
+\fB\-V\fP, \fB\-\-version\fP
+.RS 4
+Print RNP version information.
+.RE
+.sp
+\fB\-g\fP, \fB\-\-generate\-key\fP, \fB\-\-gen\fP, \fB\-\-gen\-key\fP, \fB\-\-generate\fP
+.RS 4
+Generate a new keypair (default is RSA).
+.RE
+.sp
+\fB\-\-userid\fP userid
+.RS 4
+Specify key\(cqs userid.
+.RE
+.sp
+\fB\-\-alg\fP algorithm
+.RS 4
+Set primary key algorithm (default is RSA).
+.RE
+.sp
+\fB\-\-sub\-alg\fP algorithm
+.RS 4
+Add a subkey with the specified algorithm.
+.RE
+.sp
+\fB\-\-expert\fP
+.RS 4
+Select key type, size, and additional parameters.
+.RE
+.sp
+\fB\-\-numbits\fP bits
+.RS 4
+Override default key size (3072).
+.RE
+.sp
+\fB\-\-expiration\fP time
+.RS 4
+Set key and subkey expiration time.
+.RE
+.sp
+\fB\-\-cipher\fP cipher
+.RS 4
+Set cipher used to encrypt a secret key.
+.RE
+.sp
+\fB\-\-hash\fP hash
+.RS 4
+Set hash which is used for key derivation.
+.RE
+.sp
+\fB\-\-allow\-weak\-hash\fP
+.RS 4
+Allow usage of a weak hash algorithm.
+.RE
+.sp
+\fB\-\-allow\-sha1\-key\-sigs\fP
+.RS 4
+Allow usage of a SHA\-1 key signatures.
+.RE
+.sp
+\fB\-l\fP, \fB\-\-list\-keys\fP
+.RS 4
+List keys in the keyrings.
+.RE
+.sp
+\fB\-\-secret\fP
+.RS 4
+List or export secret keys instead of public ones.
+.RE
+.sp
+\fB\-\-with\-sigs\fP
+.RS 4
+List signatures as well.
+.RE
+.sp
+\fB\-\-import\fP
+.RS 4
+Import keys or signatures.
+.RE
+.sp
+\fB\-\-import\-keys\fP, \fB\-\-import\-key\fP
+.RS 4
+Import keys.
+.RE
+.sp
+\fB\-\-import\-sigs\fP
+.RS 4
+Import signatures.
+.RE
+.sp
+\fB\-\-permissive\fP
+.RS 4
+Skip erroring keys/sigs instead of failing.
+.RE
+.sp
+\fB\-\-export\-key\fP
+.RS 4
+Export a key.
+.RE
+.sp
+\fB\-\-export\-autocrypt\-key\fP
+.RS 4
+Export a key in Autocrypt format.
+.RE
+.sp
+\fB\-\-export\-rev\fP, \fB\-\-export\-revocation\fP
+.RS 4
+Export a key\(cqs revocation.
+.RE
+.sp
+\fB\-\-rev\-type\fP type
+.RS 4
+Set revocation type.
+.RE
+.sp
+\fB\-\-rev\-reason\fP reason
+.RS 4
+Human\-readable reason for revocation.
+.RE
+.sp
+\fB\-\-revoke\-key\fP
+.RS 4
+Revoke a key specified.
+.RE
+.sp
+\fB\-\-remove\-key\fP
+.RS 4
+Remove a key specified.
+.RE
+.sp
+\fB\-\-edit\-key\fP
+.RS 4
+Edit key properties.
+.RE
+.sp
+\fB\-\-add\-subkey\fP
+.RS 4
+Add new subkey.
+.RE
+.sp
+\fB\-\-add\-photo\fP FILE
+.RS 4
+Add photo ID to the key.
+.RE
+.sp
+\fB\-\-check\-cv25519\-bits\fP
+.RS 4
+Check whether Cv25519 subkey bits are correct.
+.RE
+.sp
+\fB\-\-fix\-cv25519\-bits\fP
+.RS 4
+Fix Cv25519 subkey bits.
+.RE
+.sp
+\fB\-\-set\-expire\fP time
+.RS 4
+Set key expiration time.
+.RE
+.sp
+\fB\-\-showphoto\fP
+.RS 4
+Extract the photo ID of the key.
+.RE
+.sp
+\fB\-\-homedir\fP, \fB\-\-home\fP dir
+.RS 4
+Override home directory (default is ~/.rnp/).
+.RE
+.sp
+\fB\-\-password\fP password
+.RS 4
+Password, which should be used during operation.
+.RE
+.sp
+\fB\-\-pass\-fd\fP num
+.RS 4
+Read password(s) from the file descriptor.
+.RE
+.sp
+\fB\-\-force\fP
+.RS 4
+Force operation (like secret key removal).
+.RE
+.sp
+\fB\-\-keyfile\fP file
+.RS 4
+Load key(s) only from the file specified.
+.RE
+.sp
+\fB\-\-output\fP [file, \-]
+.RS 4
+Write data to the specified file or stdout.
+.RE
+.sp
+\fB\-\-overwrite\fP
+.RS 4
+Overwrite output file without a prompt.
+.RE
+.sp
+\fB\-\-results\fP file
+.RS 4
+Write operation results to the specified file.
+.RE
+.sp
+\fB\-\-notty\fP
+.RS 4
+Do not write anything to the TTY.
+.RE
+.sp
+\fB\-\-verbose\fP
+.RS 4
+Print additional information about the ongoing operation.
+.RE
+.sp
+\fB\-\-current\-time\fP time
+.RS 4
+Override system\(cqs time.
+.RE
+.sp
+\fB\-\-allow\-old\-ciphers\fP
+.RS 4
+Allow to use 64\-bit ciphers (CAST5, 3DES, IDEA, BLOWFISH).
+.RE
+.sp
+\fB\-\-keystore\-format\fP format
+.RS 4
+Set keystore format (GPG, KBX, G10 or GPG21).
+.RE
+.sp
+\fB\-\-s2k\-iterations\fP num
+.RS 4
+Set the number of iterations for the S2K process.
+.RE
+.sp
+\fB\-\-s2k\-msec\fP msec
+.RS 4
+Calculate S2K iterations based on a provided time in milliseconds.
+.RE
+.sp
+\fB\-\-coredumps\fP
+.RS 4
+Allow core dumps instead of disabling them.
+.RE
 .SH "EXIT STATUS"
 .sp
 \fI0\fP
 .RS 4
 Success.
+.RE
+.sp
+\fI1\fP
+.RS 4
+Failure, including command\-line syntax errors, invalid option values,
+conflicting commands, and initialization errors.
 .RE
 .sp
 \fINon\-zero\fP

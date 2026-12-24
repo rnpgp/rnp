@@ -161,6 +161,10 @@ TEST_F(rnp_tests, test_key_store_search_by_name)
     rnp::Key *      primpub;
     rnp::Key *      subpub;
 
+    if (!g10_enabled()) {
+        GTEST_SKIP() << "G10 key store support is disabled in this build";
+    }
+
     // load pubring
     auto pub_store =
       new rnp::KeyStore("data/keyrings/3/pubring.kbx", global_ctx, rnp::KeyFormat::KBX);

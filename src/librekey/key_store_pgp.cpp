@@ -68,7 +68,6 @@ KeyStore::add_ts_key(pgp_transferable_key_t &tkey)
         /* add key to the storage before subkeys */
         addkey = add_key(key);
     } catch (const std::exception &e) {
-        disable_validation = false;
         RNP_LOG("failed to add key: %s", e.what());
         return false;
     }

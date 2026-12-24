@@ -34,11 +34,19 @@
 #include "stream-def.h"
 #include <string>
 #include <list>
+#include <vector>
 #include "key.hpp"
 #include "crypto/mem.h"
+#include "crypto/secure_bytes.h"
 #include "key-provider.h"
 #include "pass-provider.h"
 #include "sec_profile.hpp"
+
+/* Explicit session key candidate for decryption */
+typedef struct rnp_session_key_t {
+    pgp_symm_alg_t    alg{PGP_SA_UNKNOWN};
+    rnp::secure_bytes key;
+} rnp_session_key_t;
 
 /* signature info structure */
 typedef struct rnp_signer_info_t {
@@ -78,14 +86,22 @@ typedef struct rnp_symmetric_pass_info_t {
  *  - enable_skesk_v6 : if true and AEAD cipher is chosen, creates SKESKv6/SEIPDv2
  *  - pref_pqc_enc_subkey (Only if defined: ENABLE_PQC): if true, prefers PQC subkey over
  * non-PQC subkey for encryption.
+ *  - pref_pqc_sign_subkey (Only if defined: ENABLE_PQC): if true (default), prefers the
+ * signer's ML-DSA-65+Ed25519 signing subkey over the classical one for encrypt-and-sign,
+ * provided that all recipients signal support of post-quantum algorithms, i.e. have PQC
+ * key material. See recipients_signal_pqc().
  *  - passwords : list of passwords used for password-based encryption
  *  - filename, filemtime, zalg, zlevel : see previous
  *  - pkeskv6_capable() : returns true if all keys support PKESKv6+SEIPDv2, false otherwise
  * (will use PKESKv3 + SEIPDv1)
+ *  - derive_ealg() : derives the symmetric algorithm from the recipients' preferred
+ * algorithms, unless it was explicitly set (ealg_explicit).
  *
  *  For signing of any kind (attached, detached, cleartext):
  *  - clearsign, detached : controls kind of the signed data. Both are mutually-exclusive.
  *    If both are false then attached signing is used.
+ *  - sig_text : create canonical text document signatures (type 0x01) for attached and
+ *    detached signatures.
  *  - halg : hash algorithm used to calculate signature(s)
  *  - signers : list of rnp_signer_info_t structures describing signing key and parameters
  *  - sigcreate, sigexpire : default signature(s) creation and expiration times
@@ -103,31 +119,47 @@ typedef struct rnp_ctx_t {
     uint64_t       sigexpire{}; /* signature expiration time */
     bool           clearsign{}; /* cleartext signature */
     bool           detached{};  /* detached signature */
-    pgp_hash_alg_t halg;        /* hash algorithm */
-    pgp_symm_alg_t ealg;        /* encryption algorithm */
-    int            zalg{};      /* compression algorithm used */
-    int            zlevel{};    /* compression level */
-    pgp_aead_alg_t aalg;        /* non-zero to use AEAD */
-    int            abits;       /* AEAD chunk bits */
-    bool           overwrite{}; /* allow to overwrite output file if exists */
-    bool           armor{};     /* whether to use ASCII armor on output */
-    bool           no_wrap{};   /* do not wrap source in literal data packet */
+    bool           sig_text{};  /* canonical text document signature */
+    char           literal_format{'b'}; /* literal data packet format: 'b' or 'u' */
+    pgp_hash_alg_t halg;                /* hash algorithm */
+    pgp_symm_alg_t ealg;                /* encryption algorithm */
+    int            zalg{};              /* compression algorithm used */
+    int            zlevel{};            /* compression level */
+    pgp_aead_alg_t aalg;                /* non-zero to use AEAD */
+    int            abits;               /* AEAD chunk bits */
+    bool           overwrite{};         /* allow to overwrite output file if exists */
+    bool           armor{};             /* whether to use ASCII armor on output */
+    bool           no_wrap{};           /* do not wrap source in literal data packet */
     bool           allow_unprotected{}; /* allow SED packets without integrity protection */
-    uint64_t       max_decompressed{MAXIMUM_DECOMPRESSED_SIZE}; /* decompressed data limit per
-                                                                     message, 0 = unlimited */
+    bool           ealg_explicit{}; /* symmetric algorithm was explicitly set by the caller,
+                                     * so it must not be derived from the recipients */
+    uint64_t max_decompressed{MAXIMUM_DECOMPRESSED_SIZE}; /* decompressed data limit per
+                                                               message, 0 = unlimited */
+    size_t s2k_tries{}; /* S2K derivations spent on the symmetric session keys of the
+                         * operation so far, see MAX_S2K_TRIES */
 #if defined(ENABLE_CRYPTO_REFRESH)
     bool enable_pkesk_v6{}; /* allows pkesk v6 if list of recipients is suitable */
     bool enable_skesk_v6{}; /* allows skesk v6 if chosen cipher is suitable */
 #endif
 #if defined(ENABLE_PQC)
     bool pref_pqc_enc_subkey{}; /* prefer to encrypt to PQC subkey */
+    /* When all recipients signal support of post-quantum algorithms (i.e. have PQC key
+     * material), prefer the signer's ML-DSA-65+Ed25519 signing subkey over the classical
+     * one. It is the only MUST signing algorithm of RFC 9980, so this is guaranteed to
+     * stay verifiable for an RFC 9980-conformant recipient. Set to false to opt out. */
+    bool pref_pqc_sign_subkey{true};
 #endif
     std::list<rnp::Key *>                recipients; /* recipients of the encrypted message */
     std::list<rnp_symmetric_pass_info_t> passwords;  /* passwords to encrypt message */
     std::list<rnp_signer_info_t>         signers;    /* keys to which sign message */
-    rnp::SecurityContext &               sec_ctx;    /* security context */
-    rnp::KeyProvider &                   key_provider;  /* Key provider */
-    pgp_password_provider_t &            pass_provider; /* Password provider */
+    std::vector<rnp_session_key_t> decrypt_session_keys; /* explicit session keys to try */
+    pgp_symm_alg_t                 used_session_key_alg{PGP_SA_UNKNOWN};
+    rnp::secure_bytes              used_session_key;   /* CEK used/generated by the op */
+    rnp_external_signer_t          external_signer;    /* external signing callback */
+    rnp_external_decryptor_t       external_decryptor; /* external decrypt callback */
+    rnp::SecurityContext &         sec_ctx;            /* security context */
+    rnp::KeyProvider &             key_provider;       /* Key provider */
+    pgp_password_provider_t &      pass_provider;      /* Password provider */
 
     rnp_ctx_t(rnp::SecurityContext &   sctx,
               rnp::KeyProvider &       kprov,
@@ -150,6 +182,24 @@ typedef struct rnp_ctx_t {
 #if defined(ENABLE_CRYPTO_REFRESH)
     bool pkeskv6_capable(rnp::KeyProvider *key_provider);
 #endif
+    /* Derive the symmetric algorithm from the recipients' preferred algorithms
+     * (RFC 9580 Preferred AEAD Ciphersuites / Preferred Symmetric Algorithms
+     * subpackets), keeping the strongest common preference which is not below
+     * the current security floor. Does nothing if the resulting list is empty. */
+    void derive_ealg();
+#if defined(ENABLE_PQC)
+    /* Check whether every recipient signals support of post-quantum algorithms,
+     * i.e. whether its key (subkey) is a PQC one. A merely version 6 key only
+     * indicates support of RFC 9580, not of RFC 9980 (PQC). */
+    bool recipients_signal_pqc() const;
+#endif
 } rnp_ctx_t;
+
+namespace rnp {
+#if defined(ENABLE_PQC)
+/* Shared helper for rnp_ctx_t::recipients_signal_pqc() and FFI requests. */
+bool recipients_signal_pqc(const std::list<Key *> &recipients);
+#endif
+} // namespace rnp
 
 #endif

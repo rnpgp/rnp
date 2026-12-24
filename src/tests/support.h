@@ -132,6 +132,9 @@ bool cmp_keyid(const pgp::KeyID &id, const std::string &val);
 /* check whether key fp is equal to hex string */
 bool cmp_keyfp(const pgp::Fingerprint &fp, const std::string &val);
 
+/* check whether the OCB mode, used by the G10/G23 key protection, is supported */
+bool ocb_mode_supported(void);
+
 void test_ffi_init(rnp_ffi_t *ffi);
 
 bool mpi_empty(const pgp::mpi &val);
@@ -238,6 +241,9 @@ void reload_pubring(rnp_ffi_t *ffi);
 void reload_keyrings(rnp_ffi_t *ffi);
 bool load_keys_gpg(rnp_ffi_t ffi, const std::string &pub, const std::string &sec = "");
 bool load_keys_kbx_g10(rnp_ffi_t ffi, const std::string &pub, const std::string &sec = "");
+/* Explicitly opt in to legacy PKCS#1 v1.5 public-key encryption for tests that
+ * intentionally exercise legacy recipient fixtures. */
+bool allow_legacy_encryption(rnp_ffi_t ffi);
 
 /* key import shortcuts */
 bool import_all_keys(rnp_ffi_t ffi, const std::string &path);
@@ -304,6 +310,7 @@ bool blowfish_enabled();
 bool cast5_enabled();
 bool ripemd160_enabled();
 bool bzip2_enabled();
+bool g10_enabled();
 
 inline size_t
 rnp_round_up(size_t n, size_t align_to)

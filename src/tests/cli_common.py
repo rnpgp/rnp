@@ -11,6 +11,9 @@ from subprocess import Popen, PIPE
 RNP_ROOT = None
 WORKDIR = ''
 CONSOLE_ENCODING = 'UTF-8'
+# Path form expected by the gpg executable on Windows: native Windows gpg
+# accepts only Windows paths, while an MSYS/MinGW build needs /c/... paths.
+GPG_PATH_STYLE = 'native'
 
 class CLIError(Exception):
     def __init__(self, message, log = None):
@@ -30,11 +33,22 @@ def set_workdir(dir):
 def is_windows():
     return sys.platform.startswith('win') or sys.platform.startswith('msys')
 
+def set_gpg_path_style(style):
+    ''' Select the path form expected by the gpg executable on Windows:
+        'native' for a native Windows build, 'msys' for an MSYS/MinGW one. '''
+    global GPG_PATH_STYLE
+    GPG_PATH_STYLE = style
+
 def path_for_gpg(path):
-    # GPG built for mingw/msys doesn't work with Windows paths
-    if re.match(r'^[a-z]:[\\\/].*', path.lower()):
-        path = '/' + path[0] + '/' + path[3:].replace('\\', '/')
-    return path
+    if not is_windows() or not path:
+        return path
+    if GPG_PATH_STYLE == 'msys':
+        # GPG built for mingw/msys doesn't work with Windows paths
+        if re.match(r'^[a-z]:[\\\/].*', path.lower()):
+            return '/' + path[0] + '/' + path[3:].replace('\\', '/')
+        return path.replace('\\', '/')
+    # Native Windows gpg needs native paths (backslash separators only).
+    return os.path.normpath(path)
 
 def raise_err(msg, log = None):
     raise CLIError(msg, log)
@@ -73,6 +87,23 @@ def random_text(path, size):
         st = ''.join(random.choice("abcdef0123456789 \t\r\n-,.") for _ in range(size))
     with open(path, 'w+') as f:
         f.write(st)
+
+def random_text_canonical(path, size):
+    '''Generate random text containing only LF and CRLF line endings, so
+    canonical text signatures hash identically across implementations.'''
+    chars = string.ascii_letters + string.digits + "-.,"
+    data = bytearray()
+    while len(data) < size:
+        remaining = size - len(data)
+        line_len = random.randint(0, 20)
+        eol = random.choice((b'\n', b'\r\n'))
+        if line_len + len(eol) > remaining:
+            break
+        data += ''.join(random.choice(chars) for _ in range(line_len)).encode()
+        data += eol
+    data += b'a' * (size - len(data))
+    with open(path, 'wb') as f:
+        f.write(data)
 
 def file_text(path, encoding = CONSOLE_ENCODING):
     with open(path, 'rb') as f:
@@ -258,10 +289,34 @@ else: # Python 2
     def _decode(x):
         return x.decode(CONSOLE_ENCODING)
 
+def _gpg_path_args(proc, params):
+    ''' Convert absolute path arguments to the form expected by gpg (#2150). '''
+    name = str(proc).replace('\\', '/').rsplit('/', 1)[-1].lower()
+    if not is_windows() or not name.startswith('gpg'):
+        return params
+    return [path_for_gpg(param)
+            if isinstance(param, str) and re.match(r'^[a-zA-Z]:[\\/]', param)
+            else param for param in params]
+
+def _legacy_encryption_test_args(proc, params):
+    '''Test fixtures contain legacy RSA/ElGamal keys. Existing CLI tests that
+    exercise encryption with those fixtures explicitly opt in here; tests for
+    the default policy pass --allow-legacy-encryption or call the binary
+    directly.'''
+    name = str(proc).replace('\\', '/').rsplit('/', 1)[-1].lower()
+    if name not in ('rnp', 'rnp.exe'):
+        return params
+    if '--allow-legacy-encryption' in params:
+        return params
+    if any(param in ('--encrypt', '-e') for param in params):
+        return list(params) + ['--allow-legacy-encryption']
+    return params
+
 def run_proc(proc, params, stdin=None):
+    params = _legacy_encryption_test_args(proc, params)
     # On Windows we need to use spawnv() for handle inheritance in pswd_pipe()
     if is_windows():
-        return run_proc_windows(proc, params, stdin)
+        return run_proc_windows(proc, _gpg_path_args(proc, params), stdin)
     paramline = u' '.join(map(_decode, _redact_sensitive_args(params)))
     # The password values are fake and are masked by _redact_sensitive_args()
     # above, so the clear-text warning is a false positive here. The inline

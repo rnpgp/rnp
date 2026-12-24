@@ -6,9 +6,15 @@ name: fips-mode
 # See docs/security.adoc and roadmap item #06.
 
 on:
+  # Tiered CI (integration gate): the full matrix runs on the merge queue
+  # (integrated state), on release branches, and nightly (where scheduled).
+  # Direct pushes to main are validated by the smoke tier (ubuntu/macos/
+  # windows-native fast legs). INERT until the owner enables the merge
+  # queue in branch protection - see merge-queue.yml setup checklist.
+  merge_group:
+    types: [checks_requested]
   push:
     branches:
-      - main
       - 'release/**'
     paths-ignore:
       - '/*.sh'
@@ -23,23 +29,19 @@ on:
       - 'flake.lock'
       - '.github/workflows/*.yml'
       - '!.github/workflows/fips-mode.yml'
-  pull_request:
-    paths-ignore:
-      - '/*.sh'
-      - '/.*'
-      - '/_*'
-      - 'Brewfile'
-      - 'docs/**'
-      - 'include/**'
-      - '**.adoc'
-      - '**.md'
-      - '**.nix'
-      - 'flake.lock'
+  # Tiered CI (Tier 3 nightly): the FIPS-mode build runs on the merge
+  # queue, on release branches, nightly on a schedule, and on demand.
+  schedule:
+    # Nightly, staggered from the other Tier 3 workflows
+    - cron: '53 2 * * *'
   workflow_dispatch:
 
 concurrency:
   group: '${{ github.workflow }}-${{ github.job }}-${{ github.head_ref || github.ref_name }}'
   cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   fips-build-and-test:
@@ -51,10 +53,11 @@ jobs:
       CXX: g++
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 1
           submodules: true
+          persist-credentials: false
 
       - name: Install dependencies
         run: |
@@ -63,7 +66,7 @@ jobs:
 
       - name: Configure
         run: |
-          echo CORES="$(nproc --all)" >> $GITHUB_ENV
+          echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
           cmake -B build \
                 -DBUILD_SHARED_LIBS=ON \
                 -DCRYPTO_BACKEND=openssl \
@@ -72,7 +75,7 @@ jobs:
                 -DCMAKE_BUILD_TYPE=Release .
 
       - name: Build
-        run: cmake --build build --parallel ${{ env.CORES }}
+        run: cmake --build build --parallel "${CORES}"
 
       - name: Test
         run: |
@@ -84,4 +87,4 @@ jobs:
           # cannot pass here by design. Gate on the FIPS/security-rule tests
           # (plus the build itself, which covers all FIPS-gated code paths)
           # until the wider suite grows FIPS awareness.
-          ctest --parallel ${{ env.CORES }} --test-dir build --output-on-failure -E '_slow$' -R 'fips|security'
+          ctest --parallel "${CORES}" --test-dir build --output-on-failure -E '_slow$' -R 'fips|security'

@@ -42,6 +42,16 @@ Fingerprint::Fingerprint() : keyid_({})
 Fingerprint::Fingerprint(const uint8_t *data, size_t size) : Fingerprint()
 {
     fp_.assign(data, data + size);
+    /* Derive the key id for a fingerprint read from a packet (issuer
+     * fingerprint subpacket, PKESK/OPS fingerprint field): the v4 key id is
+     * the low-order 64 bits of the fingerprint, the v5/v6 key id the
+     * high-order 64 bits. The key id of a v2/v3 key cannot be derived from
+     * its fingerprint and stays zeroed. */
+    if (size == PGP_FINGERPRINT_V4_SIZE) {
+        memcpy(keyid_.data(), fp_.data() + size - keyid_.size(), keyid_.size());
+    } else if (size == PGP_FINGERPRINT_V5_SIZE) {
+        memcpy(keyid_.data(), fp_.data(), keyid_.size());
+    }
 }
 
 Fingerprint::Fingerprint(const pgp_key_pkt_t &key)

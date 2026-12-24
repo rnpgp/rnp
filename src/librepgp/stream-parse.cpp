@@ -42,6 +42,7 @@
 #include "stream-armor.h"
 #include "stream-packet.h"
 #include "stream-sig.h"
+#include "packet_metadata.hpp"
 #include "str-utils.h"
 #include "types.h"
 #include "crypto/s2k.h"
@@ -49,6 +50,8 @@
 #include "crypto/mem.h"
 #include "fingerprint.hpp"
 #include "key.hpp"
+#include "smartcard.hpp"
+#include "pkcs11.hpp"
 #ifdef ENABLE_CRYPTO_REFRESH
 #include "crypto/hkdf.hpp"
 #include "v2_seipd.h"
@@ -69,22 +72,35 @@ typedef enum pgp_message_t {
 } pgp_message_t;
 
 typedef struct pgp_processing_ctx_t {
-    pgp_parse_handler_t     handler;
-    pgp_source_t *          signed_src;
-    pgp_source_t *          literal_src;
-    pgp_message_t           msg_type;
-    pgp_dest_t              output;
-    uint64_t                decomp_left{}; /* remaining decompressed bytes over all layers */
-    std::list<pgp_source_t> sources;
+    pgp_parse_handler_t handler;
+    pgp_source_t *      signed_src;
+    pgp_source_t *      literal_src;
+    pgp_message_t       msg_type;
+    pgp_dest_t          output;
+    uint64_t            decomp_left{}; /* remaining decompressed bytes over all layers */
+    std::vector<std::unique_ptr<rnp::Source>> sources;
 
     ~pgp_processing_ctx_t();
 } pgp_processing_ctx_t;
 
+struct PartialSourceDeleter {
+    void
+    operator()(pgp_source_t *src) const noexcept
+    {
+        if (src) {
+            src->close();
+            delete src;
+        }
+    }
+};
+
 /* common fields for encrypted, compressed and literal data */
 typedef struct pgp_source_packet_param_t {
-    pgp_source_t *   readsrc; /* source to read from, could be partial*/
-    pgp_source_t *   origsrc; /* original source passed to init_*_src */
-    pgp_packet_hdr_t hdr;     /* packet header info */
+    pgp_source_t *   readsrc = nullptr; /* source to read from, could be partial */
+    pgp_source_t *   origsrc = nullptr; /* original source passed to init_*_src */
+    pgp_packet_hdr_t hdr{};             /* packet header info */
+    /* owning holder for the partial-length packet reader, when present */
+    std::unique_ptr<pgp_source_t, PartialSourceDeleter> partial;
 } pgp_source_packet_param_t;
 
 typedef struct pgp_source_encrypted_param_t {
@@ -143,21 +159,25 @@ typedef struct pgp_source_encrypted_param_t {
 } pgp_source_encrypted_param_t;
 
 typedef struct pgp_source_signed_param_t {
-    pgp_parse_handler_t *handler;         /* parsing handler with callbacks */
-    pgp_source_t *       readsrc;         /* source to read from */
-    bool                 detached;        /* detached signature */
-    bool                 cleartext;       /* source is cleartext signed */
-    bool                 clr_eod;         /* cleartext data is over */
-    bool                 clr_fline;       /* first line of the cleartext */
-    bool                 clr_mline;       /* in the middle of the very long line */
-    bool                 clrError{};      /* invalid dash-escaped line was encountered */
-    uint8_t              out[CT_BUF_LEN]; /* cleartext output cache for easier parsing */
-    size_t               outlen;          /* total bytes in out */
-    size_t               outpos;          /* offset of first available byte in out */
-    bool                 max_line_warn;   /* warning about too long line is already issued */
-    size_t               text_line_len;   /* length of a current line in a text document */
-    long stripped_crs; /* number of trailing CR characters stripped from the end of the last
-                          processed chunk */
+    pgp_parse_handler_t *handler;    /* parsing handler with callbacks */
+    pgp_source_t *       readsrc;    /* source to read from */
+    bool                 detached;   /* detached signature */
+    bool                 cleartext;  /* source is cleartext signed */
+    bool                 clr_eod;    /* cleartext data is over */
+    bool                 clr_fline;  /* first line of the cleartext */
+    bool                 clr_mline;  /* in the middle of the very long line */
+    bool                 clrError{}; /* invalid dash-escaped line was encountered */
+    /* line ending of the last processed cleartext line, held back until the next line
+     * is known to be cleartext too: the line ending right before the signature armor
+     * is the separator and is not part of the signed message */
+    uint8_t           clr_pending_eol[2]{};
+    size_t            clr_pending_eollen{};
+    uint8_t           out[CT_BUF_LEN + 2]; /* cleartext output cache for easier parsing */
+    size_t            outlen;              /* total bytes in out */
+    size_t            outpos;              /* offset of first available byte in out */
+    bool              max_line_warn;       /* warning about too long line is already issued */
+    size_t            text_line_len;       /* length of a current line in a text document */
+    bool              text_last_cr{};      /* last processed text byte was a CR */
     pgp_literal_hdr_t lhdr{};
     bool              has_lhdr = false;
 
@@ -166,30 +186,39 @@ typedef struct pgp_source_signed_param_t {
     std::vector<rnp::SignatureInfo> siginfos;   /* signature validation info */
     rnp::HashList                   hashes;     /* hash contexts */
     rnp::HashList                   txt_hashes; /* hash contexts for text-mode sigs */
+#if defined(ENABLE_CRYPTO_REFRESH)
+    /* canonical cleartext hash input, buffered for v6 cleartext signatures */
+    std::vector<uint8_t> clr_data;
+    /* set once clr_data exceeds MAXIMUM_CLEARTEXT_BUFFER_SIZE; the buffer is
+     * dropped and v6 cleartext signature verification will fail */
+    bool clr_data_overflow{};
+#endif
+
+    size_t skipped_onepasses{}; /* one-pass signatures which failed to parse */
 
     pgp_source_signed_param_t() = default;
     ~pgp_source_signed_param_t() = default;
 } pgp_source_signed_param_t;
 
 typedef struct pgp_source_compressed_param_t {
-    pgp_source_packet_param_t pkt; /* underlying packet-related params */
-    pgp_compression_type_t    alg;
-    uint64_t *                decomp_left; /* shared decompressed-data budget of the message */
+    pgp_source_packet_param_t pkt{}; /* underlying packet-related params */
+    pgp_compression_type_t    alg{};
+    uint64_t *decomp_left{}; /* shared decompressed-data budget of the message */
     union {
         z_stream z;
 #ifdef HAVE_BZLIB_H
         bz_stream bz;
 #endif
     };
-    uint8_t in[PGP_INPUT_CACHE_SIZE / 2];
-    size_t  inpos;
-    size_t  inlen;
-    bool    zend;
+    uint8_t in[PGP_INPUT_CACHE_SIZE / 2]{};
+    size_t  inpos{};
+    size_t  inlen{};
+    bool    zend{};
 } pgp_source_compressed_param_t;
 
 typedef struct pgp_source_literal_param_t {
-    pgp_source_packet_param_t pkt; /* underlying packet-related params */
-    pgp_literal_hdr_t         hdr; /* literal packet fields */
+    pgp_source_packet_param_t pkt{}; /* underlying packet-related params */
+    pgp_literal_hdr_t         hdr{}; /* literal packet fields */
 } pgp_source_literal_param_t;
 
 typedef struct pgp_source_partial_param_t {
@@ -205,14 +234,7 @@ namespace {
 bool
 is_valid_seipd_version(uint8_t version)
 {
-    if (version == 1
-#ifdef ENABLE_CRYPTO_REFRESH
-        || version == 2
-#endif
-    ) {
-        return true;
-    }
-    return false;
+    return pgp::packet_spec(PGP_PKT_SE_IP_DATA).supports_version(version);
 }
 
 } // namespace
@@ -225,24 +247,17 @@ is_pgp_source(pgp_source_t &src)
         return false;
     }
 
-    int ptype = get_packet_type(buf);
-    switch (ptype) {
-    case PGP_PKT_PK_SESSION_KEY:
-    case PGP_PKT_SK_SESSION_KEY:
-    case PGP_PKT_ONE_PASS_SIG:
-    case PGP_PKT_SIGNATURE:
-    case PGP_PKT_SE_DATA:
-    case PGP_PKT_SE_IP_DATA:
-    case PGP_PKT_COMPRESSED:
-    case PGP_PKT_LITDATA:
-    case PGP_PKT_MARKER:
-        return true;
-    default:
-        /* RFC 9580, 4.3 and 5.14: a message may begin with an unknown
-         * non-critical packet (type IDs 40-63) or a padding packet, which
-         * are then skipped */
-        return ((ptype >= 40) && (ptype <= 63)) || (ptype == PGP_PKT_PADDING);
+    int type = get_packet_type(buf);
+    if (type >= 0) {
+        const auto armor = pgp::packet_spec(static_cast<pgp_pkt_type_t>(type)).armor;
+        if ((armor == PGP_ARMORED_MESSAGE) || (armor == PGP_ARMORED_SIGNATURE)) {
+            return true;
+        }
     }
+    /* RFC 9580, 4.3 and 5.14: a message may begin with an unknown
+     * non-critical packet (type IDs 40-63) or a padding packet, which
+     * are then skipped */
+    return ((type >= 40) && (type <= 63)) || (type == PGP_PKT_PADDING);
 }
 
 static bool
@@ -355,13 +370,7 @@ literal_src_close(pgp_source_t *src)
 {
     pgp_source_literal_param_t *param = (pgp_source_literal_param_t *) src->param;
     if (param) {
-        if (param->pkt.hdr.partial) {
-            param->pkt.readsrc->close();
-            free(param->pkt.readsrc);
-            param->pkt.readsrc = NULL;
-        }
-
-        free(src->param);
+        delete param;
         src->param = NULL;
     }
 }
@@ -493,12 +502,6 @@ compressed_src_close(pgp_source_t *src)
         return; // LCOV_EXCL_LINE
     }
 
-    if (param->pkt.hdr.partial) {
-        param->pkt.readsrc->close();
-        free(param->pkt.readsrc);
-        param->pkt.readsrc = NULL;
-    }
-
 #ifdef HAVE_BZLIB_H
     if (param->alg == PGP_C_BZIP2) {
         BZ2_bzDecompressEnd(&param->bz);
@@ -508,7 +511,7 @@ compressed_src_close(pgp_source_t *src)
         inflateEnd(&param->z);
     }
 
-    free(src->param);
+    delete param;
     src->param = NULL;
 }
 
@@ -939,12 +942,6 @@ encrypted_src_finish(pgp_source_t *src)
 {
     pgp_source_encrypted_param_t *param = (pgp_source_encrypted_param_t *) src->param;
 
-    /* report to the handler that decryption is finished */
-    if (param->handler->on_decryption_done) {
-        bool validated = (param->auth_type != rnp::AuthType::None) && param->auth_validated;
-        param->handler->on_decryption_done(validated, param->handler->param);
-    }
-
 #if defined(ENABLE_AEAD)
     if (!param->auth_validated && (param->auth_type == rnp::AuthType::AEADv1
 #if defined(ENABLE_CRYPTO_REFRESH)
@@ -962,6 +959,12 @@ encrypted_src_finish(pgp_source_t *src)
         }
     }
 #endif
+    /* report to the handler that decryption is finished, with the final
+     * authentication result including any drained padding */
+    if (param->handler->on_decryption_done) {
+        bool validated = (param->auth_type != rnp::AuthType::None) && param->auth_validated;
+        param->handler->on_decryption_done(validated, param->handler->param);
+    }
     if ((param->auth_type == rnp::AuthType::None) || param->auth_validated) {
         return RNP_SUCCESS;
     }
@@ -985,11 +988,6 @@ encrypted_src_close(pgp_source_t *src)
     pgp_source_encrypted_param_t *param = (pgp_source_encrypted_param_t *) src->param;
     if (!param) {
         return;
-    }
-    if (param->pkt.hdr.partial) {
-        param->pkt.readsrc->close();
-        free(param->pkt.readsrc);
-        param->pkt.readsrc = NULL;
     }
 
     if (!param->use_cfb()) {
@@ -1082,6 +1080,20 @@ signed_validate_signature(pgp_source_signed_param_t &param, rnp::SignatureInfo &
         sinfo.validity.mark_validated(RNP_ERROR_SIG_UNUSABLE_KEY);
         return;
     }
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* A persistent symmetric key verifies signatures with its symmetric key
+     * material: unlock it if protected, like the signing path does. */
+    std::unique_ptr<rnp::KeyLocker> psklock;
+    if ((key->alg() == PGP_PKA_PERSISTENT_SYMMETRIC) && key->encrypted()) {
+        psklock.reset(new rnp::KeyLocker(*key));
+        if (!param.handler->password_provider ||
+            !key->unlock(*param.handler->password_provider, PGP_OP_VERIFY)) {
+            RNP_LOG("failed to unlock persistent symmetric key");
+            sinfo.validity.mark_validated(RNP_ERROR_BAD_PASSWORD);
+            return;
+        }
+    }
+#endif
     /* Get the hash context and clone it. */
     auto hash = get_hash_for_sig(param, sinfo);
     if (!hash) {
@@ -1092,18 +1104,6 @@ signed_validate_signature(pgp_source_signed_param_t &param, rnp::SignatureInfo &
     auto shash = hash->clone();
     key->validate_sig(
       sinfo, *shash, param.handler->ctx->sec_ctx, param.has_lhdr ? &param.lhdr : NULL);
-}
-
-static long
-stripped_line_len(uint8_t *begin, uint8_t *end)
-{
-    uint8_t *stripped_end = end;
-
-    while (stripped_end >= begin && (*stripped_end == CH_CR || *stripped_end == CH_LF)) {
-        stripped_end--;
-    }
-
-    return stripped_end - begin + 1;
 }
 
 static void
@@ -1128,6 +1128,23 @@ signed_src_update(pgp_source_t *src, const void *buf, size_t len)
     }
     pgp_source_signed_param_t *param = (pgp_source_signed_param_t *) src->param;
     try {
+#if defined(ENABLE_CRYPTO_REFRESH)
+        if (param->cleartext && !param->clr_data_overflow) {
+            /* v6 cleartext signatures carry their salt in the signature packet,
+             * which follows the text: keep the canonical text so it can be
+             * hashed once the signature is known */
+            if ((len > MAXIMUM_CLEARTEXT_BUFFER_SIZE) ||
+                (param->clr_data.size() > MAXIMUM_CLEARTEXT_BUFFER_SIZE - len)) {
+                std::vector<uint8_t>().swap(param->clr_data);
+                param->clr_data_overflow = true;
+                RNP_LOG("Cleartext message is too large to buffer for v6 signature "
+                        "verification");
+            } else {
+                const uint8_t *begin = (const uint8_t *) buf;
+                param->clr_data.insert(param->clr_data.end(), begin, begin + len);
+            }
+        }
+#endif
         param->hashes.add(buf, len);
     } catch (const std::exception &e) {
         RNP_LOG("%s", e.what()); // LCOV_EXCL_LINE
@@ -1137,69 +1154,46 @@ signed_src_update(pgp_source_t *src, const void *buf, size_t len)
         return;
     }
 
-    uint8_t *ch = (uint8_t *) buf;
-    uint8_t *linebeg = ch;
-    uint8_t *end = (uint8_t *) buf + len;
-    /* we support LF and CRLF line endings */
+    /* Canonicalize line endings by converting LF and CRLF to CRLF; any other
+     * byte, including extra CRs before LF and a lone CR, is hashed as-is. */
+    const uint8_t *ch = (const uint8_t *) buf;
+    const uint8_t *end = ch + len;
     while (ch < end) {
-        /* continue if not reached LF */
-        if (*ch != CH_LF) {
-            if (*ch != CH_CR && param->stripped_crs > 0) {
-                while (param->stripped_crs--) {
-                    try {
-                        param->txt_hashes.add(ST_CR, 1);
-                    } catch (const std::exception &e) {
-                        RNP_LOG("%s", e.what()); // LCOV_EXCL_LINE
-                    }
-                }
-                param->stripped_crs = 0;
-            }
-
-            if (!param->max_line_warn && param->text_line_len >= MAXIMUM_GNUPG_LINELEN) {
+        const uint8_t *lf = (const uint8_t *) memchr(ch, CH_LF, end - ch);
+        const uint8_t *stop = lf ? lf : end;
+        if (stop > ch) {
+            size_t span = (size_t)(stop - ch);
+            if (!param->max_line_warn &&
+                (param->text_line_len + span > MAXIMUM_GNUPG_LINELEN)) {
                 RNP_LOG("Canonical text document signature: line is too long, may cause "
                         "incompatibility with other implementations. Consider using binary "
                         "signature instead.");
                 param->max_line_warn = true;
             }
-
-            ch++;
-            param->text_line_len++;
-            continue;
-        }
-        /* reached eol: dump line contents */
-        param->stripped_crs = 0;
-        param->text_line_len = 0;
-        if (ch > linebeg) {
-            long stripped_len = stripped_line_len(linebeg, ch);
-            if (stripped_len > 0) {
-                try {
-                    param->txt_hashes.add(linebeg, stripped_len);
-                } catch (const std::exception &e) {
-                    RNP_LOG("%s", e.what()); // LCOV_EXCL_LINE
-                }
-            }
-        }
-        /* dump EOL */
-        try {
-            param->txt_hashes.add(ST_CRLF, 2);
-        } catch (const std::exception &e) {
-            RNP_LOG("%s", e.what()); // LCOV_EXCL_LINE
-        }
-        ch++;
-        linebeg = ch;
-    }
-    /* check if we have undumped line contents */
-    if (linebeg < end) {
-        long stripped_len = stripped_line_len(linebeg, end - 1);
-        if (stripped_len < end - linebeg) {
-            param->stripped_crs = end - linebeg - stripped_len;
-        }
-        if (stripped_len > 0) {
             try {
-                param->txt_hashes.add(linebeg, stripped_len);
+                param->txt_hashes.add(ch, span);
             } catch (const std::exception &e) {
                 RNP_LOG("%s", e.what()); // LCOV_EXCL_LINE
             }
+            param->text_line_len += span;
+            param->text_last_cr = (ch[span - 1] == CH_CR);
+            ch = stop;
+        }
+        if (ch < end) {
+            /* *ch is LF: a preceding CR was already hashed as part of the line
+             * ending, otherwise add the missing CR. */
+            try {
+                if (param->text_last_cr) {
+                    param->txt_hashes.add(ch, 1);
+                } else {
+                    param->txt_hashes.add(ST_CRLF, 2);
+                }
+            } catch (const std::exception &e) {
+                RNP_LOG("%s", e.what()); // LCOV_EXCL_LINE
+            }
+            param->text_last_cr = false;
+            param->text_line_len = 0;
+            ch++;
         }
     }
 }
@@ -1302,8 +1296,10 @@ signed_read_signatures(pgp_source_t *src)
 {
     pgp_source_signed_param_t *param = (pgp_source_signed_param_t *) src->param;
 
-    /* reading signatures */
-    for (auto op = param->onepasses.rbegin(); op != param->onepasses.rend(); op++) {
+    /* reading signatures, including the ones for skipped one-passes */
+    size_t total = param->onepasses.size() + param->skipped_onepasses;
+    auto   op = param->onepasses.rbegin();
+    for (size_t i = 0; i < total; i++) {
         pgp::pkt::Signature *sig = NULL;
         rnp_result_t         ret = signed_read_single_signature(param, src, &sig);
         /* we have more onepasses then signatures */
@@ -1316,9 +1312,13 @@ signed_read_signatures(pgp_source_t *src)
         if (ret) {
             return ret;
         }
-        if (sig && !sig->matches_onepass(*op)) {
+        if (!sig || (op == param->onepasses.rend())) {
+            continue;
+        }
+        if (!sig->matches_onepass(*op)) {
             RNP_LOG("Warning: signature doesn't match one-pass");
         }
+        op++;
     }
     return RNP_SUCCESS;
 }
@@ -1359,9 +1359,20 @@ signed_src_finish(pgp_source_t *src)
         }
 #if defined(ENABLE_CRYPTO_REFRESH)
         if (sinfo.sig->version == PGP_V6 && param->cleartext) {
-            RNP_LOG("Skipping signature: Cleartext signature verification currently does not "
-                    "support v6 signatures");
-            continue;
+            if (param->clr_data_overflow) {
+                RNP_LOG("Cannot verify v6 cleartext signature: cleartext message exceeds "
+                        "the buffering limit");
+                sinfo.validity.mark_validated(RNP_ERROR_SIG_ERROR);
+                continue;
+            }
+            try {
+                param->hashes.add_alg(sinfo.sig->halg, sinfo.sig->salt, param->clr_data);
+            } catch (const std::exception &e) {
+                /* LCOV_EXCL_START */
+                RNP_LOG("Failed to create hash for v6 cleartext signature: %s", e.what());
+                continue;
+                /* LCOV_EXCL_END */
+            }
         }
 #endif
         try {
@@ -1379,6 +1390,10 @@ signed_src_finish(pgp_source_t *src)
     }
 
     /* call the callback with signature infos */
+#if defined(ENABLE_CRYPTO_REFRESH)
+    /* v6 cleartext signatures have been validated: release the buffered text */
+    std::vector<uint8_t>().swap(param->clr_data);
+#endif
     if (param->handler->on_signatures) {
         param->handler->on_signatures(param->siginfos, param->handler->param);
     }
@@ -1465,13 +1480,33 @@ cleartext_parse_headers(pgp_source_signed_param_t *param)
 
         param->readsrc->skip(hdrlen);
 
-        if (!param->readsrc->skip_eol()) {
+        if (!param->readsrc->skip_eol_tolerant()) {
             return false;
         }
     } while (1);
 
-    /* we have exactly one empty line after the headers */
-    return param->readsrc->skip_eol();
+    /* we have exactly one empty line after the headers. Stray carriage
+     * returns around it are part of this very line ending, so tolerating
+     * them does not touch the signed text which follows. */
+    return param->readsrc->skip_eol_tolerant();
+}
+
+static void
+cleartext_flush_pending_eol(pgp_source_signed_param_t *param)
+{
+    if (!param->clr_pending_eollen) {
+        return;
+    }
+    if (param->outlen + param->clr_pending_eollen > sizeof(param->out)) {
+        /* LCOV_EXCL_START */
+        RNP_LOG("wrong state");
+        param->clr_pending_eollen = 0;
+        return;
+        /* LCOV_EXCL_END */
+    }
+    memcpy(param->out + param->outlen, param->clr_pending_eol, param->clr_pending_eollen);
+    param->outlen += param->clr_pending_eollen;
+    param->clr_pending_eollen = 0;
 }
 
 static void
@@ -1487,6 +1522,9 @@ cleartext_process_line(pgp_source_t *src, const uint8_t *buf, size_t len, bool e
             len -= 2;
         } else if ((len > 5) && !memcmp(buf, ST_DASHES, 5)) {
             param->clr_eod = true;
+            /* the line ending before the signature armor is the separator, not
+             * part of the cleartext */
+            param->clr_pending_eollen = 0;
             return;
         } else {
             /* RFC 4880/9580 require every line starting with a dash to be
@@ -1496,6 +1534,8 @@ cleartext_process_line(pgp_source_t *src, const uint8_t *buf, size_t len, bool e
             param->clrError = true;
         }
     }
+
+    cleartext_flush_pending_eol(param);
 
     /* hash eol if it is not the first line and we are not in the middle */
     if (!param->clr_fline && !param->clr_mline) {
@@ -1514,11 +1554,11 @@ cleartext_process_line(pgp_source_t *src, const uint8_t *buf, size_t len, bool e
         /* LCOV_EXCL_END */
     }
 
-    /* if we have eol after this line then strip trailing spaces and tabs */
+    /* If we have eol after this line then strip trailing spaces and tabs.
+     * A carriage return that is not the CR of the line-ending CRLF is signed
+     * content and must be kept. */
     if (eol) {
-        for (; (bufen >= buf) &&
-               ((*bufen == CH_SPACE) || (*bufen == CH_TAB) || (*bufen == CH_CR));
-             bufen--)
+        for (; (bufen >= buf) && ((*bufen == CH_SPACE) || (*bufen == CH_TAB)); bufen--)
             ;
     }
 
@@ -1567,6 +1607,19 @@ cleartext_src_read(pgp_source_t *src, void *buf, size_t len, size_t *readres)
         if (!param->readsrc->peek(srcb, sizeof(srcb), &read)) {
             return false;
         } else if (!read) {
+            /* no signature armor: keep the last line ending in the output */
+            if (param->clr_pending_eollen) {
+                cleartext_flush_pending_eol(param);
+                read = param->outlen > len ? len : param->outlen;
+                memcpy(buf, param->out, read);
+                buf = (uint8_t *) buf + read;
+                len -= read;
+                if (read == param->outlen) {
+                    param->outlen = 0;
+                } else {
+                    param->outpos = read;
+                }
+            }
             break;
         }
 
@@ -1583,13 +1636,14 @@ cleartext_src_read(pgp_source_t *src, void *buf, size_t len, size_t *readres)
                     break;
                 }
 
-                /* processing eol */
+                /* defer the eol: it is dropped if the next line is the signature armor */
                 param->clr_fline = false;
                 param->clr_mline = false;
+                param->clr_pending_eollen = 0;
                 if (*cur == CH_CR) {
-                    param->out[param->outlen++] = *cur++;
+                    param->clr_pending_eol[param->clr_pending_eollen++] = *cur++;
                 }
-                param->out[param->outlen++] = *cur;
+                param->clr_pending_eol[param->clr_pending_eollen++] = *cur;
                 bg = cur + 1;
             }
         }
@@ -1632,11 +1686,40 @@ cleartext_src_read(pgp_source_t *src, void *buf, size_t len, size_t *readres)
 }
 
 static bool
+cipher_decryption_allowed(pgp_source_encrypted_param_t *param, pgp_symm_alg_t alg)
+{
+    if (!param || !param->handler || !param->handler->ctx) {
+        return true;
+    }
+    auto &sec_ctx = param->handler->ctx->sec_ctx;
+    return sec_ctx.profile.level(
+             rnp::FeatureType::Cipher, alg, sec_ctx.time(), rnp::SecurityAction::Decrypt) >=
+           rnp::SecurityLevel::Default;
+}
+
+static bool
+s2k_hash_decryption_allowed(pgp_source_encrypted_param_t *param, pgp_hash_alg_t halg)
+{
+    if (!param || !param->handler || !param->handler->ctx) {
+        return true;
+    }
+    auto &sec_ctx = param->handler->ctx->sec_ctx;
+    /* Deprecated (Insecure) S2K hashes remain decryptable for historical
+     * messages; only Disabled algorithms are rejected. */
+    return sec_ctx.profile.hash_level(halg, sec_ctx.time(), rnp::SecurityAction::Decrypt) !=
+           rnp::SecurityLevel::Disabled;
+}
+
+static bool
 encrypted_decrypt_cfb_header(pgp_source_encrypted_param_t *param,
                              pgp_symm_alg_t                alg,
                              uint8_t *                     key,
                              bool                          check_prefix)
 {
+    if (!cipher_decryption_allowed(param, alg)) {
+        RNP_LOG("Symmetric cipher is disallowed for decryption by the security profile");
+        return false;
+    }
     pgp_crypt_t crypt;
     uint8_t     enchdr[PGP_MAX_BLOCK_SIZE + 2];
     uint8_t     dechdr[PGP_MAX_BLOCK_SIZE + 2];
@@ -1662,7 +1745,7 @@ encrypted_decrypt_cfb_header(pgp_source_encrypted_param_t *param,
 
     if (check_prefix && ((dechdr[blsize] != dechdr[blsize - 2]) ||
                          (dechdr[blsize + 1] != dechdr[blsize - 1]))) {
-        RNP_LOG("checksum check failed");
+        RNP_LOG("Decryption failed");
         goto error;
     }
 
@@ -1701,6 +1784,11 @@ encrypted_start_aead(pgp_source_encrypted_param_t *param, pgp_symm_alg_t alg, ui
 #else
     size_t gran;
 
+    if (!cipher_decryption_allowed(param, alg)) {
+        RNP_LOG("AEAD cipher is disallowed for decryption by the security profile");
+        return false;
+    }
+
     if (alg != param->aead_hdr.ealg) {
         return false;
     }
@@ -1736,13 +1824,57 @@ encrypted_start_aead(pgp_source_encrypted_param_t *param, pgp_symm_alg_t alg, ui
 #endif
 }
 
+static void
+record_session_key(pgp_source_encrypted_param_t *param,
+                   pgp_symm_alg_t                alg,
+                   const uint8_t *               key,
+                   size_t                        keylen)
+{
+    if (!param->handler || !param->handler->ctx ||
+        param->handler->ctx->used_session_key.size() || !keylen) {
+        return;
+    }
+    try {
+        param->handler->ctx->used_session_key.assign(key, key + keylen);
+        param->handler->ctx->used_session_key_alg = alg;
+    } catch (const std::exception &e) {
+        RNP_LOG("%s", e.what());
+    }
+}
+
+static bool
+encrypted_try_session_key(pgp_source_encrypted_param_t *param,
+                          pgp_symm_alg_t                alg,
+                          rnp::secure_bytes &           key)
+{
+    size_t keylen = pgp_key_size(alg);
+    if (!keylen || (key.size() != keylen)) {
+        return false;
+    }
+    if (param->use_cfb()) {
+        if (!encrypted_decrypt_cfb_header(param, alg, key.data(), true)) {
+            return false;
+        }
+        param->salg = alg;
+        return true;
+    }
+    if (alg != param->aead_hdr.ealg) {
+        return false;
+    }
+    if (!encrypted_start_aead(param, alg, key.data())) {
+        return false;
+    }
+    param->salg = alg;
+    return true;
+}
+
 static bool
 check_decrypted_symkey(pgp_pubkey_alg_t alg, size_t keylen, rnp::secure_bytes &decbuf)
 {
     /* Validate size */
     size_t inc = have_pkesk_checksum(alg) ? 2 : 0;
     if (decbuf.size() != keylen + inc) {
-        RNP_LOG("invalid symmetric key length");
+        RNP_LOG("Decryption failed");
         return false;
     }
     /* Will be always true for non-experimental pqc/crypto-refresh */
@@ -1755,7 +1887,7 @@ check_decrypted_symkey(pgp_pubkey_alg_t alg, size_t keylen, rnp::secure_bytes &d
         checksum[0] += decbuf[i];
     }
     if (checksum[0] != (decbuf[keylen + 1] | ((uint16_t) decbuf[keylen] << 8))) {
-        RNP_LOG("wrong checksum");
+        RNP_LOG("Decryption failed");
         return false;
     }
     decbuf.resize(keylen);
@@ -1763,13 +1895,106 @@ check_decrypted_symkey(pgp_pubkey_alg_t alg, size_t keylen, rnp::secure_bytes &d
 }
 
 static bool
-encrypted_try_key(pgp_source_encrypted_param_t *param,
-                  pgp_pk_sesskey_t &            sesskey,
-                  rnp::Key &                    seckey,
-                  rnp::SecurityContext &        ctx)
+external_decryption_supported(pgp_pubkey_alg_t alg)
+{
+    switch (alg) {
+    case PGP_PKA_RSA:
+    case PGP_PKA_RSA_ENCRYPT_ONLY:
+    case PGP_PKA_ECDH:
+        return true;
+#if defined(ENABLE_CRYPTO_REFRESH)
+    case PGP_PKA_X25519:
+    case PGP_PKA_X448:
+        return true;
+#endif
+#if defined(ENABLE_PQC)
+    case PGP_PKA_KYBER768_X25519:
+#if defined(ENABLE_CRYPTO_REFRESH)
+    case PGP_PKA_KYBER1024_X448:
+    case PGP_PKA_KYBER768_P384:
+    case PGP_PKA_KYBER1024_P521:
+    case PGP_PKA_KYBER768_BP384:
+    case PGP_PKA_KYBER1024_BP512:
+#endif
+        return true;
+#endif
+    default:
+        return false;
+    }
+}
+
+static rnp_result_t
+encrypted_decrypt_external(const rnp::Key &                seckey,
+                           const pgp_pk_sesskey_t &        sesskey,
+                           const pgp::EncMaterial &        encmaterial,
+                           const rnp_external_decryptor_t &decryptor,
+                           rnp::secure_bytes &             out)
+{
+    if (!decryptor.cb) {
+        RNP_LOG("External decryptor callback is not set.");
+        return RNP_ERROR_DECRYPT_FAILED;
+    }
+    if (!external_decryption_supported(sesskey.alg)) {
+        RNP_LOG("External decryption is not supported for algorithm %d", (int) sesskey.alg);
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
+    /* Serialize the algorithm-specific PKESK material in its wire encoding. */
+    pgp_packet_body_t body(PGP_PKT_PK_SESSION_KEY);
+    try {
+        encmaterial.write(body);
+    } catch (const std::exception &e) {
+        RNP_LOG("%s", e.what());
+        return RNP_ERROR_OUT_OF_MEMORY;
+    }
+    const auto &fp = seckey.fp();
+    uint8_t *   raw = NULL;
+    size_t      rawlen = 0;
+    auto        ret = decryptor.cb(decryptor.app_ctx,
+                            fp.data(),
+                            fp.size(),
+                            (uint8_t) sesskey.alg,
+                            (uint8_t) sesskey.version,
+                            body.data(),
+                            body.size(),
+                            &raw,
+                            &rawlen);
+    if (ret) {
+        if (raw) {
+            secure_clear(raw, rawlen);
+        }
+        free(raw);
+        return ret;
+    }
+    if (!raw || !rawlen) {
+        free(raw);
+        RNP_LOG("External decryptor returned no session key.");
+        return RNP_ERROR_DECRYPT_FAILED;
+    }
+    try {
+        out.assign(raw, raw + rawlen);
+    } catch (const std::exception &e) {
+        secure_clear(raw, rawlen);
+        free(raw);
+        RNP_LOG("%s", e.what());
+        return RNP_ERROR_OUT_OF_MEMORY;
+    }
+    secure_clear(raw, rawlen);
+    free(raw);
+    return RNP_SUCCESS;
+}
+
+static bool
+encrypted_try_key(pgp_source_encrypted_param_t *  param,
+                  pgp_pk_sesskey_t &              sesskey,
+                  rnp::Key &                      seckey,
+                  rnp::SecurityContext &          ctx,
+                  const rnp_external_decryptor_t &decryptor,
+                  const pgp_password_provider_t & password_provider,
+                  rnp_result_t *                  keyerr)
 {
     auto encmaterial = sesskey.parse_material();
     if (!encmaterial || !seckey.material()) {
+        RNP_LOG("Decryption failed");
         return false;
     }
     seckey.material()->validate(ctx, false);
@@ -1778,6 +2003,12 @@ encrypted_try_key(pgp_source_encrypted_param_t *param,
         RNP_LOG("Attempt to decrypt using the key with invalid material.");
         return false;
         /* LCOV_EXCL_END */
+    }
+    if (ctx.profile.level(
+          rnp::FeatureType::PublicKey, sesskey.alg, ctx.time(), rnp::SecurityAction::Decrypt) <
+        rnp::SecurityLevel::Default) {
+        RNP_LOG("Public key algorithm is disallowed for decryption by the security profile");
+        return false;
     }
 
 #if defined(ENABLE_CRYPTO_REFRESH)
@@ -1810,14 +2041,32 @@ encrypted_try_key(pgp_source_encrypted_param_t *param,
         assert(ecdh);
         ecdh->enc.fp = seckey.fp().vec();
     }
-    auto err = seckey.pkt().material->decrypt(ctx, decbuf, *encmaterial);
+    rnp_result_t err;
+    if (seckey.external()) {
+        /* the private-key operation is delegated to the external decryptor callback */
+        err = encrypted_decrypt_external(seckey, sesskey, *encmaterial, decryptor, decbuf);
+    } else if (seckey.is_on_token()) {
+        /* the private-key operation is performed by the PC/SC smartcard driver */
+        err = rnp::smartcard::decrypt_session_key(
+          seckey, sesskey, *encmaterial, password_provider, decbuf);
+    } else if (seckey.has_pkcs11()) {
+        /* the private-key operation is performed by the PKCS#11 token */
+        err = rnp::pkcs11::decrypt_session_key(
+          seckey, sesskey, *encmaterial, password_provider, decbuf);
+    } else {
+        err = seckey.material()->decrypt(ctx, decbuf, *encmaterial);
+    }
     if (err) {
+        if (keyerr && ((err == RNP_ERROR_BAD_PASSWORD) || (err == RNP_ERROR_KEY_ON_TOKEN))) {
+            *keyerr = err;
+        }
         return false;
     }
     /* decrypt() may report success yet return an empty buffer (for example
      * PKCS#1 v1.5 unpadding of a zero-length payload), so guard the decbuf[0]
      * read and the erase() below against an empty session-key buffer. */
     if (decbuf.empty()) {
+        RNP_LOG("Decryption failed");
         return false;
     }
 
@@ -1855,6 +2104,7 @@ encrypted_try_key(pgp_source_encrypted_param_t *param,
             return false;
         }
         param->salg = param->aead_hdr.ealg;
+        record_session_key(param, param->aead_hdr.ealg, decbuf.data(), keylen);
         return true;
     }
 #endif
@@ -1870,22 +2120,45 @@ encrypted_try_key(pgp_source_encrypted_param_t *param,
     }
     if (res) {
         param->salg = sesskey.salg;
+        record_session_key(param, sesskey.salg, decbuf.data(), keylen);
     }
     return res;
 }
 
+/* Total number of S2K derivations which may be spent on the symmetric (password-based)
+ * session keys of one decryption operation. Every tried SKESK costs one derivation whose
+ * cost is attacker-chosen (the iterated count or the Argon2 parameters), and the number
+ * of SKESKs is bounded only by MAX_RECIPIENTS, so the two would multiply into a work
+ * factor far beyond what either bound alone suggests. The limit spans all password
+ * attempts and, being kept in the operation context, all the nested encrypted layers. */
+#define MAX_S2K_TRIES 64
 static int
 encrypted_try_password(pgp_source_encrypted_param_t *param, const char *password)
 {
     bool keyavail = false; /* tried password at least once */
 
     for (auto &skey : param->symencs) {
+        if (!cipher_decryption_allowed(param, skey.alg)) {
+            RNP_LOG("Symmetric cipher is disallowed for decryption by the security profile");
+            continue;
+        }
+        if (!s2k_hash_decryption_allowed(param, skey.s2k.hash_alg)) {
+            RNP_LOG("S2K hash is disallowed for decryption by the security profile");
+            continue;
+        }
+        if (param->handler->ctx->s2k_tries >= MAX_S2K_TRIES) {
+            RNP_LOG("Limit of %d S2K derivations for the operation is reached, "
+                    "skipping the rest of the SKESK packets",
+                    (int) MAX_S2K_TRIES);
+            break;
+        }
         rnp::secure_array<uint8_t, PGP_MAX_KEY_SIZE + 1> keybuf;
         /* deriving symmetric key from password */
         size_t keysize = pgp_key_size(skey.alg);
         if (!keysize || !pgp_s2k_derive_key(&skey.s2k, password, keybuf.data(), keysize)) {
             continue;
         }
+        param->handler->ctx->s2k_tries++;
         pgp_crypt_t    crypt;
         pgp_symm_alg_t alg;
 
@@ -1986,6 +2259,13 @@ encrypted_try_password(pgp_source_encrypted_param_t *param, const char *password
             continue;
         }
 
+        /* Policy rejection of the recovered session cipher must not be
+         * reported as a wrong password or retried. */
+        pgp_symm_alg_t session_alg = param->use_cfb() ? alg : param->aead_hdr.ealg;
+        if (!cipher_decryption_allowed(param, session_alg)) {
+            RNP_LOG("Symmetric cipher is disallowed for decryption by the security profile");
+            return -2;
+        }
         /* Decrypt header for CFB */
         if (param->use_cfb() &&
             !encrypted_decrypt_cfb_header(param, alg, keybuf.data(), true)) {
@@ -1997,6 +2277,7 @@ encrypted_try_password(pgp_source_encrypted_param_t *param, const char *password
         }
 
         param->salg = param->use_cfb() ? alg : param->aead_hdr.ealg;
+        record_session_key(param, param->salg, keybuf.data(), pgp_key_size(param->salg));
         /* inform handler that we used this symenc */
         if (param->handler->on_decryption_start) {
             param->handler->on_decryption_start(NULL, &skey, param->handler->param);
@@ -2033,17 +2314,18 @@ init_packet_params(pgp_source_packet_param_t &param)
     }
 
     /* initialize partial reader if needed */
-    pgp_source_t *partsrc = (pgp_source_t *) calloc(1, sizeof(*partsrc));
+    std::unique_ptr<pgp_source_t, PartialSourceDeleter> partsrc(new (std::nothrow)
+                                                                  pgp_source_t{});
     if (!partsrc) {
         return RNP_ERROR_OUT_OF_MEMORY;
     }
-    rnp_result_t errcode = init_partial_pkt_src(partsrc, param.readsrc, param.hdr);
+    rnp_result_t errcode = init_partial_pkt_src(partsrc.get(), param.readsrc, param.hdr);
     if (errcode) {
-        free(partsrc);
         return errcode;
     }
     param.origsrc = param.readsrc;
-    param.readsrc = partsrc;
+    param.readsrc = partsrc.get();
+    param.partial = std::move(partsrc);
     return RNP_SUCCESS;
 }
 
@@ -2056,11 +2338,16 @@ init_literal_src(pgp_source_t *src, pgp_source_t *readsrc)
     uint8_t                     nlen = 0;
     uint8_t                     timestamp[4];
 
-    if (!init_src_common(src, sizeof(*param))) {
+    if (!init_src_common(src, 0)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
+    param = new (std::nothrow) pgp_source_literal_param_t();
+    if (!param) {
+        src->close();
+        return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+    }
+    src->param = param;
 
-    param = (pgp_source_literal_param_t *) src->param;
     param->pkt.readsrc = readsrc;
     src->raw_read = literal_src_read;
     src->raw_close = literal_src_close;
@@ -2144,11 +2431,16 @@ init_compressed_src(pgp_source_t *src, pgp_source_t *readsrc, uint64_t *decomp_l
     uint8_t                        alg;
     int                            zret;
 
-    if (!init_src_common(src, sizeof(*param))) {
+    if (!init_src_common(src, 0)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
+    param = new (std::nothrow) pgp_source_compressed_param_t();
+    if (!param) {
+        src->close();
+        return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+    }
+    src->param = param;
 
-    param = (pgp_source_compressed_param_t *) src->param;
     param->pkt.readsrc = readsrc;
     param->decomp_left = decomp_left;
     src->raw_read = compressed_src_read;
@@ -2303,8 +2595,8 @@ encrypted_read_packet_data(pgp_source_encrypted_param_t *param)
                 return RNP_ERROR_READ;
             }
             ptype = get_packet_type(ptag);
-            switch (ptype) {
-            case PGP_PKT_SK_SESSION_KEY: {
+            const auto &spec = pgp::packet_spec(static_cast<pgp_pkt_type_t>(ptype));
+            if (spec.has_flag(pgp::PACKET_SK_SESSION_KEY)) {
                 pgp_sk_sesskey_t skey;
                 rnp_result_t     ret = skey.parse(*param->pkt.readsrc);
                 if (ret == RNP_ERROR_READ) {
@@ -2317,9 +2609,7 @@ encrypted_read_packet_data(pgp_source_encrypted_param_t *param)
                     continue;
                 }
                 param->symencs.push_back(std::move(skey));
-                break;
-            }
-            case PGP_PKT_PK_SESSION_KEY: {
+            } else if (spec.has_flag(pgp::PACKET_PK_SESSION_KEY)) {
                 pgp_pk_sesskey_t pkey;
                 rnp_result_t     ret = pkey.parse(*param->pkt.readsrc);
                 if (ret == RNP_ERROR_READ) {
@@ -2332,14 +2622,9 @@ encrypted_read_packet_data(pgp_source_encrypted_param_t *param)
                     continue;
                 }
                 param->pubencs.push_back(std::move(pkey));
-                break;
-            }
-            case PGP_PKT_SE_DATA:
-            case PGP_PKT_SE_IP_DATA:
-            case PGP_PKT_AEAD_ENCRYPTED:
+            } else if (spec.has_flag(pgp::PACKET_ENCRYPTED)) {
                 stop = true;
-                break;
-            default:
+            } else {
                 /* RFC 9580, 4.3: unknown non-critical packets (type IDs 40-63) and
                  * padding packets (5.14) are ignored */
                 if (((ptype >= 40) && (ptype <= 63)) || (ptype == PGP_PKT_PADDING)) {
@@ -2485,16 +2770,22 @@ encrypted_read_packet_data(pgp_source_encrypted_param_t *param)
     return RNP_SUCCESS;
 }
 
+/* Number of secret keys which may be tried against the hidden recipient of a single
+ * PKESK. The FFI decryption key provider additionally bounds the number of keys tried for
+ * all the hidden recipients of the operation, as every try costs an S2K derivation. */
 #define MAX_HIDDEN_TRIES 64
 /* Number of password attempts before giving up on a wrong password during
  * symmetric (password-only) decryption. A password provider that returns
  * false (user cancellation) exits the retry loop immediately. */
 #define RNP_PASSWORD_MAX_ATTEMPTS 3
 
-static rnp_result_t
+rnp_result_t
 init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *readsrc)
 {
     bool pub_decrypt_tried = false;
+    /* True if a matching recipient key was found but its secret material is stored on a
+     * hardware token (GnuPG smartcard stub), so no local key could decrypt. */
+    bool token_seen = false;
     if (!init_src_common(src, 0)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
@@ -2556,8 +2847,18 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
 
     bool have_key;
     have_key = false;
+    /* Trying explicitly supplied session keys first */
+    if (handler->ctx && !handler->ctx->decrypt_session_keys.empty()) {
+        for (auto &sk : handler->ctx->decrypt_session_keys) {
+            if (encrypted_try_session_key(param, sk.alg, sk.key)) {
+                have_key = true;
+                record_session_key(param, sk.alg, sk.key.data(), sk.key.size());
+                break;
+            }
+        }
+    }
     /* Trying public-key decryption */
-    if (!param->pubencs.empty()) {
+    if (!have_key && !param->pubencs.empty()) {
         if (!handler->key_provider) {
             /* LCOV_EXCL_START */
             RNP_LOG("no key provider");
@@ -2568,34 +2869,39 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
 
         size_t pubidx = 0;
         size_t hidden_tries = 0;
+        bool   hidden_cutoff = false;
         errcode = RNP_ERROR_NO_SUITABLE_KEY;
         while (pubidx < param->pubencs.size()) {
-            auto &                          pubenc = param->pubencs[pubidx];
+            auto &pubenc = param->pubencs[pubidx];
+            if (hidden_cutoff) {
+                /* The previous hidden sweep was ended by the per-PKESK try limit
+                 * and its last key did not decrypt the message. Let the key
+                 * provider know the search is over, so it releases the sweep
+                 * state instead of reporting the last tried key as the one used,
+                 * or continuing the next sweep in the middle of the key ring. */
+                handler->key_provider->finish_current_search();
+                hidden_cutoff = false;
+            }
             std::unique_ptr<rnp::KeySearch> search;
 #if defined(ENABLE_CRYPTO_REFRESH)
             if (pubenc.version == PGP_PKSK_V3) {
 #endif
-                search = rnp::KeySearch::create(pubenc.key_id);
+                search = (pubenc.key_id == pgp::KeyID({})) ?
+                           rnp::KeySearch::create_hidden() :
+                           rnp::KeySearch::create(pubenc.key_id);
 #if defined(ENABLE_CRYPTO_REFRESH)
             } else if (!pubenc.fp.size()) {
                 /* Anonymous v6 PKESK (RFC 9580 §5.1.8): no fingerprint was
-                 * stored. Reuse the wildcard Key ID search so every secret
+                 * stored. Reuse the hidden-recipient wildcard search so every secret
                  * key is tried, under the same hidden-recipient gate as a v3
                  * all-zero Key ID. */
-                search = rnp::KeySearch::create(pgp::KeyID({}));
+                search = rnp::KeySearch::create_hidden();
             } else { // PGP_PKSK_V6
                 search = rnp::KeySearch::create(pubenc.fp);
             }
 #endif
 
-            /* Get the key if any */
-            auto seckey = handler->key_provider->request_key(*search, PGP_OP_DECRYPT, true);
-            if (!seckey) {
-                pubidx++;
-                hidden_tries = 0;
-                continue;
-            }
-            /* Check whether key fits our needs */
+            /* Check whether the recipient is hidden */
             bool hidden;
 #if defined(ENABLE_CRYPTO_REFRESH)
             if (pubenc.version == PGP_PKSK_V3) {
@@ -2606,33 +2912,80 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
                 hidden = !pubenc.fp.size();
             }
 #endif
+
+            /* Get the key if any */
+            auto seckey = handler->key_provider->request_key(*search, PGP_OP_DECRYPT, true);
+            if (!seckey && !hidden) {
+                /* A key marked as external for decryption may have only its public part
+                 * loaded; try the public key in that case. */
+                auto pubkey =
+                  handler->key_provider->request_key(*search, PGP_OP_DECRYPT, false);
+                if (pubkey && (pubkey->external() || pubkey->has_pkcs11())) {
+                    seckey = pubkey;
+                }
+            }
+            if (!seckey) {
+                pubidx++;
+                hidden_tries = 0;
+                continue;
+            }
             if (!hidden || (++hidden_tries >= MAX_HIDDEN_TRIES)) {
                 pubidx++;
+                /* The try limit ends this hidden sweep: the provider is not
+                 * asked again for this PKESK, so it would keep the sweep state.
+                 * It is notified at the next PKESK instead, provided this last
+                 * key did not succeed - in which case the loop breaks below. */
+                if (hidden) {
+                    hidden_cutoff = true;
+                }
             }
-            if (!seckey->has_secret() || !seckey->can_encrypt()) {
+            if (!seckey->can_encrypt()) {
                 continue;
             }
             /* Check whether key is of required algorithm for hidden keyid */
             if (hidden && seckey->alg() != pubenc.alg) {
                 continue;
             }
-            /* Decrypt key */
-            rnp::KeyLocker seclock(*seckey);
-            if (!seckey->unlock(*handler->password_provider, PGP_OP_DECRYPT)) {
-                errcode = RNP_ERROR_BAD_PASSWORD;
+            if (!seckey->has_secret() && !seckey->external() && !seckey->is_on_token() &&
+                !seckey->has_pkcs11()) {
                 continue;
+            }
+            if (seckey->is_on_token() && !seckey->external() &&
+                !rnp::smartcard::key_available(*seckey, PGP_OP_DECRYPT)) {
+                token_seen = true;
+                continue;
+            }
+            /* Decrypt key, unless the private-key operation is delegated externally or
+             * performed by a smartcard or PKCS#11 token */
+            std::unique_ptr<rnp::KeyLocker> seclock;
+            if (!seckey->external() && !seckey->is_on_token() && !seckey->has_pkcs11()) {
+                seclock.reset(new rnp::KeyLocker(*seckey));
+                if (!seckey->unlock(*handler->password_provider, PGP_OP_DECRYPT)) {
+                    errcode = RNP_ERROR_BAD_PASSWORD;
+                    continue;
+                }
             }
 
             /* Try to initialize the decryption */
             rnp::LogStop logstop(hidden);
             pub_decrypt_tried = true;
-            if (encrypted_try_key(param, pubenc, *seckey, handler->ctx->sec_ctx)) {
+            rnp_result_t keyerr = RNP_SUCCESS;
+            if (encrypted_try_key(param,
+                                  pubenc,
+                                  *seckey,
+                                  handler->ctx->sec_ctx,
+                                  handler->ctx->external_decryptor,
+                                  *handler->password_provider,
+                                  &keyerr)) {
                 have_key = true;
                 /* inform handler that we used this pubenc */
                 if (handler->on_decryption_start) {
                     handler->on_decryption_start(&pubenc, NULL, handler->param);
                 }
                 break;
+            }
+            if (keyerr != RNP_SUCCESS) {
+                errcode = keyerr;
             }
         }
     }
@@ -2677,6 +3030,10 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
             /* A suitable key was found but its session-key decryption failed: report that
              * instead of the misleading "no suitable key" (issue #2465). */
             errcode = RNP_ERROR_DECRYPT_FAILED;
+        } else if (token_seen && (errcode == RNP_ERROR_NO_SUITABLE_KEY)) {
+            /* The recipient key exists but its secret material is stored on a hardware
+             * token (GnuPG smartcard stub): report that instead of "no suitable key". */
+            errcode = RNP_ERROR_KEY_ON_TOKEN;
         }
         if (!errcode) {
             errcode = RNP_ERROR_NO_SUITABLE_KEY;
@@ -2710,7 +3067,7 @@ init_cleartext_signed_src(pgp_source_t *src)
     }
 
     /* eol */
-    if (!param->readsrc->skip_eol()) {
+    if (!param->readsrc->skip_eol_tolerant()) {
         RNP_LOG("no eol after the cleartext header");
         return RNP_ERROR_BAD_FORMAT;
     }
@@ -2736,6 +3093,7 @@ init_signed_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *r
     int                        ptype;
     pgp::pkt::Signature *      sig = nullptr;
     bool                       cleartext;
+    bool                       malformed = false;
     size_t                     sigerrors = 0;
 
     if (!init_src_common(src, 0)) {
@@ -2755,7 +3113,11 @@ init_signed_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *r
     param->readsrc = readsrc;
     param->handler = handler;
     param->cleartext = cleartext;
-    param->stripped_crs = 0;
+    /* The caller knows in advance whether a detached signature is expected. Seed the
+     * flag, so a signature file which does not end together with its signature list
+     * is still recognized as the detached one (issue #1045). */
+    param->detached = handler->ctx && handler->ctx->detached;
+    param->text_last_cr = false;
     src->raw_read = cleartext ? cleartext_src_read : signed_src_read;
     src->raw_close = signed_src_close;
     src->raw_finish = signed_src_finish;
@@ -2786,8 +3148,17 @@ init_signed_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *r
 
         size_t readb = readsrc->readb;
         if (!readsrc->peek_eq(&ptag, 1)) {
+            /* The end of the source is the normal end of the signature sequence: it
+             * is reached here when the eof check below was skipped, e.g. after the
+             * skipped packets. */
+            if (readsrc->eof()) {
+                param->detached = true;
+                break;
+            }
             RNP_LOG("failed to read packet header");
-            errcode = RNP_ERROR_READ;
+            /* A detached signature file without a single packet is a malformed-input
+             * condition rather than an unreadable data (issue #1045). */
+            errcode = param->detached ? RNP_ERROR_BAD_FORMAT : RNP_ERROR_READ;
             goto finish;
         }
 
@@ -2807,12 +3178,20 @@ init_signed_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *r
             }
             if (errcode) {
                 if (errcode == RNP_ERROR_READ) {
-                    goto finish;
+                    if (!param->detached) {
+                        goto finish;
+                    }
+                    /* A one-pass signature packet which is cut in the middle means a
+                     * damaged detached signature file (issue #1045). */
+                    malformed = true;
+                    break;
                 }
                 if (readb == readsrc->readb) {
                     errcode = RNP_ERROR_BAD_FORMAT;
                     goto finish;
                 }
+                /* e.g. unsupported version: skip it, its signature is read later */
+                param->skipped_onepasses++;
                 sigerrors++;
                 continue;
             }
@@ -2846,10 +3225,10 @@ init_signed_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *r
                 goto finish;
             }
 
-            if (onepass.nested) {
-                /* despite the name non-zero value means that it is the last one-pass */
-                break;
-            }
+            /* Despite the name, a non-zero nested flag marks the last one-pass
+             * signature (RFC 9580, 5.4). Some producers set it on every one-pass
+             * packet of a multi-signature message, and GnuPG reads those as well,
+             * so reading continues here (issue #1806). */
         } else if (ptype == PGP_PKT_SIGNATURE) {
             /* no need to check the error here - we already know tag */
             if (signed_read_single_signature(param, readsrc, &sig)) {
@@ -2876,6 +3255,32 @@ init_signed_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *r
                 }
             }
         } else {
+            /* A detached signature file consists of the signature and one-pass signature
+             * packets. The marker and the padding packets, as well as the unknown
+             * non-critical ones, may appear anywhere (RFC 9580, 10 and 10.4), so they
+             * are skipped; anything else is a malformed-input condition (issue #1045).
+             * The signatures read so far are reported below, before the error. */
+            if (param->detached) {
+                if (ptype == PGP_PKT_MARKER) {
+                    if (stream_parse_marker(*readsrc)) {
+                        RNP_LOG("invalid marker packet");
+                        malformed = true;
+                        break;
+                    }
+                    continue;
+                }
+                if ((ptype == PGP_PKT_PADDING) || (ptype >= 40)) {
+                    if (stream_skip_packet(readsrc)) {
+                        RNP_LOG("failed to skip packet %d", ptype);
+                        malformed = true;
+                        break;
+                    }
+                    continue;
+                }
+                RNP_LOG("unexpected packet %d in the detached signature file", ptype);
+                malformed = true;
+                break;
+            }
             break;
         }
 
@@ -2891,10 +3296,28 @@ init_signed_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *r
         }
     }
 
+    /* A detached signature file which has no signature at all, which is cut in the middle
+     * or which does not consist of the signature packets only, is a malformed-input
+     * condition: report it as a format error instead of a signature-validation failure
+     * (issue #1045). */
+    if (param->detached && (malformed || param->sigs.empty())) {
+        RNP_LOG("malformed detached signature file");
+        /* still report the collected signature info(s) to the caller, so the signature
+         * count and the per-signature status stay available */
+        if (!param->siginfos.empty() && param->handler->on_signatures) {
+            param->handler->on_signatures(param->siginfos, param->handler->param);
+        }
+        errcode = RNP_ERROR_BAD_FORMAT;
+        goto finish;
+    }
+
     /* checking what we have now */
-    if (param->onepasses.empty() && param->sigs.empty()) {
+    if (param->onepasses.empty() && param->siginfos.empty() && !param->skipped_onepasses) {
         RNP_LOG("no signatures");
-        errcode = RNP_ERROR_BAD_PARAMETERS;
+        /* A malformed detached signature file ends up here: not a single
+         * signature could be parsed, which is a malformed-input condition
+         * rather than a missing-parameter one (issue #1045). */
+        errcode = sigerrors ? RNP_ERROR_BAD_FORMAT : RNP_ERROR_BAD_PARAMETERS;
         goto finish;
     }
     if (!param->onepasses.empty() && !param->sigs.empty()) {
@@ -2913,7 +3336,7 @@ finish:
 pgp_processing_ctx_t::~pgp_processing_ctx_t()
 {
     for (auto &src : sources) {
-        src.close();
+        src->close();
     }
 }
 
@@ -2930,6 +3353,11 @@ init_packet_sequence(pgp_processing_ctx_t &ctx, pgp_source_t &src)
         uint8_t ptag = 0;
         if (!lsrc->peek_eq(&ptag, 1)) {
             RNP_LOG("cannot read packet tag");
+            /* The input of a detached verification is the signature file itself, so an
+             * input without a single packet is a malformed signature file (issue #1045). */
+            if (ctx.handler.ctx && ctx.handler.ctx->detached) {
+                return RNP_ERROR_BAD_FORMAT;
+            }
             return RNP_ERROR_READ;
         }
 
@@ -2944,30 +3372,33 @@ init_packet_sequence(pgp_processing_ctx_t &ctx, pgp_source_t &src)
             return RNP_ERROR_BAD_FORMAT;
         }
 
-        pgp_source_t psrc = {};
-        rnp_result_t ret = RNP_ERROR_BAD_FORMAT;
-        switch (type) {
-        case PGP_PKT_PK_SESSION_KEY:
-        case PGP_PKT_SK_SESSION_KEY:
-            ret = init_encrypted_src(&ctx.handler, &psrc, lsrc);
+        std::unique_ptr<rnp::Source> node(new (std::nothrow) rnp::Source());
+        if (!node) {
+            return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+        }
+        pgp_source_t *psrc = &node->src();
+        rnp_result_t  ret = RNP_ERROR_BAD_FORMAT;
+        const auto &  spec = pgp::packet_spec(static_cast<pgp_pkt_type_t>(type));
+        switch (spec.stream_action) {
+        case pgp::PacketStreamAction::Encrypted:
+            ret = init_encrypted_src(&ctx.handler, psrc, lsrc);
             break;
-        case PGP_PKT_ONE_PASS_SIG:
-        case PGP_PKT_SIGNATURE:
-            ret = init_signed_src(&ctx.handler, &psrc, lsrc);
+        case pgp::PacketStreamAction::Signed:
+            ret = init_signed_src(&ctx.handler, psrc, lsrc);
             break;
-        case PGP_PKT_COMPRESSED:
-            ret = init_compressed_src(&psrc, lsrc, &ctx.decomp_left);
+        case pgp::PacketStreamAction::Compressed:
+            ret = init_compressed_src(psrc, lsrc, &ctx.decomp_left);
             break;
-        case PGP_PKT_LITDATA:
+        case pgp::PacketStreamAction::Literal:
             if ((lsrc != &src) && (lsrc->type != PGP_STREAM_ENCRYPTED) &&
                 (lsrc->type != PGP_STREAM_SIGNED) && (lsrc->type != PGP_STREAM_COMPRESSED)) {
                 RNP_LOG("unexpected literal pkt");
                 ret = RNP_ERROR_BAD_FORMAT;
                 break;
             }
-            ret = init_literal_src(&psrc, lsrc);
+            ret = init_literal_src(psrc, lsrc);
             break;
-        case PGP_PKT_MARKER:
+        case pgp::PacketStreamAction::Marker:
             if (ctx.sources.size() != srcnum) {
                 RNP_LOG("Warning: marker packet wrapped in pgp stream.");
             }
@@ -3006,11 +3437,10 @@ init_packet_sequence(pgp_processing_ctx_t &ctx, pgp_source_t &src)
         }
 
         try {
-            ctx.sources.push_back(psrc);
-            lsrc = &ctx.sources.back();
+            ctx.sources.push_back(std::move(node));
+            lsrc = &ctx.sources.back()->src();
         } catch (const std::exception &e) {
             /* LCOV_EXCL_START */
-            psrc.close();
             RNP_LOG("%s", e.what());
             return RNP_ERROR_OUT_OF_MEMORY;
             /* LCOV_EXCL_END */
@@ -3035,18 +3465,19 @@ init_packet_sequence(pgp_processing_ctx_t &ctx, pgp_source_t &src)
 static rnp_result_t
 init_cleartext_sequence(pgp_processing_ctx_t &ctx, pgp_source_t &src)
 {
-    pgp_source_t clrsrc = {};
-    rnp_result_t res;
-
-    if ((res = init_signed_src(&ctx.handler, &clrsrc, &src))) {
+    std::unique_ptr<rnp::Source> node(new (std::nothrow) rnp::Source());
+    if (!node) {
+        return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+    }
+    rnp_result_t res = init_signed_src(&ctx.handler, &node->src(), &src);
+    if (res) {
         return res;
     }
     try {
-        ctx.sources.push_back(clrsrc);
+        ctx.sources.push_back(std::move(node));
     } catch (const std::exception &e) {
         /* LCOV_EXCL_START */
         RNP_LOG("%s", e.what());
-        clrsrc.close();
         return RNP_ERROR_OUT_OF_MEMORY;
         /* LCOV_EXCL_END */
     }
@@ -3056,23 +3487,24 @@ init_cleartext_sequence(pgp_processing_ctx_t &ctx, pgp_source_t &src)
 static rnp_result_t
 init_armored_sequence(pgp_processing_ctx_t &ctx, pgp_source_t &src)
 {
-    pgp_source_t armorsrc = {};
-    rnp_result_t res;
-
-    if ((res = init_armored_src(&armorsrc, &src))) {
+    std::unique_ptr<rnp::Source> node(new (std::nothrow) rnp::Source());
+    if (!node) {
+        return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+    }
+    rnp_result_t res = init_armored_src(&node->src(), &src);
+    if (res) {
         return res;
     }
 
     try {
-        ctx.sources.push_back(armorsrc);
+        ctx.sources.push_back(std::move(node));
     } catch (const std::exception &e) {
         /* LCOV_EXCL_START */
         RNP_LOG("%s", e.what());
-        armorsrc.close();
         return RNP_ERROR_OUT_OF_MEMORY;
         /* LCOV_EXCL_END */
     }
-    return init_packet_sequence(ctx, ctx.sources.back());
+    return init_packet_sequence(ctx, ctx.sources.back()->src());
 }
 
 rnp_result_t
@@ -3148,12 +3580,14 @@ process_pgp_source(pgp_parse_handler_t *handler, pgp_source_t &src)
         datasrc.close();
     } else {
         if (handler->ctx->detached) {
-            RNP_LOG("Attached signature expected.");
-            res = RNP_ERROR_BAD_STATE;
+            /* The input of a detached verification must be a detached signature file.
+             * Whatever else it is, it is a malformed-input condition (issue #1045). */
+            RNP_LOG("no detached signature in the input.");
+            res = RNP_ERROR_BAD_FORMAT;
             goto finish;
         }
         /* file processing case */
-        decsrc = &ctx.sources.back();
+        decsrc = &ctx.sources.back()->src();
         const pgp_literal_hdr_t *lithdr = nullptr;
 
         if (ctx.literal_src) {
@@ -3194,7 +3628,7 @@ process_pgp_source(pgp_parse_handler_t *handler, pgp_source_t &src)
     /* finalizing the input. Signatures are checked on this step */
     if (!res) {
         for (auto &ctxsrc : ctx.sources) {
-            fres = ctxsrc.finish();
+            fres = ctxsrc->finish();
             if (fres) {
                 res = fres;
             }

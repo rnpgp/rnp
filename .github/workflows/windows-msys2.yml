@@ -26,10 +26,39 @@
 name: windows-msys2
 
 on:
+  # Tiered CI (integration gate): the full matrix runs on the merge queue
+  # (integrated state), on release branches, and nightly (where scheduled).
+  # Direct pushes to main are validated by the smoke tier (ubuntu/macos/
+  # windows-native fast legs). INERT until the owner enables the merge
+  # queue in branch protection - see merge-queue.yml setup checklist.
+  merge_group:
+    types: [checks_requested]
+  # Platform feedback loop (Tier 1.5, optional): dispatch against any ref —
+  #   gh workflow run windows-msys2.yml --ref <pr-branch> -f msystem=mingw64
+  # Empty inputs run the full matrix.
   workflow_dispatch:
+    inputs:
+      msystem:
+        description: 'Limit to one MSYS2 environment (empty = full matrix)'
+        required: false
+        type: choice
+        default: 'all'
+        options:
+          - 'all'
+          - 'ucrt64'
+          - 'mingw64'
+          - 'clang64'
+      backend:
+        description: 'Limit to one crypto backend (empty = full matrix)'
+        required: false
+        type: choice
+        default: 'all'
+        options:
+          - 'all'
+          - 'botan'
+          - 'openssl'
   push:
     branches:
-      - main
       - 'release/**'
     paths-ignore:
       - '/*.sh'
@@ -44,18 +73,15 @@ on:
       - 'version.txt'
       - '.github/workflows/*.yml'
       - '!.github/workflows/windows-msys2.yml'
+  # Tiered CI (optional tier): a positive-path pull_request trigger keeps an
+  # automatic PR feedback loop for MSYS2/toolchain and CI-script changes
+  # while keeping the workflow OFF the required-check surface (never a merge
+  # gate). Full MSYS2 validation on any ref: workflow_dispatch, or the
+  # ci:windows label, or
+  #   gh workflow run windows-msys2.yml --ref <pr-branch>
   pull_request:
-    paths-ignore:
-      - '/*.sh'
-      - '/.*'
-      - '/_*'
-      - 'Brewfile'
-      - 'docs/**'
-      - '**.adoc'
-      - '**.md'
-      - '**.nix'
-      - 'flake.lock'
-      - 'version.txt'
+    paths:
+      - 'ci/**'
 
 concurrency:
   group: '${{ github.workflow }}-${{ github.job }}-${{ github.head_ref || github.ref_name }}'
@@ -64,42 +90,97 @@ concurrency:
 env:
   RNP_INSTALL: /home/runneradmin/rnp-install
 
+permissions:
+  contents: read
+
 jobs:
+  # Computes the tests matrix for this event:
+  # - workflow_dispatch: the full matrix, optionally narrowed by inputs
+  #   (e.g. gh workflow run windows-msys2.yml --ref <branch> -f msystem=mingw64).
+  # - push (release branches), schedule, pull_request, merge_group:
+  #   the full matrix, identical to the historical static definition.
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      legs: ${{ steps.legs.outputs.legs }}
+    steps:
+      - id: legs
+        env:
+          EVENT: ${{ github.event_name }}
+          IN_MSYSTEM: ${{ inputs.msystem }}
+          IN_BACKEND: ${{ inputs.backend }}
+        run: |
+          set -eu
+          export EVENT IN_MSYSTEM IN_BACKEND
+          legs_json=$(python3 - <<'PY'
+          import json, os, sys
+
+          event = os.environ["EVENT"]
+
+          def filt(name):
+              v = os.environ.get(name, "")
+              return "" if v in ("", "all") else v
+
+          f_msystem, f_backend = filt("IN_MSYSTEM"), filt("IN_BACKEND")
+
+          # Keep in sync with the historical static matrix (Tier 2).
+          legs = []
+          for msystem in ("ucrt64", "mingw64", "clang64"):
+              for backend, lib in (("botan", "libbotan"), ("openssl", "openssl")):
+                  legs.append({"msystem": msystem, "backend_name": backend,
+                               "backend_lib": lib, "shared_libs": "on", "coverage": ""})
+          legs += [
+              {"msystem": "ucrt64", "backend_name": "botan", "backend_lib": "libbotan",
+               "shared_libs": "off", "coverage": ""},
+              # Issue #2276: Windows coverage leg (gcc gcov through MSYS2).
+              {"msystem": "ucrt64", "backend_name": "botan", "backend_lib": "libbotan",
+               "shared_libs": "on", "coverage": "On"},
+          ]
+
+          if event == "workflow_dispatch":
+              legs = [l for l in legs if not f_msystem or l["msystem"] == f_msystem]
+              legs = [l for l in legs if not f_backend or l["backend_name"] == f_backend]
+
+          print("%d legs for %s" % (len(legs), event), file=sys.stderr)
+          print(json.dumps(legs))
+
+          PY
+          )
+          echo "legs=${legs_json}" >> "$GITHUB_OUTPUT"
+
   tests:
-    name: windows-latest msys2 [msystem ${{ matrix.msystem }}; backend ${{ matrix.backend.name }}; build shared libs ${{ matrix.shared_libs }}; GnuPG stable]
+    name: windows-latest msys2 [msystem ${{ matrix.msystem }}; backend ${{ matrix.backend_name }}; build shared libs ${{ matrix.shared_libs }}; GnuPG stable]
     if: "!contains(github.event.head_commit.message, 'skip ci')"
     timeout-minutes: 70
     runs-on: windows-latest
     defaults:
       run:
         shell: msys2 {0}
+    needs: matrix
     strategy:
       fail-fast: false
       matrix:
-        msystem: [ 'ucrt64', 'mingw64', 'clang64' ]
-        shared_libs: [ 'on' ]
-        backend:
-          - { name: 'botan',    lib: 'libbotan' }
-          - { name: 'openssl',  lib: 'openssl'  }
-
-        include:
-          - msystem: 'ucrt64'
-            shared_libs: 'off'
-            backend: { name: 'botan', lib: 'libbotan' }
-          # Issue #2276: Windows coverage leg (gcc gcov through MSYS2).
-          - msystem: 'ucrt64'
-            backend: { name: 'botan', lib: 'libbotan' }
-            coverage: 'On'
+        include: ${{ fromJSON(needs.matrix.outputs.legs) }}
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
           submodules: true
+          persist-credentials: false
+
+      - name: sccache
+        # Uniform compile cache across the gcc/clang/MSVC/msys2 legs.
+        # zizmor: ignore[cache-poisoning] only write-access triggers can write these caches
+        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
+      - name: sccache environment
+        shell: bash
+        run: echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
 
       - name: Install MSys
-        uses: msys2/setup-msys2@v2
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         with:
           msystem: ${{ matrix.msystem }}
           update: true
@@ -110,7 +191,7 @@ jobs:
           pacboy: >-
             toolchain:p
             cmake:p
-            ${{ matrix.backend.lib }}:p
+            ${{ matrix.backend_lib }}:p
 
             asciidoctor:p
             gtest:p
@@ -119,17 +200,32 @@ jobs:
       - name: Configure
         run: |
           echo CORES="$(nproc --all)" >> $GITHUB_ENV
-          echo CRYPTO_BACKEND=${{ matrix.backend.name }} >> $GITHUB_ENV
+          echo CRYPTO_BACKEND=${{ matrix.backend_name }} >> $GITHUB_ENV
           cov_opt=""
           if [ -n "${{ matrix.coverage }}" ]; then cov_opt="-DENABLE_COVERAGE=yes"; fi
+          # Compile through sccache when it is reachable from the MSYS2 PATH.
+          cache_opt=()
+          if command -v sccache >/dev/null 2>&1; then
+            cache_opt+=(-DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache)
+          fi
+          # Issue #1432: use the standard GnuPG from Git for Windows instead of the
+          # MSYS2 build, which GnuPG upstream does not support (dev.gnupg.org T5309).
+          gpg_win="/c/Program Files/Git/usr/bin"
+          if [ ! -x "$gpg_win/gpg.exe" ] || [ ! -x "$gpg_win/gpgconf.exe" ]; then
+            echo "GnuPG from Git for Windows not found under $gpg_win" >&2
+            exit 1
+          fi
+          gpg_opt=(-DGPG_EXECUTABLE="C:/Program Files/Git/usr/bin/gpg.exe"
+                   -DGPGCONF_EXECUTABLE="C:/Program Files/Git/usr/bin/gpgconf.exe")
           cmake -B build   -DBUILD_SHARED_LIBS=${{ matrix.shared_libs }} \
-                           -DCRYPTO_BACKEND=${{ matrix.backend.name }}   \
+                           -DCRYPTO_BACKEND=${{ matrix.backend_name }}   \
                            -DCMAKE_INSTALL_PREFIX=${{ env.RNP_INSTALL }} \
                            -DDOWNLOAD_GTEST=OFF                          \
-                           -DCMAKE_BUILD_TYPE=Debug $cov_opt .
+                           -DCMAKE_BUILD_TYPE=Debug "${cache_opt[@]}" $cov_opt \
+                           "${gpg_opt[@]}" .
 
       - name: Build
-        run: cmake --build build --config "Release" --parallel ${{ env.CORES }}
+        run: cmake --build build --config "Release" --parallel ${CORES}
 
       - name: Test
         run: |
@@ -147,6 +243,20 @@ jobs:
           export RNP_LOG_CONSOLE=1
           ctest --parallel 1 --test-dir build -C Debug --output-on-failure -E '_slow$'
 
+      # Issue #1430: keep the full ctest log of a failed leg, so rarely
+      # reproducible rnp/GnuPG interop failures can be investigated from the
+      # artifact instead of the truncated console log.
+      - name: Upload test logs on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: test-logs-msys2-${{ matrix.msystem }}-${{ matrix.backend_name }}-${{ matrix.shared_libs }}-${{ matrix.coverage }}
+          path: |
+            build/Testing/Temporary/LastTest.log
+            build/Testing/Temporary/LastTestsFailed.log
+          retention-days: 5
+          if-no-files-found: ignore
+
       - name: Coverage
         if: matrix.coverage == 'On'
         shell: msys2 {0}
@@ -154,9 +264,9 @@ jobs:
           find "build" -type f -name '*.gcno' -exec gcov -p -b {} +
       - name: Upload coverage artifacts
         if: matrix.coverage == 'On'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: coverage-msys2-${{ matrix.msystem }}-${{ matrix.backend.name }}
+          name: coverage-msys2-${{ matrix.msystem }}-${{ matrix.backend_name }}
           path: '*.gcov'
           retention-days: 5
 
@@ -164,10 +274,11 @@ jobs:
         run: cmake --install build
 
       - name: Checkout shell test framework
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: kward/shunit2
           path: ci/tests/shunit2
+          persist-credentials: false
 
       - name: Run additional ci tests
         if: ${{ matrix.shared_libs == 'on' }}

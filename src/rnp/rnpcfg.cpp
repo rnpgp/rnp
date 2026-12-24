@@ -136,7 +136,9 @@ rnp_cfg::load_defaults()
     set_str(CFG_OUTFILE, "");
     set_str(CFG_ZALG, DEFAULT_Z_ALG);
     set_int(CFG_ZLEVEL, DEFAULT_Z_LEVEL);
-    set_str(CFG_CIPHER, DEFAULT_SYMM_ALG);
+    /* CFG_CIPHER is intentionally not set here: when the user does not pass --cipher,
+     * the symmetric algorithm is derived from the recipients' preferred algorithms
+     * (falling back to DEFAULT_SYMM_ALG). See rnp_cfg::get_cipher(). */
     set_int(CFG_NUMTRIES, MAX_PASSWORD_ATTEMPTS);
     set_int(CFG_S2K_MSEC, DEFAULT_S2K_MSEC);
 }
@@ -292,14 +294,19 @@ rnp_cfg::get_list(const std::string &key) const
 int
 rnp_cfg::get_pswdtries() const
 {
-    auto &numtries = get_str(CFG_NUMTRIES);
-    int   num = atoi(numtries.c_str());
-    if (numtries.empty() || (num <= 0)) {
-        return MAX_PASSWORD_ATTEMPTS;
-    } else if (numtries == "unlimited") {
+    const std::string &numtries = get_str(CFG_NUMTRIES);
+    if (!numtries.empty()) {
+        if (numtries == "unlimited") {
+            return INFINITE_ATTEMPTS;
+        }
+        int num = atoi(numtries.c_str());
+        return (num > 0) ? num : MAX_PASSWORD_ATTEMPTS;
+    }
+    int num = get_int(CFG_NUMTRIES);
+    if (num == INFINITE_ATTEMPTS) {
         return INFINITE_ATTEMPTS;
     }
-    return num;
+    return (num > 0) ? num : MAX_PASSWORD_ATTEMPTS;
 }
 
 const std::string
@@ -347,15 +354,11 @@ rnp_cfg::get_expiration(const std::string &key, uint32_t &seconds) const
     const char *reg = "^([0-9]+)([hdwmy]?)$";
 #ifndef RNP_USE_STD_REGEX
     static regex_t r;
-    static int     compiled;
+    static bool    compile_ok = (regcomp(&r, reg, REG_EXTENDED | REG_ICASE) == 0);
     regmatch_t     matches[3];
-
-    if (!compiled) {
-        compiled = 1;
-        if (regcomp(&r, reg, REG_EXTENDED | REG_ICASE)) {
-            RNP_LOG("failed to compile regexp");
-            return false;
-        }
+    if (!compile_ok) {
+        RNP_LOG("failed to compile regexp");
+        return false;
     }
     if (regexec(&r, val.c_str(), ARRAY_SIZE(matches), matches, 0)) {
         return false;
@@ -531,24 +534,20 @@ rnp_cfg::parse_date(const std::string &s, uint64_t &t) const
     int         year = 0, mon = 0, mday = 0;
 #ifndef RNP_USE_STD_REGEX
     static regex_t r;
-    static int     compiled;
-
-    if (!compiled) {
-        compiled = 1;
-        if (regcomp(&r, reg, REG_EXTENDED)) {
-            /* LCOV_EXCL_START */
-            RNP_LOG("failed to compile regexp");
-            return false;
-            /* LCOV_EXCL_END */
-        }
+    static bool    compile_ok = (regcomp(&r, reg, REG_EXTENDED) == 0);
+    if (!compile_ok) {
+        /* LCOV_EXCL_START */
+        RNP_LOG("failed to compile regexp");
+        return false;
+        /* LCOV_EXCL_END */
     }
     regmatch_t matches[4];
     if (regexec(&r, s.c_str(), ARRAY_SIZE(matches), matches, 0)) {
         return false;
     }
-    year = strtol(&s[matches[1].rm_so], NULL, 10);
-    mon = strtol(&s[matches[2].rm_so], NULL, 10);
-    mday = strtol(&s[matches[3].rm_so], NULL, 10);
+    year = strtol(&s[matches[1].rm_so], nullptr, 10);
+    mon = strtol(&s[matches[2].rm_so], nullptr, 10);
+    mday = strtol(&s[matches[3].rm_so], nullptr, 10);
 #else
     try {
         static std::regex re(reg, std::regex_constants::extended);

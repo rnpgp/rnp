@@ -87,13 +87,24 @@ class KeyStore {
 
     /**
      * @brief Try to load key store from path.
+     *
+     * @param key_provider provider used to look up the keys, may be nullptr.
+     * @param skiperrors ignore key parsing errors, allowing to skip malformed/unsupported
+     *                   keys instead of failing the whole load.
      */
-    bool load(const KeyProvider *key_provider = nullptr);
+    bool load(const KeyProvider *key_provider = nullptr, bool skiperrors = false);
 
     /**
      * @brief Try to load key store from source.
+     *
+     * @param src source to load the keys from.
+     * @param key_provider provider used to look up the keys, may be nullptr.
+     * @param skiperrors ignore key parsing errors, allowing to skip malformed/unsupported
+     *                   keys instead of failing the whole load.
      */
-    bool load(pgp_source_t &src, const KeyProvider *key_provider = nullptr);
+    bool load(pgp_source_t &     src,
+              const KeyProvider *key_provider = nullptr,
+              bool               skiperrors = false);
 
     /**
      * @brief Load all keys from the source, assuming openpgp format.
@@ -114,8 +125,14 @@ class KeyStore {
 
     /**
      * @brief Load keystore in kbx format.
+     *
+     * @param src source to load the keys from.
+     * @param key_provider provider used to look up the keys, may be nullptr.
+     * @param skiperrors ignore key parsing errors in the embedded key blocks.
      */
-    bool load_kbx(pgp_source_t &src, const KeyProvider *key_provider = nullptr);
+    bool load_kbx(pgp_source_t &     src,
+                  const KeyProvider *key_provider = nullptr,
+                  bool               skiperrors = false);
 
     /**
      * @brief Load keystore in g10 format.

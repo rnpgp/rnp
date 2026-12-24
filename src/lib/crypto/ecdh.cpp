@@ -39,6 +39,56 @@
 
 namespace pgp {
 namespace ecdh {
+static bool
+kdf_from_secret(uint8_t *                   kek,
+                size_t                      kek_len,
+                const std::vector<uint8_t> &other_info,
+                const uint8_t *             secret,
+                size_t                      secret_len,
+                pgp_hash_alg_t              hash_alg)
+{
+    char kdf_name[32] = {0};
+    snprintf(
+      kdf_name, sizeof(kdf_name), "SP800-56A(%s)", rnp::Hash_Botan::name_backend(hash_alg));
+    return !botan_kdf(kdf_name,
+                      kek,
+                      kek_len,
+                      secret,
+                      secret_len,
+                      NULL,
+                      0,
+                      other_info.data(),
+                      other_info.size());
+}
+
+static bool
+key_agreement(const ec::Curve *          curve_desc,
+              const mpi &                ec_pubkey,
+              const rnp::botan::Privkey &ec_prvkey,
+              rnp::secure_bytes &        s)
+{
+    const uint8_t *p = ec_pubkey.data();
+    size_t         p_len = ec_pubkey.size();
+
+    if (curve_desc->rnp_curve_id == PGP_CURVE_25519) {
+        if ((p_len != 33) || (p[0] != 0x40)) {
+            return false;
+        }
+        p++;
+        p_len--;
+    }
+
+    s.assign(MAX_CURVE_BYTELEN * 2 + 1, 0);
+    size_t                       s_len = s.size();
+    rnp::botan::op::KeyAgreement op;
+    if (botan_pk_op_key_agreement_create(&op.get(), ec_prvkey.get(), "Raw", 0) ||
+        botan_pk_op_key_agreement(op.get(), s.data(), &s_len, p, p_len, NULL, 0)) {
+        return false;
+    }
+    s.resize(s_len);
+    return true;
+}
+
 // Produces kek of size kek_len which corresponds to length of wrapping key
 static bool
 compute_kek(uint8_t *                   kek,
@@ -49,30 +99,11 @@ compute_kek(uint8_t *                   kek,
             const rnp::botan::Privkey & ec_prvkey,
             const pgp_hash_alg_t        hash_alg)
 {
-    auto * p = ec_pubkey.data();
-    size_t p_len = ec_pubkey.size();
-
-    if (curve_desc->rnp_curve_id == PGP_CURVE_25519) {
-        if ((p_len != 33) || (p[0] != 0x40)) {
-            return false;
-        }
-        p++;
-        p_len--;
-    }
-
-    rnp::secure_bytes            s(MAX_CURVE_BYTELEN * 2 + 1, 0);
-    size_t                       s_len = s.size();
-    rnp::botan::op::KeyAgreement op;
-    if (botan_pk_op_key_agreement_create(&op.get(), ec_prvkey.get(), "Raw", 0) ||
-        botan_pk_op_key_agreement(op.get(), s.data(), &s_len, p, p_len, NULL, 0)) {
+    rnp::secure_bytes s;
+    if (!key_agreement(curve_desc, ec_pubkey, ec_prvkey, s)) {
         return false;
     }
-
-    char kdf_name[32] = {0};
-    snprintf(
-      kdf_name, sizeof(kdf_name), "SP800-56A(%s)", rnp::Hash_Botan::name_backend(hash_alg));
-    return !botan_kdf(
-      kdf_name, kek, kek_len, s.data(), s_len, NULL, 0, other_info.data(), other_info.size());
+    return kdf_from_secret(kek, kek_len, other_info, s.data(), s.size(), hash_alg);
 }
 
 static bool
@@ -166,6 +197,42 @@ validate_key(rnp::RNG &rng, const ec::Key &key, bool secret)
     return RNP_SUCCESS;
 }
 
+bool
+x25519_pubkey_matches_secret(const ec::Key &key)
+{
+    if (key.curve != PGP_CURVE_25519) {
+        return true;
+    }
+    if ((key.p.size() != 33) || (key.p[0] != 0x40) || (key.x.size() != 32)) {
+        return false;
+    }
+
+    /* Botan tweaks the secret key bits while calculating the public key, so it would not
+     * match the stored one if the latter was calculated from the non-tweaked scalar. */
+    rnp::botan::Privkey prkey;
+    if (!load_secret_key(prkey, key)) {
+        return false;
+    }
+    rnp::botan::Pubkey pukey;
+    if (botan_privkey_export_pubkey(&pukey.get(), prkey.get())) {
+        return false;
+    }
+    /* Botan returns the public key in the little-endian order, which is the way it is stored
+     * in the mpi after the 0x40 prefix, see Key::generate_x25519() */
+    rnp::secure_array<uint8_t, 32> pubkey;
+#if BOTAN_VERSION_CODE >= BOTAN_VERSION_CODE_FOR(3, 6, 0)
+    rnp_botan_view_buf pubkey_vb{pubkey.data(), pubkey.size()};
+    if (botan_pubkey_view_raw(pukey.get(), &pubkey_vb, rnp_botan_view_bin)) {
+        return false;
+    }
+#else
+    if (botan_pubkey_x25519_get_pubkey(pukey.get(), pubkey.data())) {
+        return false;
+    }
+#endif
+    return !memcmp(pubkey.data(), key.p.data() + 1, pubkey.size());
+}
+
 rnp_result_t
 encrypt_pkcs5(rnp::RNG &rng, Encrypted &out, const rnp::secure_bytes &in, const ec::Key &key)
 {
@@ -194,7 +261,8 @@ encrypt_pkcs5(rnp::RNG &rng, Encrypted &out, const rnp::secure_bytes &in, const 
     const size_t kek_len = pgp_key_size(key.key_wrap_alg);
     auto         other_info =
       kdf_other_info_serialize(*curve_desc, out.fp, key.kdf_hash_alg, key.key_wrap_alg);
-    assert(other_info.size() == curve_desc->OID.size() + 46);
+    /* the fingerprint is 20 octets for a v4 key and 32 for a v6 key */
+    assert(other_info.size() == curve_desc->OID.size() + 26 + out.fp.size());
 
     rnp::botan::Privkey eph_prv_key;
     int                 res = 0;
@@ -222,7 +290,7 @@ encrypt_pkcs5(rnp::RNG &rng, Encrypted &out, const rnp::secure_bytes &in, const 
     size_t mlen = ECDH_WRAPPED_KEY_SIZE;
     out.m.resize(ECDH_WRAPPED_KEY_SIZE);
 #if defined(CRYPTO_BACKEND_BOTAN3)
-    char name[16];
+    char name[32];
     snprintf(name, sizeof(name), "AES-%zu", 8 * kek_len);
     if (botan_nist_kw_enc(name, 0, m.data(), m.size(), kek, kek_len, out.m.data(), &mlen)) {
 #else
@@ -254,6 +322,32 @@ encrypt_pkcs5(rnp::RNG &rng, Encrypted &out, const rnp::secure_bytes &in, const 
     return RNP_SUCCESS;
 }
 
+static rnp_result_t
+decrypt_with_kek(rnp::secure_bytes &out,
+                 const Encrypted &  in,
+                 const uint8_t *    kek,
+                 size_t             kek_len)
+{
+    size_t deckey_len = MAX_SESSION_KEY_SIZE;
+    out.resize(deckey_len);
+#if defined(CRYPTO_BACKEND_BOTAN3)
+    char name[32];
+    snprintf(name, sizeof(name), "AES-%zu", 8 * kek_len);
+    if (botan_nist_kw_dec(
+          name, 0, in.m.data(), in.m.size(), kek, kek_len, out.data(), &deckey_len)) {
+#else
+    if (botan_key_unwrap3394(
+          in.m.data(), in.m.size(), kek, kek_len, out.data(), &deckey_len)) {
+#endif
+        return RNP_ERROR_GENERIC;
+    }
+    out.resize(deckey_len);
+    if (!unpad_pkcs7(out)) {
+        return RNP_ERROR_GENERIC;
+    }
+    return RNP_SUCCESS;
+}
+
 rnp_result_t
 decrypt_pkcs5(rnp::secure_bytes &out, const Encrypted &in, const ec::Key &key)
 {
@@ -277,7 +371,8 @@ decrypt_pkcs5(rnp::secure_bytes &out, const Encrypted &in, const ec::Key &key)
 
     // See 13.5 of RFC 4880 for definition of other_info_size
     auto other_info = kdf_other_info_serialize(*curve_desc, in.fp, kdf_hash, wrap_alg);
-    assert(other_info.size() == curve_desc->OID.size() + 46);
+    /* the fingerprint is 20 octets for a v4 key and 32 for a v6 key */
+    assert(other_info.size() == curve_desc->OID.size() + 26 + in.fp.size());
 
     rnp::botan::Privkey prv_key;
     if (!load_secret_key(prv_key, key)) {
@@ -296,24 +391,73 @@ decrypt_pkcs5(rnp::secure_bytes &out, const Encrypted &in, const ec::Key &key)
         return RNP_ERROR_GENERIC;
     }
 
-    size_t deckey_len = MAX_SESSION_KEY_SIZE;
-    out.resize(deckey_len);
-#if defined(CRYPTO_BACKEND_BOTAN3)
-    char name[16];
-    snprintf(name, sizeof(name), "AES-%zu", 8 * kek_len);
-    if (botan_nist_kw_dec(
-          name, 0, in.m.data(), in.m.size(), kek.data(), kek_len, out.data(), &deckey_len)) {
-#else
-    if (botan_key_unwrap3394(
-          in.m.data(), in.m.size(), kek.data(), kek_len, out.data(), &deckey_len)) {
-#endif
+    return decrypt_with_kek(out, in, kek.data(), kek_len);
+}
+
+rnp_result_t
+derive_shared_secret(const ec::Key &key, const Encrypted &in, rnp::secure_bytes &secret)
+{
+    auto curve_desc = ec::Curve::get(key.curve);
+    if (!curve_desc) {
+        RNP_LOG("unknown curve");
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
+    rnp::botan::Privkey prv_key;
+    if (!load_secret_key(prv_key, key)) {
+        RNP_LOG("failed to load ecdh secret key");
         return RNP_ERROR_GENERIC;
     }
-    out.resize(deckey_len);
-    if (!unpad_pkcs7(out)) {
+    if (!key_agreement(curve_desc, in.p, prv_key, secret)) {
         return RNP_ERROR_GENERIC;
     }
     return RNP_SUCCESS;
+}
+
+rnp_result_t
+decrypt_pkcs5_with_secret(rnp::secure_bytes &      out,
+                          const Encrypted &        in,
+                          const ec::Key &          key,
+                          const rnp::secure_bytes &shared_secret)
+{
+    auto curve_desc = ec::Curve::get(key.curve);
+    if (!curve_desc) {
+        RNP_LOG("unknown curve");
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
+
+    auto wrap_alg = key.key_wrap_alg;
+    auto kdf_hash = key.kdf_hash_alg;
+    /* Ensure that AES is used for wrapping */
+    if (!pgp_is_sa_aes(wrap_alg)) {
+        RNP_LOG("non-aes wrap algorithm");
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
+    if (!shared_secret.size()) {
+        return RNP_ERROR_GENERIC;
+    }
+
+    // See 13.5 of RFC 4880 for definition of other_info_size
+    auto other_info = kdf_other_info_serialize(*curve_desc, in.fp, kdf_hash, wrap_alg);
+    /* the fingerprint is 20 octets for a v4 key and 32 for a v6 key */
+    assert(other_info.size() == curve_desc->OID.size() + 26 + in.fp.size());
+
+    // Size of SHA-256 or smaller
+    rnp::secure_array<uint8_t, MAX_SYMM_KEY_SIZE> kek;
+
+    /* Security: Always return same error code in case kdf_from_secret,
+     *           botan_key_unwrap3394 or unpad_pkcs7 fails
+     */
+    size_t kek_len = pgp_key_size(wrap_alg);
+    if (!kdf_from_secret(kek.data(),
+                         kek_len,
+                         other_info,
+                         shared_secret.data(),
+                         shared_secret.size(),
+                         kdf_hash)) {
+        return RNP_ERROR_GENERIC;
+    }
+
+    return decrypt_with_kek(out, in, kek.data(), kek_len);
 }
 
 } // namespace ecdh

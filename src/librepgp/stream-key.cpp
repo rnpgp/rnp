@@ -44,6 +44,7 @@
 #include "stream-armor.h"
 #include "stream-packet.h"
 #include "stream-sig.h"
+#include "packet_metadata.hpp"
 #include "types.h"
 #include "key.hpp"
 #include "crypto/signatures.h"
@@ -175,6 +176,28 @@ skip_ignorable_packets(pgp_source_t &src)
     return pkt >= 0;
 }
 
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+/* Skips ignorable packets at a transferable-key boundary, stopping at a
+ * persistent symmetric key packet: type 40 is among the non-critical
+ * types but may be a parseable key at the boundary, so it is left for
+ * process_pgp_key() instead of being skipped. */
+static bool
+skip_ignorable_packets_no_psk(pgp_source_t &src)
+{
+    int pkt = stream_pkt_type(src);
+    while (pkt_is_ignorable(pkt) && (pkt != PGP_PKT_PERSISTENT_SYMMETRIC_KEY)) {
+        uint64_t ppos = src.readb;
+        RNP_LOG("skipping non-critical packet %d at %" PRIu64, pkt, ppos);
+        if (stream_skip_packet(&src)) {
+            RNP_LOG("failed to skip packet at %" PRIu64, ppos);
+            return false;
+        }
+        pkt = stream_pkt_type(src);
+    }
+    return pkt >= 0;
+}
+#endif
+
 static rnp_result_t
 process_pgp_key_signatures(pgp_source_t &src, pgp::pkt::Signatures &sigs, bool skiperrors)
 {
@@ -271,14 +294,27 @@ process_pgp_key_auto(pgp_source_t &          src,
 {
     key = {};
     uint64_t srcpos = src.readb;
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* A type-40 packet at a transferable-key boundary may be a persistent
+     * symmetric key (draft-ietf-openpgp-persistent-symmetric-keys), so it
+     * must not be skipped as an unknown non-critical packet: the boundary
+     * skip stops at it and process_pgp_key() below attempts to read it as
+     * a key, falling back to the non-critical skip if it does not parse. */
+    if (!skip_ignorable_packets_no_psk(src) && src.error()) {
+        return RNP_ERROR_READ;
+    }
+#else
     if (!skip_ignorable_packets(src) && src.error()) {
         return RNP_ERROR_READ;
     }
+#endif
     int ptag = stream_pkt_type(src);
     if (ptag <= 0) {
         /* eof or invalid header: only ignorable packets were skipped, if any */
         RNP_LOG("wrong key tag: %d at pos %" PRIu64, ptag, src.readb);
-        return (ptag == 0) ? RNP_ERROR_BAD_STATE : RNP_ERROR_BAD_FORMAT;
+        /* If nothing was read at all there is no progress a permissive caller could
+         * skip past, so report it as a bad state rather than a skippable format error. */
+        return (!ptag || (srcpos == src.readb)) ? RNP_ERROR_BAD_STATE : RNP_ERROR_BAD_FORMAT;
     }
     if (is_subkey_pkt(ptag) && allowsub) {
         pgp_transferable_subkey_t subkey;
@@ -350,11 +386,21 @@ process_pgp_keys(pgp_source_t &src, pgp_key_sequence_t &keys, bool skiperrors)
             break;
         }
         /* RFC 9580, 4.3: ignore unknown non-critical and padding packets anywhere
-         * in the sequence */
+         * in the sequence. A type-40 packet may be a persistent symmetric key,
+         * so it is not skipped here: process_pgp_key_auto() below attempts to
+         * parse it and falls back to the non-critical skip if it does not
+         * parse (draft-ietf-openpgp-persistent-symmetric-keys). */
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+        if (!skip_ignorable_packets_no_psk(armor.src()) && armor.error()) {
+            keys.keys.clear();
+            return RNP_ERROR_READ;
+        }
+#else
         if (!skip_ignorable_packets(armor.src()) && armor.error()) {
             keys.keys.clear();
             return RNP_ERROR_READ;
         }
+#endif
         if (armor.eof()) {
             break;
         }
@@ -409,7 +455,25 @@ process_pgp_key(pgp_source_t &src, pgp_transferable_key_t &key, bool skiperrors)
         return RNP_ERROR_BAD_FORMAT;
     }
 
-    rnp_result_t ret = key.key.parse(armor.src());
+    rnp_result_t ret = RNP_ERROR_GENERIC;
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    if (ptag == PGP_PKT_PERSISTENT_SYMMETRIC_KEY) {
+        /* a malformed type-40 packet may throw during parsing; per RFC 9580,
+         * 4.3 it is non-critical, so treat any parse failure as ignorable */
+        try {
+            ret = key.key.parse(armor.src());
+        } catch (const std::exception &e) {
+            RNP_LOG("unparsable persistent symmetric key packet at %" PRIu64 ": %s",
+                    keypos,
+                    e.what());
+            key.key = {};
+            return RNP_ERROR_NOT_SUPPORTED;
+        }
+    } else
+#endif
+    {
+        ret = key.key.parse(armor.src());
+    }
     if (ret == RNP_ERROR_NOT_SUPPORTED) {
         /* unknown or unsupported-in-this-build key algorithm: skip the rest of
          * this transferable key (user ids, subkeys) and let the caller continue
@@ -426,10 +490,68 @@ process_pgp_key(pgp_source_t &src, pgp_transferable_key_t &key, bool skiperrors)
         return ret;
     }
     if (ret) {
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+        if (ptag == PGP_PKT_PERSISTENT_SYMMETRIC_KEY) {
+            /* RFC 9580, 4.3: type ID 40 is non-critical. A type-40 packet that
+             * does not parse as a persistent symmetric key packet — another
+             * draft revision, or a producer using the ID for something else —
+             * is ignored, and loading continues with the next transferable key.
+             * The failed parse consumed the whole packet. */
+            RNP_LOG("ignoring unparsable persistent symmetric key packet at %" PRIu64, keypos);
+            key.key = {};
+            return RNP_ERROR_NOT_SUPPORTED;
+        }
+#endif
         RNP_LOG("failed to parse key pkt at %" PRIu64, keypos);
         key.key = {};
         return ret;
     }
+
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    if (ptag == PGP_PKT_PERSISTENT_SYMMETRIC_KEY) {
+        /* Section 6 of the draft: a persistent symmetric key Transferable
+         * Secret Key consists of exactly one packet. Trust packets,
+         * direct-key signatures, user IDs/attributes and subkeys MUST NOT
+         * follow it, and implementations MUST reject such a key. Per the
+         * non-critical status of the packet type the key is skipped and
+         * the load continues with the next transferable key. */
+        bool forbidden = false;
+        while (true) {
+            int next = stream_pkt_type(armor.src());
+            if ((next <= 0) || is_primary_key_pkt(next)) {
+                break;
+            }
+            if ((next == PGP_PKT_TRUST) || (next == PGP_PKT_SIGNATURE) ||
+                (next == PGP_PKT_USER_ID) || (next == PGP_PKT_USER_ATTR) ||
+                is_subkey_pkt(next)) {
+                forbidden = true;
+                break;
+            }
+            /* padding or an unknown non-critical packet (41-63): skip the
+             * single packet, so a following persistent symmetric key
+             * packet is not consumed with it */
+            if (!skip_pgp_packets(armor.src(), {(pgp_pkt_type_t) next})) {
+                return RNP_ERROR_READ;
+            }
+        }
+        if (forbidden) {
+            RNP_LOG("persistent symmetric key at %" PRIu64
+                    " is followed by packets forbidden by the draft; "
+                    "rejecting the key",
+                    keypos);
+            skip_pgp_packets(armor.src(),
+                             {PGP_PKT_TRUST,
+                              PGP_PKT_SIGNATURE,
+                              PGP_PKT_USER_ID,
+                              PGP_PKT_USER_ATTR,
+                              PGP_PKT_PUBLIC_SUBKEY,
+                              PGP_PKT_SECRET_SUBKEY});
+            key.key = {};
+            return RNP_ERROR_NOT_SUPPORTED;
+        }
+        return RNP_SUCCESS;
+    }
+#endif
 
     if (!skip_pgp_packets(armor.src(), {PGP_PKT_TRUST})) {
         return RNP_ERROR_READ;
@@ -1142,8 +1264,8 @@ pgp_key_pkt_t::make_s2k_params(pgp_packet_body_t &hbody)
     switch (sec_protection.s2k.usage) {
     case PGP_S2KU_NONE:
         break;
-    case PGP_S2KU_ENCRYPTED_AND_HASHED:
-    case PGP_S2KU_ENCRYPTED: {
+    case PGP_S2KU_ENCRYPTED:
+    case PGP_S2KU_ENCRYPTED_AND_HASHED: {
         hbody.add_byte(sec_protection.symm_alg);
         hbody.add(sec_protection.s2k, version);
         if (sec_protection.s2k.specifier != PGP_S2KS_EXPERIMENTAL) {
@@ -1249,20 +1371,7 @@ pgp_key_pkt_t::parse(pgp_source_t &src)
         RNP_LOG("unable to retrieve key packet version");
         return RNP_ERROR_BAD_FORMAT;
     }
-    switch (ver) {
-    case PGP_V2:
-        FALLTHROUGH_STATEMENT;
-    case PGP_V3:
-        FALLTHROUGH_STATEMENT;
-    case PGP_V4:
-        FALLTHROUGH_STATEMENT;
-    case PGP_V5:
-        break;
-#if defined(ENABLE_CRYPTO_REFRESH)
-    case PGP_V6:
-        break;
-#endif
-    default:
+    if (!pgp::packet_spec((pgp_pkt_type_t) atag).supports_version(ver)) {
         RNP_LOG("wrong key packet version");
         return RNP_ERROR_BAD_FORMAT;
     }
@@ -1281,6 +1390,19 @@ pgp_key_pkt_t::parse(pgp_source_t &src)
         return RNP_ERROR_BAD_FORMAT;
     }
     alg = (pgp_pubkey_alg_t) analg;
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    if (tag == PGP_PKT_PERSISTENT_SYMMETRIC_KEY) {
+        /* draft-ietf-openpgp-persistent-symmetric-keys: only version 6 is
+         * defined (enforced by the packet metadata), the algorithm field is
+         * the special algorithm ID 0, and the body layout is identical to the
+         * v6 secret key packet. */
+        if (analg != 0) {
+            RNP_LOG("persistent symmetric key packet must use algorithm ID 0");
+            return RNP_ERROR_BAD_FORMAT;
+        }
+        alg = PGP_PKA_PERSISTENT_SYMMETRIC;
+    }
+#endif
     material = pgp::KeyMaterial::create(alg);
     if (!material) {
         /* Unknown or unsupported-in-this-build algorithm (for example a PQC
@@ -1361,6 +1483,18 @@ pgp_key_pkt_t::parse(pgp_source_t &src)
 #endif
         sec_protection.s2k.usage = (pgp_s2k_usage_t) usage;
         sec_protection.cipher_mode = PGP_CIPHER_MODE_CFB;
+
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+        /* Protected persistent symmetric key material MUST use AEAD
+         * (S2K usage 253); legacy CFB protection is not permitted. */
+        if ((tag == PGP_PKT_PERSISTENT_SYMMETRIC_KEY) &&
+            (sec_protection.s2k.usage != PGP_S2KU_NONE) &&
+            (sec_protection.s2k.usage != PGP_S2KU_AEAD)) {
+            RNP_LOG("persistent symmetric key material must use AEAD protection "
+                    "or be unprotected");
+            return RNP_ERROR_BAD_FORMAT;
+        }
+#endif
 
         /* v5 s2k length, ignored for now */
         if (version == PGP_V5) {
@@ -1516,7 +1650,9 @@ pgp_key_pkt_t::fill_hashed_data()
     pgp_packet_body_t hbody(PGP_PKT_RESERVED);
     hbody.add_byte(version);
     hbody.add_uint32(creation_time);
-    hbody.add_byte(alg);
+    /* The persistent symmetric algorithm's wire ID is 0; the internal
+     * representation is PGP_PKA_PERSISTENT_SYMMETRIC. */
+    hbody.add_byte(alg == PGP_PKA_PERSISTENT_SYMMETRIC ? 0 : alg);
 
     /* Algorithm specific fields */
     pgp_packet_body_t alg_spec_fields(PGP_PKT_RESERVED);

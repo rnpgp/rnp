@@ -27,8 +27,9 @@
 #include "keygen.hpp"
 #include <cassert>
 #include <algorithm>
-#include <rnp/rnp.h> // RNP_ALGNAME_* (and their RNP_EXPERIMENTAL_* guards)
+#include <rnp/rnp.h> // RNP_ALGNAME_* (and their RNP_* feature guards)
 #include "librekey/key_store_g10.h"
+#include "crypto/alg_registry.h"
 
 namespace rnp {
 KeygenParams::KeygenParams(pgp_pubkey_alg_t alg, SecurityContext &ctx)
@@ -39,6 +40,12 @@ KeygenParams::KeygenParams(pgp_pubkey_alg_t alg, SecurityContext &ctx)
         version_ = PGP_V6;
     }
 #endif
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    /* the persistent symmetric key packet is defined for version 6 only */
+    if (alg == PGP_PKA_PERSISTENT_SYMMETRIC) {
+        version_ = PGP_V6;
+    }
+#endif
     key_params_ = pgp::KeyParams::create(alg);
 }
 
@@ -46,7 +53,8 @@ void
 KeygenParams::check_defaults() noexcept
 {
     if (hash_ == PGP_HASH_UNKNOWN) {
-        hash_ = alg_ == PGP_PKA_SM2 ? PGP_HASH_SM3 : DEFAULT_PGP_HASH_ALG;
+        int def = registry::keygen_default_hash(static_cast<unsigned>(alg_));
+        hash_ = def ? static_cast<pgp_hash_alg_t>(def) : DEFAULT_PGP_HASH_ALG;
     }
 
     pgp_hash_alg_t min_hash = key_params_->min_hash();
@@ -62,6 +70,12 @@ KeygenParams::validate() const noexcept
 #if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
     if (Key::is_pqc_v6_only_alg(alg()) && (version() < PGP_V6)) {
         RNP_LOG("Algorithm %d requires a version 6 key", (int) alg());
+        return false;
+    }
+#endif
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    if ((alg() == PGP_PKA_PERSISTENT_SYMMETRIC) && (version() != PGP_V6)) {
+        RNP_LOG("Persistent symmetric keys require the version 6 packet format");
         return false;
     }
 #endif
@@ -91,8 +105,12 @@ KeygenParams::validate(const CertParams &cert) const noexcept
         RNP_LOG("usage not permitted for pk algorithm");
         return false;
     }
-    // require a userid
+    // require a userid for v4 keys (user IDs are optional for v6 certificates)
+#if defined(ENABLE_CRYPTO_REFRESH)
+    if (cert.userid.empty() && (version() < PGP_V6)) {
+#else
     if (cert.userid.empty()) {
+#endif
         RNP_LOG("userid is required for primary key");
         return false;
     }
@@ -114,41 +132,6 @@ KeygenParams::validate(const BindingParams &binding) const noexcept
     return validate();
 }
 
-static const id_str_pair pubkey_alg_map[] = {
-  {PGP_PKA_RSA, "RSA (Encrypt or Sign)"},
-  {PGP_PKA_RSA_ENCRYPT_ONLY, "RSA Encrypt-Only"},
-  {PGP_PKA_RSA_SIGN_ONLY, "RSA Sign-Only"},
-  {PGP_PKA_ELGAMAL, "Elgamal (Encrypt-Only)"},
-  {PGP_PKA_DSA, "DSA"},
-  {PGP_PKA_ECDH, "ECDH"},
-  {PGP_PKA_ECDSA, "ECDSA"},
-  {PGP_PKA_EDDSA, "EdDSA"},
-  {PGP_PKA_SM2, "SM2"},
-#if defined(ENABLE_CRYPTO_REFRESH)
-  {PGP_PKA_ED25519, "ED25519"},
-  {PGP_PKA_X25519, "X25519"},
-#endif
-#if defined(ENABLE_PQC)
-  {PGP_PKA_KYBER768_X25519, RNP_ALGNAME_KYBER768_X25519},
-#endif
-#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
-  {PGP_PKA_KYBER1024_X448, RNP_ALGNAME_KYBER1024_X448},
-  {PGP_PKA_KYBER768_P384, RNP_ALGNAME_KYBER768_P384},
-  {PGP_PKA_KYBER1024_P521, RNP_ALGNAME_KYBER1024_P521},
-  {PGP_PKA_KYBER768_BP384, RNP_ALGNAME_KYBER768_BP384},
-  {PGP_PKA_KYBER1024_BP512, RNP_ALGNAME_KYBER1024_BP512},
-  {PGP_PKA_DILITHIUM3_ED25519, RNP_ALGNAME_DILITHIUM3_ED25519},
-  {PGP_PKA_DILITHIUM5_ED448, RNP_ALGNAME_DILITHIUM5_ED448},
-  {PGP_PKA_DILITHIUM3_P384, RNP_ALGNAME_DILITHIUM3_P384},
-  {PGP_PKA_DILITHIUM5_P521, RNP_ALGNAME_DILITHIUM5_P521},
-  {PGP_PKA_DILITHIUM3_BP384, RNP_ALGNAME_DILITHIUM3_BP384},
-  {PGP_PKA_DILITHIUM5_BP512, RNP_ALGNAME_DILITHIUM5_BP512},
-  {PGP_PKA_SPHINCSPLUS_SHAKE_128f, RNP_ALGNAME_SPHINCSPLUS_SHAKE_128f},
-  {PGP_PKA_SPHINCSPLUS_SHAKE_128s, RNP_ALGNAME_SPHINCSPLUS_SHAKE_128s},
-  {PGP_PKA_SPHINCSPLUS_SHAKE_256s, RNP_ALGNAME_SPHINCSPLUS_SHAKE_256s},
-#endif
-  {0, NULL}};
-
 bool
 KeygenParams::generate(pgp_key_pkt_t &seckey, bool primary)
 {
@@ -162,7 +145,15 @@ KeygenParams::generate(pgp_key_pkt_t &seckey, bool primary)
         RNP_LOG("Unsupported key algorithm: %d", alg());
         return false;
     }
-    seckey.tag = primary ? PGP_PKT_SECRET_KEY : PGP_PKT_SECRET_SUBKEY;
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    if (alg() == PGP_PKA_PERSISTENT_SYMMETRIC) {
+        /* a persistent symmetric key is a standalone packet (no public key,
+         * no primary/subkey split, v6 only) */
+        seckey.version = PGP_V6;
+        seckey.tag = PGP_PKT_PERSISTENT_SYMMETRIC_KEY;
+    } else
+#endif
+        seckey.tag = primary ? PGP_PKT_SECRET_KEY : PGP_PKT_SECRET_SUBKEY;
 
     if (!seckey.material->generate(ctx(), key_params())) {
         return false;
@@ -233,6 +224,12 @@ KeygenParams::generate(CertParams &cert,
 {
     primary_sec = {};
     primary_pub = {};
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    if (alg() == PGP_PKA_PERSISTENT_SYMMETRIC) {
+        RNP_LOG("Persistent symmetric keys have no primary key certificate");
+        return false;
+    }
+#endif
 
     // merge some defaults in
     check_defaults();
@@ -256,7 +253,9 @@ KeygenParams::generate(CertParams &cert,
         sec.add_direct_sig(cert, hash(), ctx(), &pub);
     }
 #endif
-    sec.add_uid_cert(cert, hash(), ctx(), &pub);
+    if (!cert.userid.empty()) {
+        sec.add_uid_cert(cert, hash(), ctx(), &pub);
+    }
 
     switch (secformat) {
     case KeyFormat::GPG:
@@ -298,6 +297,13 @@ KeygenParams::generate(BindingParams &                binding,
         RNP_LOG("invalid parameters");
         return false;
     }
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    if ((alg() == PGP_PKA_PERSISTENT_SYMMETRIC) ||
+        (primary_sec.alg() == PGP_PKA_PERSISTENT_SYMMETRIC)) {
+        RNP_LOG("Persistent symmetric keys cannot have subkeys");
+        return false;
+    }
+#endif
     if (version() != primary_pub.version()) {
         RNP_LOG("Subkey version (%d) must match primary key version (%d)",
                 (int) version(),
@@ -421,7 +427,12 @@ void
 UserPrefs::check_defaults(pgp_version_t version, pgp_pubkey_alg_t pk_alg)
 {
     if (symm_algs.empty()) {
-        symm_algs = {PGP_SA_AES_256, PGP_SA_AES_192, PGP_SA_AES_128};
+        unsigned ids[8];
+        size_t   count = registry::default_algorithm_ids(
+          registry::AlgType::SymmetricCipher, ids, sizeof(ids) / sizeof(ids[0]));
+        for (size_t i = 0; i < count; i++) {
+            symm_algs.push_back(static_cast<uint8_t>(ids[i]));
+        }
     }
     if (hash_algs.empty()) {
 #if defined(ENABLE_PQC)
@@ -434,7 +445,12 @@ UserPrefs::check_defaults(pgp_version_t version, pgp_pubkey_alg_t pk_alg)
         } else
 #endif
         {
-            hash_algs = {PGP_HASH_SHA256, PGP_HASH_SHA384, PGP_HASH_SHA512, PGP_HASH_SHA224};
+            unsigned ids[8];
+            size_t   count = registry::default_algorithm_ids(
+              registry::AlgType::Hash, ids, sizeof(ids) / sizeof(ids[0]));
+            for (size_t i = 0; i < count; i++) {
+                hash_algs.push_back(static_cast<uint8_t>(ids[i]));
+            }
         }
     }
     if (z_algs.empty()) {
@@ -454,9 +470,10 @@ UserPrefs::check_defaults(pgp_version_t version, pgp_pubkey_alg_t pk_alg)
          * include the pair AES-256 with OCB in the Preferred AEAD Ciphersuites
          * subpacket. v6 keys get the full matrix; v4 PQ keys (only
          * ML-KEM-768+X25519 is valid for v4) get at minimum AES-256+OCB. */
+        unsigned aead = registry::default_algorithm_id(registry::AlgType::Aead);
         for (auto sym_alg : symm_algs) {
             aead_prefs.push_back(sym_alg);
-            aead_prefs.push_back(PGP_AEAD_OCB);
+            aead_prefs.push_back(static_cast<uint8_t>(aead));
         }
     }
 #endif
@@ -471,10 +488,15 @@ CertParams::check_defaults(const KeygenParams &params)
         // set some default key flags if none are provided
         flags = pgp_pk_alg_capabilities(params.alg());
     }
+#if defined(ENABLE_CRYPTO_REFRESH)
+    if (userid.empty() && (params.version() < PGP_V6)) {
+#else
     if (userid.empty()) {
-        std::string alg = id_str_pair::lookup(pubkey_alg_map, params.alg());
+#endif
+        const char *label = registry::pk_keygen_label(static_cast<unsigned>(params.alg()));
+        std::string alg = label ? label : "unknown";
         std::string bits = std::to_string(params.key_params().bits());
-        std::string name = getenv_logname() ? getenv_logname() : "";
+        std::string name = getenv_logname();
         /* Awkward but better then sprintf */
         userid = alg + " " + bits + "-bit key <" + name + "@localhost>";
     }

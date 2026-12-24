@@ -34,7 +34,9 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include "crypto/alg_registry.h"
 #include <string>
+#include <system_error>
 #include <vector>
 #include <iterator>
 #include <cassert>
@@ -55,11 +57,14 @@
 
 #ifdef _WIN32
 #include <crtdbg.h>
+#include <fcntl.h>
+#include <io.h>
 #endif
 
 #include "fficli.h"
 #include "str-utils.h"
 #include "file-utils.h"
+#include "env-utils.h"
 #include "time-utils.h"
 #include "defaults.h"
 
@@ -68,6 +73,12 @@
 #else
 #include <regex>
 #endif
+
+/* CLI output files are written through a temporary file in the target
+ * directory and renamed when the operation succeeds, so a failed operation
+ * does not leave a partial output file at the requested path. */
+#undef RNP_OUTPUT_FILE_OVERWRITE
+#define RNP_OUTPUT_FILE_OVERWRITE ((1U << 0) | RNP_OUTPUT_FILE_RANDOM)
 
 #ifdef HAVE_SYS_RESOURCE_H
 /* When system resource consumption limit controls are available this
@@ -200,18 +211,18 @@ set_pass_fd(FILE **file, int passfd)
 }
 
 static char *
-ptimestr(char *dest, size_t size, time_t t)
+ptimestr(char *out, size_t out_size, time_t when)
 {
     struct tm tm = {};
-    rnp_gmtime(t, tm);
-    (void) snprintf(dest,
-                    size,
-                    "%s%04d-%02d-%02d",
-                    rnp_y2k38_warning(t) ? ">=" : "",
-                    tm.tm_year + 1900,
-                    tm.tm_mon + 1,
-                    tm.tm_mday);
-    return dest;
+    rnp_gmtime(when, tm);
+    /* Format the UTC date in the historical "%Y-%m-%d" form used by the CLI
+     * output and tests; the prefix marks timestamps beyond the 32-bit range. */
+    const int   year = tm.tm_year + 1900;
+    const int   month = tm.tm_mon + 1;
+    const int   mday = tm.tm_mday;
+    const char *prefix = rnp_y2k38_warning(when) ? ">=" : "";
+    snprintf(out, out_size, "%s%04d-%02d-%02d", prefix, year, month, mday);
+    return out;
 }
 
 static bool
@@ -669,6 +680,13 @@ cli_rnp_t::init(const rnp_cfg &cfg)
                               RNP_SECURITY_DEFAULT);
     }
 
+    if (cfg_.has(CFG_WEAK_HASH)) {
+        for (const char *alg : {"MD5", "SHA1", "RIPEMD160"}) {
+            rnp_add_security_rule(
+              ffi, RNP_FEATURE_HASH_ALG, alg, RNP_SECURITY_OVERRIDE, 0, RNP_SECURITY_DEFAULT);
+        }
+    }
+
     if (cfg_.has(CFG_ALLOW_OLD_CIPHERS)) {
         auto     now = time(NULL);
         uint64_t from = 0;
@@ -702,6 +720,45 @@ cli_rnp_t::init(const rnp_cfg &cfg)
                               RNP_SECURITY_OVERRIDE,
                               from,
                               RNP_SECURITY_DEFAULT);
+    }
+
+    if (cfg_.has(CFG_ALLOW_LEGACY_ENCRYPTION)) {
+        size_t fips_enabled = 0;
+        rnp_is_fips_mode_enabled(ffi, &fips_enabled);
+        rnp_add_security_rule(ffi,
+                              RNP_FEATURE_PK_ALG,
+                              "RSA",
+                              RNP_SECURITY_OVERRIDE | RNP_SECURITY_ENCRYPT,
+                              0,
+                              RNP_SECURITY_DEFAULT);
+        /* ElGamal remains disabled in FIPS builds. */
+        if (!fips_enabled) {
+            rnp_add_security_rule(ffi,
+                                  RNP_FEATURE_PK_ALG,
+                                  "ELGAMAL",
+                                  RNP_SECURITY_OVERRIDE | RNP_SECURITY_ENCRYPT,
+                                  0,
+                                  RNP_SECURITY_DEFAULT);
+        }
+    }
+
+    if (cfg_.has(CFG_SECURITY_PROFILE)) {
+        const std::string &preset = cfg_.get_str(CFG_SECURITY_PROFILE);
+        uint32_t           value = 0;
+        if (preset == "classical") {
+            value = RNP_SECURITY_PRESET_CLASSICAL;
+        } else if (preset == "hybrid") {
+            value = RNP_SECURITY_PRESET_HYBRID;
+        } else if (preset == "pq-only") {
+            value = RNP_SECURITY_PRESET_PQ_ONLY;
+        } else {
+            ERR_MSG("Unknown security profile preset: %s", preset.c_str());
+            goto done;
+        }
+        if (rnp_ffi_set_security_preset(ffi, value)) {
+            ERR_MSG("Failed to apply security profile preset: %s", preset.c_str());
+            goto done;
+        }
     }
 
     // by default use stdin password provider
@@ -783,8 +840,11 @@ cli_rnp_t::load_keyring(bool secret)
         return true;
     }
 
-    const char * format = secret ? secformat().c_str() : pubformat().c_str();
-    uint32_t     flags = secret ? RNP_LOAD_SAVE_SECRET_KEYS : RNP_LOAD_SAVE_PUBLIC_KEYS;
+    const char *format = secret ? secformat().c_str() : pubformat().c_str();
+    uint32_t    flags = secret ? RNP_LOAD_SAVE_SECRET_KEYS : RNP_LOAD_SAVE_PUBLIC_KEYS;
+    if (cfg_.get_bool(CFG_PERMISSIVE)) {
+        flags |= RNP_LOAD_SAVE_PERMISSIVE;
+    }
     rnp_result_t ret = rnp_load_keys(ffi, format, keyin, flags);
     if (ret) {
         ERR_MSG("Error: failed to load keyring from '%s'", path.c_str());
@@ -1128,6 +1188,121 @@ done:
 }
 
 bool
+cli_rnp_t::add_photo(const std::string &key)
+{
+    const std::string &path = cfg().get_str(CFG_ADD_PHOTO);
+    FILE *             fp = rnp_fopen(path.c_str(), "rb");
+    if (!fp) {
+        ERR_MSG("Failed to open photo file '%s'.", path.c_str());
+        return false;
+    }
+    std::vector<uint8_t> photo;
+    uint8_t              buf[4096];
+    size_t               n = 0;
+    while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) {
+        photo.insert(photo.end(), buf, buf + n);
+    }
+    bool read_err = ferror(fp) != 0;
+    fclose(fp);
+    if (read_err) {
+        ERR_MSG("Failed to read photo file '%s'.", path.c_str());
+        return false;
+    }
+    if (photo.empty()) {
+        ERR_MSG("Photo file '%s' is empty.", path.c_str());
+        return false;
+    }
+
+    std::vector<rnp_key_handle_t> keys;
+    if (!keys_matching(keys, key, CLI_SEARCH_SECRET)) {
+        ERR_MSG("Secret keys matching '%s' not found.", key.c_str());
+        return false;
+    }
+    bool res = false;
+    if (keys.size() > 1) {
+        ERR_MSG("Ambiguous input: too many keys found for '%s'.", key.c_str());
+        goto done;
+    }
+    if (rnp_key_add_photo(
+          keys[0], photo.data(), photo.size(), cfg().get_cstr(CFG_HASH), 0, 0, false)) {
+        ERR_MSG("Failed to add photo ID.");
+        goto done;
+    }
+    res = cli_rnp_save_keyrings(this);
+done:
+    if (res) {
+        cli_rnp_print_key_info(stdout, ffi, keys[0], true, false);
+    }
+    clear_key_handles(keys);
+    return res;
+}
+
+bool
+cli_rnp_t::show_photo(const std::string &key)
+{
+    std::vector<rnp_key_handle_t> keys;
+    if (!keys_matching(keys, key, 0)) {
+        ERR_MSG("Key matching '%s' not found.", key.c_str());
+        return false;
+    }
+    if (keys.size() > 1) {
+        ERR_MSG("Ambiguous input: too many keys found for '%s'.", key.c_str());
+        clear_key_handles(keys);
+        return false;
+    }
+
+    void *   photo = NULL;
+    size_t   photo_size = 0;
+    uint32_t format = 0;
+    bool     found = false;
+    size_t   uid_count = 0;
+    if (!rnp_key_get_uid_count(keys[0], &uid_count)) {
+        for (size_t i = 0; i < uid_count; i++) {
+            rnp_uid_handle_t uid = NULL;
+            if (rnp_key_get_uid_handle_at(keys[0], i, &uid)) {
+                continue;
+            }
+            uint32_t type = 0;
+            if (!rnp_uid_get_type(uid, &type) && (type == RNP_USER_ATTR) &&
+                !rnp_uid_get_photo(uid, &format, &photo, &photo_size)) {
+                found = photo_size > 0;
+            }
+            rnp_uid_handle_destroy(uid);
+            if (found) {
+                break;
+            }
+        }
+    }
+    if (!found) {
+        ERR_MSG("Key '%s' does not have a photo ID.", key.c_str());
+        clear_key_handles(keys);
+        return false;
+    }
+
+    bool               res = false;
+    const std::string &outspec = cfg().get_str(CFG_OUTFILE);
+#ifdef _WIN32
+    /* Image bytes written to stdout must not undergo text-mode newline
+     * translation (0x0A -> 0x0D 0x0A), which would corrupt the image. */
+    if (outspec.empty() || (outspec == "-")) {
+        _setmode(_fileno(stdout), _O_BINARY);
+    }
+#endif
+    rnp_output_t output = cli_rnp_output_to_specifier(*this, outspec);
+    if (output) {
+        size_t written = 0;
+        if (!rnp_output_write(output, photo, photo_size, &written) &&
+            (written == photo_size) && !rnp_output_finish(output)) {
+            res = true;
+        }
+        rnp_output_destroy(output);
+    }
+    rnp_buffer_destroy(photo);
+    clear_key_handles(keys);
+    return res;
+}
+
+bool
 cli_rnp_t::edit_key(const std::string &key)
 {
     int edit_options = 0;
@@ -1139,6 +1314,9 @@ cli_rnp_t::edit_key(const std::string &key)
         edit_options++;
     }
     if (cfg().get_bool(CFG_ADD_SUBKEY)) {
+        edit_options++;
+    }
+    if (cfg().has(CFG_ADD_PHOTO)) {
         edit_options++;
     }
     if (cfg().has(CFG_SET_KEY_EXPIRE)) {
@@ -1163,6 +1341,10 @@ cli_rnp_t::edit_key(const std::string &key)
 
     if (cfg().get_bool(CFG_ADD_SUBKEY)) {
         return add_new_subkey(key);
+    }
+
+    if (cfg().has(CFG_ADD_PHOTO)) {
+        return add_photo(key);
     }
 
     if (cfg().has(CFG_SET_KEY_EXPIRE)) {
@@ -1239,33 +1421,42 @@ cli_rnp_escape_string(const std::string &src)
     return result;
 }
 
-static const std::string alg_aliases[] = {
-  "3DES",         "TRIPLEDES",   "3-DES",        "TRIPLEDES",   "CAST-5",       "CAST5",
-  "AES",          "AES128",      "AES-128",      "AES128",      "AES-192",      "AES192",
-  "AES-256",      "AES256",      "CAMELLIA-128", "CAMELLIA128", "CAMELLIA-192", "CAMELLIA192",
-  "CAMELLIA-256", "CAMELLIA256", "SHA",          "SHA1",        "SHA-1",        "SHA1",
-  "SHA-224",      "SHA224",      "SHA-256",      "SHA256",      "SHA-384",      "SHA384",
-  "SHA-512",      "SHA512",      "RIPEMD-160",   "RIPEMD160"};
-
 const std::string
 cli_rnp_alg_to_ffi(const std::string &alg)
 {
-    size_t count = sizeof(alg_aliases) / sizeof(alg_aliases[0]);
-    assert((count % 2) == 0);
-    for (size_t idx = 0; idx < count; idx += 2) {
-        if (rnp::str_case_eq(alg, alg_aliases[idx])) {
-            return alg_aliases[idx + 1];
-        }
+    const char *name = rnp::registry::canonical_alias(alg.c_str());
+    return name ? name : alg;
+}
+
+bool
+cli_rnp_normalize_hash(const std::string &hash, std::string &normalized)
+{
+    bool        supported = false;
+    std::string alg = cli_rnp_alg_to_ffi(hash);
+    if (rnp_supports_feature(RNP_FEATURE_HASH_ALG, alg.c_str(), &supported) || !supported) {
+        return false;
     }
-    return alg;
+    normalized = std::move(alg);
+    return true;
+}
+
+bool
+cli_rnp_normalize_cipher(const std::string &cipher, std::string &normalized)
+{
+    bool        supported = false;
+    std::string alg = cli_rnp_alg_to_ffi(cipher);
+    if (rnp_supports_feature(RNP_FEATURE_SYMM_ALG, alg.c_str(), &supported) || !supported) {
+        return false;
+    }
+    normalized = std::move(alg);
+    return true;
 }
 
 bool
 cli_rnp_set_hash(rnp_cfg &cfg, const std::string &hash)
 {
-    bool  supported = false;
-    auto &alg = cli_rnp_alg_to_ffi(hash);
-    if (rnp_supports_feature(RNP_FEATURE_HASH_ALG, alg.c_str(), &supported) || !supported) {
+    std::string alg;
+    if (!cli_rnp_normalize_hash(hash, alg)) {
         ERR_MSG("Unsupported hash algorithm: %s", hash.c_str());
         return false;
     }
@@ -1276,9 +1467,8 @@ cli_rnp_set_hash(rnp_cfg &cfg, const std::string &hash)
 bool
 cli_rnp_set_cipher(rnp_cfg &cfg, const std::string &cipher)
 {
-    bool  supported = false;
-    auto &alg = cli_rnp_alg_to_ffi(cipher);
-    if (rnp_supports_feature(RNP_FEATURE_SYMM_ALG, alg.c_str(), &supported) || !supported) {
+    std::string alg;
+    if (!cli_rnp_normalize_cipher(cipher, alg)) {
         ERR_MSG("Unsupported encryption algorithm: %s", cipher.c_str());
         return false;
     }
@@ -1543,11 +1733,15 @@ cli_rnp_save_keyrings(cli_rnp_t *rnp)
             }
         } else {
             if (errno != ENOENT) {
-                ERR_MSG("stat(%s): %s", spath.c_str(), strerror(errno));
+                ERR_MSG("stat(%s): %s",
+                        spath.c_str(),
+                        std::error_code(errno, std::generic_category()).message().c_str());
                 return false;
             }
             if (RNP_MKDIR(spath.c_str(), S_IRWXU) != 0) {
-                ERR_MSG("mkdir(%s, S_IRWXU): %s", spath.c_str(), strerror(errno));
+                ERR_MSG("mkdir(%s, S_IRWXU): %s",
+                        spath.c_str(),
+                        std::error_code(errno, std::generic_category()).message().c_str());
                 return false;
             }
         }
@@ -1560,7 +1754,9 @@ cli_rnp_save_keyrings(cli_rnp_t *rnp)
         rnp_output_destroy(output);
     }
     if (pub_ret) {
-        ERR_MSG("failed to write pubring to path '%s'", ppath.c_str());
+        ERR_MSG("failed to write pubring to path '%s': %s",
+                ppath.c_str(),
+                rnp_result_to_string(pub_ret));
     }
 
     // secret keyring
@@ -1570,7 +1766,9 @@ cli_rnp_save_keyrings(cli_rnp_t *rnp)
         rnp_output_destroy(output);
     }
     if (sec_ret) {
-        ERR_MSG("failed to write secring to path '%s'", spath.c_str());
+        ERR_MSG("failed to write secring to path '%s': %s",
+                spath.c_str(),
+                rnp_result_to_string(sec_ret));
     }
 
     return !pub_ret && !sec_ret;
@@ -1598,6 +1796,12 @@ cli_rnp_generate_key(cli_rnp_t *rnp, const char *username)
         ERR_MSG("Failed to initialize key generation.");
         return false;
     }
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    const bool psk =
+      !strcmp(cfg.get_cstr(CFG_KG_PRIMARY_ALG), RNP_ALGNAME_PERSISTENT_SYMMETRIC);
+#else
+    const bool psk = false;
+#endif
     if (username && rnp_op_generate_set_userid(genkey, username)) {
         ERR_MSG("Failed to set userid.");
         goto done;
@@ -1621,7 +1825,7 @@ cli_rnp_generate_key(cli_rnp_t *rnp, const char *username)
         }
     }
     // TODO : set DSA qbits
-    if (rnp_op_generate_set_hash(genkey, cfg.get_cstr(CFG_KG_HASH))) {
+    if (!psk && rnp_op_generate_set_hash(genkey, cfg.get_cstr(CFG_KG_HASH))) {
         ERR_MSG("Failed to set hash algorithm.");
         goto done;
     }
@@ -1639,8 +1843,8 @@ cli_rnp_generate_key(cli_rnp_t *rnp, const char *username)
     }
 
     if (!cfg.has(CFG_KG_SUBKEY_ALG)) {
-        res = true;
-        goto done;
+        /* No subkey was requested: protect and save the primary key below. */
+        goto protect;
     }
 
     rnp_op_generate_destroy(genkey);
@@ -1727,6 +1931,7 @@ cli_rnp_generate_key(cli_rnp_t *rnp, const char *username)
     }
 #endif
 
+protect:
     // protect
 #if defined(ENABLE_PQC)
     for (auto key : {primary, subkey, subkey2}) {
@@ -2042,6 +2247,8 @@ rnp_cfg_set_ks_info(rnp_cfg &cfg)
     if (homedir.empty()) {
         homedir = rnp::path::HOME();
         defhomedir = true;
+    } else {
+        homedir = rnp::path::expand_tilde(homedir);
     }
 
     /* Check whether $HOME or homedir exists and is writable */
@@ -2057,10 +2264,14 @@ rnp_cfg_set_ks_info(rnp_cfg &cfg)
          * non-existent path). Warn but continue — the operation will
          * report a meaningful error if it needs the keystore. */
         ERR_MSG("Home directory '%s' does not exist or is not writable!", homedir.c_str());
-    } else if (rnp_access(homedir.c_str(), R_OK | W_OK)) {
-        /* Directory exists but is not writable */
-        ERR_MSG("Home directory '%s' does not exist or is not writable!", homedir.c_str());
-        return false;
+    } else if (!rnp_dir_writable(homedir.c_str())) {
+        /* Directory exists but is not writable: do not fail here, since read-only
+         * operations (listing keys, verifying signatures, etc.) do not need to update
+         * the keystore. Operations which write to the keystore will report the failure
+         * themselves, see cli_rnp_save_keyrings(). */
+        ERR_MSG("Warning: home directory '%s' is not writable, so the keystore cannot be "
+                "modified.",
+                homedir.c_str());
     }
 
     /* creating home dir if needed */
@@ -2138,7 +2349,7 @@ rnp_cfg_set_ks_info(rnp_cfg &cfg)
     }
 
     /* Check whether homedir is empty */
-    if (rnp::path::empty(homedir)) {
+    if (!cfg.get_bool(CFG_KR_NO_EMPTY_NOTICE) && rnp::path::empty(homedir)) {
         ERR_MSG("Keyring directory '%s' is empty.\nUse \"rnpkeys\" command to generate a new "
                 "key or import existing keys from the file or GnuPG keyrings.",
                 homedir.c_str());
@@ -2191,12 +2402,13 @@ cli_rnp_input_from_specifier(cli_rnp_t &rnp, const std::string &spec, bool *is_p
         res = rnp_input_from_stdin(&input);
     } else if ((spec.size() > 4) && (spec.compare(0, 4, "env:") == 0)) {
         /* input from an environment variable */
-        const char *envval = getenv(spec.c_str() + 4);
-        if (!envval) {
+        std::string envval;
+        if (!rnp::getenv_utf8(spec.c_str() + 4, envval)) {
             ERR_MSG("Failed to get value of the environment variable '%s'.", spec.c_str() + 4);
             return NULL;
         }
-        res = rnp_input_from_memory(&input, (const uint8_t *) envval, strlen(envval), true);
+        res =
+          rnp_input_from_memory(&input, (const uint8_t *) envval.data(), envval.size(), true);
     } else {
         /* input from path. The path originates from the tool's own command
          * line, so it is not untrusted data; the warning is suppressed. */
@@ -2283,6 +2495,9 @@ cli_rnp_export_keys(cli_rnp_t *rnp, const char *filter)
         }
     }
     result = !rnp_output_finish(armor);
+    if (result && rnp_output_finish(output)) {
+        result = false;
+    }
 done:
     rnp_output_destroy(armor);
     rnp_output_destroy(output);
@@ -2358,7 +2573,7 @@ cli_rnp_export_autocrypt_key(cli_rnp_t *rnp, const char *filter)
             goto done;
         }
     }
-    result = true;
+    result = !rnp_output_finish(output);
 done:
     rnp_output_destroy(output);
     clear_key_handles(keys);
@@ -2392,6 +2607,9 @@ cli_rnp_export_revocation(cli_rnp_t *rnp, const char *key)
                                         rnp->cfg().get_cstr(CFG_HASH),
                                         rnp->cfg().get_cstr(CFG_REV_TYPE),
                                         rnp->cfg().get_cstr(CFG_REV_REASON));
+    if (result) {
+        result = !rnp_output_finish(output);
+    }
 done:
     rnp_output_destroy(output);
     clear_key_handles(keys);
@@ -2534,8 +2752,11 @@ cli_rnp_add_key(cli_rnp_t *rnp)
         return false;
     }
 
-    bool res = !rnp_import_keys(
-      rnp->ffi, input, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SECRET_KEYS, NULL);
+    uint32_t flags = RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SECRET_KEYS;
+    if (rnp->cfg().get_bool(CFG_PERMISSIVE)) {
+        flags |= RNP_LOAD_SAVE_PERMISSIVE;
+    }
+    bool res = !rnp_import_keys(rnp->ffi, input, flags, NULL);
     rnp_input_destroy(input);
 
     // set default key if we didn't have one
@@ -2666,6 +2887,10 @@ cli_rnp_dump_file(cli_rnp_t *rnp)
     uint32_t     flags = 0;
     uint32_t     jflags = 0;
 
+    if (rnp->cfg().get_bool(CFG_STRIP_CONFIDENTIAL) && rnp->cfg().get_bool(CFG_RAW)) {
+        ERR_MSG("--strip-confidential cannot be used together with --raw");
+        return false;
+    }
     if (rnp->cfg().get_bool(CFG_GRIPS)) {
         flags |= RNP_DUMP_GRIP;
         jflags |= RNP_JSON_DUMP_GRIP;
@@ -2678,6 +2903,14 @@ cli_rnp_dump_file(cli_rnp_t *rnp)
         flags |= RNP_DUMP_RAW;
         jflags |= RNP_JSON_DUMP_RAW;
     }
+    if (rnp->cfg().get_bool(CFG_DUMP_DECRYPT)) {
+        flags |= RNP_DUMP_DECRYPT;
+        jflags |= RNP_JSON_DUMP_DECRYPT;
+    }
+    if (rnp->cfg().get_bool(CFG_STRIP_CONFIDENTIAL)) {
+        flags |= RNP_DUMP_STRIP_CONFIDENTIAL;
+        jflags |= RNP_JSON_DUMP_STRIP_CONFIDENTIAL;
+    }
 
     rnp_result_t ret = 0;
     if (!rnp->init_io(Operation::Dump, &input, &output)) {
@@ -2688,7 +2921,7 @@ cli_rnp_dump_file(cli_rnp_t *rnp)
 
     if (rnp->cfg().get_bool(CFG_JSON)) {
         char *json = NULL;
-        ret = rnp_dump_packets_to_json(input, jflags, &json);
+        ret = rnp_dump_packets_to_json_ex(rnp->ffi, input, jflags, &json);
         if (!ret) {
             size_t len = strlen(json);
             size_t written = 0;
@@ -2706,7 +2939,10 @@ cli_rnp_dump_file(cli_rnp_t *rnp)
             rnp_buffer_destroy(json);
         }
     } else {
-        ret = rnp_dump_packets_to_output(input, output, flags);
+        ret = rnp_dump_packets_to_output_ex(rnp->ffi, input, output, flags);
+    }
+    if (!ret) {
+        ret = rnp_output_finish(output);
     }
     rnp_input_destroy(input);
     rnp_output_destroy(output);
@@ -2725,6 +2961,9 @@ cli_rnp_armor_file(cli_rnp_t *rnp)
         return false;
     }
     rnp_result_t ret = rnp_enarmor(input, output, rnp->cfg().get_cstr(CFG_ARMOR_DATA_TYPE));
+    if (!ret) {
+        ret = rnp_output_finish(output);
+    }
     rnp_input_destroy(input);
     rnp_output_destroy(output);
     return !ret;
@@ -2742,9 +2981,24 @@ cli_rnp_dearmor_file(cli_rnp_t *rnp)
     }
 
     rnp_result_t ret = rnp_dearmor(input, output);
+    if (!ret) {
+        ret = rnp_output_finish(output);
+    }
     rnp_input_destroy(input);
     rnp_output_destroy(output);
     return !ret;
+}
+
+/* Get the key's fingerprint, so it can be included in the error messages.
+ * The fingerprint is lowercased to match the rest of the CLI output. */
+static std::string
+cli_rnp_key_fingerprint(rnp_key_handle_t key)
+{
+    rnpffi::String fprint;
+    if (rnp_key_get_fprint(key, fprint.set()) || !fprint.c_str()) {
+        return "unknown fingerprint";
+    }
+    return rnp::lowercase(fprint.c_str());
 }
 
 static bool
@@ -2775,6 +3029,9 @@ cli_rnp_sign(const rnp_cfg &cfg, cli_rnp_t *rnp, rnp_input_t input, rnp_output_t
 
     if (!cleartext) {
         rnp_op_sign_set_armor(op, cfg.get_bool(CFG_ARMOR));
+    }
+    if (cfg.get_bool(CFG_TEXT) && rnp_op_sign_set_text(op, true)) {
+        goto done;
     }
 
     if (!cleartext && !detached) {
@@ -2815,8 +3072,10 @@ cli_rnp_sign(const rnp_cfg &cfg, cli_rnp_t *rnp, rnp_input_t input, rnp_output_t
         goto done;
     }
     for (rnp_key_handle_t key : signkeys) {
-        if (rnp_op_sign_add_signature(op, key, NULL)) {
-            ERR_MSG("Failed to add signature");
+        if ((ret = rnp_op_sign_add_signature(op, key, NULL))) {
+            ERR_MSG("Failed to add signature for key %s: %s",
+                    cli_rnp_key_fingerprint(key).c_str(),
+                    rnp_result_to_string(ret));
             goto done;
         }
     }
@@ -2850,6 +3109,9 @@ cli_rnp_encrypt_and_sign(const rnp_cfg &cfg,
     rnp_result_t                  ret;
 
     rnp_op_encrypt_set_armor(op, cfg.get_bool(CFG_ARMOR));
+    if (cfg.get_bool(CFG_TEXT) && rnp_op_encrypt_set_text(op, true)) {
+        goto done;
+    }
 
     if (cfg.has(CFG_SETFNAME)) {
         if (rnp_op_encrypt_set_file_name(op, cfg.get_str(CFG_SETFNAME).c_str())) {
@@ -2866,7 +3128,9 @@ cli_rnp_encrypt_and_sign(const rnp_cfg &cfg,
     if (rnp_op_encrypt_set_compression(op, cfg.get_cstr(CFG_ZALG), cfg.get_int(CFG_ZLEVEL))) {
         goto done;
     }
-    if (rnp_op_encrypt_set_cipher(op, cfg.get_cstr(CFG_CIPHER))) {
+    /* symmetric algorithm: set only if the user explicitly requested one via --cipher,
+     * otherwise it is derived from the recipients' preferred algorithms */
+    if (cfg.has(CFG_CIPHER) && rnp_op_encrypt_set_cipher(op, cfg.get_cstr(CFG_CIPHER))) {
         goto done;
     }
     if (rnp_op_encrypt_set_hash(op, cfg.get_hashalg().c_str())) {
@@ -2902,7 +3166,7 @@ cli_rnp_encrypt_and_sign(const rnp_cfg &cfg,
     /* adding passwords if password-based encryption is used */
     if (cfg.get_bool(CFG_ENCRYPT_SK)) {
         std::string halg = cfg.get_hashalg();
-        std::string ealg = cfg.get_str(CFG_CIPHER);
+        std::string ealg = cfg.get_cipher();
         size_t      iterations = cfg.get_int(CFG_S2K_ITER);
         size_t      msec = cfg.get_int(CFG_S2K_MSEC);
 
@@ -2933,8 +3197,17 @@ cli_rnp_encrypt_and_sign(const rnp_cfg &cfg,
             goto done;
         }
         for (rnp_key_handle_t key : enckeys) {
-            if (rnp_op_encrypt_add_recipient(op, key)) {
-                ERR_MSG("Failed to add recipient");
+            ret = rnp_op_encrypt_add_recipient(op, key);
+            if (ret) {
+                if (ret == RNP_ERROR_DEPRECATED_ALGORITHM) {
+                    ERR_MSG("Recipient key %s cannot be used for encryption: its public-key "
+                            "algorithm is disabled by the security profile; use a modern "
+                            "encryption key or pass --allow-legacy-encryption to allow "
+                            "legacy RSA/ElGamal encryption.",
+                            cli_rnp_key_fingerprint(key).c_str());
+                } else {
+                    ERR_MSG("Failed to add recipient");
+                }
                 goto done;
             }
         }
@@ -2948,6 +3221,13 @@ cli_rnp_encrypt_and_sign(const rnp_cfg &cfg,
     /* enable or disable v6 SKESK creation */
     if (cfg.get_bool(CFG_ENABLE_V6_SKESK)) {
         rnp_op_encrypt_enable_skesk_v6(op);
+    }
+#endif
+
+#if defined(ENABLE_PQC)
+    /* opt out of the recipient-driven selection of the signer's PQC signing subkey */
+    if (cfg.get_bool(CFG_NO_PQC_SIGN_SUBKEY)) {
+        rnp_op_encrypt_disable_pqc_sign_subkey(op);
     }
 #endif
 
@@ -2969,8 +3249,10 @@ cli_rnp_encrypt_and_sign(const rnp_cfg &cfg,
             goto done;
         }
         for (rnp_key_handle_t key : signkeys) {
-            if (rnp_op_encrypt_add_signature(op, key, NULL)) {
-                ERR_MSG("Failed to add signature");
+            if ((ret = rnp_op_encrypt_add_signature(op, key, NULL))) {
+                ERR_MSG("Failed to add signature for key %s: %s",
+                        cli_rnp_key_fingerprint(key).c_str(),
+                        rnp_result_to_string(ret));
                 goto done;
             }
         }
@@ -3042,12 +3324,13 @@ cli_rnp_check_old_ciphers(cli_rnp_t *rnp)
     }
 
     uint32_t security_level = 0;
+    uint32_t flags = RNP_SECURITY_ENCRYPT;
 
     if (rnp_get_security_rule(rnp->ffi,
                               RNP_FEATURE_SYMM_ALG,
                               rnp->cfg().get_cipher().c_str(),
                               rnp->cfg().time(),
-                              NULL,
+                              &flags,
                               NULL,
                               &security_level)) {
         ERR_MSG("Failed to get security rules for cipher algorithm \'%s\'!",
@@ -3086,6 +3369,9 @@ cli_rnp_protect_file(cli_rnp_t *rnp)
         ERR_MSG("No operation specified");
     }
 
+    if (res && rnp_output_finish(output)) {
+        res = false;
+    }
     rnp_input_destroy(input);
     rnp_output_destroy(output);
     return res;
@@ -3364,6 +3650,9 @@ cli_rnp_process_file(cli_rnp_t *rnp)
     }
     cli_rnp_print_signatures(rnp, sigs);
 done:
+    if (res && output && rnp_output_finish(output)) {
+        res = false;
+    }
     rnp_buffer_destroy(contents);
     rnp_input_destroy(input);
     rnp_input_destroy(source);

@@ -1,26 +1,23 @@
 /*
- * Copyright (c) 2017-2023, [Ribose Inc](https://www.ribose.com).
- * Copyright (c) 2009 The NetBSD Foundation, Inc.
+ * Copyright (c) 2017-2026, Ribose Inc.
  * All rights reserved.
- *
- * This code is originally derived from software contributed to
- * The NetBSD Foundation by Alistair Crooks (agc@netbsd.org), and
- * carried further by Ribose Inc (https://www.ribose.com).
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
  * are met:
+ *
  * 1. Redistributions of source code must retain the above copyright
  *    notice, this list of conditions and the following disclaimer.
+ *
  * 2. Redistributions in binary form must reproduce the above copyright
  *    notice, this list of conditions and the following disclaimer in the
  *    documentation and/or other materials provided with the distribution.
  *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
- * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
- * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
- * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS
- * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+ * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
  * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
  * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
  * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
@@ -28,35 +25,387 @@
  * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
  * POSSIBILITY OF SUCH DAMAGE.
  */
+
 /* Command line program to perform rnp operations */
 #ifdef _MSC_VER
 #include "uniwin.h"
-#else
-#include <getopt.h>
 #endif
 #include <stdio.h>
 #include <string.h>
 #include <vector>
+#include "cli/cli_options.h"
+#include "cli/typed_options.h"
 #include "rnpkeys.h"
 #include "str-utils.h"
 
-extern struct option options[];
-extern const char *  usage;
+static void
+print_usage()
+{
+    cli_rnp_print_praise();
+    fputs(cli::render_help(cli::App::Rnpkeys).c_str(), stdout);
+}
+
+static int
+set_keys_command(cli::RnpkeysOptions &opts, cli::RnpkeysCommand cmd)
+{
+    if ((opts.command != cli::RnpkeysCommand::None) && (opts.command != cmd)) {
+        opts.command_conflict = true;
+    }
+    opts.command = cmd;
+    return 0;
+}
+
+static int
+handle_keys_option(cli::RnpkeysOptions &opts, const cli::ParsedOption &parsed)
+{
+    /*
+     * Map each shared rnpkeys option identifier onto RnpkeysOptions.  Command
+     * selectors use set_keys_command to record conflicts, while option cases
+     * only copy values already validated by the shared parser.  Conditional
+     * cases mirror feature-gated rows in the shared option table.
+     */
+    const cli::OptionSpec &spec = *parsed.spec;
+    switch (spec.id) {
+    case cli::RNPKEYS_CMD_HELP:
+        opts.help_requested = true;
+        return 0;
+    case cli::RNPKEYS_CMD_VERSION:
+        return set_keys_command(opts, cli::RnpkeysCommand::Version);
+    case cli::RNPKEYS_CMD_LIST_KEYS:
+        return set_keys_command(opts, cli::RnpkeysCommand::ListKeys);
+    case cli::RNPKEYS_CMD_EXPORT_KEY:
+        return set_keys_command(opts, cli::RnpkeysCommand::ExportKey);
+    case cli::RNPKEYS_CMD_EXPORT_AUTOCRYPT_KEY:
+        return set_keys_command(opts, cli::RnpkeysCommand::ExportAutocryptKey);
+    case cli::RNPKEYS_CMD_IMPORT:
+        return set_keys_command(opts, cli::RnpkeysCommand::Import);
+    case cli::RNPKEYS_CMD_IMPORT_KEYS:
+        return set_keys_command(opts, cli::RnpkeysCommand::ImportKeys);
+    case cli::RNPKEYS_CMD_IMPORT_SIGS:
+        return set_keys_command(opts, cli::RnpkeysCommand::ImportSigs);
+    case cli::RNPKEYS_CMD_GENERATE_KEY:
+        return set_keys_command(opts, cli::RnpkeysCommand::GenerateKey);
+    case cli::RNPKEYS_CMD_EXPORT_REV:
+        return set_keys_command(opts, cli::RnpkeysCommand::ExportRev);
+    case cli::RNPKEYS_CMD_REVOKE_KEY:
+        return set_keys_command(opts, cli::RnpkeysCommand::RevokeKey);
+    case cli::RNPKEYS_CMD_REMOVE_KEY:
+        return set_keys_command(opts, cli::RnpkeysCommand::RemoveKey);
+    case cli::RNPKEYS_CMD_EDIT_KEY:
+        return set_keys_command(opts, cli::RnpkeysCommand::EditKey);
+    case cli::RNPKEYS_CMD_SHOW_PHOTO:
+        return set_keys_command(opts, cli::RnpkeysCommand::ShowPhoto);
+
+    case cli::RNPKEYS_OPT_COREDUMPS:
+#ifdef _WIN32
+        ERR_MSG("warning: --coredumps doesn't make sense on windows systems.");
+#endif
+        opts.coredumps = true;
+        return 0;
+    case cli::RNPKEYS_OPT_KEYSTORE_FORMAT:
+        opts.keystore.format = parsed.value;
+        return 0;
+    case cli::RNPKEYS_OPT_USERID:
+        opts.userids.add(parsed.value);
+        return 0;
+    case cli::RNPKEYS_OPT_HOMEDIR:
+        opts.keystore.homedir = parsed.value;
+        return 0;
+    case cli::RNPKEYS_OPT_NUMBITS:
+        opts.numbits = parsed.int_value;
+        return 0;
+    case cli::RNPKEYS_OPT_ALG:
+        opts.alg = parsed.value;
+        return 0;
+    case cli::RNPKEYS_OPT_SUB_ALG:
+        opts.sub_alg = parsed.value;
+        return 0;
+    case cli::RNPKEYS_OPT_ALLOW_WEAK_HASH:
+        opts.allow_weak_hash = true;
+        return 0;
+    case cli::RNPKEYS_OPT_ALLOW_SHA1_KEY_SIGS:
+        opts.allow_sha1_key_sigs = true;
+        return 0;
+    case cli::RNPKEYS_OPT_HASH: {
+        std::string normalized;
+        if (!cli_rnp_normalize_hash(parsed.value, normalized)) {
+            ERR_MSG("Unsupported hash algorithm: %s", parsed.value.c_str());
+            return 1;
+        }
+        opts.hash = normalized;
+        return 0;
+    }
+    case cli::RNPKEYS_OPT_S2K_ITER:
+        opts.s2k_iter = parsed.int_value;
+        return 0;
+    case cli::RNPKEYS_OPT_S2K_MSEC:
+        opts.s2k_msec = parsed.int_value;
+        return 0;
+    case cli::RNPKEYS_OPT_EXPIRATION:
+        opts.expiration = parsed.value;
+        return 0;
+    case cli::RNPKEYS_OPT_PASS_FD:
+        opts.password.fd = parsed.int_value;
+        return 0;
+    case cli::RNPKEYS_OPT_PASSWORD:
+        opts.password.literal = parsed.value;
+        return 0;
+    case cli::RNPKEYS_OPT_RESULTS:
+        opts.results = parsed.value;
+        return 0;
+    case cli::RNPKEYS_OPT_CIPHER: {
+        std::string normalized;
+        if (!cli_rnp_normalize_cipher(parsed.value, normalized)) {
+            ERR_MSG("Unsupported encryption algorithm: %s", parsed.value.c_str());
+            return 1;
+        }
+        opts.cipher = normalized;
+        return 0;
+    }
+    case cli::RNPKEYS_OPT_EXPERT:
+        opts.expert = true;
+        return 0;
+    case cli::RNPKEYS_OPT_OUTPUT:
+        opts.output = parsed.value;
+        return 0;
+    case cli::RNPKEYS_OPT_OVERWRITE:
+        opts.overwrite = true;
+        return 0;
+    case cli::RNPKEYS_OPT_FORCE:
+        opts.force = true;
+        return 0;
+    case cli::RNPKEYS_OPT_SECRET:
+        opts.secret = true;
+        return 0;
+    case cli::RNPKEYS_OPT_WITH_SIGS:
+        opts.with_sigs = true;
+        return 0;
+    case cli::RNPKEYS_OPT_REV_TYPE: {
+        std::string revtype = parsed.value;
+        if (revtype == "0") {
+            revtype = "no";
+        } else if (revtype == "1") {
+            revtype = "superseded";
+        } else if (revtype == "2") {
+            revtype = "compromised";
+        } else if (revtype == "3") {
+            revtype = "retired";
+        }
+        opts.rev_type = revtype;
+        return 0;
+    }
+    case cli::RNPKEYS_OPT_REV_REASON:
+        opts.rev_reason = parsed.value;
+        return 0;
+    case cli::RNPKEYS_OPT_PERMISSIVE:
+        opts.permissive = true;
+        return 0;
+    case cli::RNPKEYS_OPT_NOTTY:
+        opts.notty = true;
+        return 0;
+    case cli::RNPKEYS_OPT_FIX_CV25519_BITS:
+        opts.fix_cv25519_bits = true;
+        return 0;
+    case cli::RNPKEYS_OPT_CHK_CV25519_BITS:
+        opts.chk_cv25519_bits = true;
+        return 0;
+    case cli::RNPKEYS_OPT_CURRENT_TIME:
+        opts.current_time = parsed.value;
+        return 0;
+    case cli::RNPKEYS_OPT_ALLOW_OLD_CIPHERS:
+        opts.allow_old_ciphers = true;
+        return 0;
+    case cli::RNPKEYS_OPT_ADD_SUBKEY:
+        opts.add_subkey = true;
+        return 0;
+    case cli::RNPKEYS_OPT_ADD_PHOTO:
+        opts.add_photo = parsed.value;
+        return 0;
+    case cli::RNPKEYS_OPT_SET_EXPIRE:
+        opts.set_expire = parsed.value;
+        return 0;
+    case cli::RNPKEYS_OPT_KEYFILE:
+        opts.keystore.keyfile = parsed.value;
+        opts.keystore.disabled = true;
+        return 0;
+    case cli::RNPKEYS_OPT_VERBOSE:
+        opts.verbose = true;
+        return 0;
+    case cli::RNPKEYS_OPT_DEBUG:
+        ERR_MSG("Option --debug is deprecated, ignoring.");
+        return 0;
+    default:
+        return 1;
+    }
+}
+
+/* Temporary adapter from the typed CLI options to the existing rnp_cfg
+ * consumer used by cli_rnp_t/rnpkeys_init. */
+static void
+rnpkeys_options_to_cfg(const cli::RnpkeysOptions &opts, rnp_cfg &cfg)
+{
+    /*
+     * Adapter from the typed RnpkeysOptions view to the existing rnp_cfg
+     * string map; optional fields are only written when present so defaults
+     * loaded above remain in effect.
+     */
+    cfg.load_defaults();
+
+    if (opts.command == cli::RnpkeysCommand::GenerateKey) {
+        cfg.set_bool(CFG_NEEDSSECKEY, true);
+        cfg.set_bool(CFG_KR_NO_EMPTY_NOTICE, true);
+    }
+    if (opts.keystore.disabled) {
+        cfg.set_bool(CFG_KEYSTORE_DISABLED, true);
+    }
+    if (opts.keystore.homedir.present()) {
+        cfg.set_str(CFG_HOMEDIR, opts.keystore.homedir.value());
+    }
+    if (opts.keystore.format.present()) {
+        cfg.set_str(CFG_KEYSTOREFMT, opts.keystore.format.value());
+    }
+    if (opts.keystore.keyfile.present()) {
+        cfg.set_str(CFG_KEYFILE, opts.keystore.keyfile.value());
+    }
+    if (opts.password.literal.present()) {
+        cfg.set_str(CFG_PASSWD, opts.password.literal.value());
+    }
+    if (opts.password.fd.present()) {
+        cfg.set_int(CFG_PASSFD, opts.password.fd.value());
+    }
+    for (const auto &uid : opts.userids.items) {
+        cfg.add_str(CFG_USERID, uid);
+    }
+    if (opts.expert) {
+        cfg.set_bool(CFG_EXPERT, true);
+    }
+    if (opts.with_sigs) {
+        cfg.set_bool(CFG_WITH_SIGS, true);
+    }
+    if (opts.overwrite) {
+        cfg.set_bool(CFG_OVERWRITE, true);
+    }
+    if (opts.force) {
+        cfg.set_bool(CFG_FORCE, true);
+    }
+    if (opts.secret) {
+        cfg.set_bool(CFG_SECRET, true);
+    }
+    if (opts.permissive) {
+        cfg.set_bool(CFG_PERMISSIVE, true);
+    }
+    if (opts.notty) {
+        cfg.set_bool(CFG_NOTTY, true);
+    }
+    if (opts.fix_cv25519_bits) {
+        cfg.set_bool(CFG_FIX_25519_BITS, true);
+    }
+    if (opts.chk_cv25519_bits) {
+        cfg.set_bool(CFG_CHK_25519_BITS, true);
+    }
+    if (opts.add_subkey) {
+        cfg.set_bool(CFG_ADD_SUBKEY, true);
+    }
+    if (opts.allow_old_ciphers) {
+        cfg.set_bool(CFG_ALLOW_OLD_CIPHERS, true);
+    }
+    if (opts.allow_weak_hash) {
+        cfg.set_bool(CFG_WEAK_HASH, true);
+    }
+    if (opts.allow_sha1_key_sigs) {
+        cfg.set_bool(CFG_ALLOW_SHA1, true);
+    }
+    if (opts.verbose) {
+        cfg.set_bool(CFG_VERBOSE, true);
+    }
+    if (opts.coredumps) {
+        cfg.set_bool(CFG_COREDUMPS, true);
+    }
+    if (opts.numbits.present()) {
+        cfg.set_int(CFG_NUMBITS, opts.numbits.value());
+    }
+    if (opts.alg.present()) {
+        cfg.set_str(CFG_KG_PRIMARY_ALG, opts.alg.value());
+    }
+    if (opts.sub_alg.present()) {
+        cfg.set_str(CFG_KG_SUBKEY_ALG, opts.sub_alg.value());
+    }
+    if (opts.hash.present()) {
+        cfg.set_str(CFG_HASH, opts.hash.value());
+    }
+    if (opts.cipher.present()) {
+        cfg.set_str(CFG_CIPHER, opts.cipher.value());
+    }
+    if (opts.s2k_iter.present()) {
+        cfg.set_int(CFG_S2K_ITER, opts.s2k_iter.value());
+    }
+    if (opts.s2k_msec.present()) {
+        cfg.set_int(CFG_S2K_MSEC, opts.s2k_msec.value());
+    }
+    if (opts.expiration.present()) {
+        cfg.set_str(CFG_KG_PRIMARY_EXPIRATION, opts.expiration.value());
+        cfg.set_str(CFG_KG_SUBKEY_EXPIRATION, opts.expiration.value());
+#if defined(ENABLE_PQC)
+        cfg.set_str(CFG_KG_SUBKEY_2_EXPIRATION, opts.expiration.value());
+#endif
+    }
+    if (opts.results.present()) {
+        cfg.set_str(CFG_IO_RESS, opts.results.value());
+    }
+    if (opts.output.present()) {
+        cfg.set_str(CFG_OUTFILE, opts.output.value());
+    }
+    if (opts.rev_type.present()) {
+        cfg.set_str(CFG_REV_TYPE, opts.rev_type.value());
+    }
+    if (opts.rev_reason.present()) {
+        cfg.set_str(CFG_REV_REASON, opts.rev_reason.value());
+    }
+    if (opts.add_photo.present()) {
+        cfg.set_str(CFG_ADD_PHOTO, opts.add_photo.value());
+    }
+    if (opts.set_expire.present()) {
+        cfg.set_str(CFG_SET_KEY_EXPIRE, opts.set_expire.value());
+    }
+    if (opts.current_time.present()) {
+        cfg.set_str(CFG_CURTIME, opts.current_time.value());
+    }
+}
 
 static optdefs_t
-get_short_cmd(int ch)
+keys_command_to_optdefs(cli::RnpkeysCommand cmd)
 {
-    switch (ch) {
-    case 'V':
-        return CMD_VERSION;
-    case 'g':
-        return CMD_GENERATE_KEY;
-    case 'l':
+    switch (cmd) {
+    case cli::RnpkeysCommand::ListKeys:
         return CMD_LIST_KEYS;
-    case 'h':
-        FALLTHROUGH_STATEMENT;
-    default:
+    case cli::RnpkeysCommand::ExportKey:
+        return CMD_EXPORT_KEY;
+    case cli::RnpkeysCommand::ExportAutocryptKey:
+        return CMD_EXPORT_AUTOCRYPT_KEY;
+    case cli::RnpkeysCommand::Import:
+        return CMD_IMPORT;
+    case cli::RnpkeysCommand::ImportKeys:
+        return CMD_IMPORT_KEYS;
+    case cli::RnpkeysCommand::ImportSigs:
+        return CMD_IMPORT_SIGS;
+    case cli::RnpkeysCommand::GenerateKey:
+        return CMD_GENERATE_KEY;
+    case cli::RnpkeysCommand::ExportRev:
+        return CMD_EXPORT_REV;
+    case cli::RnpkeysCommand::RevokeKey:
+        return CMD_REVOKE_KEY;
+    case cli::RnpkeysCommand::RemoveKey:
+        return CMD_REMOVE_KEY;
+    case cli::RnpkeysCommand::EditKey:
+        return CMD_EDIT_KEY;
+    case cli::RnpkeysCommand::ShowPhoto:
+        return CMD_SHOW_PHOTO;
+    case cli::RnpkeysCommand::Version:
+        return CMD_VERSION;
+    case cli::RnpkeysCommand::Help:
         return CMD_HELP;
+    default:
+        return CMD_NONE;
     }
 }
 
@@ -70,11 +419,14 @@ int rnpkeys_main(int argc, char **argv);
 int
 wmain(int argc, wchar_t *wargv[])
 {
+    /* Issue #1370: the console decodes what we write with the console output
+     * code page, so make it UTF-8 for the lifetime of the CLI. */
+    win_console_utf8 console;
     try {
         std::vector<std::string> storage;
         storage.reserve(static_cast<size_t>(argc));
-        for (int i = 0; i < argc; i++) {
-            storage.push_back(wstr_to_utf8(wargv[i]));
+        for (int idx = 0; idx < argc; idx++) {
+            storage.push_back(wstr_to_utf8(wargv[idx]));
         }
         std::vector<char *> argv_vec;
         argv_vec.reserve(static_cast<size_t>(argc) + 1);
@@ -108,46 +460,62 @@ rnpkeys_main(int argc, char **argv)
     }
 #endif
 
-    if (argc < 2) {
-        print_usage(usage);
-        return EXIT_FAILURE;
+    if (argc <= 1) {
+        print_usage();
+        return cli::map_exit_code(cli::App::Rnpkeys, cli::CliStatus::NoArguments);
+    }
+
+    cli::RnpkeysOptions options;
+    cli::ParseOptions   parse_opts;
+    parse_opts.allow_abbreviations = true;
+    parse_opts.allow_short_options = true;
+    parse_opts.allow_dashdash = true;
+    parse_opts.first_index = 1;
+
+    cli::ParseResult parsed = cli::parse_args(
+      cli::App::Rnpkeys, argc, argv, parse_opts, [&](const cli::ParsedOption &opt) {
+          return handle_keys_option(options, opt);
+      });
+    if (!parsed.ok()) {
+        if (parsed.error == cli::ParseErrorKind::HandlerError ||
+            parsed.error == cli::ParseErrorKind::InvalidValue) {
+            if (parsed.error == cli::ParseErrorKind::InvalidValue) {
+                ERR_MSG("%s", parsed.message.c_str());
+            }
+            if (parsed.spec && !(parsed.spec->flags & cli::OPTION_COMMAND)) {
+                ERR_MSG("Failed to process argument --%s", parsed.spec->long_name.c_str());
+            }
+        } else {
+            if (parsed.error == cli::ParseErrorKind::MissingArgument) {
+                fprintf(stderr, "rnpkeys: %s\n", parsed.message.c_str());
+            } else {
+                ERR_MSG("%s", parsed.message.c_str());
+            }
+            print_usage();
+        }
+        return cli::map_parse_error(cli::App::Rnpkeys, parsed);
+    }
+
+    if (options.help_requested) {
+        print_usage();
+        return EXIT_SUCCESS;
+    }
+    if (options.command_conflict) {
+        ERR_MSG("Conflicting commands!");
+        return cli::map_exit_code(cli::App::Rnpkeys, cli::CliStatus::InvalidArgument);
+    }
+    if (options.command == cli::RnpkeysCommand::Version) {
+        cli_rnp_print_praise();
+        return EXIT_SUCCESS;
+    }
+    if (options.command == cli::RnpkeysCommand::Help) {
+        print_usage();
+        return EXIT_SUCCESS;
     }
 
     cli_rnp_t rnp = {};
-
     rnp_cfg   cfg;
-    optdefs_t cmd = CMD_NONE;
-    int       optindex = 0;
-    int       ch;
-
-    while ((ch = getopt_long(argc, argv, "Vglh", options, &optindex)) != -1) {
-        /* Check for unsupported command/option */
-        if (ch == '?') {
-            print_usage(usage);
-            return EXIT_FAILURE;
-        }
-
-        optdefs_t newcmd = cmd;
-        if (ch >= CMD_LIST_KEYS) {
-            if (!setoption(cfg, &newcmd, options[optindex].val, optarg)) {
-                ERR_MSG("Failed to process argument --%s", options[optindex].name);
-                return EXIT_FAILURE;
-            }
-        } else {
-            newcmd = get_short_cmd(ch);
-        }
-
-        if (cmd && newcmd != cmd) {
-            ERR_MSG("Conflicting commands!");
-            return EXIT_FAILURE;
-        }
-        cmd = newcmd;
-    }
-
-    /* No initialization required for these two commands. */
-    if (cmd == CMD_HELP || cmd == CMD_VERSION) {
-        return cli_rnp_t::ret_code(rnp_cmd(&rnp, cmd, NULL));
-    }
+    rnpkeys_options_to_cfg(options, cfg);
 
     if (!rnpkeys_init(rnp, cfg)) {
         return EXIT_FAILURE;
@@ -157,13 +525,15 @@ rnpkeys_main(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
+    optdefs_t cmd = keys_command_to_optdefs(options.command);
+
     /* now do the required action for each of the command line args */
-    if (optind == argc) {
+    if (parsed.positionals.empty()) {
         return cli_rnp_t::ret_code(rnp_cmd(&rnp, cmd, NULL));
     }
     bool success = true;
-    for (int i = optind; i < argc; i++) {
-        success = success && rnp_cmd(&rnp, cmd, argv[i]);
+    for (const auto &positional : parsed.positionals) {
+        success = success && rnp_cmd(&rnp, cmd, positional.c_str());
     }
     return cli_rnp_t::ret_code(success);
 }

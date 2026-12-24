@@ -27,6 +27,9 @@
 #include "rnp_tests.h"
 #include "support.h"
 #include "time-utils.h"
+#include "env-utils.h"
+
+#include <fstream>
 
 #ifdef HAVE_SYS_WAIT_H
 #include <sys/wait.h>
@@ -54,18 +57,18 @@ call_rnp(const char *cmd, ...)
     int     argc = 0;
     int     res;
     char ** argv = (char **) calloc(32, sizeof(char *));
-    va_list args;
+    va_list ap;
 
     if (!argv) {
         return -1;
     }
 
-    va_start(args, cmd);
+    va_start(ap, cmd);
     while (cmd) {
         argv[argc++] = (char *) cmd;
-        cmd = va_arg(args, char *);
+        cmd = va_arg(ap, char *);
     }
-    va_end(args);
+    va_end(ap);
     /* reset state of getopt_long used in rnp */
     optind = 1;
 
@@ -132,7 +135,13 @@ TEST_F(rnp_tests, test_cli_rnp_keyfile)
     assert_int_equal(rnp_unlink(FILES "/hello.txt.asc"), 0);
 
     /* encrypt with keyfile, using default key */
-    ret = call_rnp("rnp", "--keyfile", MKEYS "key-pub.asc", "-e", FILES "/hello.txt", NULL);
+    ret = call_rnp("rnp",
+                   "--keyfile",
+                   MKEYS "key-pub.asc",
+                   "--allow-legacy-encryption",
+                   "-e",
+                   FILES "/hello.txt",
+                   NULL);
     assert_int_equal(ret, 0);
     assert_true(rnp_file_exists(FILES "/hello.txt.pgp"));
     /* decrypt it with raw seckey, without userids and sigs */
@@ -153,6 +162,7 @@ TEST_F(rnp_tests, test_cli_rnp_keyfile)
     ret = call_rnp("rnp",
                    "--keyfile",
                    MKEYS "key-pub.asc",
+                   "--allow-legacy-encryption",
                    "-r",
                    "16CD16F267CCDD4F",
                    "--armor",
@@ -168,6 +178,7 @@ TEST_F(rnp_tests, test_cli_rnp_keyfile)
                    "-r",
                    "AF1114A47F5F5B28",
                    "--armor",
+                   "--allow-legacy-encryption",
                    "-e",
                    FILES "/hello.txt",
                    NULL);
@@ -230,8 +241,15 @@ static bool
 test_cli_g10_key_encrypt(const char *userid)
 {
     /* encrypt */
-    int ret =
-      call_rnp("rnp", "--homedir", G10KEYS, "-r", userid, "-e", FILES "/hello.txt", NULL);
+    int ret = call_rnp("rnp",
+                       "--homedir",
+                       G10KEYS,
+                       "--allow-legacy-encryption",
+                       "-r",
+                       userid,
+                       "-e",
+                       FILES "/hello.txt",
+                       NULL);
     if (ret) {
         rnp_unlink(FILES "/hello.txt.pgp");
         return false;
@@ -256,6 +274,10 @@ TEST_F(rnp_tests, test_cli_g10_operations)
 {
     int ret;
 
+    if (!g10_enabled()) {
+        GTEST_SKIP() << "G10 key store support is disabled in this build";
+    }
+
     /* sign with default g10 key */
     ret = call_rnp(
       "rnp", "--homedir", G10KEYS, "--password", "password", "-s", FILES "/hello.txt", NULL);
@@ -267,7 +289,13 @@ TEST_F(rnp_tests, test_cli_g10_operations)
     assert_int_equal(rnp_unlink(FILES "/hello.txt.pgp"), 0);
 
     /* encrypt with default g10 key */
-    ret = call_rnp("rnp", "--homedir", G10KEYS, "-e", FILES "/hello.txt", NULL);
+    ret = call_rnp("rnp",
+                   "--homedir",
+                   G10KEYS,
+                   "--allow-legacy-encryption",
+                   "-e",
+                   FILES "/hello.txt",
+                   NULL);
     assert_int_equal(ret, 0);
 
     /* decrypt it back */
@@ -478,6 +506,34 @@ TEST_F(rnp_tests, test_cli_rnpkeys_unicode)
 #endif
 }
 
+TEST_F(rnp_tests, test_win_console_utf8)
+{
+#ifdef _WIN32
+    /* Issue #1370: while the guard is alive a real console must decode the
+     * UTF-8 output we write, while redirected output must be left alone. The
+     * console code page is restored when the guard goes out of scope. */
+    const UINT before = GetConsoleOutputCP();
+    {
+        win_console_utf8 guard;
+        DWORD            mode = 0;
+        HANDLE           handle = GetStdHandle(STD_OUTPUT_HANDLE);
+        bool             console =
+          handle && (handle != INVALID_HANDLE_VALUE) && GetConsoleMode(handle, &mode);
+        if (!console) {
+            handle = GetStdHandle(STD_ERROR_HANDLE);
+            console =
+              handle && (handle != INVALID_HANDLE_VALUE) && GetConsoleMode(handle, &mode);
+        }
+        if (console) {
+            assert_int_equal(CP_UTF8, GetConsoleOutputCP());
+        } else {
+            assert_int_equal(before, GetConsoleOutputCP());
+        }
+    }
+    assert_int_equal(before, GetConsoleOutputCP());
+#endif
+}
+
 TEST_F(rnp_tests, test_cli_rnp)
 {
     int ret;
@@ -495,48 +551,90 @@ TEST_F(rnp_tests, test_cli_rnp)
     assert_int_equal(ret, 0);
 
     /* encrypt with default key */
-    ret = call_rnp(
-      "rnp", "--homedir", KEYS "/1", "--encrypt", FILES "/hello.txt", "--overwrite", NULL);
-    assert_int_equal(ret, 0);
-
-    /* sign and verify back with g10 key */
     ret = call_rnp("rnp",
                    "--homedir",
-                   KEYS "/3",
-                   "-u",
-                   "4BE147BB22DF1E60",
-                   "--password",
-                   "password",
-                   "--sign",
-                   FILES "/hello.txt",
-                   "--overwrite",
-                   NULL);
-    assert_int_equal(ret, 0);
-    ret = call_rnp("rnp", "--homedir", KEYS "/3", "--verify", FILES "/hello.txt.pgp", NULL);
-    assert_int_equal(ret, 0);
-
-    /* encrypt and decrypt back with g10 key */
-    ret = call_rnp("rnp",
-                   "--homedir",
-                   KEYS "/3",
-                   "-r",
-                   "4BE147BB22DF1E60",
+                   KEYS "/1",
+                   "--allow-legacy-encryption",
                    "--encrypt",
                    FILES "/hello.txt",
                    "--overwrite",
                    NULL);
     assert_int_equal(ret, 0);
+
+    /* sign and verify back with g10 key */
+    if (g10_enabled()) {
+        ret = call_rnp("rnp",
+                       "--homedir",
+                       KEYS "/3",
+                       "-u",
+                       "4BE147BB22DF1E60",
+                       "--password",
+                       "password",
+                       "--sign",
+                       FILES "/hello.txt",
+                       "--overwrite",
+                       NULL);
+        assert_int_equal(ret, 0);
+        ret =
+          call_rnp("rnp", "--homedir", KEYS "/3", "--verify", FILES "/hello.txt.pgp", NULL);
+        assert_int_equal(ret, 0);
+
+        /* encrypt and decrypt back with g10 key */
+        ret = call_rnp("rnp",
+                       "--homedir",
+                       KEYS "/3",
+                       "--allow-legacy-encryption",
+                       "-r",
+                       "4BE147BB22DF1E60",
+                       "--encrypt",
+                       FILES "/hello.txt",
+                       "--overwrite",
+                       NULL);
+        assert_int_equal(ret, 0);
+        ret = call_rnp("rnp",
+                       "--homedir",
+                       KEYS "/3",
+                       "--password",
+                       "password",
+                       "--decrypt",
+                       FILES "/hello.txt.pgp",
+                       "--output",
+                       "-",
+                       NULL);
+        assert_int_equal(ret, 0);
+    }
+}
+
+TEST_F(rnp_tests, test_cli_legacy_encryption_policy)
+{
+#if defined(RNP_FIPS_MODE)
+    GTEST_SKIP() << "Legacy fixture self-signatures use SHA-1, disabled in FIPS mode";
+#endif
+    /* Default policy rejects legacy PKCS#1 v1.5 recipient keys. */
+    int ret = call_rnp("rnp",
+                       "--homedir",
+                       KEYS "/1",
+                       "--encrypt",
+                       FILES "/hello.txt",
+                       "--output",
+                       FILES "/legacy-policy.pgp",
+                       NULL);
+    assert_int_not_equal(ret, 0);
+    assert_false(rnp_file_exists(FILES "/legacy-policy.pgp"));
+
+    /* Explicit opt-in permits the deprecated mode. */
     ret = call_rnp("rnp",
                    "--homedir",
-                   KEYS "/3",
-                   "--password",
-                   "password",
-                   "--decrypt",
-                   FILES "/hello.txt.pgp",
+                   KEYS "/1",
+                   "--allow-legacy-encryption",
+                   "--encrypt",
+                   FILES "/hello.txt",
                    "--output",
-                   "-",
+                   FILES "/legacy-policy.pgp",
                    NULL);
     assert_int_equal(ret, 0);
+    assert_true(rnp_file_exists(FILES "/legacy-policy.pgp"));
+    assert_int_equal(rnp_unlink(FILES "/legacy-policy.pgp"), 0);
 }
 
 TEST_F(rnp_tests, test_cli_examples)
@@ -586,11 +684,13 @@ TEST_F(rnp_tests, test_cli_rnpkeys)
     ret = call_rnp("rnpkeys", "--homedir", KEYS "/2", "--list-keys", "--with-sigs", NULL);
     assert_int_equal(ret, 0);
 
-    ret = call_rnp("rnpkeys", "--homedir", KEYS "/3", "--list-keys", NULL);
-    assert_int_equal(ret, 0);
+    if (g10_enabled()) {
+        ret = call_rnp("rnpkeys", "--homedir", KEYS "/3", "--list-keys", NULL);
+        assert_int_equal(ret, 0);
 
-    ret = call_rnp("rnpkeys", "--homedir", KEYS "/3", "--list-keys", "--with-sigs", NULL);
-    assert_int_equal(ret, 0);
+        ret = call_rnp("rnpkeys", "--homedir", KEYS "/3", "--list-keys", "--with-sigs", NULL);
+        assert_int_equal(ret, 0);
+    }
 
     ret = call_rnp("rnpkeys", "--homedir", KEYS "/5", "--list-keys", NULL);
     assert_int_equal(ret, 0);
@@ -598,11 +698,13 @@ TEST_F(rnp_tests, test_cli_rnpkeys)
     ret = call_rnp("rnpkeys", "--homedir", KEYS "/5", "--list-keys", "--with-sigs", NULL);
     assert_int_equal(ret, 0);
 
-    ret = call_rnp("rnpkeys", "--homedir", G10KEYS, "--list-keys", NULL);
-    assert_int_equal(ret, 0);
+    if (g10_enabled()) {
+        ret = call_rnp("rnpkeys", "--homedir", G10KEYS, "--list-keys", NULL);
+        assert_int_equal(ret, 0);
 
-    ret = call_rnp("rnpkeys", "--homedir", G10KEYS, "--list-keys", "--with-sigs", NULL);
-    assert_int_equal(ret, 0);
+        ret = call_rnp("rnpkeys", "--homedir", G10KEYS, "--list-keys", "--with-sigs", NULL);
+        assert_int_equal(ret, 0);
+    }
 
     /* test single key listing command */
     ret = call_rnp("rnpkeys", "--homedir", KEYS "/1", "--list-keys", "2fcadf05ffa501bb", NULL);
@@ -838,27 +940,113 @@ TEST_F(rnp_tests, test_cli_dump)
 
 TEST_F(rnp_tests, test_cli_logname)
 {
-    // getenv function is not required to be thread-safe.
-    // Another call to getenv, as well as a call to the POSIX functions setenv(), unsetenv(),
-    // and putenv() may invalidate the pointer returned by a previous call or modify the string
-    // obtained from a previous call.
-    char *      logname = getenv("LOGNAME");
-    std::string saved_logname(logname ? logname : "");
-
-    char *      user = getenv("USER");
-    std::string testname(user ? user : "user");
+    // getenv() is not required to be thread-safe: a call to setenv(),
+    // unsetenv() or putenv() may invalidate the pointer returned by a
+    // previous getenv() call. Every value is therefore copied into a
+    // std::string before the environment is modified (issue #2152).
+    std::string saved_logname;
+    bool        had_logname = rnp::getenv_utf8("LOGNAME", saved_logname);
+    std::string user;
+    rnp::getenv_utf8("USER", user);
+    std::string testname = user.empty() ? "user" : user;
     testname.append("-test-user");
 
     setenv("LOGNAME", testname.c_str(), 1);
-    assert_string_equal(getenv_logname(), testname.c_str());
-    if (user) {
+    assert_string_equal(getenv_logname().c_str(), testname.c_str());
+    if (!user.empty()) {
         unsetenv("LOGNAME");
-        assert_string_equal(getenv_logname(), user);
+        assert_string_equal(getenv_logname().c_str(), user.c_str());
     }
 
-    if (logname) {
+    if (had_logname) {
         setenv("LOGNAME", saved_logname.c_str(), 1);
     } else {
         unsetenv("LOGNAME");
     }
+}
+
+/* Issue #2204: the --permissive option must make the CLI keyring load skip
+ * malformed packets instead of failing the whole operation. The default (strict)
+ * behavior is unchanged. */
+TEST_F(rnp_tests, test_cli_rnp_permissive_key_load)
+{
+    /* plant a homedir with the malformed public keyring */
+    char *               homedir = make_temp_dir();
+    std::vector<uint8_t> malf = file_to_vec("data/test_key_edge_cases/pubring-malf-cert.pgp");
+    assert_false(malf.empty());
+    std::string pubpath = rnp::path::append(homedir, "pubring.gpg");
+    {
+        std::ofstream stream(pubpath, std::ios::out | std::ios::binary);
+        stream.write(reinterpret_cast<const char *>(malf.data()), malf.size());
+        assert_true(stream.good());
+    }
+
+    /* strict mode: the keyring load fails, both tools report the error */
+    assert_int_not_equal(0, call_rnp("rnpkeys", "--homedir", homedir, "--list-keys", NULL));
+    assert_int_not_equal(
+      0,
+      call_rnp(
+        "rnp", "--homedir", homedir, "--encrypt", FILES "/hello.txt", "--overwrite", NULL));
+
+    /* permissive mode: malformed packets are skipped, the rest is loaded */
+    assert_int_equal(
+      0, call_rnp("rnpkeys", "--homedir", homedir, "--permissive", "--list-keys", NULL));
+    assert_int_equal(0,
+                     call_rnp("rnp",
+                              "--homedir",
+                              homedir,
+                              "--permissive",
+                              "--allow-legacy-encryption",
+                              "--encrypt",
+                              FILES "/hello.txt",
+                              "--overwrite",
+                              NULL));
+    assert_true(rnp_file_exists(FILES "/hello.txt.pgp"));
+    assert_int_equal(rnp_unlink(FILES "/hello.txt.pgp"), 0);
+
+    /* the flag must be harmless on a clean keyring as well */
+    assert_int_equal(
+      0, call_rnp("rnpkeys", "--homedir", KEYS "/1", "--permissive", "--list-keys", NULL));
+
+    delete_recursively(homedir);
+}
+
+TEST_F(rnp_tests, test_cli_option_validation_fixes)
+{
+    /* Invalid option values must fail instead of logging and continuing. */
+    assert_int_equal(2, call_rnp("rnp", "-r", "", "-s", FILES "/hello.txt", NULL));
+    assert_int_equal(2, call_rnp("rnp", "-z", "10", "-s", FILES "/hello.txt", NULL));
+    assert_int_equal(
+      2, call_rnp("rnp", "--pass-fd", "abc", "--list-packets", FILES "/hello.txt", NULL));
+    assert_int_equal(
+      2, call_rnp("rnp", "--numtries", "bogus", "--list-packets", FILES "/hello.txt", NULL));
+    assert_int_equal(
+      2, call_rnp("rnp", "--aead-chunk-bits", "17", "-e", FILES "/hello.txt", NULL));
+    assert_int_equal(1, call_rnp("rnpkeys", "--pass-fd", "abc", "--list-keys", NULL));
+
+    /* --help must not be reported as a conflicting command. */
+    assert_int_equal(0, call_rnp("rnp", "-s", "--help", NULL));
+    assert_int_equal(0, call_rnp("rnp", "--help", "-s", NULL));
+    assert_int_equal(0, call_rnp("rnp", "-s", "-v", "--help", NULL));
+    assert_int_equal(0, call_rnp("rnpkeys", "-g", "--help", NULL));
+    assert_int_equal(0, call_rnp("rnpkeys", "-g", "-l", "--help", NULL));
+}
+
+TEST_F(rnp_tests, test_cli_rnp_results_option)
+{
+    char *      dir = make_temp_dir();
+    std::string results = rnp::path::append(dir, "results.txt");
+    int         ret = call_rnp("rnp",
+                       "--homedir",
+                       "data/keyrings/1",
+                       "--results",
+                       results.c_str(),
+                       "-v",
+                       "data/test_messages/message.txt.sig",
+                       NULL);
+    assert_int_equal(ret, 0);
+    assert_true(rnp_file_exists(results.c_str()));
+    std::string text = file_to_str(results);
+    assert_true(text.find("Good signature") != std::string::npos);
+    delete_recursively(dir);
 }

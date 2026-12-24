@@ -42,12 +42,22 @@ class UserID {
     pgp_userid_pkt_t pkt;    /* User ID or User Attribute packet as it was loaded */
     RawPacket        rawpkt; /* Raw packet contents */
     std::string      str;    /* Human-readable representation of the userid */
-    bool             valid;  /* User ID is valid, i.e. has valid, non-expired self-signature */
-    bool             revoked;
-    Revocation       revocation;
+    /* Projections derived from the key's signatures. They are updated through
+     * the helpers below by Key::refresh_data()/refresh_revocations(), which
+     * invalidates them whenever the key's signature set changes. */
+    bool       valid; /* User ID is valid, i.e. has valid, non-expired self-signature */
+    bool       revoked;
+    Revocation revocation;
 
     UserID() : valid(false), revoked(false){};
     UserID(const pgp_userid_pkt_t &pkt);
+
+    /** Reset all derived projections (validity and revocation state). */
+    void reset_projections() noexcept;
+    void set_valid(bool value) noexcept;
+    /** Record a userid revocation and clear it again. */
+    void set_revocation(const Revocation &rev);
+    void clear_revocation() noexcept;
 
     size_t            sig_count() const;
     const pgp::SigID &get_sig(size_t idx) const;
@@ -75,10 +85,22 @@ enum class PhotoFormat : uint8_t { Unknown = 0, JPEG = 1, PNG = 2 };
  * attribute. The format is detected from the image bytes' magic header
  * (FF D8 FF for JPEG, 89 50 4E 47 for PNG) rather than the header's
  * format byte, since real-world keys frequently leave the format byte
- * at 0 even when the data is a valid JPEG. */
+ * at 0 even when the data is a valid JPEG. Existing keys with an unknown
+ * image format are still parsed and return PhotoFormat::Unknown. */
 bool parse_photo_attribute(const std::vector<uint8_t> &uid,
                            std::vector<uint8_t> &      image,
                            PhotoFormat &               format);
+
+/* Build the body of a User Attribute packet (tag 17) containing a single
+ * Image Attribute subpacket (type 1) for the given image bytes, in the
+ * GnuPG-compatible wire format: a 16-octet image header (2-octet
+ * little-endian header length, version 1, encoding, 12 reserved zero
+ * octets) followed by the image bytes. The encoding is detected from the
+ * image bytes' magic header (JPEG: 1, PNG: 2). PNG encoding 2 is a GnuPG
+ * extension; RFC 9580 Table 15 defines only 0 (Reserved) and 1 (JPEG).
+ *
+ * Returns false if the image is empty or its format is not JPEG or PNG. */
+bool build_photo_attribute(const std::vector<uint8_t> &image, std::vector<uint8_t> &uid);
 
 } // namespace rnp
 

@@ -60,6 +60,10 @@ class KeySearch {
     static std::unique_ptr<KeySearch> create(const std::string &uid);
     static std::unique_ptr<KeySearch> create(const std::string &name,
                                              const std::string &value);
+    /** @brief Wildcard search which matches any key. Used to try every key during the
+     *  hidden recipient decryption. Must not be used for signature lookup or key
+     *  attribution, as it does not identify any key. */
+    static std::unique_ptr<KeySearch> create_hidden();
 
   protected:
     Type type_;
@@ -67,6 +71,7 @@ class KeySearch {
 
 class KeyIDSearch : public KeySearch {
     pgp::KeyID keyid_;
+    bool       match_any_;
 
   public:
     bool              matches(const Key &key) const;
@@ -74,7 +79,8 @@ class KeyIDSearch : public KeySearch {
     std::string       value() const;
     bool              hidden() const;
 
-    KeyIDSearch(const pgp::KeyID &keyid);
+    /** @param match_any if true then search matches any key (hidden recipient case) */
+    KeyIDSearch(const pgp::KeyID &keyid, bool match_any = false);
 };
 
 class KeyFingerprintSearch : public KeySearch {
@@ -115,9 +121,16 @@ class KeyProvider {
   public:
     pgp_key_callback_t *callback;
     void *              userdata;
+    /* Called when the current key search is abandoned without being exhausted,
+     * e.g. when the hidden-recipient try limit ends the key ring sweep for one
+     * PKESK. A provider which keeps state between the calls of a single search
+     * uses it to release that state; may be NULL. */
+    void (*finish_search)(void *userdata);
 
-    KeyProvider(pgp_key_callback_t *cb = nullptr, void *ud = nullptr)
-        : callback(cb), userdata(ud){};
+    KeyProvider(pgp_key_callback_t *cb = nullptr,
+                void *              ud = nullptr,
+                void (*fin)(void *) = nullptr)
+        : callback(cb), userdata(ud), finish_search(fin){};
 
     /** @brief request public or secret pgp key, according to parameters
      *  @param search search object
@@ -128,6 +141,17 @@ class KeyProvider {
     Key *request_key(const KeySearch &search,
                      pgp_op_t         op = PGP_OP_UNKNOWN,
                      bool             secret = false) const;
+
+    /** @brief inform the provider that the current search is over and will not
+     *  continue, so any per-search state may be released. Ignored by the
+     *  providers which keep no state. */
+    void
+    finish_current_search() const
+    {
+        if (finish_search) {
+            finish_search(userdata);
+        }
+    }
 };
 } // namespace rnp
 

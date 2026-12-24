@@ -69,10 +69,28 @@ typedef uint32_t rnp_result_t;
 #define RNP_JSON_DUMP_MPI (1U << 0)
 #define RNP_JSON_DUMP_RAW (1U << 1)
 #define RNP_JSON_DUMP_GRIP (1U << 2)
+/** try to decrypt the encrypted packets, dumping their decrypted contents */
+#define RNP_JSON_DUMP_DECRYPT (1U << 3)
+/** Mask confidential values: user IDs and user attributes are replaced with "hidden",
+ *  and key IDs, fingerprints and key grips are replaced with consistent placeholder
+ *  strings (hidden-keyid-N, hidden-fingerprint-N, hidden-grip-N, hidden-imprint-N)
+ *  rather than hex. Unknown or unparsed signature subpackets are masked as "hidden";
+ *  user attribute lengths are omitted. Cannot be combined with RNP_JSON_DUMP_RAW.
+ *  Note that RNP_JSON_DUMP_MPI prints key material, which is not masked. */
+#define RNP_JSON_DUMP_STRIP_CONFIDENTIAL (1U << 4)
 
 #define RNP_DUMP_MPI (1U << 0)
 #define RNP_DUMP_RAW (1U << 1)
 #define RNP_DUMP_GRIP (1U << 2)
+/** try to decrypt the encrypted packets, dumping their decrypted contents */
+#define RNP_DUMP_DECRYPT (1U << 3)
+/** Mask confidential values: user IDs and user attributes are replaced with "hidden",
+ *  and key IDs, fingerprints and key grips are replaced with consistent placeholder
+ *  strings (hidden-keyid-N, hidden-fingerprint-N, hidden-grip-N, hidden-imprint-N).
+ *  Unknown or unparsed signature subpackets are masked as "hidden". Cannot be
+ *  combined with RNP_DUMP_RAW. Note that RNP_DUMP_MPI prints key material, which is
+ *  not masked. */
+#define RNP_DUMP_STRIP_CONFIDENTIAL (1U << 4)
 
 /**
  * Flags for the key loading/saving functions.
@@ -104,7 +122,7 @@ typedef uint32_t rnp_result_t;
  * Flags for default key selection.
  */
 #define RNP_KEY_SUBKEYS_ONLY (1U << 0)
-#if defined(RNP_EXPERIMENTAL_PQC)
+#if defined(RNP_PQC)
 #define RNP_KEY_PREFER_PQC_ENC_SUBKEY (1U << 1)
 #endif
 
@@ -134,7 +152,28 @@ typedef uint32_t rnp_result_t;
 #define RNP_SECURITY_OVERRIDE (1U << 0)
 #define RNP_SECURITY_VERIFY_KEY (1U << 1)
 #define RNP_SECURITY_VERIFY_DATA (1U << 2)
+#define RNP_SECURITY_SIGN_KEY (1U << 3)
+#define RNP_SECURITY_SIGN_DATA (1U << 4)
+#define RNP_SECURITY_ENCRYPT (1U << 5)
+#define RNP_SECURITY_DECRYPT (1U << 6)
+#define RNP_SECURITY_GENERATE_KEY (1U << 7)
 #define RNP_SECURITY_REMOVE_ALL (1U << 16)
+
+/**
+ * Security presets for rnp_ffi_set_security_preset().
+ *
+ *  - RNP_SECURITY_PRESET_CLASSICAL: post-quantum public-key algorithms are
+ *    disabled; classical algorithms remain governed by the other rules.
+ *  - RNP_SECURITY_PRESET_HYBRID: classical and post-quantum public-key
+ *    algorithms are both allowed (the default policy).
+ *  - RNP_SECURITY_PRESET_PQ_ONLY: classical public-key algorithms are
+ *    disabled; only post-quantum algorithms are allowed.
+ *
+ * Symmetric algorithms and hashes are not affected by the presets.
+ */
+#define RNP_SECURITY_PRESET_CLASSICAL (0U)
+#define RNP_SECURITY_PRESET_HYBRID (1U)
+#define RNP_SECURITY_PRESET_PQ_ONLY (2U)
 
 /**
  * Encryption flags
@@ -262,6 +301,7 @@ RNP_API RNP_DEPRECATED rnp_result_t rnp_disable_debug();
  */
 typedef struct rnp_ffi_st *                rnp_ffi_t;
 typedef struct rnp_key_handle_st *         rnp_key_handle_t;
+typedef struct rnp_token_st *              rnp_token_t;
 typedef struct rnp_input_st *              rnp_input_t;
 typedef struct rnp_output_st *             rnp_output_t;
 typedef struct rnp_op_generate_st *        rnp_op_generate_t;
@@ -397,14 +437,198 @@ typedef void (*rnp_key_signatures_cb)(rnp_ffi_t              ffi,
                                       rnp_signature_handle_t sig,
                                       uint32_t *             action);
 
+/**
+ * @brief External signer callback, used to delegate the secret-key signing operation
+ *        for keys marked as external (see rnp_key_set_external() and
+ *        rnp_ffi_set_external_signer()).
+ *
+ * When rnp creates a signature with a key marked as external, it computes the OpenPGP
+ * hash and signature fields exactly as it does for local keys, then calls this callback
+ * instead of using secret key material. The callback receives only public parameters and
+ * the hash to be signed, never secret key material. The returned raw signature is then
+ * written into the signature packet by rnp; the resulting signature is a normal OpenPGP
+ * signature.
+ *
+ * @param app_ctx application context passed to rnp_ffi_set_external_signer()
+ * @param fingerprint binary fingerprint of the signing key (the subkey if a subkey is
+ *        signing), in the form returned by the key packet (20 octets for v4, 32 octets
+ *        for v5/v6)
+ * @param fingerprint_len length of fingerprint, in octets
+ * @param key_alg OpenPGP public key algorithm ID of the signing key (pgp_pubkey_alg_t)
+ * @param hash_alg OpenPGP hash algorithm ID used to compute hash (pgp_hash_alg_t)
+ * @param hash the finished OpenPGP hash digest of the signed data and signature trailer
+ *        (for v6 signatures the salt is already included), which is the same digest rnp
+ *        would pass to the local signing implementation
+ * @param hash_len length of hash, in octets
+ * @param sig_out on success must be set to a buffer allocated with malloc() containing
+ *        the raw signature in the format specific to key_alg, see below. rnp takes
+ *        ownership of the buffer and releases it with free() (rnp_buffer_destroy()).
+ *        On failure the callback must leave sig_out untouched (NULL).
+ * @param sig_len_out on success must be set to the length of the signature in sig_out,
+ *        in octets
+ * @return RNP_SUCCESS on success. Any other rnp_result_t value aborts the signing
+ *         operation and is returned by the operation as its result code. If the callback
+ *         returns RNP_SUCCESS but sig_out is NULL or sig_len_out is zero, the operation
+ *         fails with RNP_ERROR_SIGNING_FAILED.
+ *
+ * Raw signature formats expected by rnp:
+ *  - RSA (PGP_PKA_RSA, PGP_PKA_RSA_SIGN_ONLY): the raw RSA signature value as a
+ *    big-endian unsigned integer of at most the modulus length in octets. The callback
+ *    must apply the PKCS#1 v1.5 DigestInfo encoding for hash_alg to hash before the RSA
+ *    private-key operation (the input to the RSA operation is the DigestInfo-encoded
+ *    hash, as with EVP_PKEY_sign() with RSA_PKCS1_PADDING and the matching signature MD).
+ *  - ECDSA (PGP_PKA_ECDSA): the pair r || s, where r and s are fixed-width big-endian
+ *    integers of ceil(curve_bits / 8) octets each (32 octets each for P-256, 48 for
+ *    P-384, 66 for P-521), computed over hash as the digest.
+ *  - EdDSALegacy (PGP_PKA_EDDSA): the 64-octet Ed25519 signature R || S computed over
+ *    hash as the message (PureEd25519). rnp converts it to the two-MPI OpenPGP wire
+ *    format.
+ *  - Ed25519 (PGP_PKA_ED25519): the 64-octet Ed25519 signature computed over hash as
+ *    the message.
+ *  - Ed448 (PGP_PKA_ED448): the 114-octet Ed448 signature computed over hash as the
+ *    message.
+ *  - ML-DSA composites (PGP_PKA_DILITHIUM*): the concatenation of the ExDSA component
+ *    signature (raw 64-octet Ed25519, 114-octet Ed448, or fixed-width r || s ECDSA
+ *    signature according to the composite algorithm) followed by the ML-DSA component
+ *    signature, both computed over hash (with hash_alg where applicable), as defined by
+ *    RFC 9980 and the draft-ietf-openpgp-nist-bp-comp specification. The total length
+ *    is the composite signature size for key_alg.
+ *  - SLH-DSA (PGP_PKA_SPHINCSPLUS*): the raw SLH-DSA signature computed over hash as the
+ *    message.
+ * Other key algorithms are not supported for external signing and fail with
+ * RNP_ERROR_NOT_SUPPORTED.
+ *
+ * Trust assumptions: the callback is registered for the whole ffi object and may be
+ * invoked for any key marked as external on that ffi. rnp does not restrict which
+ * external key the callback signs for and cannot verify that the signature was made by
+ * the claimed key; the application controls the mapping between keys (fingerprints)
+ * and signers and must implement the callback accordingly. The callback should only
+ * return signatures produced by the private key matching fingerprint and key_alg.
+ */
+typedef rnp_result_t (*rnp_external_signer_cb)(void *         app_ctx,
+                                               const uint8_t *fingerprint,
+                                               size_t         fingerprint_len,
+                                               uint8_t        key_alg,
+                                               uint8_t        hash_alg,
+                                               const uint8_t *hash,
+                                               size_t         hash_len,
+                                               uint8_t **     sig_out,
+                                               size_t *       sig_len_out);
+
+/**
+ * @brief External decryptor callback, used to delegate the public-key decryption
+ *        operation for keys marked as external (see rnp_key_set_external() and
+ *        rnp_ffi_set_external_decryptor()).
+ *
+ * When rnp decrypts a public-key encrypted session key (PKESK) whose key is marked
+ * as external, it calls this callback with the algorithm-specific encrypted
+ * session-key material from the PKESK instead of using secret key material. The
+ * callback receives only public parameters and the encrypted material, never secret
+ * key material. The returned decrypted session-key block is then parsed and
+ * validated by rnp exactly as it is for locally decrypted keys, and the resulting
+ * message decryption is a normal OpenPGP decryption.
+ *
+ * @param app_ctx application context passed to rnp_ffi_set_external_decryptor()
+ * @param fingerprint binary fingerprint of the decrypting key (the subkey if a subkey
+ *        decrypts), in the form returned by the key packet (20 octets for v4, 32
+ *        octets for v5/v6)
+ * @param fingerprint_len length of fingerprint, in octets
+ * @param key_alg OpenPGP public key algorithm ID of the decrypting key
+ *        (pgp_pubkey_alg_t)
+ * @param pkesk_version version of the PKESK packet carrying the encrypted session
+ *        key (3 for v3 PKESK, 6 for v6 PKESK)
+ * @param ciphertext algorithm-specific encrypted session-key material from the PKESK
+ *        packet body, in wire encoding as it follows the version, keyid/fingerprint
+ *        and algorithm fields (see the formats below); MPI and length prefixes are
+ *        included
+ * @param ciphertext_len length of ciphertext, in octets
+ * @param plaintext_out on success must be set to a buffer allocated with malloc()
+ *        containing the decrypted session-key block in the format described below.
+ *        rnp takes ownership of the buffer and releases it with free()
+ *        (rnp_buffer_destroy()). On failure the callback must leave plaintext_out
+ *        untouched (NULL).
+ * @param plaintext_len_out on success must be set to the length of the decrypted
+ *        session-key block in plaintext_out, in octets
+ * @return RNP_SUCCESS on success. Any other rnp_result_t value fails this decryption
+ *         attempt (rnp may still try other recipients), and if no recipient
+ *         succeeds the operation fails with RNP_ERROR_DECRYPT_FAILED. If the
+ *         callback returns RNP_SUCCESS but plaintext_out is NULL or
+ *         plaintext_len_out is zero, the attempt fails as well.
+ *
+ * Ciphertext and session-key block formats expected by rnp:
+ *  - RSA (PGP_PKA_RSA, PGP_PKA_RSA_ENCRYPT_ONLY): ciphertext is the PKESK MPI of
+ *    the RSA-encrypted session key (two-octet bit length followed by the
+ *    big-endian ciphertext value). The callback performs the RSA private-key
+ *    operation and PKCS#1 v1.5 decryption (as with EVP_PKEY_decrypt() and
+ *    RSA_PKCS1_PADDING) and returns the plaintext: for v3 PKESK the symmetric
+ *    algorithm octet followed by the session key and its two-octet checksum; for v6
+ *    PKESK the session key and checksum without an algorithm octet.
+ *  - ECDH (PGP_PKA_ECDH): ciphertext is the MPI of the ephemeral point followed by
+ *    a one-octet length and the wrapped session key. The callback returns the
+ *    session-key block per RFC 6637 (ECDH shared secret, KDF using the recipient
+ *    fingerprint and the key's curve/KDF/wrap parameters, AES key unwrap and
+ *    PKCS#7 unpadding): for v3 PKESK the symmetric algorithm octet followed by the
+ *    session key and checksum; for v6 PKESK the session key and checksum without an
+ *    algorithm octet.
+ *  - X25519 (PGP_PKA_X25519): ciphertext is the 32-octet ephemeral public key
+ *    followed by a one-octet length, then for v3 PKESK the symmetric algorithm
+ *    octet and the encrypted session key, or for v6 PKESK the encrypted session key
+ *    only. The callback returns the session key (RFC 9580: X25519, HKDF and AES key
+ *    unwrap).
+ *  - X448 (PGP_PKA_X448): as X25519, with a 56-octet ephemeral public key.
+ *  - ML-KEM composites (PGP_PKA_KYBER*, in builds with post-quantum support):
+ *    ciphertext is the algorithm-specific PKESK material in its wire encoding
+ *    (ML-KEM ciphertext, ECDH ephemeral point, one-octet wrapped-key length and
+ *    for v3 PKESK the symmetric algorithm octet + wrapped session key). The
+ *    callback performs the KEM decapsulation, combiner and AES key unwrap and
+ *    returns the session key.
+ *  - Other key algorithms are not supported for external decryption and fail with
+ *    RNP_ERROR_NOT_SUPPORTED.
+ *
+ * Decryption with an external key requires at least the public key material to be
+ * loaded and marked as external with rnp_key_set_external(). Hidden recipients
+ * require a secret key stub (a public-only key cannot be found for an all-zero key
+ * ID). The key used for decryption is normally the encryption subkey: mark that
+ * subkey as external.
+ *
+ * GnuPG smartcard stub keys do not need this callback when a matching PC/SC
+ * OpenPGP card is present: rnp performs the operation on the card directly.
+ *
+ * Trust assumptions: the callback is registered for the whole ffi object and may be
+ * invoked for any key marked as external on that ffi. rnp does not restrict which
+ * external key the callback decrypts for and cannot verify that the returned
+ * session key was produced by the claimed key; the application controls the mapping
+ * between keys (fingerprints) and decryptors and must implement the callback
+ * accordingly. The callback should only process session keys encrypted to the
+ * private key matching fingerprint and key_alg.
+ */
+typedef rnp_result_t (*rnp_external_decryptor_cb)(void *         app_ctx,
+                                                  const uint8_t *fingerprint,
+                                                  size_t         fingerprint_len,
+                                                  uint8_t        key_alg,
+                                                  uint8_t        pkesk_version,
+                                                  const uint8_t *ciphertext,
+                                                  size_t         ciphertext_len,
+                                                  uint8_t **     plaintext_out,
+                                                  size_t *       plaintext_len_out);
+
 /** create the top-level object used for interacting with the library
+ *
+ *  Thread safety: separate rnp_ffi_t objects may be used concurrently from different
+ *  threads. A single rnp_ffi_t object, and the key, uid, signature, recipient, symenc,
+ *  input, output and operation handles created from it, must not be used concurrently from
+ *  multiple threads without external synchronization.
  *
  *  @param ffi pointer that will be set to the created ffi object
  *  @param pub_format the format of the public keyring, RNP_KEYSTORE_GPG or other
- *         RNP_KEYSTORE_* constant
+ *         RNP_KEYSTORE_* constant. RNP_KEYSTORE_GPG21 is accepted here and
+ *         resolved to the KBX format.
  *  @param sec_format the format of the secret keyring, RNP_KEYSTORE_GPG or other
- *         RNP_KEYSTORE_* constant
- *  @return RNP_SUCCESS on success, or any other value on error
+ *         RNP_KEYSTORE_* constant. RNP_KEYSTORE_GPG21 is accepted here and
+ *         resolved to the G10 format.
+ *  @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if any of the parameters is NULL,
+ *          or RNP_ERROR_BAD_PARAMETERS if pub_format or sec_format is not a known keyring
+ *          format.
  */
 RNP_API rnp_result_t rnp_ffi_create(rnp_ffi_t * ffi,
                                     const char *pub_format,
@@ -416,9 +640,54 @@ RNP_API rnp_result_t rnp_ffi_create(rnp_ffi_t * ffi,
  *  objects associated with this particular object.
  *
  *  @param ffi the ffi object
- *  @return RNP_SUCCESS on success, or any other value on error
+ *  @return RNP_SUCCESS (also when ffi is NULL, in which case nothing is done)
  */
 RNP_API rnp_result_t rnp_ffi_destroy(rnp_ffi_t ffi);
+
+/**
+ * Callback receiving the diagnostic messages emitted by the library.
+ *
+ * The callback is invoked with the formatted log line, including the trailing newline
+ * (lines longer than 2047 bytes are truncated), and may be called concurrently from
+ * multiple threads; it must therefore be thread-safe. Messages logged from within the
+ * callback itself are written to stderr. The message string is only valid for the
+ * duration of the call.
+ *
+ * @param userdata the context passed to rnp_log_set_callback()
+ * @param message the formatted log message
+ */
+typedef void (*rnp_log_cb)(void *userdata, const char *message);
+
+/**
+ * Direct library diagnostic log messages to a file descriptor.
+ *
+ * The descriptor is duplicated before being used, so the caller remains responsible for
+ * closing fd. Installing a sink also enables logging; pass -1 to remove the sink and
+ * restore the default stderr sink and default logging state. Setting an fd replaces any
+ * callback installed by rnp_log_set_callback(); on return no callback invocation uses the
+ * replaced userdata any more, except for invocations already in progress when called from
+ * within a callback.
+ *
+ * @param fd the file descriptor to write log messages to, or -1 to restore the default
+ * @return RNP_SUCCESS on success, or RNP_ERROR_ACCESS if fd cannot be duplicated or opened
+ */
+RNP_API rnp_result_t rnp_log_set_fd(int fd);
+
+/**
+ * Install a callback receiving the library's diagnostic log messages.
+ *
+ * The callback receives every message routed to the process-wide log sink, including
+ * messages from the low-level parsing, keyring and crypto code. Installing a callback
+ * also enables logging; pass NULL to remove the callback and restore the default stderr
+ * sink and default logging state. Setting a callback replaces any sink installed by
+ * rnp_log_set_fd(); on return no previous callback invocation is running any more, except
+ * for invocations already in progress when called from within a callback.
+ *
+ * @param cb the callback to invoke, or NULL to restore the default
+ * @param userdata implementation-specific context passed to cb
+ * @return RNP_SUCCESS
+ */
+RNP_API rnp_result_t rnp_log_set_callback(rnp_log_cb cb, void *userdata);
 
 RNP_API rnp_result_t rnp_ffi_set_log_fd(rnp_ffi_t ffi, int fd);
 
@@ -430,7 +699,7 @@ RNP_API rnp_result_t rnp_ffi_set_log_fd(rnp_ffi_t ffi, int fd);
  * @param getkeycb callback function. See rnp_get_key_cb documentation for details.
  * @param getkeycb_ctx implementation-specific context, which would be passed to the getkeycb
  *                      on invocation.
- * @return RNP_SUCCESS on success, or any other value on error.
+ * @return RNP_SUCCESS on success, or RNP_ERROR_NULL_POINTER if ffi is NULL.
  */
 RNP_API rnp_result_t rnp_ffi_set_key_provider(rnp_ffi_t      ffi,
                                               rnp_get_key_cb getkeycb,
@@ -439,13 +708,57 @@ RNP_API rnp_result_t rnp_ffi_set_pass_provider(rnp_ffi_t       ffi,
                                                rnp_password_cb getpasscb,
                                                void *          getpasscb_ctx);
 
+/**
+ * @brief Set external signer callback. The callback is used by signing operations
+ *        (embedded, detached, cleartext, encrypt-and-sign) whenever a signing key has
+ *        been marked as external with rnp_key_set_external().
+ *
+ * A single callback and application context apply to all signing operations using the
+ * ffi object. A key marked as external that is used for signing without a registered
+ * callback fails the operation with RNP_ERROR_SIGNING_FAILED. Keys not marked as
+ * external are signed as usual with their secret key material.
+ *
+ * @param ffi initialized ffi object, cannot be NULL.
+ * @param cb callback function, or NULL to unregister the external signer. See
+ *           rnp_external_signer_cb documentation for the callback contract and signature
+ *           formats.
+ * @param app_ctx implementation-specific context passed to cb on invocation.
+ * @return RNP_SUCCESS on success, or RNP_ERROR_NULL_POINTER if ffi is NULL.
+ */
+RNP_API rnp_result_t rnp_ffi_set_external_signer(rnp_ffi_t              ffi,
+                                                 rnp_external_signer_cb cb,
+                                                 void *                 app_ctx);
+
+/**
+ * @brief Set external decryptor callback. The callback is used by decryption
+ *        operations (rnp_decrypt(), rnp_op_verify_*(), and packet dumping with
+ *        RNP_JSON_DUMP_DECRYPT) whenever a decryption key has been marked as
+ *        external with rnp_key_set_external().
+ *
+ * A single callback and application context apply to all decryption operations
+ * using the ffi object. A key marked as external that is used for decryption
+ * without a registered callback fails the decryption attempt. Keys not marked as
+ * external are decrypted as usual with their secret key material.
+ *
+ * @param ffi initialized ffi object, cannot be NULL.
+ * @param cb callback function, or NULL to unregister the external decryptor. See
+ *           rnp_external_decryptor_cb documentation for the callback contract and
+ *           formats.
+ * @param app_ctx implementation-specific context passed to cb on invocation.
+ * @return RNP_SUCCESS on success, or RNP_ERROR_NULL_POINTER if ffi is NULL.
+ */
+RNP_API rnp_result_t rnp_ffi_set_external_decryptor(rnp_ffi_t                 ffi,
+                                                    rnp_external_decryptor_cb cb,
+                                                    void *                    app_ctx);
+
 /* Operations on key rings */
 
 /** retrieve the default homedir (example: /home/user/.rnp)
  *
  * @param homedir pointer that will be set to the homedir path.
  *        The caller should free this with rnp_buffer_destroy.
- * @return RNP_SUCCESS on success, or any other value on error
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if homedir is NULL, or
+ *         RNP_ERROR_NOT_SUPPORTED if the home directory cannot be determined.
  */
 RNP_API rnp_result_t rnp_get_default_homedir(char **homedir);
 
@@ -472,7 +785,9 @@ RNP_API rnp_result_t rnp_detect_homedir_info(
  * @param buf_len the size of the buffer, must be > 0
  * @param format pointer that will be set to the format of the keyring.
  *        Must not be NULL. The caller should free this with rnp_buffer_destroy.
- * @return RNP_SUCCESS on success, or any other value on error
+ * @return RNP_SUCCESS on success (also when the format could not be detected, in which case
+ *         *format is set to NULL), RNP_ERROR_NULL_POINTER if buf or format is NULL, or
+ *         RNP_ERROR_SHORT_BUFFER if buf_len is 0.
  */
 RNP_API rnp_result_t rnp_detect_key_format(const uint8_t buf[], size_t buf_len, char **format);
 
@@ -496,7 +811,8 @@ RNP_API rnp_result_t rnp_calculate_iterations(const char *hash,
  * values.
  * @param name value of the feature to check whether it is supported.
  * @param supported will contain true or false depending whether feature is supported or not.
- * @return RNP_SUCCESS on success or any other value on error.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if any of the parameters is NULL,
+ *         or RNP_ERROR_BAD_PARAMETERS if type is not a known feature type.
  */
 RNP_API rnp_result_t rnp_supports_feature(const char *type, const char *name, bool *supported);
 
@@ -519,7 +835,9 @@ RNP_API rnp_result_t rnp_supports_feature(const char *type, const char *name, bo
  *              "SHA3-512"
  *            ]
  *
- * @return RNP_SUCCESS on success or any other value on error.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if type or result is NULL,
+ *         RNP_ERROR_BAD_PARAMETERS if type is not a known feature type, or
+ *         RNP_ERROR_BAD_STATE on an internal error.
  */
 RNP_API rnp_result_t rnp_supported_features(const char *type, char **result);
 
@@ -532,8 +850,8 @@ RNP_API rnp_result_t rnp_supported_features(const char *type, char **result);
  *        keyrings are loaded or keyring should be reloaded after updating rules.
  *
  * @param ffi initialized FFI object.
- * @param type type of the feature, cannot be NULL. Currently only RNP_FEATURE_HASH_ALG is
- *             supported.
+ * @param type type of the feature, cannot be NULL. Supported values are
+ *             RNP_FEATURE_HASH_ALG, RNP_FEATURE_SYMM_ALG and RNP_FEATURE_PK_ALG.
  * @param name name of the feature, i.e. SHA1, MD5. The same values are used in
  *             rnp_supports_feature()/rnp_supported_features().
  * @param flags additional flags. Following ones currently supported:
@@ -541,10 +859,17 @@ RNP_API rnp_result_t rnp_supported_features(const char *type, char **result);
  *                May be used to temporarily enable or disable some feature value (e.g., to
  *                enable verification of SHA1 or MD5 signature), and then revert changes via
  *                rnp_remove_security_rule().
- *              - RNP_SECURITY_VERIFY_KEY : limit rule only to the key signature verification.
- *              - RNP_SECURITY_VERIFY_DATA : limit rule only to the data signature
- *                verification.
- *              Note: by default rule applies to all possible usages.
+ *              - RNP_SECURITY_VERIFY_KEY : limit rule only to key signature verification.
+ *              - RNP_SECURITY_VERIFY_DATA : limit rule only to data signature verification.
+ *              - RNP_SECURITY_SIGN_KEY : limit rule to creating key signatures.
+ *              - RNP_SECURITY_SIGN_DATA : limit rule to creating data signatures.
+ *              - RNP_SECURITY_ENCRYPT : limit rule to encryption (public-key session
+ *                key encryption and symmetric encryption).
+ *              - RNP_SECURITY_DECRYPT : limit rule to decryption (public-key session
+ *                key decryption and symmetric decryption).
+ *              - RNP_SECURITY_GENERATE_KEY : limit rule to key generation.
+ *              Action flags may be combined; when none is given the rule applies to any
+ *              action. Note: by default rule applies to all possible usages.
  *
  * @param from timestamp, from when the rule is active. Objects that have creation time (like
  *             signatures) are matched with the closest rules from the past, unless there is
@@ -564,7 +889,9 @@ RNP_API rnp_result_t rnp_supported_features(const char *type, char **result);
  *              - RNP_SECURITY_DEFAULT : feature is secure enough. Default value when there are
  *                no other rules for feature.
  *
- * @return RNP_SUCCESS or any other value on error.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi, type or name is NULL,
+ *         or RNP_ERROR_BAD_PARAMETERS if the feature type or name, the security level, or the
+ *         flags are invalid.
  */
 RNP_API rnp_result_t rnp_add_security_rule(rnp_ffi_t   ffi,
                                            const char *type,
@@ -579,19 +906,26 @@ RNP_API rnp_result_t rnp_add_security_rule(rnp_ffi_t   ffi,
  *        with empty flags and `from`.
  *
  * @param ffi initialized FFI object.
- * @param type feature type to search for. Only RNP_FEATURE_HASH_ALG is supported right now.
+ * @param type feature type to search for. Supported values are
+ *             RNP_FEATURE_HASH_ALG, RNP_FEATURE_SYMM_ALG and RNP_FEATURE_PK_ALG.
  * @param name feature name, i.e. SHA1 or so on.
  * @param time timestamp for which feature should be checked.
  * @param flags if non-NULL then rule's flags will be put here. In this case *flags must be
  *              initialized to the desired usage limitation:
  *               - 0 to look up for any usage (this is also assumed if flags parameter is
  *                 NULL).
- *               - RNP_SECURITY_VERIFY_KEY, RNP_SECURITY_VERIFY_DATA and so on to look up for
- *                 the specific usage. Please note that constants cannot be ORed here, only
- *                 single one must be present.
+ *               - RNP_SECURITY_VERIFY_KEY, RNP_SECURITY_VERIFY_DATA,
+ *                 RNP_SECURITY_SIGN_KEY, RNP_SECURITY_SIGN_DATA,
+ *                 RNP_SECURITY_ENCRYPT, RNP_SECURITY_DECRYPT or
+ *                 RNP_SECURITY_GENERATE_KEY to look up for the specific usage.
+ *                 Please note that action flags cannot be ORed in this input, only a
+ *                 single one must be present (override/removal flags are handled
+ *                 separately).
  * @param from if non-NULL then rule's from time will be put here.
  * @param level cannot be NULL. Security level will be stored here.
- * @return RNP_SUCCESS or any other value on error.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi, type, name or level is NULL,
+ *         RNP_ERROR_BAD_PARAMETERS if the feature type or name is not known, or
+ *         RNP_ERROR_BAD_STATE if the matched rule has an unknown security level.
  */
 RNP_API rnp_result_t rnp_get_security_rule(rnp_ffi_t   ffi,
                                            const char *type,
@@ -612,13 +946,17 @@ RNP_API rnp_result_t rnp_get_security_rule(rnp_ffi_t   ffi,
  * @param level security level of the rule.
  * @param flags additional flags, following are defined at the moment:
  *          - RNP_SECURITY_OVERRIDE : rule should match this flag
- *          - RNP_SECURITY_VERIFY_KEY, RNP_SECURITY_VERIFY_DATA : rule should match these flags
- *            (can be ORed together)
+ *          - RNP_SECURITY_VERIFY_KEY, RNP_SECURITY_VERIFY_DATA,
+ *            RNP_SECURITY_SIGN_KEY, RNP_SECURITY_SIGN_DATA,
+ *            RNP_SECURITY_ENCRYPT, RNP_SECURITY_DECRYPT,
+ *            RNP_SECURITY_GENERATE_KEY : rule should match the given action
  *          - RNP_SECURITY_REMOVE_ALL : remove all rules for type and name.
  * @param from timestamp, for when the rule should be removed. Ignored if
  *             RNP_SECURITY_REMOVE_ALL_FROM is specified.
  * @param removed if non-NULL then number of removed rules will be stored here.
- * @return RNP_SUCCESS on success or any other value on error. Please note that if no rules are
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi is NULL, or
+ *         RNP_ERROR_BAD_PARAMETERS if the flags are unknown, or the non-NULL type, name or
+ *         level does not match a known feature value. Please note that if no rules are
  *         matched, execution will be marked as successful. Use the `removed` parameter to
  *         check for this case.
  */
@@ -653,7 +991,9 @@ RNP_API rnp_result_t rnp_get_security_rule_count(rnp_ffi_t ffi, size_t *count);
  *             via rnp_buffer_destroy. May be NULL.
  * @param level on success, security level (RNP_SECURITY_PROHIBITED, INSECURE, or DEFAULT).
  * @param from on success, timestamp from which the rule applies.
- * @param flags on success, rule flags (RNP_SECURITY_OVERRIDE, VERIFY_KEY, VERIFY_DATA).
+ * @param flags on success, rule flags (RNP_SECURITY_OVERRIDE and any
+ *              RNP_SECURITY_VERIFY_KEY, VERIFY_DATA, SIGN_KEY, SIGN_DATA,
+ *              ENCRYPT, DECRYPT or GENERATE_KEY action).
  * @return RNP_SUCCESS on success or RNP_ERROR_BAD_PARAMETERS if idx is out of range.
  */
 RNP_API rnp_result_t rnp_get_security_rule_at(rnp_ffi_t ffi,
@@ -663,6 +1003,31 @@ RNP_API rnp_result_t rnp_get_security_rule_at(rnp_ffi_t ffi,
                                               uint32_t *level,
                                               uint64_t *from,
                                               uint32_t *flags);
+
+/**
+ * @brief Apply a named post-quantum security preset to the active security profile.
+ *
+ * The preset disables public-key algorithms of one class by adding security
+ * rules: RNP_SECURITY_PRESET_CLASSICAL disables the post-quantum algorithms
+ * (ML-KEM, ML-DSA and SLH-DSA composites), while RNP_SECURITY_PRESET_PQ_ONLY
+ * disables all classical public-key algorithms. RNP_SECURITY_PRESET_HYBRID
+ * allows both classes and removes any rules added by a previous preset call.
+ * Classification is based on the algorithm registry's NIST quantum security
+ * level; symmetric algorithms and hashes are not affected.
+ *
+ * Rules previously added by a preset are replaced on the next call to this
+ * function; rules added directly via rnp_add_security_rule() are left
+ * untouched. As with rnp_add_security_rule(), the preset should be applied
+ * before keyrings are loaded, or keyrings should be reloaded afterwards,
+ * because signature validation results are cached.
+ *
+ * @param ffi initialized FFI object, cannot be NULL.
+ * @param preset one of RNP_SECURITY_PRESET_CLASSICAL, RNP_SECURITY_PRESET_HYBRID
+ *               or RNP_SECURITY_PRESET_PQ_ONLY.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi is NULL, or
+ *         RNP_ERROR_BAD_PARAMETERS if the preset is not known.
+ */
+RNP_API rnp_result_t rnp_ffi_set_security_preset(rnp_ffi_t ffi, uint32_t preset);
 
 /**
  * @brief Query whether the library was built with FIPS-compliant defaults.
@@ -719,12 +1084,23 @@ RNP_API rnp_result_t rnp_set_timestamp(rnp_ffi_t ffi, uint64_t time);
 /** load keys
  *
  * Note that for G10, the input must be a directory (which must already exist).
+ * Note that unlike rnp_ffi_create(), this function addresses a single key store, so
+ * the combined RNP_KEYSTORE_GPG21 format is not accepted here: the format of the data
+ * being loaded must be named instead.
  *
  * @param ffi
  * @param format the key format of the data (GPG, KBX, G10). Must not be NULL.
+ *              RNP_KEYSTORE_GPG21 is not accepted here, see the note above.
  * @param input source to read from.
- * @param flags the flags. See RNP_LOAD_SAVE_*.
- * @return RNP_SUCCESS on success, or any other value on error
+ * @param flags the flags. See RNP_LOAD_SAVE_*. If RNP_LOAD_SAVE_PERMISSIVE is specified,
+ *              then keys/signatures which fail to parse are skipped instead of failing the
+ *              whole load.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi, format or input is NULL,
+ *         RNP_ERROR_BAD_PARAMETERS if the flags or the key store format are invalid,
+ *         RNP_ERROR_NOT_SUPPORTED if the build has no support for the key store format,
+ *         RNP_ERROR_BAD_FORMAT if the key data could not be loaded and parsed, or
+ *         RNP_ERROR_NOT_IMPLEMENTED if a loaded key (public or secret) needs an
+ *         unsupported key format conversion.
  */
 RNP_API rnp_result_t rnp_load_keys(rnp_ffi_t   ffi,
                                    const char *format,
@@ -736,7 +1112,8 @@ RNP_API rnp_result_t rnp_load_keys(rnp_ffi_t   ffi,
  * @param ffi
  * @param flags choose which keys should be unloaded (pubic, secret or both).
  *              See RNP_KEY_UNLOAD_PUBLIC/RNP_KEY_UNLOAD_SECRET.
- * @return RNP_SUCCESS on success, or any other value on error.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi is NULL, or
+ *         RNP_ERROR_BAD_PARAMETERS if flags contain unknown values.
  */
 RNP_API rnp_result_t rnp_unload_keys(rnp_ffi_t ffi, uint32_t flags);
 
@@ -779,7 +1156,13 @@ RNP_API rnp_result_t rnp_unload_keys(rnp_ffi_t ffi, uint32_t flags);
  *
  * @return RNP_SUCCESS on success
  *         RNP_ERROR_EOF if last key was read (if RNP_LOAD_SAVE_SINGLE was used)
- *         any other value on error.
+ *         RNP_ERROR_NULL_POINTER if ffi or input is NULL
+ *         RNP_ERROR_BAD_PARAMETERS if the flags are invalid or a key could not be imported
+ *         RNP_ERROR_BAD_FORMAT if the key data is malformed (unless
+ *         RNP_LOAD_SAVE_PERMISSIVE is specified)
+ *         RNP_ERROR_BAD_STATE if no key packet was processed (e.g. the input contains
+ *         only ignorable packets or ends, having no key packet, at a key boundary)
+ *         RNP_ERROR_READ if the input could not be read
  */
 RNP_API rnp_result_t rnp_import_keys(rnp_ffi_t   ffi,
                                      rnp_input_t input,
@@ -823,7 +1206,9 @@ RNP_API rnp_result_t rnp_import_keys(rnp_ffi_t   ffi,
  *                       ]
  *                     }
  *
- *  @return RNP_SUCCESS on success, or any other value on error.
+ *  @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi or input is NULL,
+ *          RNP_ERROR_BAD_PARAMETERS if flags is non-zero, RNP_ERROR_BAD_FORMAT if the
+ *          signature data is malformed, or RNP_ERROR_READ if the input could not be read.
  */
 RNP_API rnp_result_t rnp_import_signatures(rnp_ffi_t   ffi,
                                            rnp_input_t input,
@@ -833,12 +1218,20 @@ RNP_API rnp_result_t rnp_import_signatures(rnp_ffi_t   ffi,
 /** save keys
  *
  * Note that for G10, the output must be a directory (which must already exist).
+ * Note that unlike rnp_ffi_create(), this function addresses a single key store, so
+ * the combined RNP_KEYSTORE_GPG21 format is not accepted here: the format of the key
+ * store being written must be named instead.
  *
  * @param ffi
  * @param format the key format of the data (GPG, KBX, G10). Must not be NULL.
+ *              RNP_KEYSTORE_GPG21 is not accepted here, see the note above.
  * @param output the output destination to write to.
  * @param flags the flags. See RNP_LOAD_SAVE_*.
- * @return RNP_SUCCESS on success, or any other value on error
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi, format or output is NULL,
+ *         RNP_ERROR_BAD_PARAMETERS if the flags or the key store format are invalid,
+ *         RNP_ERROR_NOT_SUPPORTED if the build has no support for the key store format,
+ *         RNP_ERROR_NOT_IMPLEMENTED if the keys cannot be written in the named format,
+ *         or RNP_ERROR_WRITE if the output could not be written.
  */
 RNP_API rnp_result_t rnp_save_keys(rnp_ffi_t    ffi,
                                    const char * format,
@@ -894,6 +1287,9 @@ RNP_API rnp_result_t rnp_key_handle_destroy(rnp_key_handle_t key);
  *         "userid"     | string, primary key only, user ID, see rnp_op_generate_set_userid()
  *         "preferences"| object, primary key only, user preferences, see description below
  *         "protection" | object, secret key protection settings, see description below
+ *         A persistent symmetric key ("type": "Persistent Symmetric") is a
+ *         standalone primary packet: it accepts only "type", "length" and
+ *         "protection", cannot have a "sub" member and generates no public key.
  *         The "preferences" member object can contain the following members:\n
  *         JSON member  | Description
  *         -------------|------------
@@ -909,6 +1305,9 @@ RNP_API rnp_result_t rnp_key_handle_destroy(rnp_key_handle_t key);
  *         "hash"      | string, protection hash, see rnp_op_generate_set_protection_hash()
  *         "mode"      | string, protection mode, see rnp_op_generate_set_protection_mode()
  *         "iterations"| integer, see rnp_op_generate_set_protection_iterations()
+ *         "argon2_t"  | integer, Argon2 time parameter, used for v6 keys. 0 = default.
+ *         "argon2_p"  | integer, Argon2 parallelism, used for v6 keys. 0 = default.
+ *         "argon2_m_kib"| integer, Argon2 memory in KiB, used for v6 keys. 0 = default.
  *         Example JSON input:\n
  *
  *             {
@@ -956,7 +1355,11 @@ RNP_API rnp_result_t rnp_key_handle_destroy(rnp_key_handle_t key);
  *               }
  *             }
  *
- *  @return RNP_SUCCESS on success, or any other value on error
+ *  @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi or json is NULL,
+ *          RNP_ERROR_BAD_FORMAT if json is not valid JSON, RNP_ERROR_BAD_PARAMETERS if the
+ *          JSON parameters are invalid or the key protection failed, RNP_ERROR_KEY_NOT_FOUND
+ *          if the parent primary key for a subkey-only generation was not found, or
+ *          RNP_ERROR_GENERIC if the key generation itself failed.
  */
 RNP_API rnp_result_t rnp_generate_key_json(rnp_ffi_t ffi, const char *json, char **results);
 
@@ -1027,7 +1430,8 @@ RNP_API rnp_result_t rnp_generate_key_sm2(rnp_ffi_t         ffi,
  *                 If NULL then key will be stored in cleartext (unencrypted).
  * @param key if non-NULL, then handle of the primary key will be stored here on success.
  *            Caller must destroy it with rnp_key_handle_destroy() call.
- * @return RNP_SUCCESS or error code instead.
+ * @return RNP_SUCCESS, RNP_ERROR_DEPRECATED_ALGORITHM if the algorithm is
+ *         rejected by the active security profile, or another error code.
  */
 RNP_API rnp_result_t rnp_generate_key_ex(rnp_ffi_t         ffi,
                                          const char *      key_alg,
@@ -1043,6 +1447,14 @@ RNP_API rnp_result_t rnp_generate_key_ex(rnp_ffi_t         ffi,
 /** Create key generation context for the primary key.
  *  To generate a subkey use function rnp_op_generate_subkey_create() instead.
  *  Note: pass provider is required if generated key needs protection.
+ *  Note: the 'Persistent Symmetric' algorithm (RNP_ALGNAME_PERSISTENT_SYMMETRIC),
+ *        when supported by the build, generates a standalone v6 persistent
+ *        symmetric key stored only in the secret keyring (no public key, userid
+ *        or subkey is produced); rnp_op_generate_set_bits() selects
+ *        AES-128/192/256 (default 256). Other primary-key generation parameters
+ *        (userid, usage, expiration, hash, curve and preferences) do not apply
+ *        to persistent symmetric keys and are rejected with
+ *        RNP_ERROR_BAD_PARAMETERS.
  *
  * @param op pointer to opaque key generation context.
  * @param ffi
@@ -1072,7 +1484,8 @@ RNP_API rnp_result_t rnp_op_generate_subkey_create(rnp_op_generate_t *op,
                                                    const char *       alg);
 
 /** Set bits of the generated key or subkey.
- *  Note: this is applicable only to rsa, dsa and el-gamal keys.
+ *  Note: this is applicable only to rsa, dsa and el-gamal keys, and to
+ *        persistent symmetric keys (128, 192 or 256 to select AES-128/192/256).
  *
  * @param op pointer to opaque key generation context.
  * @param bits number of bits
@@ -1275,10 +1688,8 @@ RNP_API rnp_result_t rnp_op_generate_clear_pref_ciphers(rnp_op_generate_t op);
 RNP_API rnp_result_t rnp_op_generate_set_pref_keyserver(rnp_op_generate_t op,
                                                         const char *      keyserver);
 
-#if defined(RNP_EXPERIMENTAL_CRYPTO_REFRESH)
+#if defined(RNP_CRYPTO_REFRESH)
 /** Set the generated key version to v6.
- *  NOTE: This is an experimental feature and this function can be replaced (or removed) at any
- *        time.
  *
  * @param op pointer to opaque key generation context.
  * @return RNP_SUCCESS or error code if failed.
@@ -1318,7 +1729,12 @@ RNP_API rnp_result_t rnp_op_generate_destroy(rnp_op_generate_t op);
  *  @param key the key to export
  *  @param output the stream to write to
  *  @param flags see RNP_KEY_EXPORT_*.
- *  @return RNP_SUCCESS on success, or any other value on error
+ *  @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key or output is NULL,
+ *          RNP_ERROR_BAD_PARAMETERS if the flags are invalid (both public and secret
+ *          requested, neither of the two, unknown flags, or subkeys requested for a
+ *          non-primary key), RNP_ERROR_NO_SUITABLE_KEY if the requested public or secret
+ *          key is not available, RNP_ERROR_NOT_IMPLEMENTED if the key is not in an
+ *          OpenPGP-compatible format, or RNP_ERROR_WRITE if the output could not be written.
  **/
 RNP_API rnp_result_t rnp_key_export(rnp_key_handle_t key, rnp_output_t output, uint32_t flags);
 
@@ -1332,7 +1748,10 @@ RNP_API rnp_result_t rnp_key_export(rnp_key_handle_t key, rnp_output_t output, u
  * @param output the stream to write to
  * @param flags additional flags. Currently only RNP_KEY_EXPORT_BASE64 is supported. Enabling
  *              it would export key base64-encoded instead of binary.
- * @return RNP_SUCCESS on success, or any other value if failed.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key or output is NULL,
+ *         RNP_ERROR_KEY_NOT_FOUND if no usable encryption subkey is available, or
+ *         RNP_ERROR_BAD_PARAMETERS if the flags are unknown, the primary key cannot be used
+ *         to sign, the uid was not found or is ambiguous, or the key could not be written.
  */
 RNP_API rnp_result_t rnp_key_export_autocrypt(rnp_key_handle_t key,
                                               rnp_key_handle_t subkey,
@@ -1355,7 +1774,12 @@ RNP_API rnp_result_t rnp_key_export_autocrypt(rnp_key_handle_t key,
  *             'retired'. May be NULL - then 'no' value will be used.
  * @param reason textual representation of the reason for revocation. May be NULL or empty
  *               string.
- * @return RNP_SUCCESS on success, or any other value on error
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key or output is NULL,
+ *         RNP_ERROR_BAD_PARAMETERS if the flags, the hash algorithm or the revocation code are
+ *         invalid, or the key is not a primary key and no revoker secret key was found,
+ *         RNP_ERROR_BAD_PASSWORD if the revoker secret key could not be unlocked,
+ *         RNP_ERROR_BAD_STATE if the revocation signature could not be generated, or
+ *         RNP_ERROR_WRITE if the output could not be written.
  */
 RNP_API rnp_result_t rnp_key_export_revocation(rnp_key_handle_t key,
                                                rnp_output_t     output,
@@ -1377,7 +1801,12 @@ RNP_API rnp_result_t rnp_key_export_revocation(rnp_key_handle_t key,
  *             'retired'. May be NULL - then 'no' value will be used.
  * @param reason textual representation of the reason for revocation. May be NULL or empty
  *               string.
- * @return RNP_SUCCESS on success, or any other value on error
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key is NULL,
+ *         RNP_ERROR_BAD_PARAMETERS if flags is non-zero, the key is not found, the revoker
+ *         secret key is missing or cannot issue certifications, or the hash algorithm or
+ *         revocation code is invalid, RNP_ERROR_BAD_PASSWORD if the revoker secret key could
+ *         not be unlocked, RNP_ERROR_BAD_STATE if the revocation signature could not be
+ *         generated, or RNP_ERROR_GENERIC if the revocation signature could not be imported.
  */
 RNP_API rnp_result_t rnp_key_revoke(rnp_key_handle_t key,
                                     uint32_t         flags,
@@ -1469,7 +1898,8 @@ RNP_API rnp_result_t rnp_key_remove_signatures(rnp_key_handle_t      key,
  *                 Possible values: 'message', 'public key', 'secret key', 'signature',
  *                 'unknown'. May be used as type in rnp_enarmor() function. Must be
  *                 deallocated with rnp_buffer_destroy() call.
- * @return RNP_SUCCESS on success, or any other value on error.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if input or contents is NULL, or
+ *         RNP_ERROR_OUT_OF_MEMORY if the result string cannot be allocated.
  */
 RNP_API rnp_result_t rnp_guess_contents(rnp_input_t input, char **contents);
 
@@ -1480,7 +1910,9 @@ RNP_API rnp_result_t rnp_guess_contents(rnp_input_t input, char **contents);
  *  @param type the type of armor to add ("message", "public key",
  *         "secret key", "signature", "cleartext"). Use NULL to try
  *         to guess the type.
- *  @return RNP_SUCCESS on success, or any other value on error
+ *  @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if input or output is NULL,
+ *          RNP_ERROR_BAD_PARAMETERS if the armor type is unknown or could not be guessed, or
+ *          RNP_ERROR_READ or RNP_ERROR_WRITE if the data could not be read or written.
  */
 RNP_API rnp_result_t rnp_enarmor(rnp_input_t input, rnp_output_t output, const char *type);
 
@@ -1488,7 +1920,9 @@ RNP_API rnp_result_t rnp_enarmor(rnp_input_t input, rnp_output_t output, const c
  *
  *  @param input stream to read armored data from
  *  @param output stream to write dearmored data to
- *  @return RNP_SUCCESS on success, or any other value on error
+ *  @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if input or output is NULL,
+ *          RNP_ERROR_BAD_FORMAT if the input is not validly armored data, or
+ *          RNP_ERROR_READ or RNP_ERROR_WRITE if the data could not be read or written.
  */
 RNP_API rnp_result_t rnp_dearmor(rnp_input_t input, rnp_output_t output);
 
@@ -1863,7 +2297,10 @@ RNP_API rnp_result_t rnp_key_signature_set_trust_level(rnp_signature_handle_t si
  *        rnp_key_*_signature_create functions, and add it to the corresponding key.
  *
  * @param sig signature handle.
- * @return RNP_SUCCESS or error code if failed.
+ * @return RNP_SUCCESS or error code if failed. RNP_ERROR_SIG_WEAK_HASH if the
+ *         hash algorithm is rejected by the active security profile for key
+ *         signatures, and RNP_ERROR_DEPRECATED_ALGORITHM if the signing key
+ *         algorithm is rejected.
  */
 RNP_API rnp_result_t rnp_key_signature_sign(rnp_signature_handle_t sig);
 
@@ -1898,6 +2335,126 @@ RNP_API rnp_result_t rnp_key_get_revoker_at(rnp_key_handle_t key, size_t idx, ch
  */
 RNP_API rnp_result_t rnp_key_get_revocation_signature(rnp_key_handle_t        key,
                                                       rnp_signature_handle_t *sig);
+
+/**
+ * @brief Get information on the key's current Replacement Key subpacket
+ *        (draft-ietf-openpgp-replacementkey, revision 09, section 4.2).
+ *
+ * The current subpacket is taken from the most recent valid Key Revocation
+ * signature when the primary key is revoked with the "Key is superseded"
+ * reason, or from the most recent valid Direct Key signature when the key is
+ * not revoked. Revocation signature expiration is ignored, following rnp's
+ * validation of revocation signatures; Direct Key signature expiration is
+ * enforced by normal signature validation. If several valid signatures share
+ * the newest creation time, selection is deterministic: a signature carrying
+ * a usable Replacement Key subpacket is preferred, then the lexicographically
+ * greater signature ID.
+ *
+ * Malformed Replacement Key subpackets (including an empty body, zero target
+ * records, an unexpected number of records for the class octet, or a
+ * truncated/overrunning record) are ignored entirely. Target records with an
+ * unknown key version or a malformed body are ignored and are not counted.
+ * For keys of version 4, 5 and 6, the fingerprint length and SHA3-256 imprint
+ * must match the key version (section 4.1.1).
+ *
+ * For a non-primary key handle (including a subkey handle), this function
+ * succeeds with *count = 0 and *backward = false.
+ *
+ * @param key key handle, cannot be NULL.
+ * @param backward if not NULL, receives true when the current subpacket carries
+ *                 backward references (the key replaces the listed deprecated
+ *                 keys, ordered by decreasing preference), or false for a
+ *                 forward reference (the single target is the key's
+ *                 replacement). False when there is no current subpacket.
+ * @param count on success the number of understood target records will be
+ *              stored here. Cannot be NULL.
+ * @return RNP_SUCCESS or error code if failed.
+ */
+RNP_API rnp_result_t rnp_key_get_replacement_key_count(rnp_key_handle_t key,
+                                                       bool *           backward,
+                                                       size_t *         count);
+
+/**
+ * @brief Get the fingerprint of a target record in the key's current
+ *        Replacement Key subpacket.
+ *
+ * Target records are indexed by the order of understood records in the
+ * subpacket; unknown-version and malformed records are skipped and do not
+ * occupy an index. The fingerprint is returned as an uppercase hexadecimal
+ * string, matching the other rnp fingerprint APIs.
+ *
+ * Returns RNP_ERROR_BAD_PARAMETERS when idx is out of range, or when the key
+ * has no current Replacement Key subpacket or is not a primary key. On
+ * failure *fprint is set to NULL when fprint itself is non-NULL.
+ *
+ * @param key key handle, cannot be NULL.
+ * @param idx zero-based index of the understood target record.
+ * @param fprint on success the hex-encoded fingerprint of the target key will
+ *               be stored here. Must be freed via rnp_buffer_destroy().
+ * @return RNP_SUCCESS or error code if failed.
+ */
+RNP_API rnp_result_t rnp_key_get_replacement_key_at(rnp_key_handle_t key,
+                                                    size_t           idx,
+                                                    char **          fprint);
+
+/**
+ * @brief Check whether a candidate primary key matches a target record in the
+ *        key's current Replacement Key subpacket.
+ *
+ * The candidate's key version, fingerprint and SHA3-256 imprint are verified
+ * against the target record (draft-ietf-openpgp-replacementkey, section 4.1.1).
+ * Both key and candidate must be primary keys; for a non-primary handle
+ * (including a subkey) the function succeeds with *result = false. An error is
+ * returned when the imprint cannot be computed (for example, SHA3-256 is
+ * unavailable); only a verified mismatch yields *result = false.
+ *
+ * @param key key handle, cannot be NULL.
+ * @param candidate candidate primary key handle, cannot be NULL.
+ * @param result on success true if the candidate matches a target record will
+ *               be stored here. Cannot be NULL.
+ * @return RNP_SUCCESS or error code if failed.
+ */
+RNP_API rnp_result_t rnp_key_matches_replacement_target(rnp_key_handle_t key,
+                                                        rnp_key_handle_t candidate,
+                                                        bool *           result);
+
+/**
+ * @brief Check whether two primary keys form an Identity Equivalence Binding
+ *        (draft-ietf-openpgp-replacementkey, revision 09, section 5.1).
+ *
+ * The binding requires a matching pair of forward- and backward-reference
+ * Replacement Key subpackets on the most recent valid direct self-signatures
+ * or key revocations over the two primary keys, each referring to the other
+ * primary key (version, fingerprint and SHA3-256 imprint verified). Both
+ * arguments must be primary keys; for any non-primary handle (including a
+ * subkey) the function succeeds with *result = false.
+ *
+ * This is a pairwise direct-binding check only: draft section 5.1 makes
+ * Identity Equivalence transitive across an Identity Equivalence Set, but
+ * this function does not compute the transitive closure; callers may follow
+ * chains of pairwise bindings themselves.
+ *
+ * The binding is invalidated if either primary key is revoked with a reason
+ * other than "Key is superseded", or if either signature forming the binding
+ * has expired (expiration is evaluated at the FFI context time, including
+ * revocation signatures, as section 5.1 requires).
+ *
+ * Pointer lifetime: signature and subpacket data referenced by the library's
+ * internal accessors (and by signature/subpacket handles derived from key
+ * storage) borrows the owning keyring entry's storage and remains valid only
+ * while that key is alive and unmodified; callers must not free such storage.
+ * The functions in this block return only copied values (with strings freed
+ * via rnp_buffer_destroy()) and do not expose borrowed pointers directly.
+ *
+ * @param key primary key handle, cannot be NULL.
+ * @param other other primary key handle, cannot be NULL.
+ * @param result on success true if the keys are identity equivalent will be
+ *               stored here. Cannot be NULL.
+ * @return RNP_SUCCESS or error code if failed.
+ */
+RNP_API rnp_result_t rnp_key_is_identity_equivalent(rnp_key_handle_t key,
+                                                    rnp_key_handle_t other,
+                                                    bool *           result);
 
 /** Get the number of user id's signatures.
  *
@@ -2368,6 +2925,8 @@ RNP_API rnp_result_t rnp_signature_error_count(rnp_signature_handle_t sig, size_
  *        RNP_ERROR_SIG_WRONG_BIND_TYPE : wrong primary key binding type
  *        RNP_ERROR_SIG_INVALID_BINDING : invalid primary key binding
  *        RNP_ERROR_SIG_UNUSABLE_KEY : key is not usable for verification, i.e. wrong key flags
+ *        RNP_ERROR_SIG_UNHANDLED_CRITICAL : unknown critical signature subpacket
+ *        RNP_ERROR_SIG_WRONG_SIGNER : signature is issued by another key
  *
  * @return RNP_SUCCESS on success or some other value in case of error.
  */
@@ -2383,7 +2942,9 @@ RNP_API rnp_result_t rnp_signature_error_at(rnp_signature_handle_t sig,
  * @param result resulting JSON string will be stored here. You must free it using the
  *               rnp_buffer_destroy() function. See rnp_dump_packets_to_json() for
  *               detailed JSON format description.
- * @return RNP_SUCCESS on success, or any other value on error
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if sig or result is NULL,
+ *         or RNP_ERROR_BAD_PARAMETERS if the handle does not reference a signature packet or
+ *         the dump flags are invalid.
  */
 RNP_API rnp_result_t rnp_signature_packet_to_json(rnp_signature_handle_t sig,
                                                   uint32_t               flags,
@@ -2397,7 +2958,10 @@ RNP_API rnp_result_t rnp_signature_packet_to_json(rnp_signature_handle_t sig,
  *            its userids. You still need to call rnp_signature_handle_destroy afterwards to
  *            destroy handle itself. All other handles of the same signature, if any, should
  *            not be used after the call is made.
- * @return RNP_SUCCESS if signature was successfully deleted, or any other value on error.
+ * @return RNP_SUCCESS if signature was successfully deleted, RNP_ERROR_NULL_POINTER if key or
+ *         sig is NULL, RNP_ERROR_BAD_PARAMETERS if the handle does not reference a signature
+ *         packet of the key, or RNP_ERROR_NO_SIGNATURES_FOUND if the signature was not found
+ *         in the keyring.
  */
 RNP_API rnp_result_t rnp_signature_remove(rnp_key_handle_t key, rnp_signature_handle_t sig);
 
@@ -2464,6 +3028,18 @@ RNP_API rnp_result_t rnp_uid_handle_destroy(rnp_uid_handle_t uid);
  */
 RNP_API rnp_result_t rnp_key_get_version(rnp_key_handle_t handle, uint32_t *version);
 
+/**
+ * @brief Get the key's usage flags from its self-signature or subkey binding signature.
+ *
+ *  The flags match the Key Flags subpacket values from RFC 9580 section 5.2.3.29
+ *  (for example 0x04 for encrypt communications and 0x08 for encrypt storage).
+ *
+ * @param handle key handle, cannot be NULL.
+ * @param flags on success the key flags are stored here.
+ * @return RNP_SUCCESS or error code if failed.
+ */
+RNP_API rnp_result_t rnp_key_get_key_flags(rnp_key_handle_t handle, uint32_t *flags);
+
 /** Get number of the key's subkeys.
  *
  * @param key key handle.
@@ -2495,14 +3071,15 @@ RNP_API rnp_result_t rnp_key_get_subkey_at(rnp_key_handle_t  key,
  *  @param flags possible values:  RNP_KEY_SUBKEYS_ONLY - select only subkeys,
  *               otherwise if flags is 0, primary key can be returned if
  *               it is suitable for specified usage.
- *               Note: If RNP_EXPERIMENTAL_PQC is set, then the flag
+ *               Note: If RNP_PQC is set, then the flag
  *               RNP_KEY_PREFER_PQC_ENC_SUBKEY can be used to prefer PQC-encryption subkeys
  *               over non-PQC-encryption subkeys
  *  @param default_key on success resulting key handle will be stored here, otherwise it
  *                     will contain NULL value. You must free this handle after use with
  *                     rnp_key_handle_destroy().
- *  @return RNP_SUCCESS on success, RNP_ERROR_KEY_NOT_FOUND if no key with desired usage
- *          was found or any other error code.
+ *  @return RNP_SUCCESS on success, RNP_ERROR_NO_SUITABLE_KEY if no usable key was found
+ *          (including when the only suitable key is rejected by the active security
+ *          profile for the requested usage), or any other error code.
  */
 RNP_API rnp_result_t rnp_key_get_default_key(rnp_key_handle_t  primary_key,
                                              const char *      usage,
@@ -2555,7 +3132,9 @@ RNP_API rnp_result_t rnp_key_get_curve(rnp_key_handle_t key, char **curve);
  *  @param key_flags usage flags, see section 5.2.3.21 of RFC 4880
  *         or just provide zero to indicate no special handling.
  *  @param primary indicates if this is the primary UID
- *  @return RNP_SUCCESS or error code if failed.
+ *  @return RNP_SUCCESS or error code if failed. RNP_ERROR_SIG_WEAK_HASH if the hash
+ *          algorithm is rejected by the active security profile for key signatures,
+ *          and RNP_ERROR_DEPRECATED_ALGORITHM if the signing key algorithm is rejected.
  */
 RNP_API rnp_result_t rnp_key_add_uid(rnp_key_handle_t key,
                                      const char *     uid,
@@ -2563,6 +3142,54 @@ RNP_API rnp_result_t rnp_key_add_uid(rnp_key_handle_t key,
                                      uint32_t         expiration,
                                      uint8_t          key_flags,
                                      bool             primary);
+
+/** Add a photo ID (User Attribute packet with an Image Attribute subpacket)
+ *  to a key.
+ *
+ *  The photo is stored as a User Attribute packet (tag 17) containing an
+ *  Image Attribute subpacket (type 1). The encoding is detected from the
+ *  image data's magic header (JPEG: FF D8 FF, PNG: 89 50 4E 47); images of
+ *  any other format are rejected. The new User Attribute is added to the
+ *  key and self-certified with the same parameters as a user identifier.
+ *  PNG is stored with encoding 2, a GnuPG extension (RFC 9580 Table 15
+ *  defines only 0 for Reserved and 1 for JPEG). If only the secret key is
+ *  available
+ *  (no public key counterpart), the User Attribute and its self-certification
+ *  are added to the secret key once.
+ *
+ *  @param key the key to add the photo to - must be a secret primary key
+ *  @param photo pointer to the image bytes (JPEG or PNG), cannot be NULL
+ *  @param photo_size size of the image data in bytes, must be non-zero
+ *  @param hash name of the hash function to use for the photo
+ *         self-certification (eg "SHA256"). If NULL, default hash algorithm
+ *         will be used.
+ *  @param expiration time when this photo expires
+ *  @param key_flags usage flags, see section 5.2.3.21 of RFC 4880
+ *         or just provide zero to indicate no special handling.
+ *  @param primary if true, mark this photo as the primary User ID (same
+ *         primary User ID flag semantics as rnp_key_add_uid()). Changing the
+ *         primary User ID is currently not supported, so this fails if the
+ *         key already has a primary User ID.
+ *  @return RNP_SUCCESS or error code if failed. RNP_ERROR_NULL_POINTER if key
+ *          or photo is NULL. RNP_ERROR_BAD_PARAMETERS if photo_size is zero,
+ *          the hash algorithm is invalid, the image is not JPEG or PNG, or
+ *          the key already has the same photo. RNP_ERROR_NO_SUITABLE_KEY if
+ *          no usable secret primary key is available. RNP_ERROR_BAD_PASSWORD
+ *          if the secret key is locked and cannot be unlocked.
+ *          RNP_ERROR_BAD_STATE if the key is stored in G10 format, is a
+ *          version 2/3 key, or already has a primary User ID when primary is
+ *          true. RNP_ERROR_SIG_WEAK_HASH if the hash algorithm is rejected by
+ *          the active security profile for key signatures, and
+ *          RNP_ERROR_DEPRECATED_ALGORITHM if the signing key algorithm is
+ *          rejected.
+ */
+RNP_API rnp_result_t rnp_key_add_photo(rnp_key_handle_t key,
+                                       const void *     photo,
+                                       size_t           photo_size,
+                                       const char *     hash,
+                                       uint32_t         expiration,
+                                       uint8_t          key_flags,
+                                       bool             primary);
 
 /* The following output hex encoded strings */
 
@@ -2754,7 +3381,8 @@ RNP_API rnp_result_t rnp_key_is_expired(rnp_key_handle_t key, bool *result);
  *  @param key
  *  @param result pointer to hold the result. This will be set to true if
  *         the key is currently locked, or false otherwise. Must not be NULL.
- *  @return RNP_SUCCESS on success, or any other value on error
+ *  @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key or result is NULL, or
+ *          RNP_ERROR_NO_SUITABLE_KEY if the key does not have a secret part.
  **/
 RNP_API rnp_result_t rnp_key_is_locked(rnp_key_handle_t key, bool *result);
 
@@ -2772,15 +3400,16 @@ RNP_API rnp_result_t rnp_key_is_locked(rnp_key_handle_t key, bool *result);
  *             - "Encrypted-Hashed" : secret key data is encrypted, using the SHA1 hash as
  *                 an integrity protection.
  *             - "AEAD-encrypted" : secret key data is encrypted using an AEAD algorithm
- *                 with built-in integrity protection. (only available in experimental build
- *                 that enables ENABLE_CRYPTO_REFRESH)
+ *                 with built-in integrity protection. (only available when built with
+ *                 crypto-refresh support: RNP_CRYPTO_REFRESH)
  *             - "GPG-None" : secret key data is not available at all (this would happen if
  *                 secret key is exported from GnuPG via --export-secret-subkeys)
  *             - "GPG-Smartcard" : secret key data is stored on smartcard by GnuPG, so is not
  *                 available
  *             - "Unknown" : key protection type is unknown, so secret key data is not
  *                 available
- * @return RNP_SUCCESS on success, or any other value on error
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key or type is NULL, or
+ *         RNP_ERROR_BAD_PARAMETERS if the key does not have a secret part.
  */
 RNP_API rnp_result_t rnp_key_get_protection_type(rnp_key_handle_t key, char **type);
 
@@ -2800,7 +3429,8 @@ RNP_API rnp_result_t rnp_key_get_protection_type(rnp_key_handle_t key, char **ty
  *                       (only for G10 keys)
  *             - "OCB" : secret key data is encrypted in OCB mode, using the password
  *                       (only for G10 keys)
- * @return RNP_SUCCESS on success, or any other value on error.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key or mode is NULL, or
+ *         RNP_ERROR_BAD_PARAMETERS if the key does not have a secret part.
  */
 RNP_API rnp_result_t rnp_key_get_protection_mode(rnp_key_handle_t key, char **mode);
 
@@ -2813,7 +3443,9 @@ RNP_API rnp_result_t rnp_key_get_protection_mode(rnp_key_handle_t key, char **mo
  * @param cipher on success cipher name will be stored here. See
  *               rnp_op_generate_set_protection_cipher for possible values. Cannot be NULL.
  *               Must be freed by caller via rnp_buffer_destroy() call.
- * @return RNP_SUCCESS on success, or any other value on error.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key or cipher is NULL, or
+ *         RNP_ERROR_BAD_PARAMETERS if the key does not have a secret part or the secret key
+ *         data is not encrypted.
  */
 RNP_API rnp_result_t rnp_key_get_protection_cipher(rnp_key_handle_t key, char **cipher);
 
@@ -2825,7 +3457,9 @@ RNP_API rnp_result_t rnp_key_get_protection_cipher(rnp_key_handle_t key, char **
  * @param hash on success hash name will be stored here. See rnp_op_generate_set_hash() for the
  *             whole list of possible values. Cannot be NULL.
  *             Must be freed by caller via rnp_buffer_destroy() call.
- * @return RNP_SUCCESS on success, or any other value on error.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key or hash is NULL, or
+ *         RNP_ERROR_BAD_PARAMETERS if the key does not have a secret part or the secret key
+ *         data is not encrypted.
  */
 RNP_API rnp_result_t rnp_key_get_protection_hash(rnp_key_handle_t key, char **hash);
 
@@ -2837,7 +3471,9 @@ RNP_API rnp_result_t rnp_key_get_protection_hash(rnp_key_handle_t key, char **ha
  *
  * @param key key handle, cannot be NULL and should have secret part.
  * @param iterations on success number of iterations will be stored here. Cannot be NULL.
- * @return RNP_SUCCESS on success, or any other value on error.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key or iterations is NULL, or
+ *         RNP_ERROR_BAD_PARAMETERS if the key does not have a secret part or the secret key
+ *         data is not encrypted.
  */
 RNP_API rnp_result_t rnp_key_get_protection_iterations(rnp_key_handle_t key,
                                                        size_t *         iterations);
@@ -2852,7 +3488,9 @@ RNP_API rnp_result_t rnp_key_get_protection_iterations(rnp_key_handle_t key,
  *  Generally lock/unlock are not useful for unencrypted (not protected) keys.
  *
  *  @param key
- *  @return RNP_SUCCESS on success, or any other value on error
+ *  @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key is NULL,
+ *          RNP_ERROR_NO_SUITABLE_KEY if the key does not have a secret part, or
+ *          RNP_ERROR_GENERIC if the secret key material could not be locked.
  **/
 RNP_API rnp_result_t rnp_key_lock(rnp_key_handle_t key);
 
@@ -2866,7 +3504,9 @@ RNP_API rnp_result_t rnp_key_lock(rnp_key_handle_t key);
  *  @param key
  *  @param password the password to unlock the key. If NULL, the password
  *         provider will be used.
- *  @return RNP_SUCCESS on success, or any other value on error
+ *  @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key is NULL,
+ *          RNP_ERROR_NO_SUITABLE_KEY if the key does not have a secret part, or
+ *          RNP_ERROR_BAD_PASSWORD if the key could not be unlocked.
  **/
 RNP_API rnp_result_t rnp_key_unlock(rnp_key_handle_t key, const char *password);
 
@@ -2878,7 +3518,8 @@ RNP_API rnp_result_t rnp_key_unlock(rnp_key_handle_t key, const char *password);
  *  @param key
  *  @param result pointer to hold the result. This will be set to true if
  *         the key is currently protected, or false otherwise. Must not be NULL.
- *  @return RNP_SUCCESS on success, or any other value on error
+ *  @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key or result is NULL, or
+ *          RNP_ERROR_NO_SUITABLE_KEY if the key does not have a secret part.
  **/
 RNP_API rnp_result_t rnp_key_is_protected(rnp_key_handle_t key, bool *result);
 
@@ -2901,7 +3542,10 @@ RNP_API rnp_result_t rnp_key_is_protected(rnp_key_handle_t key, bool *result);
  *         derivation. May be NULL, in which case a default will be used.
  *  @param iterations the number of iterations used for the String-to-Key key
  *         derivation. Use 0 to select a reasonable default.
- *  @return RNP_SUCCESS on success, or any other value on error
+ *  @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key or password is NULL,
+ *          RNP_ERROR_BAD_PARAMETERS if the cipher, cipher mode or hash is not known,
+ *          RNP_ERROR_NO_SUITABLE_KEY if the key does not have a secret part, or
+ *          RNP_ERROR_GENERIC if the secret key could not be decrypted or protected.
  **/
 RNP_API rnp_result_t rnp_key_protect(rnp_key_handle_t handle,
                                      const char *     password,
@@ -2941,6 +3585,8 @@ typedef struct rnp_protection_params_t {
     size_t argon2_t;         /**< Argon2 time parameter (1-4 typical). 0 = default. */
     size_t argon2_p;         /**< Argon2 parallelism (lanes). 0 = default. */
     size_t argon2_m_kib;     /**< Argon2 memory in KiB. 0 = default. */
+                             /**< Defaults (RFC 9106 recommended option 2):
+                                  t=3, p=4, m=64 MiB (2^16 KiB). */
 } rnp_protection_params_t;
 #endif
 
@@ -2975,7 +3621,9 @@ RNP_API rnp_result_t rnp_key_protect_ex(rnp_key_handle_t               handle,
  *  @param key
  *  @param password the password to unlock the key. If NULL, the password
  *         provider will be used.
- *  @return RNP_SUCCESS on success, or any other value on error
+ *  @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key is NULL,
+ *          RNP_ERROR_NO_SUITABLE_KEY if the key does not have a secret part, or
+ *          RNP_ERROR_BAD_PASSWORD if the key could not be unprotected.
  **/
 RNP_API rnp_result_t rnp_key_unprotect(rnp_key_handle_t key, const char *password);
 
@@ -2984,7 +3632,8 @@ RNP_API rnp_result_t rnp_key_unprotect(rnp_key_handle_t key, const char *passwor
  *
  * @param key key handle, cannot be NULL.
  * @param result true or false will be stored here on success.
- * @return RNP_SUCCESS on success, or any other value on error.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key or result is NULL, or
+ *         RNP_ERROR_NO_SUITABLE_KEY if this cannot be determined for a G10 secret key.
  */
 RNP_API rnp_result_t rnp_key_is_primary(rnp_key_handle_t key, bool *result);
 
@@ -2993,7 +3642,8 @@ RNP_API rnp_result_t rnp_key_is_primary(rnp_key_handle_t key, bool *result);
  *
  * @param key key handle, cannot be NULL.
  * @param result true or false will be stored here on success.
- * @return RNP_SUCCESS on success, or any other value on error.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key or result is NULL, or
+ *         RNP_ERROR_NO_SUITABLE_KEY if this cannot be determined for a G10 secret key.
  */
 RNP_API rnp_result_t rnp_key_is_sub(rnp_key_handle_t key, bool *result);
 
@@ -3002,7 +3652,7 @@ RNP_API rnp_result_t rnp_key_is_sub(rnp_key_handle_t key, bool *result);
  *
  * @param key key handle, cannot be NULL.
  * @param result true will be stored here on success, or false otherwise.
- * @return RNP_SUCCESS on success, or any other value on error.
+ * @return RNP_SUCCESS on success, or RNP_ERROR_NULL_POINTER if key or result is NULL.
  */
 RNP_API rnp_result_t rnp_key_have_secret(rnp_key_handle_t key, bool *result);
 
@@ -3011,9 +3661,380 @@ RNP_API rnp_result_t rnp_key_have_secret(rnp_key_handle_t key, bool *result);
  *
  * @param key key handle, cannot be NULL.
  * @param result true will be stored here on success, or false otherwise.
- * @return RNP_SUCCESS on success, or any other value on error.
+ * @return RNP_SUCCESS on success, or RNP_ERROR_NULL_POINTER if key or result is NULL.
  */
 RNP_API rnp_result_t rnp_key_have_public(rnp_key_handle_t key, bool *result);
+
+/**
+ * @brief Mark or unmark a key as external.
+ *
+ * A key marked as external has its secret-key operations delegated to callbacks
+ * registered on the ffi object instead of secret key material held by rnp:
+ * signing to the callback registered with rnp_ffi_set_external_signer(), and
+ * public-key decryption to the callback registered with
+ * rnp_ffi_set_external_decryptor(). The key must still be known with its public
+ * material (for example a public key imported into the keyring); a secret key part
+ * is not required. For signing the callback receives the hash and public parameters
+ * and returns the raw signature, which rnp writes into a normal signature packet;
+ * supported for data signing operations (rnp_op_sign_create(),
+ * rnp_op_sign_detached_create(), rnp_op_sign_cleartext_create() and
+ * encrypt-and-sign). For decryption the callback receives the encrypted session-key
+ * material from the PKESK and returns the decrypted session-key block; see
+ * rnp_external_decryptor_cb().
+ * The flag is kept only in memory in this ffi keyring; it is not stored in the key
+ * packets, is not exported, and is lost when the keyring is unloaded or the ffi object
+ * is destroyed.
+ *
+ * @param key key handle, cannot be NULL.
+ * @param external true to mark the key as external, false to clear the marker.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key is NULL, or
+ *         RNP_ERROR_NO_SUITABLE_KEY if the handle does not reference a key.
+ */
+RNP_API rnp_result_t rnp_key_set_external(rnp_key_handle_t key, bool external);
+
+/**
+ * @brief Check whether a key is marked as external.
+ *
+ * @param key key handle, cannot be NULL.
+ * @param result true if the key is marked as external, false otherwise.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key or result is NULL, or
+ *         RNP_ERROR_NO_SUITABLE_KEY if the handle does not reference a key.
+ */
+RNP_API rnp_result_t rnp_key_is_external(rnp_key_handle_t key, bool *result);
+
+/**
+ * @brief Configure the PKCS#11 module used for PKCS#11-backed keys.
+ *
+ * The module is a PKCS#11 shared library loaded at runtime, so builds need no
+ * PKCS#11 development dependency. The setting is process-wide. Keys are bound
+ * to token objects with rnp_key_set_pkcs11(); private-key operations for those
+ * keys are then performed on the token after logging in with the PIN obtained
+ * from the password provider registered with rnp_ffi_set_pass_provider().
+ *
+ * @param ffi initialized FFI object, cannot be NULL.
+ * @param module_path path to the PKCS#11 module, or NULL (or an empty string) to
+ *        clear the configuration.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi is NULL, or
+ *         RNP_ERROR_NOT_SUPPORTED if the module could not be loaded.
+ */
+RNP_API rnp_result_t rnp_ffi_set_pkcs11_module(rnp_ffi_t ffi, const char *module_path);
+
+/**
+ * @brief Bind a key to a PKCS#11 token object.
+ *
+ * The key's public material must be known to rnp (for example, a public key
+ * imported into the keyring). The PKCS#11 URI (RFC 7512) selects the token and
+ * key object; the `token`, `object` (CKA_LABEL) and `id` (CKA_ID) attributes are
+ * recognised, and at least `object` or `id` must be present. Signing operations
+ * (RSA PKCS#1 v1.5, ECDSA and EdDSA) and PKESK decryption (RSA and ECDH) are
+ * delegated to the token. The PIN is requested through the password provider
+ * with operation "sign" or "decrypt".
+ *
+ * The binding is kept only in memory in this ffi keyring; it is not stored in
+ * the key packets, is not exported, and is lost when the keyring is unloaded or
+ * the ffi object is destroyed.
+ *
+ * @param key key handle, cannot be NULL.
+ * @param pkcs11_uri PKCS#11 URI ("pkcs11:..."), or NULL (or an empty string) to
+ *        remove the binding.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key is NULL,
+ *         RNP_ERROR_NO_SUITABLE_KEY if the handle does not reference a key, or
+ *         RNP_ERROR_BAD_PARAMETERS if the URI is not a valid PKCS#11 key URI.
+ */
+RNP_API rnp_result_t rnp_key_set_pkcs11(rnp_key_handle_t key, const char *pkcs11_uri);
+
+/**
+ * @brief Check whether a key is bound to a PKCS#11 token object.
+ *
+ * @param key key handle, cannot be NULL.
+ * @param result true if the key is bound with rnp_key_set_pkcs11(), false
+ *        otherwise.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key or result is
+ *         NULL, or RNP_ERROR_NO_SUITABLE_KEY if the handle does not reference a
+ *         key.
+ */
+RNP_API rnp_result_t rnp_key_is_on_pkcs11(rnp_key_handle_t key, bool *result);
+
+/**
+ * @brief Return the PKCS#11 binding of a key as JSON.
+ *
+ * The JSON object has the fields "protection" ("PKCS#11"), "uri" (the bound
+ * PKCS#11 URI), "token", "object" and "id" (the URI path attributes; empty
+ * strings when the URI does not set them; "id" is lowercase hex).
+ *
+ * @param key key handle, cannot be NULL.
+ * @param result pointer to the allocated JSON string; the caller must free it
+ *        with rnp_buffer_destroy().
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key or result is
+ *         NULL, or RNP_ERROR_NO_SUITABLE_KEY if the key is not bound to a
+ *         PKCS#11 token.
+ */
+RNP_API rnp_result_t rnp_key_get_pkcs11_info(rnp_key_handle_t key, char **result);
+
+/**
+ * @brief Check whether the key's secret material is stored on a smartcard or other
+ *        hardware token.
+ *
+ * GnuPG leaves a "stub" secret key in the keyring when a key is moved to an
+ * OpenPGP smartcard (for example a YubiKey). Such a key has no secret material
+ * available to rnp: signing and decryption fail with RNP_ERROR_KEY_ON_TOKEN
+ * instead of "no suitable key", unless the key is marked as external and delegated
+ * to an external signer or decryptor callback.
+ *
+ * @param key key handle, cannot be NULL.
+ * @param result true if the key has a secret part whose secret material is stored on
+ *        a hardware token, false otherwise (including when only the public key is
+ *        available).
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key or result is NULL, or
+ *         RNP_ERROR_NO_SUITABLE_KEY if the handle does not reference a key.
+ */
+RNP_API rnp_result_t rnp_key_is_on_token(rnp_key_handle_t key, bool *result);
+
+/**
+ * @brief Get information about the hardware token holding the key's secret
+ *        material, in JSON format.
+ *
+ * Currently the following fields are returned:
+ *   - "protection": protection type, "GPG-Smartcard" for GnuPG smartcard stub keys
+ *   - "serial": card serial number stored in the stub as an uppercase hex string
+ *     (empty if the stub carries no serial number)
+ *   - "serial length": length of the serial number in octets (at most 16)
+ *
+ * The key slot is not recorded in the stub: OpenPGP card keys are matched to the
+ * card by their key grip.
+ *
+ * @param key key handle, cannot be NULL.
+ * @param result on success the JSON string will be stored here. Must be freed by the
+ *        caller via rnp_buffer_destroy().
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key or result is NULL,
+ *         or RNP_ERROR_NO_SUITABLE_KEY if the key has no secret part or its secret
+ *         material is not stored on a hardware token.
+ */
+RNP_API rnp_result_t rnp_key_get_token_info(rnp_key_handle_t key, char **result);
+
+/**
+ * @brief Open an OpenPGP smartcard (hardware token) for management operations.
+ *
+ * The token handle addresses the card directly over PC/SC and provides the card
+ * lifecycle operations of the OpenPGP smartcard application: status and retry
+ * counters, PIN changes and resets, PIN KDF configuration and a factory reset.
+ * Signing and decryption continue to be invoked through key handles of smartcard
+ * stub keys (see rnp_key_is_on_token()).
+ *
+ * @param ffi the ffi object, cannot be NULL.
+ * @param serial card serial as a hexadecimal string (16 octets, as reported in
+ *        the "serial" field of rnp_key_get_token_info()), or NULL (or an empty
+ *        string) to open the first connected OpenPGP card.
+ * @param token on success the token handle will be stored here. Must be
+ *        destroyed with rnp_token_destroy().
+ * @return RNP_SUCCESS on success; RNP_ERROR_NULL_POINTER if ffi or token is
+ *         NULL; RNP_ERROR_BAD_PARAMETERS if serial is not a valid serial;
+ *         RNP_ERROR_NOT_FOUND if no matching card is present; or
+ *         RNP_ERROR_NOT_SUPPORTED if PC/SC support is not available.
+ */
+RNP_API rnp_result_t rnp_token_open(rnp_ffi_t ffi, const char *serial, rnp_token_t *token);
+
+/**
+ * @brief Destroy a token handle.
+ *
+ * The handle only references the card: destroying it does not reset or
+ * disconnect the card state in any permanent way.
+ *
+ * @param token token handle, cannot be NULL.
+ * @return RNP_SUCCESS on success.
+ */
+RNP_API rnp_result_t rnp_token_destroy(rnp_token_t token);
+
+/**
+ * @brief Get the live status of an OpenPGP card in JSON format.
+ *
+ * The following fields are returned:
+ *   - "serial": card serial (16-byte application identifier with the version
+ *     bytes zeroed, uppercase hex; the same value stored in GnuPG stubs)
+ *   - "version": OpenPGP card application version, e.g. "3.4"
+ *   - "pin retries": object with the remaining retry counters "user", "reset"
+ *     and "admin"
+ *   - "pin kdf": true if the card PIN KDF is enabled (DO 00F9)
+ *   - "key import": true if the card supports importing private keys
+ *   - "algorithm attributes changeable": true if DO C1-C3 can be written
+ *   - "lifecycle": true if the card supports TERMINATE DF / ACTIVATE FILE
+ *   - "algorithm attributes": object with the raw algorithm attribute
+ *     templates (hex) for the "sign", "decrypt" and "auth" slots
+ *   - "fingerprints": object with the key fingerprints (hex, empty when not
+ *     set) for the "sign", "decrypt" and "auth" slots
+ *
+ * @param token token handle, cannot be NULL.
+ * @param result on success the JSON string will be stored here. Must be freed
+ *        by the caller via rnp_buffer_destroy().
+ * @return RNP_SUCCESS on success; RNP_ERROR_NULL_POINTER if token or result is
+ *         NULL; RNP_ERROR_NOT_FOUND if the card is not available; or
+ *         RNP_ERROR_NOT_SUPPORTED if PC/SC support is not available.
+ */
+RNP_API rnp_result_t rnp_token_get_info(rnp_token_t token, char **result);
+
+/**
+ * @brief Change the user PIN or the admin PIN of an OpenPGP card.
+ *
+ * Sends CHANGE REFERENCE DATA (00 24) with the old and new PIN. When the card
+ * PIN KDF is enabled, the old and new PINs are hashed with the card's KDF
+ * data object exactly as GnuPG does. A wrong old PIN consumes one retry of the
+ * corresponding PIN. PIN block format 2 cards are not supported.
+ *
+ * @param token token handle, cannot be NULL.
+ * @param pin "user" for PW1 or "admin" for PW3.
+ * @param old_pin the current PIN.
+ * @param new_pin the new PIN (at least 6 octets for the user PIN, 8 for the
+ *        admin PIN, at most 127 octets and the card's maximum length).
+ * @return RNP_SUCCESS on success; RNP_ERROR_NULL_POINTER if an argument is
+ *         NULL; RNP_ERROR_BAD_PARAMETERS for an unknown pin selector or an
+ *         invalid PIN length; RNP_ERROR_BAD_PASSWORD if the old PIN is wrong
+ *         or the PIN is blocked; RNP_ERROR_NOT_FOUND if the card is not
+ *         available; or RNP_ERROR_NOT_SUPPORTED for PIN block format 2 cards.
+ */
+RNP_API rnp_result_t rnp_token_change_pin(rnp_token_t token,
+                                          const char *pin,
+                                          const char *old_pin,
+                                          const char *new_pin);
+
+/**
+ * @brief Reset the user PIN and its retry counter.
+ *
+ * Verifies the admin PIN and sends RESET RETRY COUNTER (00 2C, P1 = 02): the
+ * user PIN becomes new_pin and its retry counter is restored to the card
+ * default. This also unblocks a blocked user PIN.
+ *
+ * @param token token handle, cannot be NULL.
+ * @param admin_pin the admin PIN (PW3).
+ * @param new_pin the new user PIN (at least 6 octets).
+ * @return RNP_SUCCESS on success; RNP_ERROR_NULL_POINTER if an argument is
+ *         NULL; RNP_ERROR_BAD_PARAMETERS for an invalid PIN length;
+ *         RNP_ERROR_BAD_PASSWORD if the admin PIN is wrong or blocked;
+ *         RNP_ERROR_NOT_FOUND if the card is not available; or
+ *         RNP_ERROR_NOT_SUPPORTED for PIN block format 2 cards.
+ */
+RNP_API rnp_result_t rnp_token_reset_pin(rnp_token_t token,
+                                         const char *admin_pin,
+                                         const char *new_pin);
+
+/**
+ * @brief Enable or disable the PIN KDF of an OpenPGP card (DO 00F9).
+ *
+ * Requires the admin PIN. Enabling writes a KDF data object with random salts
+ * and SHA-256 iterated+salted S2K hashes of the default PINs ("123456" and
+ * "12345678"), so the user and admin PINs are reset to their default values;
+ * the card must be in a factory-fresh state without keys. Some cards (for
+ * example the YubiKey) refuse the KDF data object with RNP_ERROR_BAD_STATE
+ * on a provisioned card; once keys are stored on such a card the KDF can only
+ * be changed again by a factory reset (rnp_token_erase()). With the KDF
+ * enabled every later VERIFY / CHANGE REFERENCE DATA / RESET RETRY COUNTER
+ * hashes the PIN with the card's salts (rnp does this transparently for card
+ * operations). Disabling restores plain PIN handling on a factory-fresh card.
+ *
+ * @param token token handle, cannot be NULL.
+ * @param admin_pin the admin PIN (PW3) under the current KDF setting.
+ * @param enable true to enable the KDF, false to disable it.
+ * @return RNP_SUCCESS on success; RNP_ERROR_NULL_POINTER if an argument is
+ *         NULL; RNP_ERROR_BAD_PASSWORD if the admin PIN is wrong or blocked;
+ *         RNP_ERROR_BAD_STATE if the card refuses the KDF data object (e.g.
+ *         KDF setup requires a factory-fresh card); RNP_ERROR_NOT_SUPPORTED if
+ *         the card does not support the KDF; RNP_ERROR_NOT_FOUND if the card
+ *         is not available; or RNP_ERROR_GENERIC on other card errors.
+ */
+RNP_API rnp_result_t rnp_token_set_kdf(rnp_token_t token, const char *admin_pin, bool enable);
+
+/**
+ * @brief Factory reset an OpenPGP card (TERMINATE DF then ACTIVATE FILE).
+ *
+ * This DESTROYS all keys, certificates, PINs and other data stored on the
+ * card: the card is reset to its initial state with the default PINs
+ * ("123456" / "12345678") and the PIN KDF disabled. To prevent accidental
+ * data loss confirm must be true; otherwise the call returns
+ * RNP_ERROR_BAD_PARAMETERS without touching the card. The user and admin PIN
+ * retry counters are run down first, which is required for TERMINATE DF to be
+ * accepted without the admin PIN.
+ *
+ * @param token token handle, cannot be NULL.
+ * @param confirm must be true to perform the reset.
+ * @return RNP_SUCCESS on success; RNP_ERROR_NULL_POINTER if token is NULL;
+ *         RNP_ERROR_BAD_PARAMETERS if confirm is false; RNP_ERROR_NOT_FOUND if
+ *         the card is not available; or RNP_ERROR_NOT_SUPPORTED if the card
+ *         does not offer life cycle management.
+ */
+RNP_API rnp_result_t rnp_token_erase(rnp_token_t token, bool confirm);
+
+/**
+ * @brief Generate a key pair on an OpenPGP card (GENERATE ASYMMETRIC KEY PAIR).
+ *
+ * The key pair is generated and stored on the card in the selected key slot.
+ * The card algorithm attributes (DO C1-C3) are used as configured, or are set
+ * first when the "algorithm" field is present. The generated public key is
+ * returned as a hex-encoded OpenPGP public key packet (a public key packet for
+ * the "sign" slot, a public subkey packet for "decrypt" and "auth"), and its
+ * v4 fingerprint is stored in the card fingerprint data object together with
+ * the generation time.
+ *
+ * @param token token handle, cannot be NULL.
+ * @param params JSON object with the key generation parameters:
+ *   - "slot": "sign" (default), "decrypt" or "auth"
+ *   - "algorithm": optional, "RSA", "ECDSA", "ECDH" or "EdDSA"; when omitted
+ *     the card's current algorithm attributes for the slot are used
+ *   - "bits": RSA modulus size in bits (RSA only, default 2048)
+ *   - "curve": curve name for ECDSA, ECDH and EdDSA (for example
+ *     "NIST P-256" or "Ed25519")
+ * @param admin_pin the admin PIN (PW3).
+ * @param result on success the JSON string will be stored here. Must be
+ *        freed by the caller via rnp_buffer_destroy(). Fields:
+ *   - "public key": hex-encoded OpenPGP public (sub)key packet
+ *   - "fingerprint": hex-encoded v4 fingerprint of the generated key
+ * @return RNP_SUCCESS on success; RNP_ERROR_NULL_POINTER if an argument is
+ *         NULL; RNP_ERROR_BAD_PARAMETERS for invalid parameters or an invalid
+ *         JSON object; RNP_ERROR_BAD_PASSWORD if the admin PIN is wrong or
+ *         blocked; RNP_ERROR_NOT_SUPPORTED if the card does not support the
+ *         requested algorithm or cannot change its algorithm attributes;
+ *         RNP_ERROR_NOT_FOUND if the card is not available; or
+ *         RNP_ERROR_GENERIC on card errors.
+ */
+RNP_API rnp_result_t rnp_token_generate_key(rnp_token_t token,
+                                            const char *params,
+                                            const char *admin_pin,
+                                            char **     result);
+
+/**
+ * @brief Import (move) a secret key onto an OpenPGP card.
+ *
+ * Uploads the secret key material of the key handle to the selected card key
+ * slot using PUT DATA ODD (Cardholder private key template, DO 4D). The card
+ * algorithm attributes are updated when required, and the key fingerprint and
+ * generation time are stored on the card. On success the key's secret packet
+ * in the keyring is replaced with a GnuPG smartcard stub for this card, so
+ * subsequent signing and decryption with the key handle use the card, and
+ * exporting the secret key yields the stub packet rather than the secret
+ * material. Any key previously stored in the slot is overwritten.
+ *
+ * RSA keys are imported in the format advertised by the card algorithm
+ * attribute (standard or CRT); ECC keys support ECDSA, ECDH and EdDSA
+ * (Ed25519). If the key is password-protected it is unlocked through the
+ * password provider registered with rnp_ffi_set_pass_provider().
+ *
+ * @param token token handle, cannot be NULL.
+ * @param slot "sign", "decrypt" or "auth".
+ * @param admin_pin the admin PIN (PW3).
+ * @param key handle of the key whose secret material is imported; cannot be
+ *        NULL and must reference a key with locally available secret material.
+ * @return RNP_SUCCESS on success; RNP_ERROR_NULL_POINTER if an argument is
+ *         NULL; RNP_ERROR_BAD_PARAMETERS for an unknown slot;
+ *         RNP_ERROR_BAD_PASSWORD if the admin PIN is wrong/blocked or the key
+ *         password could not be provided; RNP_ERROR_KEY_ON_TOKEN if the key's
+ *         secret material is already on a token; RNP_ERROR_NO_SUITABLE_KEY if
+ *         the key has no local secret material; RNP_ERROR_NOT_SUPPORTED if
+ *         the key algorithm or key size is not supported by the card;
+ *         RNP_ERROR_NOT_FOUND if the card is not available; or
+ *         RNP_ERROR_GENERIC on card errors.
+ */
+RNP_API rnp_result_t rnp_token_import_key(rnp_token_t      token,
+                                          const char *     slot,
+                                          const char *     admin_pin,
+                                          rnp_key_handle_t key);
 
 /** Get the information about key packets in JSON string.
  *  Note: this will not work for G10 keys.
@@ -3025,7 +4046,9 @@ RNP_API rnp_result_t rnp_key_have_public(rnp_key_handle_t key, bool *result);
  * @param result resulting JSON string will be stored here. You must free it using the
  *               rnp_buffer_destroy() function. See rnp_dump_packets_to_json()
  *               for detailed JSON format description.
- * @return RNP_SUCCESS on success, or any other value on error
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key or result is NULL, or
+ *         RNP_ERROR_BAD_PARAMETERS if the requested key part is unavailable or is stored in
+ *         the G10 format, or the flags are invalid.
  */
 RNP_API rnp_result_t rnp_key_packets_to_json(rnp_key_handle_t key,
                                              bool             secret,
@@ -3066,21 +4089,84 @@ RNP_API rnp_result_t rnp_key_packets_to_json(rnp_key_handle_t key,
  *         You can see examples of complete JSON dumps by running the `rnp`
  *         program with `--list-packets --json` command line options.
  *
- * @return RNP_SUCCESS on success, or any other value on error
+ *         When a RNP_JSON_DUMP_STRIP_CONFIDENTIAL flag is used, confidential fields
+ *         are emitted as placeholder strings rather than hex: "hidden" for user IDs,
+ *         user attributes, unknown signature subpacket raw data and masked raw byte
+ *         fields, and "hidden-keyid-N", "hidden-fingerprint-N", "hidden-grip-N" or
+ *         "hidden-imprint-N" for key identifiers, with the same value always mapping
+ *         to the same placeholder within the dump and its nested layers.
+ *         RNP_JSON_DUMP_RAW cannot be combined with RNP_JSON_DUMP_STRIP_CONFIDENTIAL.
+ *         RNP_JSON_DUMP_MPI prints key material which is not masked.
+ *
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if input or result is NULL,
+ *         RNP_ERROR_BAD_PARAMETERS if the flags are invalid, RNP_ERROR_BAD_FORMAT if the data
+ *         is malformed, or RNP_ERROR_READ if the input could not be read.
  */
 RNP_API rnp_result_t rnp_dump_packets_to_json(rnp_input_t input,
                                               uint32_t    flags,
                                               char **     result);
 
+/** Dump OpenPGP packets stream information to the JSON string, optionally decrypting
+ *         the encrypted packets.
+ * @param ffi ffi handle with the key/password providers used to obtain the session keys.
+ *            Must be non-NULL if RNP_JSON_DUMP_DECRYPT is used, otherwise ignored.
+ * @param input source with OpenPGP data
+ * @param flags include additional fields in JSON (see RNP_JSON_DUMP_MPI and other
+ *              RNP_JSON_DUMP_* flags). RNP_JSON_DUMP_DECRYPT tries to decrypt the
+ *              encrypted packets using secret keys and/or passwords available via
+ *              the ffi, dumping the decrypted packet sequence in the "contents"
+ *              member of the packet object, recursively for the nested layers.
+ *              RNP_JSON_DUMP_STRIP_CONFIDENTIAL masks values in all nested layers
+ *              and cannot be combined with RNP_JSON_DUMP_RAW.
+ * @param result resulting JSON string will be stored here. You must free it using the
+ *         rnp_buffer_destroy() function. See rnp_dump_packets_to_json()
+ *         for detailed JSON format description.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if input or result is NULL,
+ *         RNP_ERROR_BAD_PARAMETERS if the flags are invalid or decryption was requested
+ *         without an ffi object, RNP_ERROR_BAD_FORMAT if the data is malformed, or
+ *         RNP_ERROR_READ if the input could not be read.
+ */
+RNP_API rnp_result_t rnp_dump_packets_to_json_ex(rnp_ffi_t   ffi,
+                                                 rnp_input_t input,
+                                                 uint32_t    flags,
+                                                 char **     result);
+
 /** Dump OpenPGP packets stream information to output in humand-readable format.
  * @param input source with OpenPGP data
  * @param output text, describing packet sequence, will be written here
  * @param flags see RNP_DUMP_MPI and other RNP_DUMP_* constants.
- * @return RNP_SUCCESS on success, or any other value on error
+ *              RNP_DUMP_STRIP_CONFIDENTIAL masks confidential values and cannot be
+ *              combined with RNP_DUMP_RAW. RNP_DUMP_MPI prints key material which is
+ *              not masked.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if input or output is NULL,
+ *         RNP_ERROR_BAD_PARAMETERS if the flags are invalid, RNP_ERROR_BAD_FORMAT if the data
+ *         is malformed, or RNP_ERROR_READ or RNP_ERROR_WRITE if the data could not be read or
+ *         written.
  */
 RNP_API rnp_result_t rnp_dump_packets_to_output(rnp_input_t  input,
                                                 rnp_output_t output,
                                                 uint32_t     flags);
+
+/** Dump OpenPGP packets stream information to output in humand-readable format,
+ *         optionally decrypting the encrypted packets.
+ * @param ffi ffi handle with the key/password providers used to obtain the session keys.
+ *            Must be non-NULL if RNP_DUMP_DECRYPT is used, otherwise ignored.
+ * @param input source with OpenPGP data
+ * @param output text, describing packet sequence, will be written here
+ * @param flags see RNP_DUMP_MPI and other RNP_DUMP_* constants. RNP_DUMP_DECRYPT
+ *        tries to decrypt the encrypted packets using secret keys and/or passwords
+ *        available via the ffi, dumping the decrypted packets as well, recursively
+ *        for the nested layers. RNP_DUMP_STRIP_CONFIDENTIAL masks values in all
+ *        nested layers and cannot be combined with RNP_DUMP_RAW.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if input or output is NULL,
+ *         RNP_ERROR_BAD_PARAMETERS if the flags are invalid or decryption was requested
+ *         without an ffi object, RNP_ERROR_BAD_FORMAT if the data is malformed, or
+ *         RNP_ERROR_READ or RNP_ERROR_WRITE if the data could not be read or written.
+ */
+RNP_API rnp_result_t rnp_dump_packets_to_output_ex(rnp_ffi_t    ffi,
+                                                   rnp_input_t  input,
+                                                   rnp_output_t output,
+                                                   uint32_t     flags);
 
 /* Signing operations */
 
@@ -3182,6 +4268,17 @@ RNP_API rnp_result_t rnp_op_sign_set_compression(rnp_op_sign_t op,
  *  @return RNP_SUCCESS or error code if failed
  */
 RNP_API rnp_result_t rnp_op_sign_set_armor(rnp_op_sign_t op, bool armored);
+
+/** @brief Create canonical text document signatures (type 0x01).
+ *         LF and CRLF line endings are converted to CRLF for hashing; any
+ *         other bytes, including extra CRs before LF and a trailing CR at end
+ *         of file, are hashed as-is.
+ *  @param op opaque signing context. Must be initialized with rnp_op_sign_create or
+ *         rnp_op_sign_detached_create function.
+ *  @param text true to create canonical text document signatures (type 0x01)
+ *  @return RNP_SUCCESS or error code if failed
+ */
+RNP_API rnp_result_t rnp_op_sign_set_text(rnp_op_sign_t op, bool text);
 
 /** @brief Set hash algorithm used during signature calculation. This will set hash function
  *         for all signature. To change it for a single signature use
@@ -3342,6 +4439,45 @@ RNP_API rnp_result_t rnp_op_verify_execute(rnp_op_verify_t op);
  *  @return RNP_SUCCESS if call succeeded.
  */
 RNP_API rnp_result_t rnp_op_verify_set_output_limit(rnp_op_verify_t op, uint64_t limit);
+
+/** @brief Add an explicit symmetric session key to try when decrypting the input.
+ *
+ *  The key is used directly against the encrypted data packet, without requiring a
+ *  matching PKESK or SKESK packet. One or more session keys may be added. For CFB
+ *  encrypted data each key is checked against the encrypted header, so a wrong key
+ *  allows the next one to be tried. For AEAD encrypted data a key is authenticated only
+ *  while the stream is read, so the first key with a matching cipher is used. The cipher
+ *  must be a supported symmetric algorithm name and key_len must match the key size of
+ *  that cipher.
+ *
+ *  @param op opaque verification context.
+ *  @param cipher symmetric cipher name, e.g. "AES256".
+ *  @param key raw session key bytes.
+ *  @param key_len length of the session key in bytes.
+ *  @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER or RNP_ERROR_BAD_PARAMETERS.
+ */
+RNP_API rnp_result_t rnp_op_verify_add_session_key(rnp_op_verify_t op,
+                                                   const char *    cipher,
+                                                   const uint8_t * key,
+                                                   size_t          key_len);
+
+/** @brief Get the symmetric session key used to decrypt the message.
+ *
+ *  On success, cipher and key are allocated for the caller and must be freed with
+ *  rnp_buffer_destroy(). The key contents should be cleared with rnp_buffer_clear()
+ *  before freeing.
+ *
+ *  @param op opaque verification context, with execute() called successfully.
+ *  @param cipher on success the cipher name is stored here.
+ *  @param key on success the session key bytes are stored here.
+ *  @param key_len on success the session key length is stored here.
+ *  @return RNP_SUCCESS on success, RNP_ERROR_NOT_FOUND if no session key is available,
+ *          or another error code.
+ */
+RNP_API rnp_result_t rnp_op_verify_get_session_key(rnp_op_verify_t op,
+                                                   char **         cipher,
+                                                   uint8_t **      key,
+                                                   size_t *        key_len);
 
 /** @brief Get number of the signatures for verified data.
  *  @param op opaque verification context. Must be initialized and have execute() called on it.
@@ -3836,18 +4972,23 @@ RNP_API rnp_result_t rnp_op_encrypt_create(rnp_op_encrypt_t *op,
  * @brief Add recipient's public key to encrypting context.
  *
  * @param op opaque encrypting context. Must be allocated and initialized.
- * @param key public key, used for encryption. Key is not checked for
- *        validity or expiration.
- * @return RNP_SUCCESS if operation succeeds or error code otherwise.
+ * @param key public key, used for encryption. The key and its subkeys are
+ *        checked for validity and expiration, and for the active security
+ *        profile.
+ * @return RNP_SUCCESS if operation succeeds, RNP_ERROR_NULL_POINTER if op or
+ *         key is NULL, RNP_ERROR_NO_SUITABLE_KEY if no encryption-capable key
+ *         is available, RNP_ERROR_DEPRECATED_ALGORITHM if the only available
+ *         encryption key is disabled by the security profile (for legacy
+ *         PKCS#1 v1.5 RSA/ElGamal encryption, opt in with
+ *         RNP_SECURITY_OVERRIDE | RNP_SECURITY_ENCRYPT), or another error
+ *         code otherwise.
  */
 RNP_API rnp_result_t rnp_op_encrypt_add_recipient(rnp_op_encrypt_t op, rnp_key_handle_t key);
 
-#if defined(RNP_EXPERIMENTAL_CRYPTO_REFRESH)
+#if defined(RNP_CRYPTO_REFRESH)
 /**
  * @brief Enables the creation of PKESK v6 (instead of v3) which results in the use of SEIPDv2.
  *        The actually created version depends on the capabilities of the list of recipients.
- *        NOTE: This is an experimental feature and this function can be replaced (or removed)
- *        at any time.
  *
  * @param op opaque encrypting context. Must be allocated and initialized.
  * @return RNP_SUCCESS or errorcode if failed.
@@ -3857,8 +4998,6 @@ RNP_API rnp_result_t rnp_op_encrypt_enable_pkesk_v6(rnp_op_encrypt_t op);
 /**
  * @brief Enables the creation of SKESK v6 (instead of v4) which results in the use of SEIPDv2.
  *        The actually created version depends on whether an AEAD algorithm has been chosen.
- *        NOTE: This is an experimental feature and this function can be replaced (or removed)
- *        at any time.
  *
  * @param op opaque encrypting context. Must be allocated and initialized.
  * @return RNP_SUCCESS or errorcode if failed.
@@ -3866,16 +5005,26 @@ RNP_API rnp_result_t rnp_op_encrypt_enable_pkesk_v6(rnp_op_encrypt_t op);
 RNP_API rnp_result_t rnp_op_encrypt_enable_skesk_v6(rnp_op_encrypt_t op);
 #endif
 
-#if defined(RNP_EXPERIMENTAL_PQC)
+#if defined(RNP_PQC)
 /**
  * @brief Prefer using PQC subkeys over non-PQC subkeys when encrypting.
- *        NOTE: This is an experimental feature and this function can be replaced (or removed)
- *        at any time.
  *
  * @param op opaque encrypting context. Must be allocated and initialized.
  * @return RNP_SUCCESS or errorcode if failed.
  */
 RNP_API rnp_result_t rnp_op_encrypt_prefer_pqc_enc_subkey(rnp_op_encrypt_t op);
+
+/**
+ * @brief Disable the recipient-driven selection of the signer's PQC signing subkey for
+ *        encrypt-and-sign operations. By default, when every recipient of the encrypted
+ *        message signals support of post-quantum algorithms (PQC encryption subkey or a
+ *        version 6 key as per RFC 9580), the signer's PQC signing subkey is preferred
+ *        over the classical one, if available.
+ *
+ * @param op opaque encrypting context. Must be allocated and initialized.
+ * @return RNP_SUCCESS or errorcode if failed.
+ */
+RNP_API rnp_result_t rnp_op_encrypt_disable_pqc_sign_subkey(rnp_op_encrypt_t op);
 #endif
 
 /**
@@ -3997,7 +5146,8 @@ RNP_API rnp_result_t rnp_op_encrypt_set_aead_bits(rnp_op_encrypt_t op, int bits)
  *        "ZLIB", "BZip2". Please note that ZIP is not PkWare's ZIP file format but just a
  *        DEFLATE compressed data (RFC 1951).
  * @param level 0 - 9, where 0 is no compression and 9 is maximum compression level.
- * @return RNP_SUCCESS on success, or any other value on error
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if op or compression is NULL, or
+ *         RNP_ERROR_BAD_PARAMETERS if the compression algorithm name is not known.
  */
 RNP_API rnp_result_t rnp_op_encrypt_set_compression(rnp_op_encrypt_t op,
                                                     const char *     compression,
@@ -4023,7 +5173,8 @@ RNP_API rnp_result_t rnp_op_encrypt_set_flags(rnp_op_encrypt_t op, uint32_t flag
  * @param filename file name as NULL-terminated string. May be empty string. Value "_CONSOLE"
  *                 may have specific processing (see RFC 4880 for the details), depending on
  *                 implementation.
- * @return RNP_SUCCESS on success, or any other value on error. If the resulting message
+ * @return RNP_SUCCESS on success (this call cannot fail apart from a NULL op), or
+ *         RNP_ERROR_NULL_POINTER if op is NULL. If the resulting message
  *         uses v6 framing (e.g. SEIPDv2 encryption, or all-v6 signing keys), the value
  *         set here is silently omitted from the literal data packet at execute time
  *         (with a warning logged), since RFC 9580 says the filename SHOULD NOT be set
@@ -4038,7 +5189,8 @@ RNP_API rnp_result_t rnp_op_encrypt_set_file_name(rnp_op_encrypt_t op, const cha
  * @param mtime time in seconds since Jan, 1 1970. 32 bit unsigned integer datatype is used
  *              here instead of 64 bit (like modern timestamps do) because in OpenPGP messages
  *              times are stored as 32-bit unsigned integers.
- * @return RNP_SUCCESS on success, or any other value on error. If the resulting message
+ * @return RNP_SUCCESS on success (this call cannot fail apart from a NULL op), or
+ *         RNP_ERROR_NULL_POINTER if op is NULL. If the resulting message
  *         uses v6 framing (e.g. SEIPDv2 encryption, or all-v6 signing keys), the value
  *         set here is silently omitted from the literal data packet at execute time
  *         (with a warning logged), since RFC 9580 says the timestamp SHOULD NOT be set
@@ -4046,8 +5198,41 @@ RNP_API rnp_result_t rnp_op_encrypt_set_file_name(rnp_op_encrypt_t op, const cha
  */
 RNP_API rnp_result_t rnp_op_encrypt_set_file_mtime(rnp_op_encrypt_t op, uint32_t mtime);
 
+/**
+ * @brief Set whether the encrypted message uses text or binary format.
+ *
+ *  When text is true, the literal data packet format is 'u' (text) and signatures
+ *  added via rnp_op_encrypt_add_signature() are canonical text signatures (type 0x01).
+ *  LF and CRLF line endings are converted to CRLF for hashing; any other bytes,
+ *  including extra CRs before LF and a trailing CR at end of file, are hashed as-is.
+ *
+ * @param op opaque encrypting context.
+ * @param text whether to use text format.
+ * @return RNP_SUCCESS or error code if failed.
+ */
+RNP_API rnp_result_t rnp_op_encrypt_set_text(rnp_op_encrypt_t op, bool text);
+
 RNP_API rnp_result_t rnp_op_encrypt_execute(rnp_op_encrypt_t op);
 RNP_API rnp_result_t rnp_op_encrypt_destroy(rnp_op_encrypt_t op);
+
+/**
+ * @brief Get the symmetric session key generated by the encryption operation.
+ *
+ *  On success, cipher and key are allocated for the caller and must be freed with
+ *  rnp_buffer_destroy(). The key contents should be cleared with rnp_buffer_clear()
+ *  before freeing.
+ *
+ * @param op opaque encrypting context, with execute() called successfully.
+ * @param cipher on success the cipher name is stored here.
+ * @param key on success the session key bytes are stored here.
+ * @param key_len on success the session key length is stored here.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NOT_FOUND if no session key is available,
+ *         or another error code.
+ */
+RNP_API rnp_result_t rnp_op_encrypt_get_session_key(rnp_op_encrypt_t op,
+                                                    char **          cipher,
+                                                    uint8_t **       key,
+                                                    size_t *         key_len);
 
 /**
  * @brief Process an OpenPGP message from input and write its payload to output.
@@ -4084,7 +5269,9 @@ RNP_API rnp_result_t rnp_decrypt(rnp_ffi_t ffi, rnp_input_t input, rnp_output_t 
  *  @param handle the key handle
  *  @param buf
  *  @param buf_len
- *  @return RNP_SUCCESS on success, or any other value on error
+ *  @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if any of the parameters is NULL,
+ *          RNP_ERROR_NO_SUITABLE_KEY if the key does not have a public part, or
+ *          RNP_ERROR_OUT_OF_MEMORY if the buffer cannot be allocated.
  */
 RNP_API rnp_result_t rnp_get_public_key_data(rnp_key_handle_t handle,
                                              uint8_t **       buf,
@@ -4101,7 +5288,9 @@ RNP_API rnp_result_t rnp_get_public_key_data(rnp_key_handle_t handle,
  *  @param handle the key handle
  *  @param buf
  *  @param buf_len
- *  @return RNP_SUCCESS on success, or any other value on error
+ *  @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if any of the parameters is NULL,
+ *          RNP_ERROR_NO_SUITABLE_KEY if the key does not have a secret part, or
+ *          RNP_ERROR_OUT_OF_MEMORY if the buffer cannot be allocated.
  */
 RNP_API rnp_result_t rnp_get_secret_key_data(rnp_key_handle_t handle,
                                              uint8_t **       buf,
@@ -4215,7 +5404,8 @@ RNP_API rnp_result_t rnp_key_to_json(rnp_key_handle_t handle, uint32_t flags, ch
  *  @param ffi
  *  @param it pointer that will be set to the created iterator
  *  @param identifier_type the type of identifier ("userid", "keyid", "grip", "fingerprint")
- *  @return RNP_SUCCESS on success, or any other value on error
+ *  @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if any of the parameters is NULL,
+ *          or RNP_ERROR_BAD_PARAMETERS if identifier_type is not one of the known types.
  */
 RNP_API rnp_result_t rnp_identifier_iterator_create(rnp_ffi_t                  ffi,
                                                     rnp_identifier_iterator_t *it,
@@ -4228,7 +5418,9 @@ RNP_API rnp_result_t rnp_identifier_iterator_create(rnp_ffi_t                  f
  *         Must not be NULL. This buffer should not be freed by the application.
  *         It will be modified by subsequent calls to this function, and its
  *         life is tied to the iterator.
- *  @return RNP_SUCCESS on success, or any other value on error
+ *  @return RNP_SUCCESS on success (also at the end of the iterator, in which case
+ *          *identifier is set to NULL), RNP_ERROR_NULL_POINTER if it or identifier is NULL,
+ *          or RNP_ERROR_GENERIC if the next identifier could not be retrieved.
  */
 RNP_API rnp_result_t rnp_identifier_iterator_next(rnp_identifier_iterator_t it,
                                                   const char **             identifier);
@@ -4236,7 +5428,7 @@ RNP_API rnp_result_t rnp_identifier_iterator_next(rnp_identifier_iterator_t it,
 /** destroy an identifier iterator
  *
  *  @param it the iterator object
- *  @return RNP_SUCCESS on success, or any other value on error
+ *  @return RNP_SUCCESS (also when it is NULL, in which case nothing is done)
  */
 RNP_API rnp_result_t rnp_identifier_iterator_destroy(rnp_identifier_iterator_t it);
 
@@ -4244,7 +5436,8 @@ RNP_API rnp_result_t rnp_identifier_iterator_destroy(rnp_identifier_iterator_t i
  *
  *  @param input stream to read data from
  *  @param output stream to write data to
- *  @return RNP_SUCCESS on success, or any other value on error
+ *  @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if input or output is NULL, or
+ *          RNP_ERROR_READ or RNP_ERROR_WRITE if the data could not be read or written.
  */
 RNP_API rnp_result_t rnp_output_pipe(rnp_input_t input, rnp_output_t output);
 
@@ -4252,12 +5445,15 @@ RNP_API rnp_result_t rnp_output_pipe(rnp_input_t input, rnp_output_t output);
  *
  *  @param output stream to configure
  *  @param llen line length in characters [16..76]
- *  @return RNP_SUCCESS on success, or any other value on error
+ *  @return RNP_SUCCESS on success, or RNP_ERROR_BAD_PARAMETERS if output is NULL, llen is
+ *          0 or out of range, or the output is not an armored one.
  */
 RNP_API rnp_result_t rnp_output_armor_set_line_length(rnp_output_t output, size_t llen);
 
 /**
  * @brief Return cryptographic backend library name.
+ *
+ * May be called concurrently from multiple threads.
  *
  * @return Backend name string. Currently supported
  * backends are "Botan" and "OpenSSL".
@@ -4266,6 +5462,8 @@ RNP_API const char *rnp_backend_string();
 
 /**
  * @brief Return cryptographic backend library version.
+ *
+ * May be called concurrently from multiple threads.
  *
  * @return Version string.
  */
@@ -4310,7 +5508,12 @@ RNP_API const char *rnp_backend_version();
 #define RNP_ALGNAME_ECDH "ECDH"
 #define RNP_ALGNAME_ECDSA "ECDSA"
 #define RNP_ALGNAME_EDDSA "EDDSA"
-#if defined(RNP_EXPERIMENTAL_CRYPTO_REFRESH)
+/* Persistent symmetric keys (draft-ietf-openpgp-persistent-symmetric-keys).
+ * Always defined so that callers can compile against the name regardless of
+ * the build; whether the algorithm is actually available is reported by
+ * rnp_supports_feature(). */
+#define RNP_ALGNAME_PERSISTENT_SYMMETRIC "Persistent Symmetric"
+#if defined(RNP_CRYPTO_REFRESH)
 #define RNP_ALGNAME_ED25519 "ED25519"
 #define RNP_ALGNAME_X25519 "X25519"
 #define RNP_ALGNAME_ED448 "ED448"
