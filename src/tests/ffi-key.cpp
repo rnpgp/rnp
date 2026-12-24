@@ -6434,6 +6434,21 @@ TEST_F(rnp_tests, test_kbx_v2_gpg_interop)
     assert_true(check_has_key(rffi, "817f60336bb9d133", false, true));
     assert_true(check_has_key(rffi, "08b67c2205cfd75b", false, true));
     rnp_ffi_destroy(rffi);
+
+    /* GnuPG can update the rnp-written keybox; rnp reads the updated file */
+    assert_int_equal(
+      gpg_run(home, "--import data/test_stream_key_load/v5-ecc-p256-pub.asc", out), 0);
+    gpg_kill_agents(home);
+    rnp_ffi_t uffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&uffi, "KBX", "KBX"));
+    rnp_input_t uin = NULL;
+    assert_rnp_success(rnp_input_from_path(&uin, kbxpath.c_str()));
+    assert_rnp_success(rnp_load_keys(uffi, "KBX", uin, RNP_LOAD_SAVE_PUBLIC_KEYS));
+    rnp_input_destroy(uin);
+    assert_true(check_has_key(uffi, "cc786278981b0728", false, true));
+    assert_true(check_has_key(uffi, "817f60336bb9d133", false, true));
+    assert_true(check_has_key(uffi, "de96db9d6198a7a0", false, true));
+    rnp_ffi_destroy(uffi);
 }
 
 TEST_F(rnp_tests, test_kbx_v2_gpg_imported_keyring)

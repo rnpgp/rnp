@@ -543,6 +543,36 @@ TEST_F(rnp_tests, test_invalid_kbx)
     assert_rnp_failure(rnp_load_keys(
       ffi, "KBX", mem_input, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SECRET_KEYS));
     assert_rnp_success(rnp_input_destroy(mem_input));
+    /* Version 2 blob with a key record smaller than 56 bytes */
+    make_valid_header_blob(buf);
+    w32(buf + BLOB_FIRST_SIZE, 20);
+    buf[BLOB_FIRST_SIZE + 4] = KBX_PGP_BLOB;
+    buf[BLOB_FIRST_SIZE + 5] = 2;
+    w32(buf + BLOB_FIRST_SIZE + 8, 0);
+    w32(buf + BLOB_FIRST_SIZE + 12, 0);
+    buf[BLOB_FIRST_SIZE + 16] = 0;
+    buf[BLOB_FIRST_SIZE + 17] = 1;
+    buf[BLOB_FIRST_SIZE + 18] = 0;
+    buf[BLOB_FIRST_SIZE + 19] = 55;
+    assert_rnp_success(rnp_input_from_memory(&mem_input, buf, BLOB_FIRST_SIZE + 20, false));
+    assert_rnp_failure(rnp_load_keys(
+      ffi, "KBX", mem_input, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SECRET_KEYS));
+    assert_rnp_success(rnp_input_destroy(mem_input));
+    /* Version 2 blob with too few bytes for its 56-byte key record */
+    make_valid_header_blob(buf);
+    w32(buf + BLOB_FIRST_SIZE, 20);
+    buf[BLOB_FIRST_SIZE + 4] = KBX_PGP_BLOB;
+    buf[BLOB_FIRST_SIZE + 5] = 2;
+    w32(buf + BLOB_FIRST_SIZE + 8, 0);
+    w32(buf + BLOB_FIRST_SIZE + 12, 0);
+    buf[BLOB_FIRST_SIZE + 16] = 0;
+    buf[BLOB_FIRST_SIZE + 17] = 1;
+    buf[BLOB_FIRST_SIZE + 18] = 0;
+    buf[BLOB_FIRST_SIZE + 19] = 56;
+    assert_rnp_success(rnp_input_from_memory(&mem_input, buf, BLOB_FIRST_SIZE + 20, false));
+    assert_rnp_failure(rnp_load_keys(
+      ffi, "KBX", mem_input, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SECRET_KEYS));
+    assert_rnp_success(rnp_input_destroy(mem_input));
 
     rnp_ffi_destroy(ffi);
 }
