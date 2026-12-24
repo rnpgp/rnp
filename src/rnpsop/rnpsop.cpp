@@ -4747,80 +4747,131 @@ cmd_validate_userid(int argc, char **argv)
         return err;
     }
 
-    const std::string &userid = positional[0];
+    const std::string &                  userid = positional[0];
+    std::vector<std::unique_ptr<RnpKey>> target_keys;
+    std::vector<bool>                    matched;
     for (const auto &fpr : target_fprs) {
-        RnpKey key;
-        if (rnp_locate_key(ffi.get(), "fingerprint", fpr.c_str(), &key.key) || !key.key) {
+        auto key = std::unique_ptr<RnpKey>(new RnpKey());
+        if (rnp_locate_key(ffi.get(), "fingerprint", fpr.c_str(), &key->key) || !key->key) {
             return SOP_UNSPECIFIED_FAILURE;
         }
         bool key_valid = false;
-        if (rnp_key_is_valid(key.key, &key_valid) || !key_valid) {
-            warn_msg("certificate %s is not valid", fpr.c_str());
-            return SOP_CERT_USERID_NO_MATCH;
-        }
-        bool   matched = false;
-        size_t uid_count = 0;
-        if (rnp_key_get_uid_count(key.key, &uid_count)) {
-            return SOP_UNSPECIFIED_FAILURE;
-        }
-        for (size_t ui = 0; (ui < uid_count) && !matched; ui++) {
-            rnp_uid_handle_t uid = NULL;
-            if (rnp_key_get_uid_handle_at(key.key, ui, &uid) || !uid) {
-                continue;
+        bool uid_matched = false;
+        if (!rnp_key_is_valid(key->key, &key_valid) && key_valid) {
+            size_t uid_count = 0;
+            if (rnp_key_get_uid_count(key->key, &uid_count)) {
+                return SOP_UNSPECIFIED_FAILURE;
             }
-            uint32_t type = 0;
-            if (!rnp_uid_get_type(uid, &type) && (type == RNP_USER_ID)) {
-                bool revoked = false;
-                if (!rnp_uid_is_revoked(uid, &revoked) && revoked) {
-                    rnp_uid_handle_destroy(uid);
+            for (size_t ui = 0; (ui < uid_count) && !uid_matched; ui++) {
+                rnp_uid_handle_t uid = NULL;
+                if (rnp_key_get_uid_handle_at(key->key, ui, &uid) || !uid) {
                     continue;
                 }
-                void * data = NULL;
-                size_t size = 0;
-                if (!rnp_uid_get_data(uid, &data, &size) && data) {
-                    bool uid_match = false;
-                    if (!addr_spec_only) {
-                        uid_match =
-                          (size == userid.size()) && !memcmp(data, userid.data(), size);
-                    } else {
-                        std::string uid_str((const char *) data, size);
-                        std::string addr;
-                        if (uid_addr_spec(uid_str, addr)) {
-                            uid_match = (addr == userid);
+                uint32_t type = 0;
+                if (!rnp_uid_get_type(uid, &type) && (type == RNP_USER_ID)) {
+                    bool revoked = false;
+                    bool uid_valid = false;
+                    if ((!rnp_uid_is_revoked(uid, &revoked) && revoked) ||
+                        rnp_uid_is_valid(uid, &uid_valid) || !uid_valid) {
+                        rnp_uid_handle_destroy(uid);
+                        continue;
+                    }
+                    void * data = NULL;
+                    size_t size = 0;
+                    if (!rnp_uid_get_data(uid, &data, &size)) {
+                        std::string uid_str;
+                        if (size && data) {
+                            uid_str.assign((const char *) data, size);
+                        }
+                        bool uid_match = false;
+                        if (!addr_spec_only) {
+                            uid_match = (uid_str == userid);
+                        } else {
+                            std::string addr;
+                            if (uid_addr_spec(uid_str, addr)) {
+                                uid_match = (addr == userid);
+                            }
+                        }
+                        size_t sig_count = 0;
+                        if (uid_match && !rnp_uid_get_signature_count(uid, &sig_count)) {
+                            for (size_t si = 0; (si < sig_count) && !uid_matched; si++) {
+                                RnpSigHandle sig;
+                                if (rnp_uid_get_signature_at(uid, si, &sig.sig)) {
+                                    continue;
+                                }
+                                char *sigtype = NULL;
+                                if (rnp_signature_get_type(sig.sig, &sigtype)) {
+                                    continue;
+                                }
+                                bool is_cert = is_certification_type(sigtype);
+                                rnp_buffer_destroy(sigtype);
+                                if (!is_cert) {
+                                    continue;
+                                }
+                                if (rnp_signature_is_valid(
+                                      sig.sig, RNP_SIGNATURE_REVALIDATE) != RNP_SUCCESS) {
+                                    continue;
+                                }
+                                if (signer_in_authorities(sig.sig, authority_fprs)) {
+                                    uid_matched = true;
+                                }
+                            }
                         }
                     }
                     rnp_buffer_destroy(data);
-                    size_t sig_count = 0;
-                    if (uid_match && !rnp_uid_get_signature_count(uid, &sig_count)) {
-                        for (size_t si = 0; (si < sig_count) && !matched; si++) {
-                            RnpSigHandle sig;
-                            if (rnp_uid_get_signature_at(uid, si, &sig.sig)) {
-                                continue;
-                            }
-                            char *sigtype = NULL;
-                            if (rnp_signature_get_type(sig.sig, &sigtype)) {
-                                continue;
-                            }
-                            bool is_cert = is_certification_type(sigtype);
-                            rnp_buffer_destroy(sigtype);
-                            if (!is_cert) {
-                                continue;
-                            }
-                            if (rnp_signature_is_valid(sig.sig, RNP_SIGNATURE_REVALIDATE) !=
-                                RNP_SUCCESS) {
-                                continue;
-                            }
-                            if (signer_in_authorities(sig.sig, authority_fprs)) {
-                                matched = true;
-                            }
-                        }
-                    }
+                }
+                rnp_uid_handle_destroy(uid);
+            }
+        }
+        target_keys.push_back(std::move(key));
+        matched.push_back(uid_matched);
+    }
+    const size_t        target_count = target_keys.size();
+    std::vector<size_t> parent(target_count);
+    for (size_t i = 0; i < target_count; i++) {
+        parent[i] = i;
+    }
+    auto find_root = [&](size_t i) {
+        size_t root = i;
+        while (parent[root] != root) {
+            root = parent[root];
+        }
+        while (parent[i] != i) {
+            size_t next = parent[i];
+            parent[i] = root;
+            i = next;
+        }
+        return root;
+    };
+    for (size_t i = 0; i < target_count; i++) {
+        for (size_t j = i + 1; j < target_count; j++) {
+            bool equivalent = false;
+            if (!rnp_key_is_identity_equivalent(
+                  target_keys[i]->key, target_keys[j]->key, &equivalent) &&
+                equivalent) {
+                size_t ri = find_root(i);
+                size_t rj = find_root(j);
+                if (ri != rj) {
+                    parent[ri] = rj;
                 }
             }
-            rnp_uid_handle_destroy(uid);
         }
-        if (!matched) {
-            warn_msg("certificate %s has no matching valid user id", fpr.c_str());
+    }
+    std::vector<bool> satisfied(target_count, false);
+    for (size_t i = 0; i < target_count; i++) {
+        if (!matched[i]) {
+            continue;
+        }
+        size_t root = find_root(i);
+        for (size_t j = 0; j < target_count; j++) {
+            if (find_root(j) == root) {
+                satisfied[j] = true;
+            }
+        }
+    }
+    for (size_t i = 0; i < target_count; i++) {
+        if (!satisfied[i]) {
+            warn_msg("certificate %s has no matching valid user id", target_fprs[i].c_str());
             return SOP_CERT_USERID_NO_MATCH;
         }
     }

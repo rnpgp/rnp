@@ -9125,6 +9125,24 @@ class RnpSop(unittest.TestCase):
           alice_data)
         self.assertEqual(ret, 61)
 
+    def test_validate_userid_equivalence(self):
+        if not RNP_CRYPTO_REFRESH:
+            self.skipTest('No crypto-refresh support')
+        auth = data_path('rnpsop/equiv_authority.asc')
+        targets = data_path('rnpsop/equiv_targets.asc')
+        david = data_path('rnpsop/equiv_david.asc')
+        uid = 'Bob Babbage <bob@openpgp.example>'
+        at = '--validate-at=2027-01-01T00:00:00Z'
+        # one member of the Identity Equivalence Set carries the certification
+        ret, out, err = self.sop_run(
+          ['validate-userid', at, '--', uid, auth], read_file_bytes(targets))
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(out, '')
+        # the equivalent certificate alone has no matching User ID
+        ret, out, err = self.sop_run(
+          ['validate-userid', at, '--', uid, auth], read_file_bytes(david))
+        self.assertEqual(ret, 107)
+
     def test_verify_no_signature(self):
         src, sig, cert, cert2 = reg_workfiles('nover', '.txt', '.sig', '.cert', '.cert2')
         random_text(src, 1000)
