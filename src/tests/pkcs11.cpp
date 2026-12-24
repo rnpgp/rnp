@@ -176,6 +176,28 @@ ed25519_pkcs8(const std::vector<uint8_t> &seed)
     return out;
 }
 
+/* Build a PKCS#8 PrivateKeyInfo for an Ed448 key from the 57-byte seed. */
+std::vector<uint8_t>
+ed448_pkcs8(const std::vector<uint8_t> &seed)
+{
+    static const uint8_t oid_ed448[] = {0x06, 0x03, 0x2B, 0x65, 0x71};
+    std::vector<uint8_t> algid;
+    der_tlv(algid, 0x30, std::vector<uint8_t>(oid_ed448, oid_ed448 + sizeof(oid_ed448)));
+    std::vector<uint8_t> key;
+    der_tlv(key, 0x04, seed);
+    std::vector<uint8_t> priv;
+    der_tlv(priv, 0x04, key);
+    std::vector<uint8_t> p8;
+    p8.push_back(0x02);
+    p8.push_back(0x01);
+    p8.push_back(0x00);
+    p8.insert(p8.end(), algid.begin(), algid.end());
+    p8.insert(p8.end(), priv.begin(), priv.end());
+    std::vector<uint8_t> out;
+    der_tlv(out, 0x30, p8);
+    return out;
+}
+
 FILE *
 create_file_0600(const std::string &path)
 {
@@ -481,6 +503,30 @@ TEST_F(rnp_tests, test_ffi_pkcs11_sign_soft_hsm)
       rnp_key_set_pkcs11(edkey, "pkcs11:token=rnp-test;object=rnp-ed;id=%03"));
     sign_verify_detached(ffi, edkey, "pkcs11 eddsa message");
     rnp_key_handle_destroy(edkey);
+
+    /* Ed448 signing through CKM_EDDSA */
+    rnp_op_generate_t ed448op = NULL;
+    assert_rnp_success(rnp_op_generate_create(&ed448op, ffi, "ED448"));
+    assert_rnp_success(rnp_op_generate_set_userid(ed448op, "pkcs11-ed448 <pkcs11-ed448@rnp>"));
+    assert_rnp_success(rnp_op_generate_execute(ed448op));
+    rnp_key_handle_t ed448key = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(ed448op, &ed448key));
+    rnp_op_generate_destroy(ed448op);
+    auto *ed448mat = dynamic_cast<pgp::Ed448KeyMaterial *>(ed448key->sec->material());
+    assert_non_null(ed448mat);
+    const std::vector<uint8_t> &seed448 = ed448mat->priv();
+    assert_int_equal(seed448.size(), 57);
+    const std::string ed448_pem = pem_wrap_private_key(ed448_pkcs8(seed448));
+    const std::string ed448_file = dir + "/ed448-key.pem";
+    assert_true(
+      write_file(ed448_file, std::vector<uint8_t>(ed448_pem.begin(), ed448_pem.end())));
+    cmd = util + " --import " + ed448_file +
+          " --token rnp-test --label rnp-ed448 --id 04 --pin 1234";
+    assert_int_equal(system(cmd.c_str()), 0);
+    assert_rnp_success(
+      rnp_key_set_pkcs11(ed448key, "pkcs11:token=rnp-test;object=rnp-ed448;id=%04"));
+    sign_verify_detached(ffi, ed448key, "pkcs11 ed448 message");
+    rnp_key_handle_destroy(ed448key);
 
     /* a wrong PIN fails the signing operation */
     assert_rnp_success(
