@@ -50,6 +50,7 @@ if [ "$#" -ne 1 ]; then
 fi
 TAG="$1"
 REPO="${RNP_RELEASE_REPO:-rnpgp/rnp}"
+script_dir="$(cd "$(dirname "$0")" && pwd)"
 
 # 1. The signing binaries must be the pinned, known-good ones.
 sha256_of() {
@@ -126,7 +127,6 @@ if [ "$checked" -eq 0 ]; then
 fi
 
 # 5. Sign every asset (twice: classical and post-quantum) and the manifest.
-script_dir="$(cd "$(dirname "$0")" && pwd)"
 export RNP_PGP_REQUIRED=1
 export RNP_PGP_MIN_DAYS=90
 # shellcheck disable=SC1091
