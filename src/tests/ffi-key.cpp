@@ -31,6 +31,14 @@
 #include "key.hpp"
 #include "ffi-priv-types.h"
 #include "str-utils.h"
+#ifndef _WIN32
+#include <cstdio>
+#include <fstream>
+#include <sstream>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 static void
 check_key_properties(rnp_key_handle_t key,
@@ -6145,33 +6153,268 @@ TEST_F(rnp_tests, test_v5_keys)
     rnp_ffi_destroy(ffi);
 }
 
+#ifndef _WIN32
+static bool
+gpg_available()
+{
+    return system("gpg --version >/dev/null 2>&1") == 0;
+}
+
+static int
+gpg_version()
+{
+    FILE *p = popen("gpg --version 2>/dev/null", "r");
+    if (!p) {
+        return 0;
+    }
+    char line[128] = {0};
+    int  major = 0;
+    int  minor = 0;
+    if (fgets(line, sizeof(line), p) &&
+        (sscanf(line, "gpg (GnuPG) %d.%d", &major, &minor) != 2)) {
+        major = 0;
+        minor = 0;
+    }
+    pclose(p);
+    return major * 100 + minor;
+}
+
+static int
+gpg_run(const std::string &homedir, const std::string &args, std::string &output)
+{
+    const std::string outpath = homedir + "/gpg.out";
+    const std::string cmd = "gpg --homedir \"" + homedir + "\" --batch --no-tty " + args +
+                            " > \"" + outpath + "\" 2>&1";
+    int status = system(cmd.c_str());
+    output.clear();
+    if (status == -1) {
+        return -1;
+    }
+    std::ifstream      in(outpath);
+    std::ostringstream out;
+    out << in.rdbuf();
+    output = out.str();
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+static void
+gpg_kill_agents(const std::string &homedir)
+{
+    const std::string cmd = "gpgconf --homedir \"" + homedir + "\" --kill all >/dev/null 2>&1";
+    int               status = system(cmd.c_str());
+    (void) status;
+}
+#endif
+
 TEST_F(rnp_tests, test_v5_keys_g23)
 {
     rnp_ffi_t ffi = NULL;
-    if (!g10_enabled()) {
-        GTEST_SKIP() << "G10 key store support is disabled in this build";
-    }
-    assert_rnp_success(rnp_ffi_create(&ffi, "KBX", "G10"));
-    /* New format which is not supported yet */
-    assert_false(load_keys_kbx_g10(ffi,
-                                   "data/test_stream_key_load/g23-v5/pubring.kbx",
-                                   "data/test_stream_key_load/g23-v5/private-keys-v1.d"));
+    assert_rnp_success(rnp_ffi_create(&ffi, "KBX", "KBX"));
+    /* GnuPG v5 keybox uses version 2 PGP blobs with 32-byte fingerprints */
+    rnp_input_t input = NULL;
+    assert_rnp_success(
+      rnp_input_from_path(&input, "data/test_stream_key_load/g23-v5/pubring.kbx"));
+    assert_rnp_success(rnp_load_keys(ffi, "KBX", input, RNP_LOAD_SAVE_PUBLIC_KEYS));
+    rnp_input_destroy(input);
 
     /* v5 rsa */
-    assert_false(check_has_key(ffi, "b856a4197113d431", true));
-    assert_false(check_has_key(ffi, "2d400055b0345c33", true));
+    assert_true(check_has_key(ffi, "b856a4197113d431", false, true));
+    assert_true(check_has_key(ffi, "2d400055b0345c33", false, true));
     /* v5 dsa-eg */
-    assert_false(check_has_key(ffi, "3069f583308ac3e4", true));
-    assert_false(check_has_key(ffi, "8514df0cab25f0d3", true));
+    assert_true(check_has_key(ffi, "3069f583308ac3e4", false, true));
+    assert_true(check_has_key(ffi, "8514df0cab25f0d3", false, true));
     /* v5 ecc 25519 */
-    assert_false(check_has_key(ffi, "817f60336bb9d133", true));
-    assert_false(check_has_key(ffi, "08b67c2205cfd75b", true));
+    assert_true(check_has_key(ffi, "817f60336bb9d133", false, true));
+    assert_true(check_has_key(ffi, "08b67c2205cfd75b", false, true));
     /* v5 p256 */
-    assert_false(check_has_key(ffi, "de96db9d6198a7a0", true));
-    assert_false(check_has_key(ffi, "da25a0907380d168", true));
+    assert_true(check_has_key(ffi, "de96db9d6198a7a0", false, true));
+    assert_true(check_has_key(ffi, "da25a0907380d168", false, true));
 
     rnp_ffi_destroy(ffi);
 }
+
+TEST_F(rnp_tests, test_ffi_kbx_v5_v6_roundtrip)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "KBX", "KBX"));
+    assert_true(import_pub_keys(ffi, "data/test_stream_key_load/ecc-25519-pub.asc"));
+    assert_true(import_pub_keys(ffi, "data/test_stream_key_load/v5-ecc-25519-pub.asc"));
+#if defined(ENABLE_CRYPTO_REFRESH)
+    rnp_op_generate_t op = NULL;
+    assert_rnp_success(rnp_op_generate_create(&op, ffi, "ED25519"));
+    assert_rnp_success(rnp_op_generate_set_v6_key(op));
+    assert_rnp_success(rnp_op_generate_set_userid(op, "v6-kbx"));
+    assert_rnp_success(rnp_op_generate_execute(op));
+    rnp_op_generate_destroy(op);
+#endif
+
+    std::vector<uint8_t> pubkbx;
+    {
+        rnp_output_t output = NULL;
+        assert_rnp_success(rnp_output_to_memory(&output, 0));
+        assert_rnp_success(rnp_save_keys(ffi, "KBX", output, RNP_LOAD_SAVE_PUBLIC_KEYS));
+        uint8_t *buf = NULL;
+        size_t   len = 0;
+        assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+        pubkbx.assign(buf, buf + len);
+        rnp_output_destroy(output);
+    }
+    assert_false(pubkbx.empty());
+
+    rnp_ffi_t reload = NULL;
+    assert_rnp_success(rnp_ffi_create(&reload, "KBX", "KBX"));
+    rnp_input_t input = NULL;
+    assert_rnp_success(rnp_input_from_memory(&input, pubkbx.data(), pubkbx.size(), false));
+    assert_rnp_success(rnp_load_keys(reload, "KBX", input, RNP_LOAD_SAVE_PUBLIC_KEYS));
+    rnp_input_destroy(input);
+    assert_true(check_has_key(reload, "cc786278981b0728", false, true));
+    assert_true(check_has_key(reload, "817f60336bb9d133", false, true));
+    assert_true(check_has_key(reload, "08b67c2205cfd75b", false, true));
+#if defined(ENABLE_CRYPTO_REFRESH)
+    rnp_key_handle_t v6key = NULL;
+    assert_rnp_success(rnp_locate_key(reload, "userid", "v6-kbx", &v6key));
+    assert_non_null(v6key);
+    uint32_t version = 0;
+    assert_rnp_success(rnp_key_get_version(v6key, &version));
+    assert_int_equal(version, 6);
+    rnp_key_handle_destroy(v6key);
+#endif
+    rnp_ffi_destroy(reload);
+    rnp_ffi_destroy(ffi);
+
+    /* v4 keys use version 1 blobs; v5/v6 keys use version 2 blobs with
+     * 32-byte fingerprints */
+    for (int fpr32 = 0; fpr32 <= 1; fpr32++) {
+        rnp_ffi_t kffi = NULL;
+        assert_rnp_success(rnp_ffi_create(&kffi, "KBX", "KBX"));
+        if (fpr32) {
+            assert_true(
+              import_pub_keys(kffi, "data/test_stream_key_load/v5-ecc-25519-pub.asc"));
+        } else {
+            assert_true(import_pub_keys(kffi, "data/test_stream_key_load/ecc-25519-pub.asc"));
+        }
+        std::vector<uint8_t> data;
+        rnp_output_t         output = NULL;
+        assert_rnp_success(rnp_output_to_memory(&output, 0));
+        assert_rnp_success(rnp_save_keys(kffi, "KBX", output, RNP_LOAD_SAVE_PUBLIC_KEYS));
+        uint8_t *buf = NULL;
+        size_t   len = 0;
+        assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+        data.assign(buf, buf + len);
+        rnp_output_destroy(output);
+        /* header blob is 32 bytes; the first PGP blob starts there */
+        assert_true(data.size() > 32 + 20);
+        assert_int_equal(data[32 + 4], 2);             /* KBX PGP blob type */
+        assert_int_equal(data[32 + 5], fpr32 ? 2 : 1); /* blob version */
+        rnp_ffi_destroy(kffi);
+    }
+
+    /* secret KBX roundtrip with a v5 key */
+    rnp_ffi_t sffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&sffi, "KBX", "KBX"));
+    assert_true(import_sec_keys(sffi, "data/test_stream_key_load/v5-ecc-25519-sec.asc"));
+    std::vector<uint8_t> seckbx;
+    {
+        rnp_output_t output = NULL;
+        assert_rnp_success(rnp_output_to_memory(&output, 0));
+        assert_rnp_success(rnp_save_keys(sffi, "KBX", output, RNP_LOAD_SAVE_SECRET_KEYS));
+        uint8_t *buf = NULL;
+        size_t   len = 0;
+        assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+        seckbx.assign(buf, buf + len);
+        rnp_output_destroy(output);
+    }
+    assert_false(seckbx.empty());
+
+    rnp_ffi_t sreload = NULL;
+    assert_rnp_success(rnp_ffi_create(&sreload, "KBX", "KBX"));
+    assert_rnp_success(rnp_input_from_memory(&input, seckbx.data(), seckbx.size(), false));
+    assert_rnp_success(rnp_load_keys(sreload, "KBX", input, RNP_LOAD_SAVE_SECRET_KEYS));
+    rnp_input_destroy(input);
+    size_t seccount = 0;
+    assert_rnp_success(rnp_get_secret_key_count(sreload, &seccount));
+    assert_int_equal(seccount, 2);
+    /* validity needs the public key in the public keyring */
+    assert_true(import_pub_keys(sreload, "data/test_stream_key_load/v5-ecc-25519-pub.asc"));
+    assert_true(check_has_key(sreload, "817f60336bb9d133", true, true));
+    assert_true(check_has_key(sreload, "08b67c2205cfd75b", true, true));
+    rnp_ffi_destroy(sreload);
+    rnp_ffi_destroy(sffi);
+}
+
+#ifndef _WIN32
+TEST_F(rnp_tests, test_kbx_v2_gpg_interop)
+{
+    if (!gpg_available()) {
+        GTEST_SKIP() << "gpg is not available";
+    }
+    const int version = gpg_version();
+    assert_int_equal(mkdir("kbx-gpg-interop", 0700), 0);
+    const std::string home = "kbx-gpg-interop/home";
+    assert_int_equal(mkdir(home.c_str(), 0700), 0);
+
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "KBX", "KBX"));
+    assert_true(import_pub_keys(ffi, "data/test_stream_key_load/ecc-25519-pub.asc"));
+    assert_true(import_pub_keys(ffi, "data/test_stream_key_load/v5-ecc-25519-pub.asc"));
+    /* GnuPG 2.5 cannot parse v6 key packets yet, so the live interop keyring
+     * uses v4 and v5 keys; v6 keys are covered by the rnp round-trip test. */
+
+    const std::string kbxpath = home + "/pubring.kbx";
+    rnp_output_t      output = NULL;
+    assert_rnp_success(rnp_output_to_path(&output, kbxpath.c_str()));
+    assert_rnp_success(rnp_save_keys(ffi, "KBX", output, RNP_LOAD_SAVE_PUBLIC_KEYS));
+    assert_rnp_success(rnp_output_destroy(output));
+    rnp_ffi_destroy(ffi);
+
+    std::string out;
+    int         rc = gpg_run(home, "--list-keys", out);
+    gpg_kill_agents(home);
+    if (rc != 0) {
+        if (version < 205) {
+            GTEST_SKIP() << "gpg " << version << " cannot read v5 keyboxes";
+        }
+        assert_int_equal(rc, 0);
+    }
+    assert_true(out.find("21FC68274AAE3B5DE39A4277CC786278981B0728") != std::string::npos);
+    assert_true(out.find("817F60336BB9D133B59F1B91FDEBE36796C1B2F47907BAB49A7EB981DC719DC0") !=
+                std::string::npos);
+}
+
+TEST_F(rnp_tests, test_kbx_v2_gpg_imported_keyring)
+{
+    if (!gpg_available()) {
+        GTEST_SKIP() << "gpg is not available";
+    }
+    const int version = gpg_version();
+    assert_int_equal(mkdir("kbx-gpg-import", 0700), 0);
+    const std::string home = "kbx-gpg-import/home";
+    assert_int_equal(mkdir(home.c_str(), 0700), 0);
+
+    std::string out;
+    int rc = gpg_run(home, "--import data/test_stream_key_load/v5-ecc-25519-pub.asc", out);
+    if (rc != 0) {
+        gpg_kill_agents(home);
+        if (version < 205) {
+            GTEST_SKIP() << "gpg " << version << " cannot import v5 keys";
+        }
+        assert_int_equal(rc, 0);
+    }
+    const std::string kbxpath = home + "/pubring.kbx";
+    assert_int_equal(access(kbxpath.c_str(), R_OK), 0);
+
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "KBX", "KBX"));
+    rnp_input_t input = NULL;
+    assert_rnp_success(rnp_input_from_path(&input, kbxpath.c_str()));
+    assert_rnp_success(rnp_load_keys(ffi, "KBX", input, RNP_LOAD_SAVE_PUBLIC_KEYS));
+    rnp_input_destroy(input);
+    assert_true(check_has_key(ffi, "817f60336bb9d133", false, true));
+    assert_true(check_has_key(ffi, "08b67c2205cfd75b", false, true));
+    rnp_ffi_destroy(ffi);
+    gpg_kill_agents(home);
+}
+#endif
 
 TEST_F(rnp_tests, test_v5_sec_keys)
 {
