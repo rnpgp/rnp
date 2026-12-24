@@ -154,6 +154,7 @@ test_validate_userid(const char *data_dir)
     CHECK(sop_op_validate_userid_add_certs(NULL, alice) == SOP_INVALID_ARG);
     CHECK(sop_op_validate_userid_add_certs(v, NULL) == SOP_INVALID_ARG);
     CHECK(sop_op_validate_userid_at(v, (sop_time) -5) == SOP_INVALID_ARG);
+    CHECK(sop_op_validate_userid_at(v, sop_time_none) == SOP_INVALID_ARG);
     CHECK(sop_op_validate_userid_at(NULL, (sop_time) 1767225600) == SOP_INVALID_ARG);
     CHECK(sop_op_validate_userid_addr_spec_only(NULL, true) == SOP_INVALID_ARG);
     CHECK(sop_op_validate_userid_execute(NULL, uid, &ok) == SOP_INVALID_ARG);
@@ -193,6 +194,24 @@ test_validate_userid(const char *data_dir)
     CHECK(ok);
     sop_op_validate_userid_free(v);
     v = NULL;
+
+    /* the operation keeps authority and target references alive */
+    {
+        sop_certs *tmp_authority = NULL;
+        sop_certs *tmp_target = NULL;
+        CHECK(load_cert(ctx, data_dir, "rnpsop/bob_authority.asc", &tmp_authority));
+        CHECK(load_cert(ctx, data_dir, "rnpsop/alice_certified.asc", &tmp_target));
+        CHECK(sop_op_validate_userid_new(ctx, &v) == SOP_OK);
+        CHECK(sop_op_validate_userid_add_authority(v, tmp_authority) == SOP_OK);
+        CHECK(sop_op_validate_userid_add_certs(v, tmp_target) == SOP_OK);
+        sop_certs_free(tmp_authority);
+        sop_certs_free(tmp_target);
+        CHECK(sop_op_validate_userid_at(v, sop_time_now) == SOP_OK);
+        CHECK(sop_op_validate_userid_execute(v, uid, &ok) == SOP_OK);
+        CHECK(ok);
+        sop_op_validate_userid_free(v);
+        v = NULL;
+    }
 
     /* second UID with a comment, exact match */
     CHECK(sop_op_validate_userid_new(ctx, &v) == SOP_OK);
