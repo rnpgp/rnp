@@ -6442,10 +6442,10 @@ TEST_F(rnp_tests, test_kbx_v2_gpg_interop)
     gpg_kill_agents(home);
     rnp_ffi_t rffi = NULL;
     assert_rnp_success(rnp_ffi_create(&rffi, "GPG", "GPG"));
-    rnp_input_t ein = NULL;
-    assert_rnp_success(rnp_input_from_path(&ein, exported.c_str()));
-    assert_rnp_success(rnp_load_keys(rffi, "GPG", ein, RNP_LOAD_SAVE_PUBLIC_KEYS));
-    rnp_input_destroy(ein);
+    rnp_input_t pubin = NULL;
+    assert_rnp_success(rnp_input_from_path(&pubin, exported.c_str()));
+    assert_rnp_success(rnp_load_keys(rffi, "GPG", pubin, RNP_LOAD_SAVE_PUBLIC_KEYS));
+    rnp_input_destroy(pubin);
     assert_true(check_has_key(rffi, "817f60336bb9d133", false, true));
     assert_true(check_has_key(rffi, "08b67c2205cfd75b", false, true));
     rnp_ffi_destroy(rffi);
