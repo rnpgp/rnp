@@ -186,7 +186,7 @@
   still load (#2370).
 * Import signatures that carry an unknown critical subpacket: the signature parses and is
   marked invalid instead of failing the import, as RFC 9580 requires such a signature to
-  be treated as invalid rather than unparseable (#2223).
+  be treated as invalid rather than unparsable (#2223).
 * The packet dumper walks all armored messages in the input instead of stopping after the
   first one, so `rnp --list-packets` shows the packets of every armored block (#2036).
 * Decrypt messages that use version 6 PKESK packets to version 4 ECDH Curve25519Legacy
