@@ -34,7 +34,7 @@ on:
   merge_group:
     types: [checks_requested]
   # Platform feedback loop (Tier 1.5, optional): dispatch against any ref —
-  #   gh workflow run windows-msys2.yml --ref <pr-branch> -f msystem=mingw64
+  #   gh workflow run windows-msys2.yml --ref <pr-branch> -f msystem=ucrt64
   # Empty inputs run the full matrix.
   workflow_dispatch:
     inputs:
@@ -46,7 +46,6 @@ on:
         options:
           - 'all'
           - 'ucrt64'
-          - 'mingw64'
           - 'clang64'
       backend:
         description: 'Limit to one crypto backend (empty = full matrix)'
@@ -96,7 +95,7 @@ permissions:
 jobs:
   # Computes the tests matrix for this event:
   # - workflow_dispatch: the full matrix, optionally narrowed by inputs
-  #   (e.g. gh workflow run windows-msys2.yml --ref <branch> -f msystem=mingw64).
+  #   (e.g. gh workflow run windows-msys2.yml --ref <branch> -f msystem=ucrt64).
   # - push (release branches), schedule, pull_request, merge_group:
   #   the full matrix, identical to the historical static definition.
   matrix:
@@ -125,8 +124,10 @@ jobs:
           f_msystem, f_backend = filt("IN_MSYSTEM"), filt("IN_BACKEND")
 
           # Keep in sync with the historical static matrix (Tier 2).
+          # mingw64 is omitted: MSYS2 no longer ships mingw-w64-libbotan or
+          # mingw-w64-gtest there; both are available in ucrt64 and clang64.
           legs = []
-          for msystem in ("ucrt64", "mingw64", "clang64"):
+          for msystem in ("ucrt64", "clang64"):
               for backend, lib in (("botan", "libbotan"), ("openssl", "openssl")):
                   legs.append({"msystem": msystem, "backend_name": backend,
                                "backend_lib": lib, "shared_libs": "on", "coverage": ""})
