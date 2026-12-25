@@ -461,6 +461,18 @@ if(CRYPTO_BACKEND_OPENSSL)
   set(ENABLE_AEAD_EAX "Off")
 endif()
 
+# ENABLE_PERSISTENT_SYMMETRIC_KEYS builds on the v6 key format. The option
+# check in the top-level CMakeLists runs before the backend feature probes,
+# so crypto-refresh can still be turned off above (for example on OpenSSL
+# without Argon2). Its packet grammar uses v6-only types, so it cannot stay
+# enabled in that case.
+if(ENABLE_PERSISTENT_SYMMETRIC_KEYS AND NOT ENABLE_CRYPTO_REFRESH)
+  message(WARNING
+    "ENABLE_PERSISTENT_SYMMETRIC_KEYS requires ENABLE_CRYPTO_REFRESH, which is "
+    "unavailable in this backend configuration. Turning it off.")
+  set(ENABLE_PERSISTENT_SYMMETRIC_KEYS Off CACHE BOOL "" FORCE)
+endif()
+
 configure_file(config.h.in config.h)
 # generate a version.h
 configure_file(version.h.in version.h)
