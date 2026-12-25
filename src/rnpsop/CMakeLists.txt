@@ -35,6 +35,13 @@ if(MSVC)
   set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL ${RuntimeOutputDir})
   set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE ${RuntimeOutputDir})
   set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO ${RuntimeOutputDir})
+
+  find_path(GETOPT_INCLUDE_DIR
+    NAMES getopt.h
+  )
+  find_path(DIRENT_INCLUDE_DIR
+    NAMES dirent.h
+  )
 endif()
 
 # rnpsop is a thin stateless CLI built directly on top of the librnp FFI,
@@ -62,6 +69,13 @@ target_include_directories(rnpsop
     "${PROJECT_SOURCE_DIR}/src/lib"
     "${PROJECT_SOURCE_DIR}/src/lib/nlohmann"
 )
+if(MSVC)
+  target_include_directories(rnpsop
+    PRIVATE
+      "${GETOPT_INCLUDE_DIR}"
+      "${DIRENT_INCLUDE_DIR}"
+    )
+endif()
 
 target_link_libraries(rnpsop
   PRIVATE
