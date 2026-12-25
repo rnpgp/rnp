@@ -6146,9 +6146,12 @@ class Encryption(unittest.TestCase):
         session_key_cipher()
 
         # with the security rules in effect the deprecated ciphers are dropped
-        # before the ranking, so AES-128 is the answer as well
+        # before the ranking, so AES-128 is the answer as well. Pin the time
+        # inside the fixture key's validity (it expires 2027-01-01), so the
+        # time-machine offsets do not expire the recipient key.
         remove_files(enc)
-        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--encrypt', '--recipient',
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--current-time', '2025-01-01',
+                                     '--encrypt', '--recipient',
                                      'deprecated-prefs@rnp', '--output', enc, src])
         self.assertEqual(ret, 0, 'failed to encrypt: ' + err)
         session_key_cipher()
