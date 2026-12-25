@@ -494,6 +494,11 @@ setup_context(rnp::ossl::evp::PKeyCtx &ctx)
 static const char PKCS1_SHA1_ENCODING[] =
   "\x30\x21\x30\x09\x06\x05\x2b\x0e\x03\x02\x1a\x05\x00\x04\x14";
 
+/* SM3 DigestInfo (OID 1.2.156.10197.1.401). OpenSSL supports RSA-SM3 only from
+ * 3.4, so older versions need the pre-encoded DigestInfo like the SHA1 path. */
+static const char PKCS1_SM3_ENCODING[] =
+  "\x30\x30\x30\x0c\x06\x08\x2a\x81\x1c\xcf\x55\x01\x83\x78\x05\x00\x04\x20";
+
 static bool
 setup_signature_hash(rnp::ossl::evp::PKeyCtx &ctx,
                      pgp_hash_alg_t           hash_alg,
@@ -512,12 +517,20 @@ setup_signature_hash(rnp::ossl::evp::PKeyCtx &ctx,
         /* LCOV_EXCL_END */
     }
     if (EVP_PKEY_CTX_set_signature_md(ctx.get(), hash_tp) <= 0) {
-        if ((hash_alg != PGP_HASH_SHA1)) {
+        const char *der = NULL;
+        size_t      der_len = 0;
+        if (hash_alg == PGP_HASH_SHA1) {
+            der = PKCS1_SHA1_ENCODING;
+            der_len = sizeof(PKCS1_SHA1_ENCODING) - 1;
+        } else if (hash_alg == PGP_HASH_SM3) {
+            der = PKCS1_SM3_ENCODING;
+            der_len = sizeof(PKCS1_SM3_ENCODING) - 1;
+        } else {
             RNP_LOG("Failed to set digest %s: %s", hash_name, rnp::ossl::latest_err());
             return false;
         }
-        const auto der_begin = reinterpret_cast<const uint8_t *>(PKCS1_SHA1_ENCODING);
-        enc.assign(der_begin, der_begin + sizeof(PKCS1_SHA1_ENCODING) - 1);
+        const auto der_begin = reinterpret_cast<const uint8_t *>(der);
+        enc.assign(der_begin, der_begin + der_len);
     } else {
         enc.resize(0);
     }
