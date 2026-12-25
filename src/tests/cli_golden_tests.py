@@ -23,8 +23,10 @@ stable across build configurations and platforms:
 - CRLF/CR line endings become LF; paths under the per-case work/home
   directories become <WORKDIR>/<HOME> (with forward slashes).
 - Version, backend and supported-algorithm details that depend on the build
-  are replaced with <VERSION>, <BACKEND>, <BACKEND_VERSION>, <TIMESTAMP>,
-  <ALGORITHMS> and <AVAILABLE> placeholders.
+  are replaced with <VERSION>, <BACKEND>, <BACKEND_VERSION>, <ALGORITHMS>
+  and <AVAILABLE> placeholders.
+- The optional librnp commit timestamp line (printed only when the build
+  knows the commit time) is omitted.
 - Lines gated by optional build features (rnp help entries for
   --v3-pkesk-only, --no-pqc-sign-subkey, --enable-v6-skesk; rnpsop
   list-profiles rfc9580/rfc9980 lines) are omitted.
@@ -57,6 +59,9 @@ PROFILE_LINE_RE = re.compile(r"^rfc(?:9580|9980): ")
 
 # RNP_LOG output (debug builds): "[func() file:line] message".
 DEBUG_LOG_RE = re.compile(r"^\[[^\]\n]*\(\) [^\]\n]*:\d+\] ")
+
+# Printed only when the build knows the commit time (git builds).
+COMMIT_TIMESTAMP_RE = re.compile(r"^librnp commit timestamp: \d+$")
 
 GETOPT_PROG_RE = re.compile(
     r"^(?:[A-Za-z]:)?(?:[^\s:]*[/\\])?(rnp|rnpkeys)(?:\.exe)?:\s*(.*)$"
@@ -149,6 +154,8 @@ def normalize_output(text, paths):
             continue
         if FEATURE_GATED_HELP_RE.match(line) or PROFILE_LINE_RE.match(line):
             continue
+        if COMMIT_TIMESTAMP_RE.match(line):
+            continue
         lines.append(normalize_getopt_line(line))
     text = "\n".join(lines)
 
@@ -158,11 +165,6 @@ def normalize_output(text, paths):
     text = re.sub(r"(?m)^librnp \S+$", "librnp <VERSION>", text)
     text = re.sub(r"(?m)^Backend: .*$", "Backend: <BACKEND>", text)
     text = re.sub(r"(?m)^Backend version: .*$", "Backend version: <BACKEND_VERSION>", text)
-    text = re.sub(
-        r"(?m)^librnp commit timestamp: \d+$",
-        "librnp commit timestamp: <TIMESTAMP>",
-        text,
-    )
     text = re.sub(
         r"(?m)^(Botan|OpenSSL|LibreSSL) \S+$", "<BACKEND> <BACKEND_VERSION>", text
     )
