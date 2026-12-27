@@ -39,9 +39,7 @@ on:
   pull_request_target:
     types: [labeled]
 
-permissions:
-  actions: write
-  contents: read
+permissions: {}
 
 concurrency:
   group: ci-dispatch-${{ github.event.pull_request.number }}-${{ github.event.label.name }}
@@ -52,6 +50,9 @@ jobs:
     name: dispatch ${{ github.event.label.name }} suites for PR #${{ github.event.pull_request.number }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
     if: >-
       github.event.label.name == 'ci:windows' ||
       github.event.label.name == 'ci:macos' ||

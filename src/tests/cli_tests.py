@@ -7184,6 +7184,10 @@ class SignDefault(unittest.TestCase):
         self.assertRegex(err, r'(?s)^.*BAD signature.*Signature verification failure: 1 invalid signature')
 
 class Encrypt(unittest.TestCase, TestIdMixin, KeyLocationChooserMixin):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        KeyLocationChooserMixin.__init__(self)
+
     def _encrypt_decrypt(self, e1, e2, failenc = False, faildec = False):
         keyfile, src, enc_out, dec_out = reg_workfiles(self.test_id, '.gpg',
                                                          '.in', '.enc', '.dec')
@@ -7327,6 +7331,10 @@ class EncryptEcdh(Encrypt):
         self._encrypt_decrypt(self.rnp, self.gpg)
 
 class Sign(unittest.TestCase, TestIdMixin, KeyLocationChooserMixin):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        KeyLocationChooserMixin.__init__(self)
+
     SIZES = [20, 1000, 5000, 20000, 150000, 1000000]
 
     def _sign_verify(self, e1, e2, failsign = False, failver = False):
