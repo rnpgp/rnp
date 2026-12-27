@@ -28,9 +28,10 @@ permissions:
   contents: read
 
 env:
-  # Tarball checksums of the BOTAN_VERSION and OPENSSL_VERSION pinned in
-  # ci/prebuilt-versions.env, which the matrix leg builds from source.
-  BOTAN_SHA256: 5b85cba0f014d344eb8e9919aee0a3bdc31e16acb05816410025be9bee1e0930
+  # Checksums of the GitHub-hosted sources for the BOTAN_VERSION and
+  # OPENSSL_VERSION pinned in ci/prebuilt-versions.env: the Botan tag
+  # archive and the OpenSSL release asset.
+  BOTAN_SHA256: d1046b8f5b18b80197cd1d62cf66743edfc0a54ab91bf8e5d916a99212ffc5e0
   OPENSSL_SHA256: a2157c2830efdec3788939b00c9b0638306d3f0bbb76dc4832ee503bb397df98
 
 concurrency:
@@ -75,11 +76,12 @@ jobs:
           mkdir -p "$PREFIX" "$RUNNER_TEMP/src"
           cd "$RUNNER_TEMP/src"
           if [ "${{ matrix.backend }}" = botan ]; then
-            tarball="Botan-$BOTAN_VERSION.tar.xz"
-            curl -fsSLO "https://botan.randombit.net/releases/$tarball"
+            tarball="botan-$BOTAN_VERSION.tar.gz"
+            curl -fsSL -o "$tarball" \
+              "https://github.com/randombit/botan/archive/refs/tags/$BOTAN_VERSION.tar.gz"
             echo "$BOTAN_SHA256  $tarball" | sha256sum -c -
-            tar -xf "$tarball"
-            cd "Botan-$BOTAN_VERSION"
+            tar -xzf "$tarball"
+            cd "botan-$BOTAN_VERSION"
             modules=$(tr '\n' ',' < "$GITHUB_WORKSPACE/ci/botan3-pqc-modules" | sed 's/,$//')
             python3 configure.py \
               --prefix="$PREFIX" \
@@ -92,7 +94,8 @@ jobs:
             make install
           else
             tarball="openssl-$OPENSSL_VERSION.tar.gz"
-            curl -fsSLO "https://www.openssl.org/source/$tarball"
+            curl -fsSL -o "$tarball" \
+              "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/$tarball"
             echo "$OPENSSL_SHA256  $tarball" | sha256sum -c -
             tar -xzf "$tarball"
             cd "openssl-$OPENSSL_VERSION"
