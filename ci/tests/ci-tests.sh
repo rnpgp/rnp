@@ -38,6 +38,24 @@ SHUNIT_PARENT="$0"
 : "${ENABLE_SM2:=}"
 : "${ENABLE_IDEA:=}"
 
+# The workflow exports the requested value, which is empty when the option is
+# left to Auto. Auto can resolve either way - OpenSSL 1.1.1 turns ENABLE_SM2
+# off, and so does Fedora's OpenSSL 3.5 build, which ships without SM2 - so
+# the feature expectations have to follow the configured build. When the
+# build tree is at hand, read the resolved value from the CMake cache; the
+# RPM test path installs binaries built elsewhere and keeps the request.
+resolved_option() {
+    local name="$1"
+    local cache="${CMAKE_CACHE:-build/CMakeCache.txt}"
+    local value=""
+    if [[ -f "$cache" ]]; then
+        value="$(sed -n "s/^${name}:[A-Z][A-Z]*=\(.*\)$/\1/p" "$cache" | tail -n 1)"
+    fi
+    printf '%s' "${value:-${!name}}"
+}
+ENABLE_SM2="$(resolved_option ENABLE_SM2)"
+ENABLE_IDEA="$(resolved_option ENABLE_IDEA)"
+
 test_symbol_visibility() {
     case "$OSTYPE" in
       msys|cygwin)
