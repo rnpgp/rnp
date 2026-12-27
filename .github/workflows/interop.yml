@@ -1,5 +1,5 @@
-# Tiered CI — interoperability matrix and per-operation timings of rnp
-# against the system GnuPG (ci/interop_matrix.py).
+# Tiered CI — interoperability matrix of rnp against the system GnuPG
+# (ci/interop_matrix.py).
 #
 # GnuPG is used as an external peer only, the same way the CLI test suite
 # uses it: it generates the version 4 test keys and exchanges signatures,
@@ -9,8 +9,9 @@
 # where the backend cannot generate the key.
 #
 # The matrix is weekly and re-runs on demand; a pull request that touches
-# the harness or this file runs it as well. Results are uploaded as JSON
-# and Markdown artifacts and printed to the job summary.
+# the harness or this file runs it as well. The status table is written to
+# the job summary; the JSON result, which also carries the per-operation
+# times for internal tracking, is uploaded as an artifact.
 
 name: interop
 
