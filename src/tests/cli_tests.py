@@ -4676,11 +4676,15 @@ class Misc(unittest.TestCase):
         sigenc, outenc = reg_workfiles('textsig', '.enc', '.enc.out')
         recdir = os.path.join(WORKDIR, 'textsig-recdir')
         os.mkdir(recdir, 0o700)
-        ret, _, err = run_proc(RNPK, ['--homedir', recdir, '--import', seckey])
+        # alice-sub's encryption subkey is on brainpoolP256r1, which builds
+        # without brainpool support (a system OpenSSL 1.1.1, for example)
+        # cannot encrypt to; key0 has RSA subkeys on every backend
+        ret, _, err = run_proc(RNPK, ['--homedir', recdir, '--import',
+                                      data_path(SECRING_1)])
         self.assertEqual(ret, 0, err)
         ret, _, err = run_proc(
             RNP, ['--homedir', recdir, '--password', PASSWORD, '--sign', '--encrypt',
-                  '--text', '--userid', 'alice@rnp', '--recipient', 'alice@rnp',
+                  '--text', '--userid', 'key0-uid0', '--recipient', 'key0-uid0',
                   src, '--output', sigenc])
         self.assertEqual(ret, 0, err)
         ret, out, _ = run_proc(
@@ -4701,7 +4705,7 @@ class Misc(unittest.TestCase):
         sigenc_cr, outenc_cr = reg_workfiles('textsig', '.enccr', '.enccr.out')
         ret, _, err = run_proc(
             RNP, ['--homedir', recdir, '--password', PASSWORD, '--sign', '--encrypt',
-                  '--text', '--userid', 'alice@rnp', '--recipient', 'alice@rnp',
+                  '--text', '--userid', 'key0-uid0', '--recipient', 'key0-uid0',
                   srcattcr, '--output', sigenc_cr])
         self.assertEqual(ret, 0, err)
         ret, _, err = run_proc(
