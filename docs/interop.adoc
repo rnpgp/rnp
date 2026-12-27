@@ -8,10 +8,9 @@ messages in both directions. GnuPG is an external peer for the test only —
 rnp does not depend on it.
 
 The harness is a single Python 3 script with no dependencies outside the
-standard library. The JSON result also records the median wall-clock time
-of the producing and the consuming operation of every scenario, for
-internal tracking of rnp's own latency; it is not a comparison between the
-two tools.
+standard library. It reports the status of every scenario; `--timings`
+additionally records the median wall-clock time of the producing and the
+consuming operation of each scenario, for local runs.
 
 What is covered
 ---------------
@@ -63,10 +62,11 @@ python3 ci/interop_matrix.py \
 ----
 
 `--workdir` selects where the throwaway GnuPG and rnp homes are created;
-`--repeats` sets how many times each scenario is timed (the median is
-reported); `--timings` adds the per-operation time columns to the Markdown
-output, which otherwise lists the status only. The script exits non-zero
-when any scenario fails.
+`--repeats` sets how many times each scenario runs. With `--timings` the
+median time of each operation is recorded in the JSON and added to the
+Markdown table; without it the result lists the statuses only, which is
+what the CI runs upload. The script exits non-zero when any scenario
+fails.
 
 Continuous integration
 ----------------------

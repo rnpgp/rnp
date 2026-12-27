@@ -10,8 +10,9 @@
 #
 # The matrix is weekly and re-runs on demand; a pull request that touches
 # the harness or this file runs it as well. The status table is written to
-# the job summary; the JSON result, which also carries the per-operation
-# times for internal tracking, is uploaded as an artifact.
+# the job summary and the JSON result is uploaded as an artifact; the
+# per-operation times are a local-run option (--timings) and are not part
+# of the CI result.
 
 name: interop
 
