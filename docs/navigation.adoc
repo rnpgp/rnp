@@ -6,6 +6,7 @@ items:
 - { title: "Hardware tokens", path: hardware-tokens/ }
 - { title: "HSM and PKCS#11 keys", path: hsm/ }
 - { title: "Consuming librnp", path: packaging/ }
+- { title: Benchmarks, path: benchmarks/ }
 - title: Developing RNP
   path: develop/
   items:

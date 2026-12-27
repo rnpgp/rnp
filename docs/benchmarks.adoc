@@ -4,8 +4,9 @@ rnp-bench: benchmark harness
 `rnp-bench` measures librnp performance over the public FFI
 (`include/rnp/rnp.h`), using https://github.com/google/benchmark[google/benchmark].
 It is built **off by default**: a normal build (and CI) is unaffected until
-`BUILD_BENCHMARKS` is enabled. This documents the MVP harness (issue #510);
-result baselining across releases is planned, not implemented yet.
+`BUILD_BENCHMARKS` is enabled. `.github/workflows/bench.yml` runs the harness
+nightly and compares every run with the previous one, so a performance
+regression is caught before a release; see "Continuous benchmarking" below.
 
 Building
 --------
@@ -74,12 +75,23 @@ directory at first run — never committed.
 All data-processing benchmarks use a fixed deterministic 1 MiB payload; keys
 are generated unprotected so S2K cost never contaminates the timings.
 
-Baselining (planned)
---------------------
+Continuous benchmarking
+-----------------------
 
-Results are meant to be tracked across releases and backends once the harness
-has settled: run `rnp-bench --benchmark_out=results.json`, archive the JSON
-alongside the librnp version and backend, and compare successive files
-statistically (google/benchmark's console output gives mean/median/stddev
-per benchmark). The CI job in `.github/workflows/ubuntu.yml` is drafted
-(commented out) and stays disabled until baselining is decided.
+`.github/workflows/bench.yml` runs `rnp-bench` nightly for both crypto
+backends on `ubuntu-24.04`, against the backend versions pinned in
+`ci/prebuilt-versions.env` (built from the GitHub sources listed in
+`ci/backend-sources.env` by `ci/build_backend.sh`). Each run uploads its
+JSON result as an artifact and is compared with the most recent successful
+scheduled run, which acts as the rolling baseline: `ci/bench_compare.py`
+compares the CPU time of every benchmark and fails the job when one is more
+than 20 % slower than the baseline. The comparison table and the baseline
+run are written to the job summary. The first run has no baseline and
+establishes it; a failed run never becomes one. A pull request that changes
+the harness, the comparison script or the workflow runs the same comparison,
+so a change that costs performance shows up in the pull request before it
+merges.
+
+Only rnp's own numbers are tracked this way; they are not a comparison with
+other implementations. To compare two runs by hand, pass them to
+`ci/bench_compare.py --baseline <old.json> --current <new.json>`.
