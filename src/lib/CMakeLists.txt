@@ -134,6 +134,11 @@ check_cxx_symbol_exists(realpath stdlib.h HAVE_REALPATH)
 check_cxx_symbol_exists(O_BINARY fcntl.h HAVE_O_BINARY)
 check_cxx_symbol_exists(_O_BINARY fcntl.h HAVE__O_BINARY)
 check_cxx_symbol_exists(_tempnam stdio.h HAVE__TEMPNAM)
+# dlopen/dlsym (PC/SC smartcards, PKCS#11) live in libc on glibc >= 2.34 and
+# in musl, but need the separate dl library on older glibc (Debian 11,
+# RHEL 8). The probe decides whether that library stays in librnp's link
+# interface below.
+check_cxx_symbol_exists(dlsym "dlfcn.h" HAVE_DLSYM_IN_LIBC)
 set(HAVE_ZLIB_H "${ZLIB_FOUND}")
 set(HAVE_BZLIB_H "${BZIP2_FOUND}")
 if (WIN32)
@@ -766,11 +771,13 @@ foreach (prop LINK_LIBRARIES INTERFACE_LINK_LIBRARIES INCLUDE_DIRECTORIES INTERF
   # property is unset; forwarding that would inject -Dval-NOTFOUND via
   # INTERFACE_COMPILE_DEFINITIONS and poison every TU naming a parameter 'val'.
   if (NOT val MATCHES "-NOTFOUND$")
-    # dlopen lives in libc on modern glibc and musl, so the separate dl
-    # library does not exist there. Keep CMAKE_DL_LIBS out of the
-    # consumer-facing interface: it would otherwise surface as a bare `dl`
-    # token in Libs.private of librnp.pc and in the exported CMake target.
-    if (prop STREQUAL "INTERFACE_LINK_LIBRARIES" AND CMAKE_DL_LIBS)
+    # dlopen lives in libc on modern glibc (2.34+) and musl, so the separate
+    # dl library does not exist there. Keep CMAKE_DL_LIBS out of the
+    # consumer-facing interface then: it would otherwise surface as a bare
+    # `dl` token in Libs.private of librnp.pc and in the exported CMake
+    # target. On older glibc (Debian 11, RHEL 8) static consumers still need
+    # it, so it stays in the interface (HAVE_DLSYM_IN_LIBC is false there).
+    if (prop STREQUAL "INTERFACE_LINK_LIBRARIES" AND CMAKE_DL_LIBS AND HAVE_DLSYM_IN_LIBC)
       foreach (_dl_lib ${CMAKE_DL_LIBS})
         list(REMOVE_ITEM val "$<LINK_ONLY:${_dl_lib}>" "${_dl_lib}")
       endforeach ()

@@ -170,6 +170,12 @@
   ignored, `rnp --results` writes to the results stream, `--help` no longer
   conflicts with a command, and `rnpkeys --help` reports the correct default RSA
   key size (3072). (#2774)
+* Keep the dynamic-loader library in `librnp`'s link interface on glibc older
+  than 2.34 (Debian 11, RHEL 8), where `dlopen`/`dlsym` are not yet part of
+  libc. Static builds there failed to link with `undefined reference to
+  'dlsym'` because the library was dropped from the exported metadata for the
+  prebuilt tarballs; it is now omitted only when the probe finds `dlsym` in
+  libc.
 
 #### Changed
 
