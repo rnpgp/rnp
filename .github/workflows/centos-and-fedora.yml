@@ -534,6 +534,7 @@ jobs:
           sudo yum -y install make gcc gcc-c++ zlib-devel bzip2-devel botan2-devel
           mkdir cmake
           wget https://github.com/Kitware/CMake/releases/download/v3.12.0/cmake-3.12.0-Linux-x86_64.sh -O cmake/cmake.sh
+          echo "052b7daa2adab40211c6644da200ef95096d2adbcebd4cc5e60230d9023168bd  cmake/cmake.sh" | sha256sum -c -
           sudo sh cmake/cmake.sh --skip-license --prefix=/usr/local
 
       - name: Run packaging tests

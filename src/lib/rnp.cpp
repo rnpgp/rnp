@@ -6672,6 +6672,9 @@ try {
     }
 
     auto *key = get_key_prefer_public(handle);
+    if (!key) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
     if (key->has_primary_uid()) {
         return key_get_uid_at(key, key->get_primary_uid(), uid);
     }
@@ -8279,6 +8282,9 @@ try {
         return RNP_ERROR_NULL_POINTER;
     }
     auto *key = get_key_prefer_public(handle);
+    if (!key) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
     *count = key->subkey_count();
     return RNP_SUCCESS;
 }
@@ -8291,6 +8297,9 @@ try {
         return RNP_ERROR_NULL_POINTER;
     }
     auto *key = get_key_prefer_public(handle);
+    if (!key) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
     if (idx >= key->subkey_count()) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
@@ -8375,6 +8384,9 @@ try {
         return RNP_ERROR_NULL_POINTER;
     }
     auto *key = get_key_prefer_public(handle);
+    if (!key) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
     return get_pk_alg_value(key->alg(), alg);
 }
 FFI_GUARD
@@ -8405,6 +8417,9 @@ try {
         return RNP_ERROR_NULL_POINTER;
     }
     auto *key = get_key_prefer_public(handle);
+    if (!key) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
     auto  material = dynamic_cast<const pgp::DSAKeyMaterial *>(key->material());
     if (!material) {
         return RNP_ERROR_BAD_PARAMETERS;
@@ -8421,6 +8436,9 @@ try {
         return RNP_ERROR_NULL_POINTER;
     }
     auto *      key = get_key_prefer_public(handle);
+    if (!key) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
     pgp_curve_t _curve = key->curve();
     if (_curve == PGP_CURVE_UNKNOWN) {
         return RNP_ERROR_BAD_PARAMETERS;
@@ -8482,6 +8500,9 @@ try {
     }
 
     auto *key = get_key_prefer_public(handle);
+    if (!key) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
     if (!key->is_subkey()) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
@@ -8506,6 +8527,9 @@ try {
     }
 
     auto *key = get_key_prefer_public(handle);
+    if (!key) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
     if (!key->is_subkey()) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
@@ -9265,6 +9289,9 @@ try {
         return RNP_ERROR_NULL_POINTER;
 
     auto *key = get_key_prefer_public(handle);
+    if (!key) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
     if (key->format == rnp::KeyFormat::G10) {
         // we can't currently determine this for a G10 secret key
         return RNP_ERROR_NO_SUITABLE_KEY;
@@ -9281,6 +9308,9 @@ try {
         return RNP_ERROR_NULL_POINTER;
 
     auto *key = get_key_prefer_public(handle);
+    if (!key) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
     if (key->format == rnp::KeyFormat::G10) {
         // we can't currently determine this for a G10 secret key
         return RNP_ERROR_NO_SUITABLE_KEY;
@@ -10195,6 +10225,9 @@ static rnp_result_t
 key_to_json(nlohmann::ordered_json &jso, rnp_key_handle_t handle, uint32_t flags)
 {
     rnp::Key *key = get_key_prefer_public(handle);
+    if (!key) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
 
     // type
     const char *str = pk_alg_name_by_id(key->alg());
