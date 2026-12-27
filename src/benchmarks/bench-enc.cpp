@@ -205,4 +205,73 @@ static const bool enc_registered = [] {
     return true;
 }();
 
+/* Encrypt to many recipients: every recipient adds one independent PKESK
+ * public-key operation on top of the single session key encryption. */
+class MultiRecipientBench : public benchmark::Fixture {
+  public:
+    void
+    SetUp(const benchmark::State &state)
+    {
+        ffi_.reset(new Ffi());
+        const size_t count = state.range(0);
+        recipients_.reserve(count);
+        for (size_t i = 0; i < count; i++) {
+            rnp_key_handle_t key = generate_primary(ffi_->handle, "ECDSA", 0, "NIST P-256");
+            generate_subkey(ffi_->handle, key, "ECDH", "NIST P-256");
+            recipients_.push_back(key);
+        }
+    }
+
+    void
+    TearDown(const benchmark::State &)
+    {
+        for (auto *key : recipients_) {
+            rnp_key_handle_destroy(key);
+        }
+        recipients_.clear();
+        ffi_.reset();
+    }
+
+    Ffi *
+    ffi() const
+    {
+        return ffi_.get();
+    }
+    const std::vector<rnp_key_handle_t> &
+    recipients() const
+    {
+        return recipients_;
+    }
+
+  private:
+    std::unique_ptr<Ffi>          ffi_;
+    std::vector<rnp_key_handle_t> recipients_;
+};
+
+BENCHMARK_DEFINE_F(MultiRecipientBench, Encrypt)
+(benchmark::State &state)
+{
+    const auto &payload = payload_1mib();
+    state.SetLabel(std::to_string(state.range(0)) + " ECDH recipients");
+    for (auto _ : state) {
+        rnp_input_t      input = memory_input(payload.data(), payload.size());
+        rnp_output_t     output = memory_output();
+        rnp_op_encrypt_t op = NULL;
+        check(rnp_op_encrypt_create(&op, ffi()->handle, input, output),
+              "rnp_op_encrypt_create");
+        for (auto *recipient : recipients()) {
+            check(rnp_op_encrypt_add_recipient(op, recipient), "rnp_op_encrypt_add_recipient");
+        }
+        check(rnp_op_encrypt_execute(op), "rnp_op_encrypt_execute");
+        check(rnp_op_encrypt_destroy(op), "rnp_op_encrypt_destroy");
+        check(rnp_output_destroy(output), "rnp_output_destroy");
+        check(rnp_input_destroy(input), "rnp_input_destroy");
+    }
+}
+
+static const bool multi_registered = [] {
+    BENCHMARK_REGISTER_F(MultiRecipientBench, Encrypt)->Arg(1)->Arg(16)->Arg(64)->Arg(256);
+    return true;
+}();
+
 } // namespace rnp_bench
