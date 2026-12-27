@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Interoperability matrix and per-operation timings of rnp against GnuPG.
+"""Interoperability matrix of rnp against GnuPG.
 
 GnuPG is used as an external peer, the same way the CLI test suite uses it:
 it generates the v4 keys and exchanges messages with rnp in both directions.
@@ -7,8 +7,9 @@ The rnp-only rows cover what GnuPG cannot speak yet (version 6 keys, SEIPD
 v2 AEAD, the RFC 9980 post-quantum algorithms).
 
 The output is a JSON document and a Markdown table with one row per
-scenario: direction, algorithm, status (pass/fail/skip) and the median time
-of the producing and the consuming operation.
+scenario: direction, algorithm and status (pass/fail/skip). The JSON also
+records the median time of the producing and the consuming operation for
+internal tracking; it is not a comparison of the two tools.
 """
 
 import argparse
@@ -325,8 +326,8 @@ class Matrix:
 
     # -- reporting -------------------------------------------------------
 
-    def add_row(self, name, family, producer, consumer, steps, skip=None):
-        """steps: list of (label, callable returning (rc, err))."""
+    def add_row(self, name, family, producer, consumer, steps, skip=None, outputs=()):
+        """steps: list of (label, callable returning (rc, err)); outputs: files the steps create."""
         if skip:
             self.rows.append({
                 "scenario": name, "family": family, "producer": producer,
@@ -339,6 +340,13 @@ class Matrix:
         messages = []
         runs = self.repeats
         for i in range(runs):
+            # rnp does not overwrite an existing output file, so every timed
+            # run starts from a clean set of outputs.
+            for path in outputs:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
             for label, fn in steps:
                 start = time.perf_counter()
                 try:
@@ -380,6 +388,7 @@ class Matrix:
                 ("producer", lambda: self.rnp_sign("rsa@interop", self.data, w("rsa.rnp.sig"))),
                 ("consumer", lambda: self.gpg_verify(self.data, w("rsa.rnp.sig"))),
             ],
+            outputs=[w("rsa.rnp.sig")],
         )
         self.add_row(
             "rsa detached signature, gpg -> rnp", "sign/verify", "gpg", "rnp",
@@ -387,6 +396,7 @@ class Matrix:
                 ("producer", lambda: self.gpg_sign("rsa@interop", self.data, w("rsa.gpg.sig"))),
                 ("consumer", lambda: self.rnp_verify(self.data, w("rsa.gpg.sig"))),
             ],
+            outputs=[w("rsa.gpg.sig")],
         )
         # Detached signatures, Ed25519.
         self.add_row(
@@ -395,6 +405,7 @@ class Matrix:
                 ("producer", lambda: self.rnp_sign("ecc@interop", self.data, w("ecc.rnp.sig"))),
                 ("consumer", lambda: self.gpg_verify(self.data, w("ecc.rnp.sig"))),
             ],
+            outputs=[w("ecc.rnp.sig")],
         )
         self.add_row(
             "ed25519 detached signature, gpg -> rnp", "sign/verify", "gpg", "rnp",
@@ -402,6 +413,7 @@ class Matrix:
                 ("producer", lambda: self.gpg_sign("ecc@interop", self.data, w("ecc.gpg.sig"))),
                 ("consumer", lambda: self.rnp_verify(self.data, w("ecc.gpg.sig"))),
             ],
+            outputs=[w("ecc.gpg.sig")],
         )
         # Cleartext signatures.
         self.add_row(
@@ -412,6 +424,7 @@ class Matrix:
                     lambda: self.gpg_verify_file(w("rsa.rnp.clear.asc"), w("rsa.rnp.clear.out")),
                     w("rsa.rnp.clear.out"), self.text_payload, text=True)),
             ],
+            outputs=[w("rsa.rnp.clear.asc"), w("rsa.rnp.clear.out")],
         )
         self.add_row(
             "cleartext signature, gpg -> rnp", "clearsign", "gpg", "rnp",
@@ -421,6 +434,7 @@ class Matrix:
                     lambda: self.rnp_verify_file(w("rsa.gpg.clear.asc"), w("rsa.gpg.clear.out")),
                     w("rsa.gpg.clear.out"), self.text_payload, text=True)),
             ],
+            outputs=[w("rsa.gpg.clear.asc"), w("rsa.gpg.clear.out")],
         )
         # Encryption, RSA (PKESK v3, SEIPD v1).
         self.add_row(
@@ -432,6 +446,7 @@ class Matrix:
                     lambda: self.gpg_decrypt(w("rsa.rnp.gpg"), w("rsa.rnp.out")),
                     w("rsa.rnp.out"))),
             ],
+            outputs=[w("rsa.rnp.gpg"), w("rsa.rnp.out")],
             skip=None if self.rnp_rsa_ok else "rnp RSA key generation unavailable",
         )
         self.add_row(
@@ -442,6 +457,7 @@ class Matrix:
                     lambda: self.rnp_decrypt(w("rsa.gpg.asc"), w("rsa.gpg.out")),
                     w("rsa.gpg.out"))),
             ],
+            outputs=[w("rsa.gpg.asc"), w("rsa.gpg.out")],
         )
         # Encryption, Curve25519 ECDH.
         self.add_row(
@@ -452,6 +468,7 @@ class Matrix:
                     lambda: self.gpg_decrypt(w("ecc.rnp.pgp"), w("ecc.rnp.out")),
                     w("ecc.rnp.out"))),
             ],
+            outputs=[w("ecc.rnp.pgp"), w("ecc.rnp.out")],
         )
         self.add_row(
             "curve25519 encryption, gpg -> rnp", "encrypt/decrypt", "gpg", "rnp",
@@ -461,6 +478,7 @@ class Matrix:
                     lambda: self.rnp_decrypt(w("ecc.gpg.asc"), w("ecc.gpg.out")),
                     w("ecc.gpg.out"))),
             ],
+            outputs=[w("ecc.gpg.asc"), w("ecc.gpg.out")],
         )
         # rnp-only capabilities: version 6 keys, SEIPD v2, post-quantum.
         skip_v6 = None if self.rnp_v6_ok else "rnp has no ML-DSA-65+Ed25519 key support"
@@ -470,6 +488,7 @@ class Matrix:
                 ("producer", lambda: self.rnp_sign("rnpv6@interop", self.data, w("pq.sig"))),
                 ("consumer", lambda: self.rnp_verify(self.data, w("pq.sig"))),
             ],
+            outputs=[w("pq.sig")],
             skip=skip_v6,
         )
         self.add_row(
@@ -480,6 +499,7 @@ class Matrix:
                     lambda: self.rnp_decrypt(w("aead.pgp"), w("aead.out")),
                     w("aead.out"))),
             ],
+            outputs=[w("aead.pgp"), w("aead.out")],
             skip=skip_v6,
         )
 
@@ -493,19 +513,22 @@ class Matrix:
             "rows": self.rows,
         }
 
-    def to_markdown(self):
-        lines = [
-            "| Scenario | Family | Producer | Consumer | Status | Producer (ms) | Consumer (ms) |",
-            "| --- | --- | --- | --- | --- | ---: | ---: |",
-        ]
+    def to_markdown(self, timings=False):
+        if timings:
+            header = ("| Scenario | Family | Producer | Consumer | Status | Producer (ms) | Consumer (ms) |",
+                      "| --- | --- | --- | --- | --- | ---: | ---: |")
+        else:
+            header = ("| Scenario | Family | Producer | Consumer | Status |",
+                      "| --- | --- | --- | --- | --- |")
+        lines = list(header)
         for r in self.rows:
-            lines.append(
-                "| {scenario} | {family} | {producer} | {consumer} | {status} | {p} | {c} |".format(
-                    scenario=r["scenario"], family=r["family"], producer=r["producer"],
-                    consumer=r["consumer"], status=r["status"],
-                    p=r.get("producer_ms", ""), c=r.get("consumer_ms", ""),
-                )
+            line = "| {scenario} | {family} | {producer} | {consumer} | {status} |".format(
+                scenario=r["scenario"], family=r["family"], producer=r["producer"],
+                consumer=r["consumer"], status=r["status"],
             )
+            if timings:
+                line += " {p} | {c} |".format(p=r.get("producer_ms", ""), c=r.get("consumer_ms", ""))
+            lines.append(line)
         lines.append("")
         env = self.environment
         lines.append(f"rnp: {env.get('rnp_version', 'unknown').splitlines()[0]}")
@@ -525,6 +548,8 @@ def main():
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--json", default="")
     parser.add_argument("--markdown", default="")
+    parser.add_argument("--timings", action="store_true",
+                        help="add the per-operation time columns to the Markdown output")
     args = parser.parse_args()
 
     matrix = Matrix(args)
@@ -532,7 +557,7 @@ def main():
     matrix.run_matrix()
 
     doc = matrix.to_json()
-    markdown = matrix.to_markdown()
+    markdown = matrix.to_markdown(timings=args.timings)
     if args.json:
         with open(args.json, "w") as f:
             json.dump(doc, f, indent=2)
