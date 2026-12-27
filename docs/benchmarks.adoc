@@ -69,6 +69,11 @@ RFC 9580), recipient RSA-2048 or ECDH (ECDSA P-256 primary + ECDH subkey).
 |`KeyringLoadBench/LoadPubring`
 |Load a 1000-key public keyring (KBX), generated once into the build
 directory at first run — never committed.
+
+|`MultiRecipientBench/Encrypt/*`
+|Encrypt 1 MiB to 1, 16, 64 or 256 ECDH recipients (ECDSA P-256 primary with
+an ECDH subkey): the per-recipient session key wraps dominate beyond a
+handful of recipients, and are prepared concurrently.
 |===
 
 All data-processing benchmarks use a fixed deterministic 1 MiB payload; keys
