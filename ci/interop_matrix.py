@@ -7,9 +7,10 @@ The rnp-only rows cover what GnuPG cannot speak yet (version 6 keys, SEIPD
 v2 AEAD, the RFC 9980 post-quantum algorithms).
 
 The output is a JSON document and a Markdown table with one row per
-scenario: direction, algorithm and status (pass/fail/skip). The JSON also
-records the median time of the producing and the consuming operation for
-internal tracking; it is not a comparison of the two tools.
+scenario: direction, algorithm and status (pass/fail/skip). Pass --timings
+to also record the median time of the producing and the consuming
+operation, in the JSON and as table columns; it is meant for local runs,
+the CI result carries the statuses only.
 """
 
 import argparse
@@ -62,6 +63,7 @@ class Matrix:
         self.rnpkeys = args.rnpkeys
         self.gpg = args.gpg
         self.repeats = args.repeats
+        self.timings = args.timings
         self.workdir = args.workdir or tempfile.mkdtemp(prefix="rnp-interop-")
         self.rnp_home = os.path.join(self.workdir, "rnp-home")
         self.gpg_home = os.path.join(self.workdir, "gpg-home")
@@ -348,17 +350,17 @@ class Matrix:
                 except OSError:
                     pass
             for label, fn in steps:
-                start = time.perf_counter()
+                start = time.perf_counter() if self.timings else 0.0
                 try:
                     rc, err = fn()
                 except Exception as e:  # noqa: BLE001
                     rc, err = 1, str(e).encode()
-                elapsed = (time.perf_counter() - start) * 1000.0
                 if rc != 0:
                     status = "fail"
                     messages.append(f"{label}: {err.decode(errors='replace').strip()[:200]}")
                     break
-                times[label].append(elapsed)
+                if self.timings:
+                    times[label].append((time.perf_counter() - start) * 1000.0)
             if status != "pass":
                 break
         row = {
@@ -533,7 +535,10 @@ class Matrix:
         env = self.environment
         lines.append(f"rnp: {env.get('rnp_version', 'unknown').splitlines()[0]}")
         lines.append(f"GnuPG: {env.get('gpg_version', 'unknown')}")
-        lines.append(f"payload: {PAYLOAD_SIZE} bytes, median of {self.repeats} runs")
+        if timings:
+            lines.append(f"payload: {PAYLOAD_SIZE} bytes, median of {self.repeats} runs")
+        else:
+            lines.append(f"payload: {PAYLOAD_SIZE} bytes")
         for note in env.get("notes", []):
             lines.append(f"note: {note}")
         return "\n".join(lines) + "\n"
@@ -549,7 +554,7 @@ def main():
     parser.add_argument("--json", default="")
     parser.add_argument("--markdown", default="")
     parser.add_argument("--timings", action="store_true",
-                        help="add the per-operation time columns to the Markdown output")
+                        help="record the per-operation median time in the JSON and Markdown output")
     args = parser.parse_args()
 
     matrix = Matrix(args)
