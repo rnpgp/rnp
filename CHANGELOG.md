@@ -179,6 +179,13 @@
 
 #### Changed
 
+* Encrypting to four or more recipients prepares the public-key encrypted
+  session key packets of the recipients concurrently on worker threads, keeping
+  the recipient order in the output, so a message to a large group no longer
+  costs the sum of all recipient key wraps. The thread library is now part of
+  librnp's link interface (`find_dependency(Threads)` in the CMake package
+  config); where threads are unavailable the packets are prepared serially as
+  before. (#2834)
 * Size the AES key-wrap algorithm name buffers so that GCC
   `-Wformat-truncation` does not warn on the `AES-%zu` formatting in the Botan
   backend code.

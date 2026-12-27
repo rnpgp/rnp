@@ -731,6 +731,93 @@ TEST_F(rnp_tests, test_ffi_encrypt_pk)
 /* Legacy PKCS#1 v1.5 public-key encryption is disabled by the default
  * security profile, decryption remains allowed, and the action-scoped rules
  * can be overridden explicitly. */
+TEST_F(rnp_tests, test_ffi_encrypt_many_recipients)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+
+    /* eight recipients take the concurrent PKESK path */
+    std::vector<rnp_key_handle_t>     recipients;
+    std::vector<std::vector<uint8_t>> secret_keys;
+    for (int i = 0; i < 8; i++) {
+        rnp_op_generate_t gen = NULL;
+        assert_rnp_success(rnp_op_generate_create(&gen, ffi, "ECDSA"));
+        assert_rnp_success(rnp_op_generate_set_curve(gen, "NIST P-256"));
+        std::string uid = "many-recipient-" + std::to_string(i);
+        assert_rnp_success(rnp_op_generate_set_userid(gen, uid.c_str()));
+        assert_rnp_success(rnp_op_generate_execute(gen));
+        rnp_key_handle_t primary = NULL;
+        assert_rnp_success(rnp_op_generate_get_key(gen, &primary));
+        assert_rnp_success(rnp_op_generate_destroy(gen));
+        assert_rnp_success(rnp_op_generate_subkey_create(&gen, ffi, primary, "ECDH"));
+        assert_rnp_success(rnp_op_generate_set_curve(gen, "NIST P-256"));
+        assert_rnp_success(rnp_op_generate_execute(gen));
+        assert_rnp_success(rnp_op_generate_destroy(gen));
+        recipients.push_back(primary);
+
+        /* export the secret key for the single-recipient decryption check */
+        rnp_output_t out = NULL;
+        assert_rnp_success(rnp_output_to_memory(&out, 0));
+        assert_rnp_success(
+          rnp_key_export(primary, out, RNP_KEY_EXPORT_SECRET | RNP_KEY_EXPORT_SUBKEYS));
+        uint8_t *keybuf = NULL;
+        size_t   keylen = 0;
+        assert_rnp_success(rnp_output_memory_get_buf(out, &keybuf, &keylen, true));
+        secret_keys.emplace_back(keybuf, keybuf + keylen);
+        rnp_buffer_destroy(keybuf);
+        assert_rnp_success(rnp_output_destroy(out));
+    }
+
+    const char * plaintext = "many recipients";
+    rnp_input_t  input = NULL;
+    rnp_output_t output = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) plaintext, strlen(plaintext), false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    rnp_op_encrypt_t op = NULL;
+    assert_rnp_success(rnp_op_encrypt_create(&op, ffi, input, output));
+    for (auto *recipient : recipients) {
+        assert_rnp_success(rnp_op_encrypt_add_recipient(op, recipient));
+    }
+    assert_rnp_success(rnp_op_encrypt_execute(op));
+    assert_rnp_success(rnp_op_encrypt_destroy(op));
+    assert_rnp_success(rnp_input_destroy(input));
+
+    uint8_t *encbuf = NULL;
+    size_t   enclen = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &encbuf, &enclen, true));
+
+    /* every recipient alone decrypts the message */
+    for (const auto &seckey : secret_keys) {
+        rnp_ffi_t    sffi = NULL;
+        rnp_input_t  sin = NULL;
+        rnp_output_t sout = NULL;
+        assert_rnp_success(rnp_ffi_create(&sffi, "GPG", "GPG"));
+        assert_rnp_success(rnp_input_from_memory(&sin, seckey.data(), seckey.size(), false));
+        assert_rnp_success(rnp_import_keys(sffi, sin, RNP_LOAD_SAVE_SECRET_KEYS, NULL));
+        assert_rnp_success(rnp_input_destroy(sin));
+        assert_rnp_success(rnp_input_from_memory(&sin, encbuf, enclen, false));
+        assert_rnp_success(rnp_output_to_memory(&sout, 0));
+        assert_rnp_success(rnp_decrypt(sffi, sin, sout));
+        uint8_t *decbuf = NULL;
+        size_t   declen = 0;
+        assert_rnp_success(rnp_output_memory_get_buf(sout, &decbuf, &declen, true));
+        assert_int_equal(declen, strlen(plaintext));
+        assert_memory_equal(decbuf, plaintext, declen);
+        rnp_buffer_destroy(decbuf);
+        assert_rnp_success(rnp_input_destroy(sin));
+        assert_rnp_success(rnp_output_destroy(sout));
+        assert_rnp_success(rnp_ffi_destroy(sffi));
+    }
+
+    rnp_buffer_destroy(encbuf);
+    assert_rnp_success(rnp_output_destroy(output));
+    for (auto *recipient : recipients) {
+        assert_rnp_success(rnp_key_handle_destroy(recipient));
+    }
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}
+
 TEST_F(rnp_tests, test_ffi_encrypt_legacy_policy)
 {
 #if defined(RNP_FIPS_MODE)

@@ -704,6 +704,10 @@ target_link_libraries(librnp-obj PRIVATE)
 if (CMAKE_DL_LIBS)
   target_link_libraries(librnp-obj PRIVATE ${CMAKE_DL_LIBS})
 endif()
+# The per-recipient public-key operations of an encryption run on worker
+# threads, so the thread library belongs to the link interface.
+find_package(Threads REQUIRED)
+target_link_libraries(librnp-obj PRIVATE Threads::Threads)
 if (CRYPTO_BACKEND_BOTAN)
   target_link_libraries(librnp-obj PRIVATE Botan::Botan)
 elseif (CRYPTO_BACKEND_OPENSSL)
