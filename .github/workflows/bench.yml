@@ -1,24 +1,16 @@
-# Tiered CI — performance benchmarking (DRAFT — guard job active).
+# Tiered CI — rnp-bench performance tracking.
 #
-# Nightly rnp-bench run against a rolling baseline, plus an on-demand
-# `ci:perf` comparison dispatched by the ci-dispatch label bridge for
-# crypto-touching pull requests.
+# Nightly (and on demand) rnp-bench runs for both crypto backends, built
+# against the backend versions pinned in ci/prebuilt-versions.env from the
+# GitHub sources in ci/backend-sources.env. Each run is compared with the
+# most recent successful scheduled run (the rolling baseline): a benchmark
+# that got slower than the baseline by more than the threshold fails the
+# job. The results are uploaded as artifacts and the comparison is printed
+# to the job summary. Only rnp's own numbers are tracked; no cross-tool
+# comparisons are made or published.
 #
-# The benchmark harness itself lives on the `bench-mvp` branch — this
-# workflow REFERENCES it (checked out at that ref); it does not duplicate
-# the harness. When the harness lands on main, point `bench-ref` at main.
-#
-# Owner enablement checklist
-# --------------------------
-# 1. Land (or pin) the bench-mvp harness and record the baseline artifact
-#    name/location it emits.
-# 2. Replace the `not-configured` guard job below with the two jobs
-#    sketched at the bottom (nightly baseline refresh + label-driven
-#    comparison).
-# 3. Add a `benchmark` environment or repository variable if the harness
-#    needs a pinned runner class (noisy-neighbour variance makes shared
-#    pooled runners a poor baseline target; prefer a dedicated runner or
-#    a repeated-runs median policy).
+# A pull request that touches the harness, the comparison script, the
+# backend sources or this file runs the workflow as well.
 
 name: bench
 
@@ -32,50 +24,121 @@ on:
         description: 'Ref to benchmark (defaults to the dispatch ref)'
         required: false
         default: ''
-      baseline:
-        description: 'Baseline artifact/run to compare against (empty = rolling nightly baseline)'
-        required: false
-        default: ''
+  pull_request:
+    paths:
+      - 'src/benchmarks/**'
+      - 'ci/bench_compare.py'
+      - 'ci/build_backend.sh'
+      - 'ci/backend-sources.env'
+      - '.github/workflows/bench.yml'
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: bench-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  not-configured:
-    # Fails with setup instructions if the bench workflow is dispatched
-    # (e.g. via the ci:perf label) before the harness is wired in. Delete
-    # this job when completing the setup checklist above.
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+  bench:
+    name: rnp-bench (${{ matrix.backend }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [ botan, openssl ]
     steps:
-      - name: Bench harness is not configured yet
-        run: |
-          echo "::error::The bench workflow is a draft. Complete the setup"
-          echo "::error::checklist in .github/workflows/bench.yml, then remove"
-          echo "::error::this guard job and enable the benchmark jobs."
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          submodules: true
+          persist-credentials: false
 
-# Sketch of the enabled shape (uncomment after wiring the harness):
-#
-# jobs:
-#   bench:
-#     name: rnp-bench (${{ inputs.baseline && 'vs baseline' || 'refresh rolling baseline' }})
-#     runs-on: ubuntu-latest
-#     timeout-minutes: 90
-#     steps:
-#       - uses: actions/checkout@v7
-#         with:
-#           ref: ${{ inputs.ref }}
-#           fetch-depth: 1
-#           submodules: true
-#       - uses: actions/checkout@v7
-#         with:
-#           ref: bench-mvp        # harness branch until it lands on main
-#           path: bench-harness
-#       - name: Run harness
-#         run: ./bench-harness/run.sh --output results/
-#       - name: Compare / publish
-#         run: ./bench-harness/compare.sh --baseline "${{ inputs.baseline }}" results/
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake python3 perl curl xz-utils \
+            libbz2-dev zlib1g-dev libjson-c-dev
+
+      - name: Build the release-pinned crypto backend
+        run: ci/build_backend.sh ${{ matrix.backend }} "$RUNNER_TEMP/prefix"
+
+      - name: Configure and build rnp-bench
+        run: |
+          cmake -B build \
+            -DBUILD_TESTING=OFF -DENABLE_DOC=OFF -DBUILD_SHARED_LIBS=ON \
+            -DBUILD_BENCHMARKS=ON -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_PQC=ON \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/prefix" \
+            -DOPENSSL_ROOT_DIR="$RUNNER_TEMP/prefix" \
+            -DCRYPTO_BACKEND=${{ matrix.backend == 'botan' && 'botan3' || 'openssl' }} .
+          cmake --build build --target rnp-bench --parallel "$(nproc --all)"
+
+      - name: Run rnp-bench
+        run: |
+          mkdir -p results
+          ./build/src/benchmarks/rnp-bench \
+            --benchmark_out="results/rnp-bench-${{ matrix.backend }}.json" \
+            --benchmark_out_format=json
+
+      - name: Restore the rolling baseline
+        id: baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p baseline
+          runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow bench.yml \
+            --branch main --event schedule --status success --limit 10 \
+            --json databaseId -q '.[].databaseId')
+          run=""
+          for id in $runs; do
+            if gh run download "$id" --repo "$GITHUB_REPOSITORY" \
+                 --name "rnp-bench-${{ matrix.backend }}" --dir baseline 2>/dev/null; then
+              run="$id"
+              break
+            fi
+          done
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+      - name: Compare against the baseline
+        env:
+          BASELINE_RUN: ${{ steps.baseline.outputs.run }}
+        run: |
+          set -euo pipefail
+          baseline=$(find baseline -name 'rnp-bench-*.json' | head -n 1 || true)
+          args=(--current "results/rnp-bench-${{ matrix.backend }}.json" \
+                --threshold 0.20 \
+                --markdown "results/compare-${{ matrix.backend }}.md" \
+                --json "results/compare-${{ matrix.backend }}.json")
+          if [ -n "$baseline" ]; then
+            args+=(--baseline "$baseline")
+          fi
+          set +e
+          python3 ci/bench_compare.py "${args[@]}"
+          status=$?
+          set -e
+          {
+            echo "## rnp-bench (${{ matrix.backend }})"
+            echo
+            if [ -n "$BASELINE_RUN" ]; then
+              echo "baseline: run $BASELINE_RUN"
+            else
+              echo "baseline: none yet - this run becomes the baseline"
+            fi
+            echo
+            cat "results/compare-${{ matrix.backend }}.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rnp-bench-${{ matrix.backend }}
+          path: results/
+          if-no-files-found: error
