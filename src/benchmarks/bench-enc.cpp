@@ -24,6 +24,18 @@ class EncBench : public benchmark::Fixture {
     SetUp(const benchmark::State &state)
     {
         ffi_.reset(new Ffi());
+        if (state.range(0) == 0) {
+            /* The security profile marks RSA encryption as insecure for new
+             * encryption unless explicitly enabled, the way
+             * `rnp --allow-legacy-encryption` does. */
+            check(rnp_add_security_rule(ffi_->handle,
+                                        RNP_FEATURE_PK_ALG,
+                                        "RSA",
+                                        RNP_SECURITY_OVERRIDE | RNP_SECURITY_ENCRYPT,
+                                        0,
+                                        RNP_SECURITY_DEFAULT),
+                  "rnp_add_security_rule");
+        }
         switch (state.range(0)) {
         case 0: {
             rnp_key_handle_t key = generate_primary(ffi_->handle, "RSA", 2048, NULL, true);
