@@ -1,0 +1,76 @@
+Interoperability matrix: rnp against GnuPG
+==========================================
+
+`ci/interop_matrix.py` exercises rnp against the system GnuPG, the way the
+CLI test suite does: GnuPG generates version 4 keys and the two
+implementations exchange signatures, cleartext messages and encrypted
+messages in both directions. GnuPG is an external peer for the test only —
+rnp does not depend on it.
+
+The harness is a single Python 3 script with no dependencies outside the
+standard library. In addition to the pass/fail status of every scenario it
+records the median wall-clock time of the producing and the consuming
+operation, so the same run is an interoperability check and a cross-tool
+performance comparison.
+
+What is covered
+---------------
+
+[cols="2,3"]
+|===
+|Scenario |Direction and shape
+
+|Detached signature, RSA and Ed25519
+|rnp signs, GnuPG verifies; GnuPG signs, rnp verifies. Binary detached
+signatures over a 1 MiB random payload.
+
+|Cleartext signature
+|rnp clearsigns, GnuPG verifies and recovers the text; GnuPG clearsigns,
+rnp verifies and recovers the text. A text payload is used because
+cleartext signatures canonicalise line endings.
+
+|Encryption, RSA and Curve25519
+|rnp encrypts (PKESK v3, SEIPD v1), GnuPG decrypts; GnuPG encrypts, rnp
+decrypts, over the 1 MiB payload.
+
+|Version 6 + ML-DSA-65+Ed25519 signature (rnp only)
+|A version 6 key with the RFC 9980 post-quantum primary key signs and
+verifies within rnp. Skipped where the rnp build cannot generate the key.
+
+|SEIPD v2 (AEAD-OCB) with ML-KEM-768+X25519 (rnp only)
+|Encrypt and decrypt to the version 6 key with an AEAD session key.
+Skipped where the rnp build cannot generate the key.
+|===
+
+The payload is compared byte for byte after every decrypt and cleartext
+verify: a round trip that returns success but alters the data is reported
+as a failure.
+
+Running locally
+---------------
+
+Build rnp and point the harness at the binaries:
+
+[source,sh]
+----
+python3 ci/interop_matrix.py \
+  --rnp build/src/rnp/rnp \
+  --rnpkeys build/src/rnpkeys/rnpkeys \
+  --gpg "$(command -v gpg)" \
+  --repeats 3 \
+  --json interop.json \
+  --markdown interop.md
+----
+
+`--workdir` selects where the throwaway GnuPG and rnp homes are created;
+`--repeats` sets how many times each scenario is timed (the median is
+reported). The script exits non-zero when any scenario fails.
+
+Continuous integration
+----------------------
+
+`.github/workflows/interop.yml` runs the matrix weekly and on demand for
+both crypto backends (Botan and OpenSSL), against the GnuPG package of the
+runner. The Markdown table is written to the job summary and the JSON
+document is uploaded as an artifact. A pull request that changes the
+harness or the workflow runs it as well.
