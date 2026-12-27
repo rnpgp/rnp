@@ -317,12 +317,13 @@ jobs:
           # so `su` is missing. Fall back to `sudo -u` which every
           # container in this matrix installs explicitly.
           # See rnpgp/rnp-ci-containers#24.
+          # The *_slow tests time out under the coverage build, so they are
+          # excluded here the same way as in the other distribution workflows.
           if command -v su > /dev/null 2>&1; then
-            exec su rnpuser -c "ctest --parallel 1 --test-dir build --output-on-failure"
+            exec su rnpuser -c "ctest --parallel 1 --test-dir build --output-on-failure -E '_slow$'"
           else
-            exec sudo -u rnpuser ctest --parallel 1 --test-dir build --output-on-failure
+            exec sudo -u rnpuser ctest --parallel 1 --test-dir build --output-on-failure -E '_slow$'
           fi
-          exec su rnpuser -c "ctest --parallel 1 --test-dir build --output-on-failure -E '_slow$'"
 
       - name: Coverage
         if: env.BUILD_MODE == 'coverage'
