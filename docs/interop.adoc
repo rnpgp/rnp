@@ -72,7 +72,7 @@ Continuous integration
 `.github/workflows/interop.yml` runs the matrix weekly and on demand for
 both crypto backends (Botan and OpenSSL), against the GnuPG package of the
 runner. Each leg builds the backend version pinned in
-`ci/prebuilt-versions.env` from the checksum-verified release tarball
+`ci/prebuilt-versions.env` from the checksum-verified GitHub sources
 (Botan with the modules in `ci/botan3-pqc-modules`), because the runner's
 distribution packages are below the post-quantum floor; the version 6 and
 ML-DSA/ML-KEM rows therefore run rather than being skipped. The Markdown
