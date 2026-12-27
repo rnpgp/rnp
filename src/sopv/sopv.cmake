@@ -133,5 +133,8 @@ if (BUILD_TESTING)
     SOPV_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/src/tests/data"
     $<$<BOOL:${ENABLE_CRYPTO_REFRESH}>:SOPV_TEST_CRYPTO_REFRESH>)
   target_link_libraries(sopv_test PRIVATE sopv)
+  # sopv is a C++ library: link the C test with the C++ driver so clang pulls
+  # in the C++ part of the sanitizer runtime (ubsan_standalone_cxx) as well.
+  set_target_properties(sopv_test PROPERTIES LINKER_LANGUAGE CXX)
   add_test(NAME sopv_test COMMAND sopv_test)
 endif()
