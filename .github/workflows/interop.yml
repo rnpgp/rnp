@@ -51,13 +51,52 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake python3 libbz2-dev zlib1g-dev libjson-c-dev gnupg \
-            ${{ matrix.backend == 'botan' && 'libbotan-3-dev' || 'libssl-dev' }}
+            build-essential cmake python3 perl curl xz-utils \
+            libbz2-dev zlib1g-dev libjson-c-dev gnupg
+
+      # ubuntu-24.04 ships Botan 3.2 and OpenSSL 3.0, below the PQC floor
+      # (Botan 3.7 / OpenSSL 3.5), so build the backend versions pinned in
+      # ci/prebuilt-versions.env to exercise the version 6 and
+      # post-quantum rows.
+      - name: Build the release-pinned crypto backend
+        env:
+          PREFIX: ${{ runner.temp }}/prefix
+        run: |
+          set -euo pipefail
+          mkdir -p "$PREFIX" "$RUNNER_TEMP/src"
+          cd "$RUNNER_TEMP/src"
+          if [ "${{ matrix.backend }}" = botan ]; then
+            curl -fsSLO https://botan.randombit.net/releases/Botan-3.14.1.tar.xz
+            echo "5b85cba0f014d344eb8e9919aee0a3bdc31e16acb05816410025be9bee1e0930  Botan-3.14.1.tar.xz" | sha256sum -c -
+            tar -xf Botan-3.14.1.tar.xz
+            cd Botan-3.14.1
+            modules=$(tr '\n' ',' < "$GITHUB_WORKSPACE/ci/botan3-pqc-modules" | sed 's/,$//')
+            python3 configure.py \
+              --prefix="$PREFIX" \
+              --without-documentation \
+              --build-targets=shared \
+              --minimized-build \
+              --enable-modules="$modules" \
+              --cc-abi-flags="-O2 -fPIC"
+            make -j"$(nproc)"
+            make install
+          else
+            curl -fsSLO https://www.openssl.org/source/openssl-3.6.5.tar.gz
+            echo "a2157c2830efdec3788939b00c9b0638306d3f0bbb76dc4832ee503bb397df98  openssl-3.6.5.tar.gz" | sha256sum -c -
+            tar -xzf openssl-3.6.5.tar.gz
+            cd openssl-3.6.5
+            ./Configure linux-x86_64 shared --prefix="$PREFIX" --libdir=lib
+            make -j"$(nproc)"
+            make install_sw
+          fi
 
       - name: Configure and build rnp
         run: |
           cmake -B build \
             -DBUILD_TESTING=OFF -DENABLE_DOC=OFF -DBUILD_SHARED_LIBS=ON \
+            -DENABLE_PQC=ON \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/prefix" \
+            -DOPENSSL_ROOT_DIR="$RUNNER_TEMP/prefix" \
             -DCRYPTO_BACKEND=${{ matrix.backend == 'botan' && 'botan3' || 'openssl' }} .
           cmake --build build --parallel "$(nproc --all)"
 
