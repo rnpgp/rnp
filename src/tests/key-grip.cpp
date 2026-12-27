@@ -156,3 +156,29 @@ TEST_F(rnp_tests, key_grip)
     delete pub_store;
     delete sec_store;
 }
+
+/* An empty (q) block in a G10 key file leaves the 25519 public point empty, so the
+ * keygrip calculation must report it instead of wrapping the point length. */
+TEST_F(rnp_tests, key_grip_empty_25519_point)
+{
+    const struct {
+        pgp_pubkey_alg_t alg;
+        pgp_curve_t      curve;
+    } cases[] = {{PGP_PKA_ECDH, PGP_CURVE_25519}, {PGP_PKA_EDDSA, PGP_CURVE_ED25519}};
+
+    for (auto &c : cases) {
+        pgp::ec::Key ec{};
+        ec.curve = c.curve;
+        auto material = pgp::KeyMaterial::create(c.alg, ec);
+        assert_non_null(material.get());
+        rnp_result_t code = RNP_SUCCESS;
+        try {
+            material->grip();
+        } catch (const rnp::rnp_exception &e) {
+            code = e.code();
+        } catch (const std::exception &e) {
+            code = RNP_ERROR_GENERIC;
+        }
+        assert_int_equal(code, RNP_ERROR_BAD_PARAMETERS);
+    }
+}

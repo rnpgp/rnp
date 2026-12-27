@@ -110,7 +110,7 @@ grip_hash_ec(rnp::Hash &hash, const pgp::ec::Key &key)
     grip_hash_ecc_hex(hash, desc->n, 'n');
 
     if ((key.curve == PGP_CURVE_ED25519) || (key.curve == PGP_CURVE_25519)) {
-        if (g.size() < 1) {
+        if (key.p.size() < 1) {
             RNP_LOG("wrong 25519 p");
             throw rnp::rnp_exception(RNP_ERROR_BAD_PARAMETERS);
         }
