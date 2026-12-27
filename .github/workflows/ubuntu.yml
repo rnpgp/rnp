@@ -215,7 +215,7 @@ jobs:
         # Uniform compile cache across the gcc/clang/MSVC/msys2 legs; the
         # action persists the cache through the GitHub cache service.
         # zizmor: ignore[cache-poisoning] only write-access triggers can write these caches
-        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - name: sccache environment
         run: echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
       - name: Install dependencies
