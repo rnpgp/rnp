@@ -8420,7 +8420,7 @@ try {
     if (!key) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    auto  material = dynamic_cast<const pgp::DSAKeyMaterial *>(key->material());
+    auto material = dynamic_cast<const pgp::DSAKeyMaterial *>(key->material());
     if (!material) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
@@ -8435,7 +8435,7 @@ try {
     if (!handle || !curve) {
         return RNP_ERROR_NULL_POINTER;
     }
-    auto *      key = get_key_prefer_public(handle);
+    auto *key = get_key_prefer_public(handle);
     if (!key) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
