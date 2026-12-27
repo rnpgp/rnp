@@ -27,6 +27,12 @@ on:
 permissions:
   contents: read
 
+env:
+  # Tarball checksums of the BOTAN_VERSION and OPENSSL_VERSION pinned in
+  # ci/prebuilt-versions.env, which the matrix leg builds from source.
+  BOTAN_SHA256: 5b85cba0f014d344eb8e9919aee0a3bdc31e16acb05816410025be9bee1e0930
+  OPENSSL_SHA256: a2157c2830efdec3788939b00c9b0638306d3f0bbb76dc4832ee503bb397df98
+
 concurrency:
   group: interop-${{ github.ref }}
   cancel-in-progress: true
@@ -63,13 +69,17 @@ jobs:
           PREFIX: ${{ runner.temp }}/prefix
         run: |
           set -euo pipefail
+          source "$GITHUB_WORKSPACE/ci/prebuilt-versions.env"
+          : "${BOTAN_VERSION:?missing in prebuilt-versions.env}"
+          : "${OPENSSL_VERSION:?missing in prebuilt-versions.env}"
           mkdir -p "$PREFIX" "$RUNNER_TEMP/src"
           cd "$RUNNER_TEMP/src"
           if [ "${{ matrix.backend }}" = botan ]; then
-            curl -fsSLO https://botan.randombit.net/releases/Botan-3.14.1.tar.xz
-            echo "5b85cba0f014d344eb8e9919aee0a3bdc31e16acb05816410025be9bee1e0930  Botan-3.14.1.tar.xz" | sha256sum -c -
-            tar -xf Botan-3.14.1.tar.xz
-            cd Botan-3.14.1
+            tarball="Botan-$BOTAN_VERSION.tar.xz"
+            curl -fsSLO "https://botan.randombit.net/releases/$tarball"
+            echo "$BOTAN_SHA256  $tarball" | sha256sum -c -
+            tar -xf "$tarball"
+            cd "Botan-$BOTAN_VERSION"
             modules=$(tr '\n' ',' < "$GITHUB_WORKSPACE/ci/botan3-pqc-modules" | sed 's/,$//')
             python3 configure.py \
               --prefix="$PREFIX" \
@@ -81,10 +91,11 @@ jobs:
             make -j"$(nproc)"
             make install
           else
-            curl -fsSLO https://www.openssl.org/source/openssl-3.6.5.tar.gz
-            echo "a2157c2830efdec3788939b00c9b0638306d3f0bbb76dc4832ee503bb397df98  openssl-3.6.5.tar.gz" | sha256sum -c -
-            tar -xzf openssl-3.6.5.tar.gz
-            cd openssl-3.6.5
+            tarball="openssl-$OPENSSL_VERSION.tar.gz"
+            curl -fsSLO "https://www.openssl.org/source/$tarball"
+            echo "$OPENSSL_SHA256  $tarball" | sha256sum -c -
+            tar -xzf "$tarball"
+            cd "openssl-$OPENSSL_VERSION"
             ./Configure linux-x86_64 shared --prefix="$PREFIX" --libdir=lib
             make -j"$(nproc)"
             make install_sw
