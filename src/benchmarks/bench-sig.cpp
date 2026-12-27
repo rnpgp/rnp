@@ -11,15 +11,29 @@ namespace rnp_bench {
 
 namespace {
 
-/** args: 0 = RSA-2048, 1 = Ed25519 */
+/** args: 0 = RSA-2048, 1 = Ed25519, 2 = ML-DSA-65+Ed25519, 3 = ML-DSA-87+Ed448 */
 class SigBench : public benchmark::Fixture {
   public:
     void
     SetUp(const benchmark::State &state)
     {
         ffi_.reset(new Ffi());
-        key_ = (state.range(0) == 0) ? generate_primary(ffi_->handle, "RSA", 2048) :
-                                       generate_primary(ffi_->handle, "ED25519");
+        switch (state.range(0)) {
+        case 0:
+            key_ = generate_primary(ffi_->handle, "RSA", 2048);
+            break;
+        case 1:
+            key_ = generate_primary(ffi_->handle, "ED25519");
+            break;
+        case 2:
+            key_ = generate_primary(ffi_->handle, "ML-DSA-65+ED25519");
+            break;
+        case 3:
+            key_ = generate_primary(ffi_->handle, "ML-DSA-87+ED448");
+            break;
+        default:
+            throw std::runtime_error("unknown signature key code");
+        }
     }
 
     void
@@ -65,13 +79,28 @@ memory_output()
     return output;
 }
 
+const char *
+sig_label(int code)
+{
+    switch (code) {
+    case 0:
+        return "detached RSA-2048";
+    case 1:
+        return "detached Ed25519";
+    case 2:
+        return "detached ML-DSA-65+Ed25519";
+    default:
+        return "detached ML-DSA-87+Ed448";
+    }
+}
+
 } // namespace
 
 BENCHMARK_DEFINE_F(SigBench, Sign)
 (benchmark::State &state)
 {
     const auto &  payload = payload_1mib();
-    const char *  label = state.range(0) == 0 ? "detached RSA-2048" : "detached Ed25519";
+    const char *  label = sig_label(state.range(0));
     rnp_op_sign_t op = NULL;
     for (auto _ : state) {
         rnp_input_t  input = memory_input(payload.data(), payload.size());
@@ -114,7 +143,7 @@ BENCHMARK_DEFINE_F(SigBench, Verify)
       sigbuf, [](void *p) { rnp_buffer_destroy(p); }};
     sigbuf = NULL;
 
-    const char *label = state.range(0) == 0 ? "detached RSA-2048" : "detached Ed25519";
+    const char *label = sig_label(state.range(0));
     for (auto _ : state) {
         rnp_input_t     data = memory_input(payload.data(), payload.size());
         rnp_input_t     sig = memory_input(sigbuf_guard.get(), siglen);
@@ -143,8 +172,8 @@ BENCHMARK_DEFINE_F(SigBench, Verify)
 }
 
 static const bool sig_registered = [] {
-    BENCHMARK_REGISTER_F(SigBench, Sign)->Arg(0)->Arg(1);
-    BENCHMARK_REGISTER_F(SigBench, Verify)->Arg(0)->Arg(1);
+    BENCHMARK_REGISTER_F(SigBench, Sign)->Arg(0)->Arg(1)->Arg(2)->Arg(3);
+    BENCHMARK_REGISTER_F(SigBench, Verify)->Arg(0)->Arg(1)->Arg(2)->Arg(3);
     return true;
 }();
 
