@@ -60,7 +60,9 @@
 #include "defaults.h"
 #include <time.h>
 #include <algorithm>
+#include <atomic>
 #include <memory>
+#include <thread>
 #include <utility>
 #ifdef ENABLE_CRYPTO_REFRESH
 #include "v2_seipd.h"
@@ -672,15 +674,17 @@ encrypted_dst_close(pgp_dest_t *dst, bool discard)
     dst->param = NULL;
 }
 
+/* Prepare the PKESK packet for one recipient: resolve the encryption-capable key
+ * and encrypt the session key to it. The packet is written separately, so the
+ * per-recipient public-key operations can run concurrently. */
 static rnp_result_t
-encrypted_add_recipient(rnp_ctx_t &              ctx,
-                        pgp_dest_t &             dst,
-                        rnp::Key *               userkey,
-                        const rnp::secure_bytes &key,
-                        pgp_pkesk_version_t      pkesk_version)
+encrypted_prepare_pkesk(rnp_ctx_t &                 ctx,
+                        pgp_dest_encrypted_param_t &param,
+                        rnp::Key *                  userkey,
+                        const rnp::secure_bytes &   key,
+                        pgp_pkesk_version_t         pkesk_version,
+                        pgp_pk_sesskey_t &          pkey)
 {
-    auto param = static_cast<pgp_dest_encrypted_param_t *>(dst.param);
-
     /* Use primary key if good for encryption, otherwise look in subkey list */
     auto *origkey = userkey;
     userkey = find_suitable_key(
@@ -708,7 +712,7 @@ encrypted_add_recipient(rnp_ctx_t &              ctx,
 #if defined(ENABLE_CRYPTO_REFRESH)
     /* Crypto Refresh: For X25519/X448 PKESKv3, AES is mandated */
     /* PQC: AES is mandated for PKESKv3 */
-    if (!check_enforce_aes_v3_pkesk(userkey->alg(), param->ctx.ealg, pkesk_version)) {
+    if (!check_enforce_aes_v3_pkesk(userkey->alg(), param.ctx.ealg, pkesk_version)) {
         RNP_LOG("attempting to use v3 PKESK with an unencrypted algorithm id in "
                 "combination with a symmetric "
                 "algorithm that is not AES.");
@@ -717,10 +721,9 @@ encrypted_add_recipient(rnp_ctx_t &              ctx,
 #endif
 
     /* Fill pkey */
-    pgp_pk_sesskey_t pkey;
     pkey.version = pkesk_version;
     pkey.alg = userkey->alg();
-    pkey.salg = param->ctx.ealg;
+    pkey.salg = param.ctx.ealg;
     /* set key_id (used for PKESK v3) and fingerprint (used for PKESK v6) */
     pkey.key_id = userkey->keyid();
 #if defined(ENABLE_CRYPTO_REFRESH)
@@ -773,14 +776,97 @@ encrypted_add_recipient(rnp_ctx_t &              ctx,
         return ret;
     }
 
-    /* Writing symmetric key encrypted session key packet */
     try {
         pkey.write_material(*material);
-        pkey.write(*param->pkt.origdst);
-        return param->pkt.origdst->werr;
     } catch (const std::exception &e) {
         return RNP_ERROR_WRITE; // LCOV_EXCL_LINE
     }
+    return RNP_SUCCESS;
+}
+
+static rnp_result_t
+encrypted_write_pkesk(pgp_dest_encrypted_param_t &param, const pgp_pk_sesskey_t &pkey)
+{
+    try {
+        pkey.write(*param.pkt.origdst);
+    } catch (const std::exception &e) {
+        return RNP_ERROR_WRITE; // LCOV_EXCL_LINE
+    }
+    return param.pkt.origdst->werr;
+}
+
+/* Prepare the PKESK packets of all recipients in recipient order. The public-key
+ * operations are independent of each other, so with enough recipients they run
+ * on worker threads; if threads are unavailable the same work is done serially
+ * on this thread. Recipients that need the password provider keep the serial
+ * path. */
+static rnp_result_t
+encrypted_prepare_pkesks(rnp_ctx_t &                    ctx,
+                         pgp_dest_encrypted_param_t &   param,
+                         const rnp::secure_bytes &      enckey,
+                         pgp_pkesk_version_t            pkesk_version,
+                         std::vector<pgp_pk_sesskey_t> &pkesks)
+{
+    std::vector<rnp::Key *>   recipients(ctx.recipients.begin(), ctx.recipients.end());
+    const size_t              count = recipients.size();
+    std::vector<rnp_result_t> results(count, RNP_ERROR_GENERIC);
+    pkesks.resize(count);
+
+    bool serial = false;
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    for (auto *recipient : recipients) {
+        if (recipient && (recipient->alg() == PGP_PKA_PERSISTENT_SYMMETRIC)) {
+            serial = true;
+            break;
+        }
+    }
+#endif
+    unsigned hw = std::thread::hardware_concurrency();
+    size_t   nthreads = serial ? 1 : std::min<size_t>(count, hw ? hw : 1);
+    /* below a handful of recipients the thread start-up costs more than it saves */
+    if ((count < 4) || (nthreads < 2)) {
+        nthreads = 1;
+    }
+
+    std::atomic<size_t> next{0};
+    auto                work = [&]() {
+        for (;;) {
+            size_t i = next.fetch_add(1);
+            if (i >= count) {
+                break;
+            }
+            try {
+                results[i] = encrypted_prepare_pkesk(
+                  ctx, param, recipients[i], enckey, pkesk_version, pkesks[i]);
+            } catch (const std::exception &e) {
+                RNP_LOG("failed to prepare PKESK: %s", e.what());
+                results[i] = RNP_ERROR_GENERIC;
+            }
+        }
+    };
+
+    std::vector<std::thread> threads;
+    threads.reserve(nthreads - 1);
+    for (size_t t = 1; t < nthreads; t++) {
+        try {
+            threads.emplace_back(work);
+        } catch (const std::system_error &) {
+            /* Threads are unavailable (for example in a build without thread
+             * support): this thread finishes the remaining work serially. */
+            break;
+        }
+    }
+    work();
+    for (auto &thread : threads) {
+        thread.join();
+    }
+
+    for (size_t i = 0; i < count; i++) {
+        if (results[i]) {
+            return results[i];
+        }
+    }
+    return RNP_SUCCESS;
 }
 
 static void
@@ -1284,7 +1370,7 @@ init_encrypted_dst(rnp_ctx_t &ctx, pgp_dest_t &dst, pgp_dest_t &writedst)
     }
 
     /* Configuring and writing pk-encrypted session keys */
-    for (auto recipient : ctx.recipients) {
+    {
         pgp_pkesk_version_t pkesk_version = PGP_PKSK_V3;
 #if defined(ENABLE_CRYPTO_REFRESH)
         if (param->auth_type == rnp::AuthType::AEADv2) {
@@ -1295,9 +1381,16 @@ init_encrypted_dst(rnp_ctx_t &ctx, pgp_dest_t &dst, pgp_dest_t &writedst)
             param->ctx.aalg = DEFAULT_AEAD_ALG;
         }
 #endif
-        ret = encrypted_add_recipient(ctx, dst, recipient, enckey, pkesk_version);
+        std::vector<pgp_pk_sesskey_t> pkesks;
+        ret = encrypted_prepare_pkesks(ctx, *param, enckey, pkesk_version, pkesks);
         if (ret) {
             goto finish;
+        }
+        for (const auto &pkey : pkesks) {
+            ret = encrypted_write_pkesk(*param, pkey);
+            if (ret) {
+                goto finish;
+            }
         }
     }
 
