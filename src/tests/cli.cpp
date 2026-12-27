@@ -1009,6 +1009,7 @@ TEST_F(rnp_tests, test_cli_rnp_permissive_key_load)
       0, call_rnp("rnpkeys", "--homedir", KEYS "/1", "--permissive", "--list-keys", NULL));
 
     delete_recursively(homedir);
+    free(homedir);
 }
 
 TEST_F(rnp_tests, test_cli_option_validation_fixes)
@@ -1049,4 +1050,5 @@ TEST_F(rnp_tests, test_cli_rnp_results_option)
     std::string text = file_to_str(results);
     assert_true(text.find("Good signature") != std::string::npos);
     delete_recursively(dir);
+    free(dir);
 }
