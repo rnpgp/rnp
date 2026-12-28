@@ -100,6 +100,10 @@ typedef uint32_t rnp_result_t;
 #define RNP_LOAD_SAVE_PERMISSIVE (1U << 8)
 #define RNP_LOAD_SAVE_SINGLE (1U << 9)
 #define RNP_LOAD_SAVE_BASE64 (1U << 10)
+/** Do not use or create the parsed-keyring cache for this load. */
+#define RNP_LOAD_SAVE_NO_CACHE (1U << 11)
+/** Ignore an existing parsed-keyring cache, parse the keyring and rewrite the cache. */
+#define RNP_LOAD_SAVE_REBUILD_CACHE (1U << 12)
 
 /**
  * Flags for the rnp_key_remove_signatures
@@ -1291,13 +1295,27 @@ RNP_API rnp_result_t rnp_set_timestamp(rnp_ffi_t ffi, uint64_t time);
  * the combined RNP_KEYSTORE_GPG21 format is not accepted here: the format of the data
  * being loaded must be named instead.
  *
+ * When input was created with rnp_input_from_path() and names a regular file in GPG or
+ * KBX format, a parsed-keyring cache is kept next to it as <keyring>.cache. The cache
+ * holds the parsed public key packets, user IDs and signature packets together with a
+ * fingerprint index, keyed by the SHA-256 hash of the keyring file and the librnp
+ * version. It is validated on every load and discarded in favour of a full parse when
+ * the keyring changed, the librnp version differs, or the cache is corrupt, truncated
+ * or structurally invalid. Secret key material is never written to the cache, and
+ * signature and trust status are not cached: they are computed by the normal
+ * validation code on demand. The cache is written atomically with the permissions of
+ * the keyring file. Set the environment variable RNP_NO_KEYRING_CACHE to a non-empty
+ * value other than "0" (or pass RNP_LOAD_SAVE_NO_CACHE) to disable the cache, and
+ * pass RNP_LOAD_SAVE_REBUILD_CACHE to reparse the keyring and rewrite the cache.
+ *
  * @param ffi
  * @param format the key format of the data (GPG, KBX, G10). Must not be NULL.
  *              RNP_KEYSTORE_GPG21 is not accepted here, see the note above.
  * @param input source to read from.
  * @param flags the flags. See RNP_LOAD_SAVE_*. If RNP_LOAD_SAVE_PERMISSIVE is specified,
  *              then keys/signatures which fail to parse are skipped instead of failing the
- *              whole load.
+ *              whole load. See RNP_LOAD_SAVE_NO_CACHE and RNP_LOAD_SAVE_REBUILD_CACHE for
+ *              the keyring cache.
  * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi, format or input is NULL,
  *         RNP_ERROR_BAD_PARAMETERS if the flags or the key store format are invalid,
  *         RNP_ERROR_NOT_SUPPORTED if the build has no support for the key store format,

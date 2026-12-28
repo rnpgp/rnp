@@ -998,6 +998,9 @@ cli_rnp_t::load_keyring(bool secret)
     if (cfg_.get_bool(CFG_PERMISSIVE)) {
         flags |= RNP_LOAD_SAVE_PERMISSIVE;
     }
+    if (cfg_.get_bool(CFG_REBUILD_CACHE)) {
+        flags |= RNP_LOAD_SAVE_REBUILD_CACHE;
+    }
     rnp_result_t ret = rnp_load_keys(ffi, format, keyin, flags);
     if (ret) {
         ERR_MSG("Error: failed to load keyring from '%s'", path.c_str());

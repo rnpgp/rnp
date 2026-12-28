@@ -57,6 +57,7 @@
     "  --migrate-pqc                  Migrate keys to post-quantum (version 6) keys.",
     "    --dry-run                    Report what --migrate-pqc would do without changing the keyrings.",
     "    --batch                      Run without prompts.",
+    "  --rebuild-keyring-cache        Rebuild the parsed keyring cache.",
     "",
     "Other options:",
     "  --homedir dir                  Override home directory (default is ~/.rnp/).",

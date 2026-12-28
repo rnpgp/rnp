@@ -272,3 +272,20 @@ the binary was built from, of which value is generated when `cmake` runs.
 
 Consequently, a release tarball generated with `make dist` will
 contain this hash version.
+
+== Keyring cache
+
+The command-line tools keep a parsed-keyring cache next to GPG and KBX
+public keyring files (`<keyring>.cache`) to speed up repeated startup. See
+link:keyring-cache.adoc[Keyring cache] for the cache location, what it
+stores and its security properties.
+
+To ignore an existing cache, reparse the keyring and write a fresh cache,
+run:
+
+[source,console]
+----
+rnpkeys --rebuild-keyring-cache --homedir=${keyringdir}
+----
+
+Set `RNP_NO_KEYRING_CACHE=1` to disable the cache for a run.

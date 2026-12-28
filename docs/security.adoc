@@ -472,3 +472,20 @@ This is a *policy* layer, not a *validation*. In particular:
   in a follow-up).
 * The FIPS provider must be separately installed, configured, and
   validated by the operator.
+
+== Keyring cache
+
+The parsed-keyring cache (see link:keyring-cache.adoc[Keyring cache]) stores
+only public key packets, user IDs, signature packets and the fingerprint and
+user ID index of a public keyring. Secret key material is never written to
+it, and keyrings containing secret keys are not cached. Signature and trust
+status are not persisted: validity, revocation and expiration are computed by
+the normal validation path, using the current time and security profile, when
+first requested after a cached load.
+
+The cache file sits next to the keyring with the keyring's permissions. Its
+checksum detects corruption and truncation, but it is not signed or
+authenticated: anyone able to modify the cache file could also modify the
+keyring in the same directory, so the cache must be protected with the same
+care as the keyring. When validation fails for any reason the loader falls
+back to a full parse of the keyring.

@@ -71,6 +71,9 @@ class KeyStore {
     SecurityContext &secctx;
     bool             disable_validation =
       false; /* do not automatically validate keys, added to this key store */
+    bool defer_validation =
+      false; /* add keys without validating or refreshing them; derived status is
+                computed lazily when requested (used by the keyring cache) */
 
     std::list<Key>                           keys;
     KeyFingerprintMap                        keybyfp;
@@ -264,6 +267,14 @@ class KeyStore {
     Key *primary_key(const Key &subkey);
 
     Key *search(const KeySearch &search, Key *after = nullptr);
+
+    /**
+     * @brief Validate a key which was added with deferred validation.
+     *
+     * Derived status of keys loaded from the keyring cache is computed on demand
+     * through this call, using the same validation code as the normal load path.
+     */
+    void ensure_validated(Key &key);
 };
 } // namespace rnp
 

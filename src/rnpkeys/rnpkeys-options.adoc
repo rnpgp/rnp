@@ -118,6 +118,9 @@ Report what --migrate-pqc would do without changing the keyrings.
 *--batch*:::
 Run without prompts.
 
+*--rebuild-keyring-cache*, *--rebuild-cache*:::
+Rebuild the parsed keyring cache.
+
 *--homedir*, *--home* dir:::
 Override home directory (default is ~/.rnp/).
 

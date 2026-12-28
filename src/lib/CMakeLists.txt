@@ -648,6 +648,7 @@ add_library(librnp-obj OBJECT
 
   # librekey
   ${LIBREKEY_G10_SOURCES}
+  ../librekey/key_store_cache.cpp
   ../librekey/key_store_kbx.cpp
   ../librekey/key_store_pgp.cpp
   ../librekey/rnp_key_store.cpp

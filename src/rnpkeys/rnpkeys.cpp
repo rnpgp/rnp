@@ -1196,6 +1196,8 @@ rnp_cmd(cli_rnp_t *rnp, optdefs_t cmd, const char *f)
     }
     case CMD_SPLIT_PASSPHRASE:
         return cli_rnp_split_passphrase(rnp, f);
+    case CMD_REBUILD_KEYRING_CACHE:
+        return true;
     case CMD_VERSION:
         cli_rnp_print_praise();
         return true;

@@ -1,0 +1,85 @@
+= Keyring cache
+:toc:
+
+Every invocation of `rnp` or `rnpkeys` loads the keyrings before doing its
+work. On a keyring with many keys, parsing the packets, building the key
+index and computing the fingerprint and user ID tables dominate the startup
+time. The parsed-keyring cache reduces that cost by storing the parsed
+metadata of a public keyring file next to the keyring.
+
+== Cache location
+
+For a keyring file `PATH` in GPG or KBX format the cache is stored in
+`PATH.cache`, for example `~/.rnp/pubring.gpg.cache` or
+`~/.gnupg/pubring.kbx.cache`. The cache is only used when the keyring is
+loaded from a regular file path, such as through `rnp_input_from_path()` or
+the command-line tools. Keyrings read from standard input, memory buffers,
+callbacks, G10 directories or the combined GPG21 format are parsed directly.
+
+The cache is written atomically: the new content is created in a temporary
+file in the same directory and renamed into place. The cache file receives
+the permissions of the keyring file, so a `0600` keyring produces a `0600`
+cache and a `0644` keyring produces a `0644` cache.
+
+== What is cached
+
+The cache holds only public key metadata:
+
+* the public key and subkey packets, including their algorithm specific
+  public key material;
+* the user ID and user attribute packets;
+* the parsed signature packets, including their subpackets;
+* the fingerprint and subkey links, and the user ID and signature index
+  relationships.
+
+The cache is keyed by the SHA-256 hash of the keyring file, its size, the
+librnp version and build feature set. On every load the cache header, the
+checksum of its payload, the keyring hash and the librnp version are
+validated before any cached data is used. A missing, stale, truncated,
+corrupt or structurally invalid cache is ignored and the keyring is parsed
+normally, then the cache is rewritten.
+
+Secret key material is never written to the cache. A store that contains
+any secret key is not cached at all, so secret keyrings are always read from
+disk as before. Signature and trust status are not cached either: the cache
+stores parsed data only. After a cached load the validity, revocation,
+expiration and user ID status are computed by the same validation code as on
+a normal load when they are first requested.
+
+== Disabling and rebuilding the cache
+
+The cache can be disabled for a single load:
+
+* with the environment variable `RNP_NO_KEYRING_CACHE`, set to any non-empty
+  value other than `0`;
+* with the `RNP_LOAD_SAVE_NO_CACHE` flag passed to `rnp_load_keys()`.
+
+When disabled, the keyring is parsed normally and no cache file is read or
+written.
+
+To ignore an existing cache, parse the keyring and write a fresh cache,
+either pass `RNP_LOAD_SAVE_REBUILD_CACHE` to `rnp_load_keys()` or run:
+
+[source,console]
+----
+rnpkeys --rebuild-keyring-cache --homedir=${keyringdir}
+----
+
+The option is also accepted as `--rebuild-cache`.
+
+== Security properties
+
+* The cache contains public key packets, user IDs, signature packets and
+  fingerprints only. Private key material, decrypted or encrypted, is never
+  serialized into it.
+* The cache is not signed or authenticated beyond its own checksum. The
+  checksum detects accidental corruption and truncation; it does not protect
+  against a local attacker who can write to the keyring directory. Treat the
+  cache file with the same care as the keyring file itself, which also
+  defines its permissions.
+* Status values are not persisted. A stale trust decision cannot survive in
+  the cache: validity and revocation are recomputed by the normal validation
+  path using the current time and security profile.
+* The cache never replaces the keyring file. If cache validation fails in any
+  way the loader falls back to a full parse, so a damaged cache cannot cause
+  keys to be missing, altered or wrongly rejected.

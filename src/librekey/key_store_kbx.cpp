@@ -352,7 +352,6 @@ kbx_pgp_blob_t::parse()
 }
 
 namespace rnp {
-namespace {
 std::unique_ptr<kbx_blob_t>
 kbx_parse_blob(const uint8_t *image, size_t image_len)
 {
@@ -398,7 +397,6 @@ kbx_parse_blob(const uint8_t *image, size_t image_len)
     }
     return blob;
 }
-} // namespace
 
 bool
 KeyStore::load_kbx(pgp_source_t &src, const KeyProvider *key_provider, bool skiperrors)

@@ -101,6 +101,8 @@ handle_keys_option(cli::RnpkeysOptions &opts, const cli::ParsedOption &parsed)
         return set_keys_command(opts, cli::RnpkeysCommand::Audit);
     case cli::RNPKEYS_CMD_SPLIT_PASSPHRASE:
         return set_keys_command(opts, cli::RnpkeysCommand::SplitPassphrase);
+    case cli::RNPKEYS_CMD_REBUILD_KEYRING_CACHE:
+        return set_keys_command(opts, cli::RnpkeysCommand::RebuildKeyringCache);
 
     case cli::RNPKEYS_OPT_COREDUMPS:
 #ifdef _WIN32
@@ -279,6 +281,9 @@ rnpkeys_options_to_cfg(const cli::RnpkeysOptions &opts, rnp_cfg &cfg)
         cfg.set_bool(CFG_NEEDSSECKEY, true);
         cfg.set_bool(CFG_KR_NO_EMPTY_NOTICE, true);
     }
+    if (opts.command == cli::RnpkeysCommand::RebuildKeyringCache) {
+        cfg.set_bool(CFG_REBUILD_CACHE, true);
+    }
     if (opts.keystore.disabled) {
         cfg.set_bool(CFG_KEYSTORE_DISABLED, true);
     }
@@ -455,6 +460,8 @@ keys_command_to_optdefs(cli::RnpkeysCommand cmd)
         return CMD_AUDIT;
     case cli::RnpkeysCommand::SplitPassphrase:
         return CMD_SPLIT_PASSPHRASE;
+    case cli::RnpkeysCommand::RebuildKeyringCache:
+        return CMD_REBUILD_KEYRING_CACHE;
     case cli::RnpkeysCommand::Version:
         return CMD_VERSION;
     case cli::RnpkeysCommand::Help:

@@ -142,6 +142,7 @@ set(RNP_TEST_SOURCES
   passphrase-split.cpp
   key-unlock.cpp
   key-validate.cpp
+  keyring-cache.cpp
   large-packet.cpp
   large-mpi.cpp
   load-g23.cpp

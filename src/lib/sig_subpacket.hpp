@@ -1237,7 +1237,9 @@ class List {
     {
     }
     List(const List &src);
+    List(List &&src) noexcept = default;
     List &operator=(const List &src);
+    List &operator=(List &&src) noexcept = default;
 
     std::vector<RawPtr>::iterator
     begin()

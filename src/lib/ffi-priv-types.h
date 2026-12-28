@@ -125,6 +125,7 @@ struct rnp_input_st {
     /* either src or src_directory are valid, not both */
     pgp_source_t        src;
     std::string         src_directory;
+    std::string         path; /* file path when created by rnp_input_from_path() */
     rnp_input_reader_t *reader;
     rnp_input_closer_t *closer;
     void *              app_ctx;

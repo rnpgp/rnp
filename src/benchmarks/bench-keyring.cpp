@@ -88,7 +88,8 @@ BENCHMARK_DEFINE_F(KeyringLoadBench, LoadPubring)
         Ffi         ffi;
         rnp_input_t input = NULL;
         check(rnp_input_from_path(&input, path.c_str()), "rnp_input_from_path");
-        check(rnp_load_keys(ffi.handle, "GPG", input, RNP_LOAD_SAVE_PUBLIC_KEYS),
+        check(rnp_load_keys(
+                ffi.handle, "GPG", input, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_NO_CACHE),
               "rnp_load_keys");
         check(rnp_input_destroy(input), "rnp_input_destroy");
     }
@@ -97,5 +98,35 @@ BENCHMARK_DEFINE_F(KeyringLoadBench, LoadPubring)
 }
 
 BENCHMARK_REGISTER_F(KeyringLoadBench, LoadPubring);
+
+BENCHMARK_DEFINE_F(KeyringLoadBench, LoadPubringCached)
+(benchmark::State &state)
+{
+    const std::string path = ring_path();
+    /* Populate the parsed-keyring cache once, outside the measured loop, then measure a
+     * second load through the cache path. */
+    {
+        Ffi         ffi;
+        rnp_input_t input = NULL;
+        check(rnp_input_from_path(&input, path.c_str()), "rnp_input_from_path");
+        check(
+          rnp_load_keys(
+            ffi.handle, "GPG", input, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_REBUILD_CACHE),
+          "rnp_load_keys");
+        check(rnp_input_destroy(input), "rnp_input_destroy");
+    }
+    for (auto _ : state) {
+        Ffi         ffi;
+        rnp_input_t input = NULL;
+        check(rnp_input_from_path(&input, path.c_str()), "rnp_input_from_path");
+        check(rnp_load_keys(ffi.handle, "GPG", input, RNP_LOAD_SAVE_PUBLIC_KEYS),
+              "rnp_load_keys");
+        check(rnp_input_destroy(input), "rnp_input_destroy");
+    }
+    state.SetItemsProcessed(state.iterations() * RING_KEYS);
+    state.SetLabel("1000-key pubring (GPG, cached)");
+}
+
+BENCHMARK_REGISTER_F(KeyringLoadBench, LoadPubringCached);
 
 } // namespace rnp_bench

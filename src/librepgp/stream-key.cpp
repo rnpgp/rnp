@@ -1226,10 +1226,13 @@ pgp_key_pkt_t::operator=(pgp_key_pkt_t &&src)
     creation_time = src.creation_time;
     alg = src.alg;
     v3_days = src.v3_days;
+    v5_pub_len = src.v5_pub_len;
     pub_data = std::move(src.pub_data);
     material = std::move(src.material);
     secure_clear(sec_data.data(), sec_data.size());
     sec_data = std::move(src.sec_data);
+    v5_s2k_len = src.v5_s2k_len;
+    v5_sec_len = src.v5_sec_len;
     sec_protection = src.sec_protection;
     return *this;
 }
@@ -1245,10 +1248,13 @@ pgp_key_pkt_t::operator=(const pgp_key_pkt_t &src)
     creation_time = src.creation_time;
     alg = src.alg;
     v3_days = src.v3_days;
+    v5_pub_len = src.v5_pub_len;
     pub_data = src.pub_data;
     material = src.material ? src.material->clone() : nullptr;
     secure_clear(sec_data.data(), sec_data.size());
     sec_data = std::move(src.sec_data);
+    v5_s2k_len = src.v5_s2k_len;
+    v5_sec_len = src.v5_sec_len;
     sec_protection = src.sec_protection;
     return *this;
 }

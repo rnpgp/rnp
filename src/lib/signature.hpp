@@ -141,6 +141,12 @@ class Signature {
 
     Signature() = delete;
     Signature(const pgp::pkt::Signature &sig);
+    /* Restore a signature from the keyring cache: sigid and raw packet are taken as
+     * stored instead of being recomputed. The validity state stays unvalidated. */
+    Signature(pgp::pkt::Signature &&sigpkt, const pgp::SigID &id, RawPacket &&rawpkt)
+        : uid(0), sig(std::move(sigpkt)), sigid(id), raw(std::move(rawpkt))
+    {
+    }
 
     /** @brief Returns true if signature is certification */
     bool is_cert() const;

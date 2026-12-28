@@ -391,6 +391,8 @@ load_keys_request(rnp_ffi_t ffi, const char *format, uint32_t flags, LoadKeysReq
         return RNP_ERROR_NOT_SUPPORTED;
     }
     bool skipbad = extract_flag(flags, RNP_LOAD_SAVE_PERMISSIVE);
+    bool no_cache = extract_flag(flags, RNP_LOAD_SAVE_NO_CACHE);
+    bool rebuild_cache = extract_flag(flags, RNP_LOAD_SAVE_REBUILD_CACHE);
 
     /* check for any unrecognized flags (not forward-compat, but maybe still a good idea) */
     if (flags) {
@@ -400,6 +402,8 @@ load_keys_request(rnp_ffi_t ffi, const char *format, uint32_t flags, LoadKeysReq
     request.format = ks_format;
     request.key_type = type;
     request.permissive = skipbad;
+    request.no_cache = no_cache;
+    request.rebuild_cache = rebuild_cache;
     return RNP_SUCCESS;
 }
 
