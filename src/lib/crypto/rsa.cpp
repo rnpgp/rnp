@@ -26,6 +26,9 @@
 
 #include <string>
 #include <cstring>
+#include <thread>
+#include <system_error>
+#include <vector>
 #include <botan/ffi.h>
 #include "hash_botan.hpp"
 #include "botan_utils.hpp"
@@ -35,6 +38,186 @@
 
 namespace pgp {
 namespace rsa {
+
+#if !defined(RNP_FIPS_MODE)
+/* Small primes used to sieve prime candidates before the more expensive primality test. */
+static const std::vector<uint32_t> &
+small_primes()
+{
+    constexpr uint32_t                 limit = 16384;
+    static const std::vector<uint32_t> primes = []() {
+        std::vector<bool>     composite(limit + 1, false);
+        std::vector<uint32_t> out;
+        for (uint32_t i = 2; i <= limit; i++) {
+            if (composite[i]) {
+                continue;
+            }
+            if (i != 2) {
+                out.push_back(i);
+            }
+            if ((uint64_t) i * i <= limit) {
+                for (uint64_t j = (uint64_t) i * i; j <= limit; j += i) {
+                    composite[j] = true;
+                }
+            }
+        }
+        return out;
+    }();
+    return primes;
+}
+
+/* Add 2 to the big-endian candidate. Returns false on overflow past the top byte. */
+static bool
+candidate_inc2(std::vector<uint8_t> &cand)
+{
+    size_t   i = cand.size();
+    uint32_t carry = 2;
+    while (i > 0 && carry) {
+        i--;
+        uint32_t v = (uint32_t) cand[i] + carry;
+        cand[i] = (uint8_t)(v & 0xff);
+        carry = v >> 8;
+    }
+    return carry == 0;
+}
+
+/* Generate a random prime of the given size in bits (a multiple of 16, at least 256).
+ * Both top bits are set, so the product of two such primes has exactly twice the size in
+ * bits. Candidates are sieved with the small primes; the survivors are tested with the
+ * Botan primality test (the backend's routine). */
+static bool
+generate_prime(rnp::RNG &rng, size_t bits, rnp::bn &out)
+{
+    if ((bits < 256) || (bits % 16)) {
+        return false;
+    }
+    const auto &          primes = small_primes();
+    const size_t          nbytes = bits / 8;
+    std::vector<uint8_t>  cand(nbytes);
+    std::vector<uint16_t> residues(primes.size());
+
+    auto init_candidate = [&]() {
+        rng.get(cand.data(), cand.size());
+        /* the two top bits and the lowest bit are set */
+        cand[0] |= 0xC0;
+        cand[nbytes - 1] |= 1;
+        for (size_t i = 0; i < primes.size(); i++) {
+            uint32_t p = primes[i];
+            uint32_t r = 0;
+            for (auto b : cand) {
+                r = (r * 256 + b) % p;
+            }
+            residues[i] = (uint16_t) r;
+        }
+    };
+
+    init_candidate();
+    for (size_t tested = 0; tested < 1000000; tested++) {
+        bool divisible = false;
+        for (size_t i = 0; i < primes.size(); i++) {
+            if (!residues[i]) {
+                divisible = true;
+                break;
+            }
+        }
+        if (!divisible) {
+            if (botan_mp_from_bin(out.get(), cand.data(), cand.size())) {
+                return false;
+            }
+            int prime = botan_mp_is_prime(out.get(), rng.handle(), 128);
+            if (prime < 0) {
+                return false;
+            }
+            if (prime == 1) {
+                return true;
+            }
+        }
+        if (!candidate_inc2(cand)) {
+            init_candidate();
+            continue;
+        }
+        for (size_t i = 0; i < primes.size(); i++) {
+            uint32_t r = (uint32_t) residues[i] + 2;
+            if (r >= primes[i]) {
+                r -= primes[i];
+            }
+            residues[i] = (uint16_t) r;
+        }
+    }
+    return false;
+}
+
+/* Prototype of the concurrent RSA key generation (issue #2837): the two primes are searched
+ * on worker threads with the Botan RNG and primality test, with the same key construction
+ * and validation as the serial path. FIPS builds use the backend's approved serial path. */
+static bool
+parallel_keygen(rnp::RNG &rng, size_t numbits, rnp::botan::Privkey &key) noexcept
+{
+    try {
+        if ((numbits < 2048) || (numbits % 16) || (std::thread::hardware_concurrency() == 1)) {
+            return false;
+        }
+        rnp::bn e;
+        rnp::bn p;
+        rnp::bn q;
+        if (!e || !p || !q || botan_mp_set_from_int(e.get(), 65537)) {
+            return false;
+        }
+        /* initialize the RNG before both workers share it */
+        if (!rng.handle()) {
+            return false;
+        }
+        bool p_ok = false;
+        bool q_ok = false;
+        auto find_p = [&]() {
+            try {
+                p_ok = generate_prime(rng, numbits / 2, p);
+            } catch (const std::exception &) {
+                p_ok = false;
+            }
+        };
+        auto find_q = [&]() {
+            try {
+                q_ok = generate_prime(rng, numbits / 2, q);
+            } catch (const std::exception &) {
+                q_ok = false;
+            }
+        };
+        std::thread tp;
+        std::thread tq;
+        try {
+            tp = std::thread(find_p);
+            tq = std::thread(find_q);
+        } catch (const std::system_error &) {
+            /* threads are unavailable: fall back to the serial path */
+        }
+        if (tp.joinable()) {
+            tp.join();
+        }
+        if (tq.joinable()) {
+            tq.join();
+        }
+        if (!p_ok || !q_ok) {
+            return false;
+        }
+        int cmp = 0;
+        if (botan_mp_cmp(&cmp, p.get(), q.get()) || !cmp) {
+            return false;
+        }
+        if (cmp > 0) {
+            botan_mp_swap(p.get(), q.get());
+        }
+        /* p and q are reversed from normal usage in PGP */
+        if (botan_privkey_load_rsa(&key.get(), q.get(), p.get(), e.get())) {
+            return false;
+        }
+        return !botan_privkey_check_key(key.get(), rng.handle(), 1);
+    } catch (const std::exception &e) {
+        RNP_LOG("concurrent RSA key generation failed: %s", e.what());
+        return false;
+    }
+}
+#endif
 
 static bool
 load_public_key(rnp::botan::Pubkey &bkey, const Key &key)
@@ -239,9 +422,14 @@ Key::generate(rnp::RNG &rng, size_t numbits) noexcept
     }
 
     rnp::botan::Privkey rsa_key;
-    if (botan_privkey_create(
-          &rsa_key.get(), "RSA", std::to_string(numbits).c_str(), rng.handle()) ||
-        botan_privkey_check_key(rsa_key.get(), rng.handle(), 1)) {
+    bool                generated = false;
+#if !defined(RNP_FIPS_MODE)
+    generated = parallel_keygen(rng, numbits, rsa_key);
+#endif
+    if (!generated &&
+        (botan_privkey_create(
+           &rsa_key.get(), "RSA", std::to_string(numbits).c_str(), rng.handle()) ||
+         botan_privkey_check_key(rsa_key.get(), rng.handle(), 1))) {
         return RNP_ERROR_GENERIC;
     }
 
