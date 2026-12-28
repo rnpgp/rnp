@@ -28,6 +28,7 @@
 #include "support.h"
 #include "rnp.h"
 #include "crypto/hash.hpp"
+#include "crypto/hash_crc24.hpp"
 #include "crypto/signatures.h"
 #include "key.hpp"
 #include <time.h>
@@ -2503,5 +2504,200 @@ TEST_F(rnp_tests, test_stream_partial_init_failure_cleanup)
         /* Closing an already-closed handle is a no-op and must not double free. */
         src.close();
         readsrc.close();
+    }
+}
+
+static uint32_t
+ref_crc24(const uint8_t *data, size_t len)
+{
+    uint32_t crc = 0xB704CE;
+    for (size_t i = 0; i < len; i++) {
+        crc ^= (uint32_t) data[i] << 16;
+        for (int bit = 0; bit < 8; bit++) {
+            if (crc & 0x800000) {
+                crc = ((crc << 1) ^ 0x864CFB) & 0xFFFFFF;
+            } else {
+                crc = (crc << 1) & 0xFFFFFF;
+            }
+        }
+    }
+    return crc;
+}
+
+static std::string
+ref_base64(const uint8_t *data, size_t len)
+{
+    static const char tbl[] =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    size_t      i = 0;
+    while (i + 3 <= len) {
+        uint32_t t = ((uint32_t) data[i] << 16) | ((uint32_t) data[i + 1] << 8) | data[i + 2];
+        i += 3;
+        out += tbl[(t >> 18) & 0x3f];
+        out += tbl[(t >> 12) & 0x3f];
+        out += tbl[(t >> 6) & 0x3f];
+        out += tbl[t & 0x3f];
+    }
+    if (i < len) {
+        uint32_t t = (uint32_t) data[i] << 16;
+        if (i + 1 < len) {
+            t |= (uint32_t) data[i + 1] << 8;
+        }
+        out += tbl[(t >> 18) & 0x3f];
+        out += tbl[(t >> 12) & 0x3f];
+        if (i + 1 < len) {
+            out += tbl[(t >> 6) & 0x3f];
+            out += '=';
+        } else {
+            out += "==";
+        }
+    }
+    return out;
+}
+
+static std::string
+ref_armor_message(const std::vector<uint8_t> &data)
+{
+    std::string body = ref_base64(data.data(), data.size());
+    std::string out = "-----BEGIN PGP MESSAGE-----\r\n\r\n";
+    for (size_t pos = 0; pos < body.size(); pos += 76) {
+        out.append(body, pos, 76);
+        out += "\r\n";
+    }
+    uint32_t crc = ref_crc24(data.data(), data.size());
+    uint8_t  crcb[3] = {(uint8_t)(crc >> 16), (uint8_t)(crc >> 8), (uint8_t) crc};
+    out += '=';
+    out += ref_base64(crcb, sizeof(crcb));
+    out += "\r\n-----END PGP MESSAGE-----\r\n";
+    return out;
+}
+
+static std::string
+armor_message(const std::vector<uint8_t> &data)
+{
+    pgp_source_t src = {};
+    pgp_dest_t   dst = {};
+    uint8_t      dummy = 0;
+    if (init_mem_src(&src, data.empty() ? &dummy : data.data(), data.size(), false) !=
+        RNP_SUCCESS) {
+        return "";
+    }
+    if (init_mem_dest(&dst, NULL, 0) != RNP_SUCCESS) {
+        src.close();
+        return "";
+    }
+    if (rnp_armor_source(&src, &dst, PGP_ARMORED_MESSAGE) != RNP_SUCCESS) {
+        src.close();
+        dst_close(&dst, true);
+        return "";
+    }
+    std::string res;
+    if (dst.writeb) {
+        res.assign((const char *) mem_dest_get_memory(&dst), dst.writeb);
+    }
+    src.close();
+    dst_close(&dst, true);
+    return res;
+}
+
+static bool
+dearmor_message(const std::string &armored, std::vector<uint8_t> &data)
+{
+    pgp_source_t src = {};
+    pgp_dest_t   dst = {};
+    if (init_mem_src(&src, armored.data(), armored.size(), false) != RNP_SUCCESS) {
+        return false;
+    }
+    if (init_mem_dest(&dst, NULL, 0) != RNP_SUCCESS) {
+        src.close();
+        return false;
+    }
+    rnp_result_t res = rnp_dearmor_source(&src, &dst);
+    if (res == RNP_SUCCESS) {
+        data.clear();
+        if (dst.writeb) {
+            const uint8_t *mem = (const uint8_t *) mem_dest_get_memory(&dst);
+            data.assign(mem, mem + dst.writeb);
+        }
+    }
+    src.close();
+    dst_close(&dst, true);
+    return res == RNP_SUCCESS;
+}
+
+TEST_F(rnp_tests, test_stream_crc24_simd)
+{
+    /* known CRC-24/OpenPGP check value */
+    const char *check = "123456789";
+    auto        crc = rnp::CRC24_RNP::create();
+    crc->add(check, strlen(check));
+    auto got = crc->finish();
+    assert_int_equal(got[0], 0x21);
+    assert_int_equal(got[1], 0xcf);
+    assert_int_equal(got[2], 0x02);
+
+    /* deterministic data covering scalar, SIMD block and tail lengths */
+    std::vector<uint8_t> data(70000);
+    uint32_t             x = 0x13579bdfu;
+    for (auto &b : data) {
+        x = x * 1664525u + 1013904223u;
+        b = (uint8_t)(x >> 24);
+    }
+    static const size_t lengths[] = {0,   1,   2,   3,    15,   16,   17,    31,   32,
+                                     33,  63,  64,  65,   76,   77,   127,   128,  129,
+                                     255, 256, 257, 4095, 4096, 4097, 12000, 65535};
+    for (size_t len : lengths) {
+        uint32_t expected = ref_crc24(data.data(), len);
+        auto     one = rnp::CRC24_RNP::create();
+        one->add(data.data(), len);
+        auto r = one->finish();
+        assert_int_equal((uint32_t)(r[0] << 16) | ((uint32_t) r[1] << 8) | r[2], expected);
+        if (len > 1) {
+            auto split = rnp::CRC24_RNP::create();
+            split->add(data.data(), len / 2);
+            split->add(data.data() + len / 2, len - len / 2);
+            auto r2 = split->finish();
+            assert_int_equal((uint32_t)(r2[0] << 16) | ((uint32_t) r2[1] << 8) | r2[2],
+                             expected);
+        }
+    }
+}
+
+TEST_F(rnp_tests, test_stream_armor_simd_roundtrip)
+{
+    static const size_t sizes[] = {0,    1,    2,    3,     4,     55,    56,    57,   58,
+                                   75,   76,   77,   113,   114,   115,   255,   256,  257,
+                                   4095, 4096, 4097, 16383, 16384, 16385, 65535, 65536};
+    for (size_t idx = 0; idx < sizeof(sizes) / sizeof(sizes[0]); idx++) {
+        const size_t         len = sizes[idx];
+        std::vector<uint8_t> data(len);
+        uint32_t             x = 0x2468ace1u + (uint32_t) idx;
+        for (auto &b : data) {
+            x = x * 1664525u + 1013904223u;
+            b = (uint8_t)(x >> 24);
+        }
+        if (len) {
+            data[0] = 0x00; /* keep the CRC footer in the output */
+        }
+        std::string expected = ref_armor_message(data);
+        std::string armored = armor_message(data);
+        assert_true(armored == expected);
+
+        std::vector<uint8_t> decoded;
+        assert_true(dearmor_message(armored, decoded));
+        assert_true(decoded == data);
+
+        /* LF-only line endings exercise the same decoder paths */
+        std::string lf;
+        lf.reserve(armored.size());
+        for (char c : armored) {
+            if (c != '\r') {
+                lf += c;
+            }
+        }
+        decoded.clear();
+        assert_true(dearmor_message(lf, decoded));
+        assert_true(decoded == data);
     }
 }

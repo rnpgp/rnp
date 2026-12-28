@@ -30,13 +30,13 @@
 #include "utils.h"
 #include "str-utils.h"
 #include "hash_sha1cd.hpp"
+#include "hash_crc24.hpp"
 #include "crypto/alg_registry.h"
 #if defined(CRYPTO_BACKEND_BOTAN)
 #include "hash_botan.hpp"
 #endif
 #if defined(CRYPTO_BACKEND_OPENSSL)
 #include "hash_ossl.hpp"
-#include "hash_crc24.hpp"
 #endif
 #include <set>
 #include <iterator>
@@ -79,13 +79,8 @@ Hash::create(pgp_hash_alg_t alg)
 std::unique_ptr<CRC24>
 CRC24::create()
 {
-#if defined(CRYPTO_BACKEND_OPENSSL)
+    /* CRC24_RNP is backend-independent and has a SIMD-accelerated update. */
     return CRC24_RNP::create();
-#elif defined(CRYPTO_BACKEND_BOTAN)
-    return CRC24_Botan::create();
-#else
-#error "Crypto backend not specified"
-#endif
 }
 
 void

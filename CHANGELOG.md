@@ -244,6 +244,11 @@
   same key construction and validation as the serial path. FIPS builds and
   builds where threads are unavailable keep the serial backend key generation
   path. (#2837)
+* Vectorise ASCII armour encoding/decoding and CRC-24 for x86_64 (AVX2 with
+  runtime CPUID selection) and AArch64 (NEON), keeping the scalar path as the
+  fallback for other CPUs. Armour output and malformed-input rejection are
+  unchanged, and CRC-24 now uses the shared implementation for all crypto
+  backends. (#2835)
 * Encrypting to four or more recipients prepares the public-key encrypted
   session key packets of the recipients concurrently on worker threads, keeping
   the recipient order in the output, so a message to a large group no longer
