@@ -479,6 +479,17 @@ build_rnp_options()
                             commands,
                             4,
                             "Allow decryption of data without integrity protection."));
+    t.push_back(make_option(
+      App::Rnp,
+      RNP_OPT_AUTHENTICATED_OUTPUT,
+      "authenticated-output",
+      '\0',
+      Arity::None,
+      ValueKind::Flag,
+      nullptr,
+      commands,
+      4,
+      "Hold decrypted output in memory until its integrity is verified (4 MiB limit)."));
     t.push_back(make_option(App::Rnp,
                             RNP_CMD_VERIFY,
                             "verify",
@@ -1584,6 +1595,18 @@ build_rnpsop_options()
                             2,
                             "Verify signatures using CERTS.",
                             OPTION_REPEATABLE));
+    t.back().subcommands = sop_bits({SOP_CMD_DECRYPT});
+    t.push_back(make_option(
+      App::Rnpsop,
+      SOP_OPT_AUTHENTICATED_OUTPUT,
+      "authenticated-output",
+      '\0',
+      Arity::None,
+      ValueKind::Flag,
+      nullptr,
+      sop,
+      2,
+      "Hold decrypted output in memory until its integrity is verified (4 MiB limit)."));
     t.back().subcommands = sop_bits({SOP_CMD_DECRYPT});
     t.push_back(make_option(App::Rnpsop,
                             SOP_OPT_VERIFY_NOT_BEFORE,

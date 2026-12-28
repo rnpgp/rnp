@@ -4,6 +4,18 @@
 
 #### Added
 
+* Add an authenticated-output-only decryption mode: with the
+  `RNP_VERIFY_AUTHENTICATED_OUTPUT` flag and
+  `rnp_op_verify_set_authenticated_output_limit()`, the decrypted plaintext is
+  held in memory until the authentication of the encryption layer is verified
+  (the SEIPD v1 MDC or the SEIPD v2 summary tag); a truncated, tampered or
+  otherwise unauthenticated message produces no output and fails with
+  `RNP_ERROR_AUTHENTICATION_FAILED`. The held plaintext is bounded (4 MiB by
+  default; a larger message fails with `RNP_ERROR_OUTPUT_LIMIT_EXCEEDED`), and
+  a message without integrity protection is refused with
+  `RNP_ERROR_DECRYPT_FAILED`. Available on the CLI as
+  `rnp --authenticated-output` and `rnpsop decrypt --authenticated-output`.
+  (#2840)
 * Make the security profile action-aware: add `RNP_SECURITY_SIGN_KEY`,
   `RNP_SECURITY_SIGN_DATA`, `RNP_SECURITY_ENCRYPT`, `RNP_SECURITY_DECRYPT` and
   `RNP_SECURITY_GENERATE_KEY` flags (and matching `SecurityAction` values) so

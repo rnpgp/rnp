@@ -73,6 +73,10 @@
  * Protects the message processing path from decompression bombs; 0 disables the limit. */
 #define MAXIMUM_DECOMPRESSED_SIZE (16ULL * 1024 * 1024 * 1024)
 
+/* Maximum decrypted plaintext held in memory by the authenticated-output mode while
+ * the authentication of the encryption layer is pending; 0 disables the limit. */
+#define MAXIMUM_AUTHENTICATED_OUTPUT_SIZE (4ULL * 1024 * 1024)
+
 /* Maximum cleartext message size buffered while verifying v6 cleartext
  * signatures (their salt is carried in the signature packet following the
  * text). Larger cleartext messages still verify v4 signatures streamingly,

@@ -427,7 +427,9 @@ struct VerifyRequest {
     bool                           require_all_sigs{false};
     bool                           allow_hidden{false};
     bool                           allow_unprotected{false};
+    bool                           authenticated_output{false};
     uint64_t                       max_decompressed{MAXIMUM_DECOMPRESSED_SIZE};
+    uint64_t                       max_auth_output{MAXIMUM_AUTHENTICATED_OUTPUT_SIZE};
     std::vector<rnp_session_key_t> session_keys;
 
     /** Decode and validate rnp_op_verify_set_flags() bits. */

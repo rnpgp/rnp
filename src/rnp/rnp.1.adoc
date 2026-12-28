@@ -156,6 +156,9 @@ Override the default output selection with a file name or stdout specifier (_-_)
 *--password*, *--pass-fd*:::
 Depending on encryption options, you may be asked for the password of one of your secret keys, or for the encryption password. These options override that behavior such that you can input the password through automated means.
 
+*--authenticated-output*:::
+Hold the decrypted output in memory until the integrity of the encrypted data has been verified, so that no unauthenticated plaintext is released if the message is truncated or tampered with. The held plaintext is limited to 4 MiB by default, so a larger message fails without output instead of exhausting memory. Library users can change the limit with *rnp_op_verify_set_authenticated_output_limit()*.
+
 *-v*, *--verify*::
 Verify signature(s) without writing embedded data out, if any (unless option _--output_ is specified). +
 +

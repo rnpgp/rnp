@@ -108,12 +108,18 @@ typedef struct pgp_source_encrypted_param_t {
     std::vector<pgp_sk_sesskey_t> symencs;   /* array of sym-encrypted session keys */
     std::vector<pgp_pk_sesskey_t> pubencs;   /* array of pk-encrypted session keys */
     rnp::AuthType                 auth_type; /* Authentication type */
-    bool        auth_validated{};            /* Auth tag (MDC or AEAD) was already validated */
-    pgp_crypt_t decrypt{};                   /* decrypting crypto */
-    std::unique_ptr<rnp::Hash> mdc;          /* mdc SHA1 hash */
-    size_t                     chunklen{};   /* size of AEAD chunk in bytes */
-    size_t                     chunkin{};    /* number of bytes read from the current chunk */
-    size_t                     chunkidx{};   /* index of the current chunk */
+    bool              auth_validated{};      /* Auth tag (MDC or AEAD) was already validated */
+    bool              auth_output_only{};  /* hold plaintext until the auth check completes */
+    uint64_t          auth_output_limit{}; /* held plaintext limit, 0 = unlimited */
+    rnp::secure_bytes auth_buf;            /* plaintext held until authentication */
+    size_t            auth_bufpos{};       /* read offset in auth_buf */
+    bool              auth_buf_released{}; /* authentication passed; auth_buf is readable */
+    rnp_result_t      auth_output_error{}; /* error to report from finish(), when set */
+    pgp_crypt_t       decrypt{};           /* decrypting crypto */
+    std::unique_ptr<rnp::Hash> mdc;        /* mdc SHA1 hash */
+    size_t                     chunklen{}; /* size of AEAD chunk in bytes */
+    size_t                     chunkin{};  /* number of bytes read from the current chunk */
+    size_t                     chunkidx{}; /* index of the current chunk */
     size_t  rawbytes{};                /* number of bytes in cache read but not decrypted */
     uint8_t cache[PGP_AEAD_CACHE_LEN]; /* read cache */
     size_t  cachelen{};                /* number of bytes in the cache */
@@ -157,6 +163,78 @@ typedef struct pgp_source_encrypted_param_t {
 #endif
 
 } pgp_source_encrypted_param_t;
+
+/* Helpers of the authenticated-output mode: the plaintext of the encrypted packet is held
+ * in auth_buf until the authentication of the encryption layer (the SEIPD v1 MDC or the
+ * SEIPD v2 summary tag) has been verified. Nothing is released before that check; a failure
+ * or an exceeded limit drops the held plaintext, and encrypted_src_finish() reports
+ * auth_output_error. */
+
+static void
+encrypted_auth_buf_drop(pgp_source_encrypted_param_t *param)
+{
+    if (!param->auth_buf.empty()) {
+        secure_clear(param->auth_buf.data(), param->auth_buf.size());
+        param->auth_buf.clear();
+    }
+    param->auth_bufpos = 0;
+    param->auth_buf_released = false;
+}
+
+static bool
+encrypted_auth_buf_append(pgp_source_encrypted_param_t *param, const uint8_t *data, size_t len)
+{
+    if (!len) {
+        return true;
+    }
+    if (param->auth_output_limit &&
+        (param->auth_buf.size() + len > param->auth_output_limit)) {
+        RNP_LOG("decrypted data exceeds the authenticated output limit");
+        encrypted_auth_buf_drop(param);
+        param->auth_output_error = RNP_ERROR_OUTPUT_LIMIT_EXCEEDED;
+        return false;
+    }
+    try {
+        size_t old = param->auth_buf.size();
+        param->auth_buf.resize(old + len);
+        memcpy(param->auth_buf.data() + old, data, len);
+    } catch (const std::exception &e) {
+        RNP_LOG("failed to hold decrypted data: %s", e.what());
+        encrypted_auth_buf_drop(param);
+        param->auth_output_error = RNP_ERROR_OUT_OF_MEMORY;
+        return false;
+    }
+    return true;
+}
+
+static bool
+encrypted_auth_buf_read(pgp_source_encrypted_param_t *param,
+                        void *                        buf,
+                        size_t                        len,
+                        size_t *                      readres)
+{
+    *readres = 0;
+    if (!param->auth_buf_released) {
+        /* authentication failed or was not verified, or the limit was exceeded:
+         * the plaintext is withheld and finish() reports the reason */
+        return true;
+    }
+    size_t left = param->auth_buf.size() - param->auth_bufpos;
+    size_t to_copy = left < len ? left : len;
+    if (!to_copy) {
+        return true;
+    }
+    memcpy(buf, param->auth_buf.data() + param->auth_bufpos, to_copy);
+    param->auth_bufpos += to_copy;
+    *readres = to_copy;
+    if (param->auth_bufpos == param->auth_buf.size()) {
+        /* everything handed out: drop the secret buffer */
+        secure_clear(param->auth_buf.data(), param->auth_buf.size());
+        param->auth_buf.clear();
+        param->auth_bufpos = 0;
+    }
+    return true;
+}
 
 typedef struct pgp_source_signed_param_t {
     pgp_parse_handler_t *handler;    /* parsing handler with callbacks */
@@ -754,6 +832,10 @@ encrypted_src_read_aead_part(pgp_source_encrypted_param_t *param)
                 }
                 param->chunk_buflen = 0;
                 param->chunk_verified = false;
+                if (param->auth_output_only) {
+                    encrypted_auth_buf_drop(param);
+                    param->auth_output_error = RNP_ERROR_AUTHENTICATION_FAILED;
+                }
                 return false;
             }
             /* Chunk tag verified: the whole chunk's plaintext is authenticated.
@@ -797,6 +879,10 @@ encrypted_src_read_aead_part(pgp_source_encrypted_param_t *param)
                 }
                 param->chunk_buflen = 0;
                 param->chunk_verified = false;
+                if (param->auth_output_only) {
+                    encrypted_auth_buf_drop(param);
+                    param->auth_output_error = RNP_ERROR_AUTHENTICATION_FAILED;
+                }
                 return false;
             }
             param->auth_validated = true;
@@ -819,6 +905,38 @@ encrypted_src_read_aead_part(pgp_source_encrypted_param_t *param)
     param->rawbytes = 0;
     return true;
 }
+/* Authenticated-output mode for AEAD/SEIPD v2: decrypt all chunks into auth_buf and
+ * release nothing until the summary tag is verified (or report the failure). */
+static bool
+encrypted_src_read_aead_held(pgp_source_encrypted_param_t *param,
+                             void *                        buf,
+                             size_t                        len,
+                             size_t *                      readres)
+{
+    *readres = 0;
+    while (!param->auth_validated && !param->auth_output_error) {
+        if (!encrypted_src_read_aead_part(param)) {
+            if (!param->auth_output_error) {
+                /* a stream that cannot be read to its final tag cannot be authenticated */
+                encrypted_auth_buf_drop(param);
+                param->auth_output_error = RNP_ERROR_AUTHENTICATION_FAILED;
+            }
+            break;
+        }
+        size_t have = param->cachelen - param->cachepos;
+        if (have) {
+            if (!encrypted_auth_buf_append(param, param->cache + param->cachepos, have)) {
+                break;
+            }
+            param->cachepos = param->cachelen = 0;
+        }
+    }
+    if (param->auth_output_error) {
+        return true;
+    }
+    param->auth_buf_released = true;
+    return encrypted_auth_buf_read(param, buf, len, readres);
+}
 #endif
 
 static bool
@@ -827,7 +945,10 @@ encrypted_src_read_aead(pgp_source_t *src, void *buf, size_t len, size_t *read)
 #if !defined(ENABLE_AEAD)
     return false;
 #else
-    auto   param = (pgp_source_encrypted_param_t *) src->param;
+    auto param = (pgp_source_encrypted_param_t *) src->param;
+    if (param->auth_output_only) {
+        return encrypted_src_read_aead_held(param, buf, len, read);
+    }
     size_t left = len;
 
     do {
@@ -859,6 +980,100 @@ encrypted_src_read_aead(pgp_source_t *src, void *buf, size_t len, size_t *read)
 #endif
 }
 
+/* Decrypt the whole CFB packet into auth_buf without releasing plaintext, then verify
+ * the MDC. Returns false only on an internal read or format error; an authentication
+ * failure or an exceeded limit is recorded in auth_output_error and reported from
+ * encrypted_src_finish(). */
+static bool
+encrypted_decrypt_cfb_held(pgp_source_encrypted_param_t *param)
+{
+    std::vector<uint8_t> buf(PGP_INPUT_CACHE_SIZE);
+    for (;;) {
+        size_t read = 0;
+        if (!param->pkt.readsrc->read(buf.data(), buf.size(), &read)) {
+            /* the stream cannot be read to its MDC, so it cannot be authenticated */
+            RNP_LOG("failed to read the encrypted data");
+            encrypted_auth_buf_drop(param);
+            param->auth_output_error = RNP_ERROR_AUTHENTICATION_FAILED;
+            return true;
+        }
+        if (!read) {
+            /* the input ended without a verified MDC; finish() reports it */
+            return true;
+        }
+
+        bool    parsemdc = false;
+        uint8_t mdcbuf[MDC_V1_SIZE];
+        if (param->auth_type == rnp::AuthType::MDC) {
+            size_t mdcread = 0;
+            /* make sure there are always 22 bytes left on input */
+            if (!param->pkt.readsrc->peek(mdcbuf, MDC_V1_SIZE, &mdcread) ||
+                (mdcread + read < MDC_V1_SIZE)) {
+                RNP_LOG("wrong mdc read state");
+                encrypted_auth_buf_drop(param);
+                param->auth_output_error = RNP_ERROR_AUTHENTICATION_FAILED;
+                return true;
+            }
+            if (mdcread < MDC_V1_SIZE) {
+                param->pkt.readsrc->skip(mdcread);
+                size_t mdcsub = MDC_V1_SIZE - mdcread;
+                memmove(&mdcbuf[mdcsub], mdcbuf, mdcread);
+                memcpy(mdcbuf, buf.data() + read - mdcsub, mdcsub);
+                read -= mdcsub;
+                parsemdc = true;
+            }
+        }
+
+        pgp_cipher_cfb_decrypt(&param->decrypt, buf.data(), buf.data(), read);
+
+        if (param->auth_type == rnp::AuthType::MDC) {
+            try {
+                param->mdc->add(buf.data(), read);
+            } catch (const std::exception &e) {
+                /* LCOV_EXCL_START */
+                RNP_LOG("mdc update failed: %s", e.what());
+                return false;
+                /* LCOV_EXCL_END */
+            }
+        }
+        if (!encrypted_auth_buf_append(param, buf.data(), read)) {
+            return true;
+        }
+
+        if (parsemdc) {
+            try {
+                pgp_cipher_cfb_decrypt(&param->decrypt, mdcbuf, mdcbuf, MDC_V1_SIZE);
+                pgp_cipher_cfb_finish(&param->decrypt);
+                param->mdc->add(mdcbuf, 2);
+                uint8_t hash[PGP_SHA1_HASH_SIZE] = {0};
+                param->mdc->finish(hash);
+                param->mdc = nullptr;
+
+                if ((mdcbuf[0] != MDC_PKT_TAG) || (mdcbuf[1] != MDC_V1_SIZE - 2)) {
+                    RNP_LOG("mdc header check failed");
+                    encrypted_auth_buf_drop(param);
+                    param->auth_output_error = RNP_ERROR_AUTHENTICATION_FAILED;
+                    return true;
+                }
+                if (memcmp(&mdcbuf[2], hash, PGP_SHA1_HASH_SIZE) != 0) {
+                    RNP_LOG("mdc hash check failed");
+                    encrypted_auth_buf_drop(param);
+                    param->auth_output_error = RNP_ERROR_AUTHENTICATION_FAILED;
+                    return true;
+                }
+            } catch (const std::exception &e) {
+                /* LCOV_EXCL_START */
+                RNP_LOG("mdc update failed: %s", e.what());
+                return false;
+                /* LCOV_EXCL_END */
+            }
+            param->auth_validated = true;
+            param->auth_buf_released = true;
+            return true;
+        }
+    }
+}
+
 static bool
 encrypted_src_read_cfb(pgp_source_t *src, void *buf, size_t len, size_t *readres)
 {
@@ -870,6 +1085,15 @@ encrypted_src_read_cfb(pgp_source_t *src, void *buf, size_t len, size_t *readres
     if (src->eof_) {
         *readres = 0;
         return true;
+    }
+
+    if (param->auth_output_only) {
+        if (!param->auth_buf_released && !param->auth_output_error) {
+            if (!encrypted_decrypt_cfb_held(param)) {
+                return false;
+            }
+        }
+        return encrypted_auth_buf_read(param, buf, len, readres);
     }
 
     size_t read;
@@ -943,11 +1167,12 @@ encrypted_src_finish(pgp_source_t *src)
     pgp_source_encrypted_param_t *param = (pgp_source_encrypted_param_t *) src->param;
 
 #if defined(ENABLE_AEAD)
-    if (!param->auth_validated && (param->auth_type == rnp::AuthType::AEADv1
+    if (!param->auth_validated && !param->auth_output_only &&
+        (param->auth_type == rnp::AuthType::AEADv1
 #if defined(ENABLE_CRYPTO_REFRESH)
-                                   || param->auth_type == rnp::AuthType::AEADv2
+         || param->auth_type == rnp::AuthType::AEADv2
 #endif
-                                   )) {
+         )) {
         /* The message may end with a Padding packet, which ends the
          * Optionally Padded Message: no reader then pulls the final AEAD
          * chunk and its summary tag, leaving the auth unvalidated even for
@@ -965,6 +1190,9 @@ encrypted_src_finish(pgp_source_t *src)
         bool validated = (param->auth_type != rnp::AuthType::None) && param->auth_validated;
         param->handler->on_decryption_done(validated, param->handler->param);
     }
+    if (param->auth_output_error) {
+        return param->auth_output_error;
+    }
     if ((param->auth_type == rnp::AuthType::None) || param->auth_validated) {
         return RNP_SUCCESS;
     }
@@ -979,7 +1207,7 @@ encrypted_src_finish(pgp_source_t *src)
         RNP_LOG("auth was not validated");
         break;
     }
-    return RNP_ERROR_BAD_STATE;
+    return param->auth_output_only ? RNP_ERROR_AUTHENTICATION_FAILED : RNP_ERROR_BAD_STATE;
 }
 
 static void
@@ -2796,6 +3024,10 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
     src->param = param;
     param->pkt.readsrc = readsrc;
     param->handler = handler;
+    if (handler->ctx) {
+        param->auth_output_only = handler->ctx->authenticated_output;
+        param->auth_output_limit = handler->ctx->max_auth_output;
+    }
 
     src->raw_close = encrypted_src_close;
     src->raw_finish = encrypted_src_finish;
@@ -2841,6 +3073,14 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
         if (handler->on_decryption_info) {
             handler->on_decryption_info(false, PGP_AEAD_NONE, PGP_SA_UNKNOWN, handler->param);
         }
+        errcode = RNP_ERROR_DECRYPT_FAILED;
+        goto finish;
+    }
+
+    /* The authenticated-output mode cannot make a guarantee for a packet without
+     * integrity protection, so refuse it even when it is otherwise allowed. */
+    if ((param->auth_type == rnp::AuthType::None) && param->auth_output_only) {
+        RNP_LOG("Authenticated output requires an integrity-protected encrypted packet.");
         errcode = RNP_ERROR_DECRYPT_FAILED;
         goto finish;
     }
@@ -3352,6 +3592,14 @@ init_packet_sequence(pgp_processing_ctx_t &ctx, pgp_source_t &src)
     while (1) {
         uint8_t ptag = 0;
         if (!lsrc->peek_eq(&ptag, 1)) {
+            if (lsrc->type == PGP_STREAM_ENCRYPTED) {
+                /* The authenticated-output mode can fail here, when reading the
+                 * decrypted data for the packet tag, before finish() runs. */
+                auto *eparam = (pgp_source_encrypted_param_t *) lsrc->param;
+                if (eparam && eparam->auth_output_error) {
+                    return eparam->auth_output_error;
+                }
+            }
             RNP_LOG("cannot read packet tag");
             /* The input of a detached verification is the signature file itself, so an
              * input without a single packet is a malformed signature file (issue #1045). */

@@ -25,6 +25,9 @@ Write verification results to VERIFICATIONS.
 *--verify-with* CERTS:::
 Verify signatures using CERTS.
 
+*--authenticated-output*:::
+Hold decrypted output in memory until its integrity is verified (4 MiB limit).
+
 *--verify-not-before* DATE:::
 Ignore signatures created before DATE.
 

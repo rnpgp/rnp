@@ -85,6 +85,9 @@ Decrypt and output data, verifying signatures.
 *--allow-unprotected*:::
 Allow decryption of data without integrity protection.
 
+*--authenticated-output*:::
+Hold decrypted output in memory until its integrity is verified (4 MiB limit).
+
 *-v*, *--verify*:::
 Verify signatures, without outputting data.
 

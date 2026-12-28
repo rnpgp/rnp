@@ -110,6 +110,8 @@
     "allow-legacy-encryption" /* Allow deprecated PKCS#1 v1.5 public-key encryption */
 #define CFG_ALLOW_HIDDEN "allow-hidden"           /* allow hidden recipients */
 #define CFG_ALLOW_UNPROTECTED "allow-unprotected" /* allow SED packets without MDC */
+#define CFG_AUTHENTICATED_OUTPUT \
+    "authenticated-output" /* hold decrypted output until its integrity is verified */
 #define CFG_SECURITY_PROFILE \
     "security-profile" /* security preset: classical, hybrid, pq-only */
 

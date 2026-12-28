@@ -223,6 +223,7 @@ struct RnpOptions {
     bool allow_legacy_encryption = false;
     bool allow_hidden = false;
     bool allow_unprotected = false;
+    bool authenticated_output = false;
     bool coredumps = false;
     bool v3_pkesk_only = false;
     bool enable_v6_skesk = false;
@@ -261,6 +262,7 @@ struct SopOptions {
     bool signing_only = false;
     bool revoke_deprecated_keys = false;
     bool no_added_capabilities = false;
+    bool authenticated_output = false;
 
     bool has_signatures_out = false;
     bool has_micalg_out = false;
