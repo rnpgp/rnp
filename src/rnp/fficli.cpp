@@ -1304,10 +1304,10 @@ cli_rnp_t::add_new_subkey(const std::string &key)
     }
     {
         size_t       mark = cli_rnp_policy_decision_mark(this);
-        rnp_result_t gret = rnp_op_generate_execute(genkey);
-        if (gret || rnp_op_generate_get_key(genkey, &subkey)) {
+        rnp_result_t gen_res = rnp_op_generate_execute(genkey);
+        if (gen_res || rnp_op_generate_get_key(genkey, &subkey)) {
             ERR_MSG("Subkey generation failed.");
-            if (gret == RNP_ERROR_DEPRECATED_ALGORITHM) {
+            if (gen_res == RNP_ERROR_DEPRECATED_ALGORITHM) {
                 cli_rnp_policy_rejection_hint(
                   this, mark, "generate-key", lcfg.get_cstr(CFG_KG_SUBKEY_ALG));
             }
@@ -2000,11 +2000,11 @@ cli_rnp_generate_key(cli_rnp_t *rnp, const char *username)
     fprintf(rnp->userio_out, "Generating a new key...\n");
     {
         size_t       mark = cli_rnp_policy_decision_mark(rnp);
-        rnp_result_t gret = rnp_op_generate_execute(genkey);
-        if (gret || rnp_op_generate_get_key(genkey, &primary)) {
+        rnp_result_t gen_res = rnp_op_generate_execute(genkey);
+        if (gen_res || rnp_op_generate_get_key(genkey, &primary)) {
             ERR_MSG("Primary key generation failed.");
-            if ((gret == RNP_ERROR_DEPRECATED_ALGORITHM) ||
-                (gret == RNP_ERROR_SIG_WEAK_HASH)) {
+            if ((gen_res == RNP_ERROR_DEPRECATED_ALGORITHM) ||
+                (gen_res == RNP_ERROR_SIG_WEAK_HASH)) {
                 cli_rnp_policy_rejection_hint(
                   rnp, mark, "generate-key", cfg.get_cstr(CFG_KG_PRIMARY_ALG));
             }
@@ -2054,11 +2054,11 @@ cli_rnp_generate_key(cli_rnp_t *rnp, const char *username)
 #endif
     {
         size_t       mark = cli_rnp_policy_decision_mark(rnp);
-        rnp_result_t gret = rnp_op_generate_execute(genkey);
-        if (gret || rnp_op_generate_get_key(genkey, &subkey)) {
+        rnp_result_t gen_res = rnp_op_generate_execute(genkey);
+        if (gen_res || rnp_op_generate_get_key(genkey, &subkey)) {
             ERR_MSG("Subkey generation failed.");
-            if ((gret == RNP_ERROR_DEPRECATED_ALGORITHM) ||
-                (gret == RNP_ERROR_SIG_WEAK_HASH)) {
+            if ((gen_res == RNP_ERROR_DEPRECATED_ALGORITHM) ||
+                (gen_res == RNP_ERROR_SIG_WEAK_HASH)) {
                 cli_rnp_policy_rejection_hint(
                   rnp, mark, "generate-key", cfg.get_cstr(CFG_KG_SUBKEY_ALG));
             }
@@ -2105,11 +2105,11 @@ cli_rnp_generate_key(cli_rnp_t *rnp, const char *username)
 #endif
         {
             size_t       mark = cli_rnp_policy_decision_mark(rnp);
-            rnp_result_t gret = rnp_op_generate_execute(genkey);
-            if (gret || rnp_op_generate_get_key(genkey, &subkey2)) {
+            rnp_result_t gen_res = rnp_op_generate_execute(genkey);
+            if (gen_res || rnp_op_generate_get_key(genkey, &subkey2)) {
                 ERR_MSG("Subkey generation failed.");
-                if ((gret == RNP_ERROR_DEPRECATED_ALGORITHM) ||
-                    (gret == RNP_ERROR_SIG_WEAK_HASH)) {
+                if ((gen_res == RNP_ERROR_DEPRECATED_ALGORITHM) ||
+                    (gen_res == RNP_ERROR_SIG_WEAK_HASH)) {
                     cli_rnp_policy_rejection_hint(
                       rnp, mark, "generate-key", cfg.get_cstr(CFG_KG_SUBKEY_2_ALG));
                 }
