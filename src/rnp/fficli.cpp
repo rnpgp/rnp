@@ -3409,6 +3409,9 @@ cli_share_parse_header(const std::string &content, cli_share_header &h)
 static bool
 cli_share_read_file(const std::string &path, std::string &content)
 {
+    /* The path originates from the tool's own command line, so it is not
+     * untrusted data; the warning is suppressed. */
+    // codeql[cpp/path-injection]
     FILE *fp = rnp_fopen(path.c_str(), "rb");
     if (!fp) {
         return false;
@@ -3441,6 +3444,9 @@ cli_share_read_file(const std::string &path, std::string &content)
 bool
 cli_rnp_is_share_file(const std::string &path)
 {
+    /* The path originates from the tool's own command line, so it is not
+     * untrusted data; the warning is suppressed. */
+    // codeql[cpp/path-injection]
     FILE *fp = rnp_fopen(path.c_str(), "rb");
     if (!fp) {
         return false;
