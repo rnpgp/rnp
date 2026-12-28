@@ -326,6 +326,7 @@ enum class RnpkeysCommand {
     RemoveKey,
     EditKey,
     ShowPhoto,
+    Audit,
     Help,
     Version,
 };
@@ -353,6 +354,7 @@ struct RnpkeysOptions {
     bool allow_weak_hash = false;
     bool allow_sha1_key_sigs = false;
     bool verbose = false;
+    bool json = false;
     bool coredumps = false;
 
     Optional<int>         numbits;

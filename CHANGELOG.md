@@ -33,6 +33,14 @@
   in `MANIFEST.txt`. The static Botan link defines `BOTAN_DLL` empty, so
   the Windows + Botan prebuilt is part of the release matrix again. The
   x64 Release bundle keeps its name and location. (#2857)
+* Add `rnpkeys --audit [key...]` (with `--json`) to evaluate keys against the
+  active security profile and report hygiene findings with severities and
+  one-line remediations: legacy self-signature hashes, missing or excessive
+  expiration, weak key sizes and curves, revoked or expired keys still marked
+  for new operations, unknown critical subpackets or notations, inconsistent
+  key flags, profile-rejected key algorithms, and version 4 keys without a
+  post-quantum path. Exit status is 0 for a clean audit, 1 for warnings, and 2
+  for failures; the JSON report has a documented schema (#2843).
 * Make the security profile action-aware: add `RNP_SECURITY_SIGN_KEY`,
   `RNP_SECURITY_SIGN_DATA`, `RNP_SECURITY_ENCRYPT`, `RNP_SECURITY_DECRYPT` and
   `RNP_SECURITY_GENERATE_KEY` flags (and matching `SecurityAction` values) so

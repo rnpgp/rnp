@@ -2,12 +2,12 @@
 .\"     Title: rnpkeys
 .\"    Author: RNP
 .\" Generator: Asciidoctor 2.0.26
-.\"      Date: 2026-12-20
+.\"      Date: 2026-12-28
 .\"    Manual: RNP Manual
 .\"    Source: RNP 0.18.1
 .\"  Language: English
 .\"
-.TH "RNPKEYS" "1" "2026-12-20" "RNP 0.18.1" "RNP Manual"
+.TH "RNPKEYS" "1" "2026-12-28" "RNP 0.18.1" "RNP Manual"
 .ie \n(.g .ds Aq \(aq
 .el       .ds Aq '
 .ss \n[.ss] 0
@@ -265,6 +265,60 @@ Additional options:
 \fB\-\-with\-sigs\fP
 .RS 4
 Additionally display signatures of listed keys.
+.RE
+.RE
+.SS "KEYRING AUDIT"
+.sp
+\fB\-\-audit\fP [\fIKEY\fP.\|.\|._]
+.RS 4
+Evaluate each selected key (and its subkeys) in the keyring against the active
+security profile and report findings with a severity and a one\-line remediation.
+\fIKEY\fP filters are key ids, fingerprints, user ids, or search patterns; without a
+filter every key in the keyring is audited.
+.br
+.sp
+The checks cover legacy hash algorithms in self\-signatures (for example SHA\-1
+and MD5, as judged by the active security profile at the signature creation
+time), missing or very long key expiration (over 50 years), weak key sizes and
+curves, revoked or expired keys that are still marked for new operations,
+unknown critical subpackets or critical notations, inconsistent key flags, key
+algorithms rejected by the security profile, and version 4 (or older) keys
+without a post\-quantum algorithm or path.
+.br
+.sp
+The audit queries the same security profile rule engine as the library
+(\f(CRrnp_get_security_rule()\fP), so runtime rules, presets, and option overrides
+such as \fB\-\-allow\-sha1\-key\-sigs\fP or \fB\-\-allow\-weak\-hash\fP affect the audit in the
+same way as key and signature operations.
+.br
+.sp
+Output is human\-readable by default, or JSON with \fB\-\-json\fP. The JSON document
+format is documented in the Keyring Audit chapter of the RNP documentation and
+in \f(CRdocs/keyring\-audit\-schema.json\fP.
+.br
+.sp
+The exit status is \fB0\fP when an audit is clean, \fB1\fP when the worst finding is a
+warning, and \fB2\fP when the worst finding is a failure (or when the audit cannot
+run, for example when a key filter matches no key). See \fBEXIT STATUS\fP below.
+.br
+.sp
+Additional options:
+.sp
+\fB\-\-json\fP
+.RS 4
+Print the audit report as a JSON document instead of text.
+.RE
+.sp
+\fB\-\-userid\fP \fIFILTER\fP
+.RS 4
+Audit keys matching the specified user id filter in addition to any \fIKEY\fP
+arguments.
+.RE
+.sp
+\fB\-\-current\-time\fP \fITIME\fP
+.RS 4
+Evaluate expiration and security rules at the specified time instead of the
+current system time.
 .RE
 .RE
 .SS "KEY GENERATION"
@@ -908,6 +962,13 @@ Print additional information about the ongoing operation.
 During the key import \fBrnpkeys\fP reports the number of the key it is about to process, and
 names the last successfully processed key if the import stops in the middle of the input.
 .RE
+.sp
+\fB\-\-json\fP
+.RS 4
+Print machine\-readable JSON output. Currently used with \fB\-\-audit\fP; see the
+\fBKEYRING AUDIT\fP section for the report contents and \f(CRdocs/keyring\-audit.adoc\fP
+for the schema.
+.RE
 .SS "Option summary"
 .sp
 \fB\-h\fP, \fB\-\-help\fP
@@ -1080,6 +1141,11 @@ Set key expiration time.
 Extract the photo ID of the key.
 .RE
 .sp
+\fB\-\-audit\fP
+.RS 4
+Audit keys against the security profile.
+.RE
+.sp
 \fB\-\-homedir\fP, \fB\-\-home\fP dir
 .RS 4
 Override home directory (default is ~/.rnp/).
@@ -1130,6 +1196,11 @@ Do not write anything to the TTY.
 Print additional information about the ongoing operation.
 .RE
 .sp
+\fB\-\-json\fP
+.RS 4
+Print machine\-readable JSON output (with \-\-audit).
+.RE
+.sp
 \fB\-\-current\-time\fP time
 .RS 4
 Override system\(cqs time.
@@ -1163,13 +1234,20 @@ Allow core dumps instead of disabling them.
 .sp
 \fI0\fP
 .RS 4
-Success.
+Success. For \fB\-\-audit\fP, all audited keys are clean.
 .RE
 .sp
 \fI1\fP
 .RS 4
 Failure, including command\-line syntax errors, invalid option values,
-conflicting commands, and initialization errors.
+conflicting commands, and initialization errors. For \fB\-\-audit\fP, the worst
+finding is a warning and there are no failures.
+.RE
+.sp
+\fI2\fP
+.RS 4
+Returned by \fB\-\-audit\fP when the worst finding is a failure, or when the audit
+cannot run (for example when a requested key filter matches no key).
 .RE
 .sp
 \fINon\-zero\fP

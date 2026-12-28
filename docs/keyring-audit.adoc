@@ -1,0 +1,203 @@
+= Keyring hygiene audit
+
+:toc:
+
+== Overview
+
+`rnpkeys --audit [KEY...]` evaluates keys in the keyring and reports hygiene
+findings, each with a severity and a one-line remediation. The audit queries
+the active security profile with the same rule engine used for key and
+signature operations (`rnp_get_security_rule()`), so the audit and the
+profile cannot disagree. Runtime rules, security presets, `--current-time`,
+and option overrides such as `--allow-sha1-key-sigs` and `--allow-weak-hash`
+are reflected in the audit exactly as they are in library operations.
+
+Without arguments, every key in the keyring is audited. `KEY` arguments are
+key ids, fingerprints, user ids, or search patterns, as accepted by
+`--list-keys`. `--userid` filters are combined with any positional filters.
+A filter that matches no key is an audit error.
+
+== Usage
+
+[source,console]
+----
+rnpkeys --audit
+rnpkeys --audit --json
+rnpkeys --audit --current-time 2025-07-01 alice@example.com
+----
+
+Text output prints one block per primary key:
+
+----
+Key <fingerprint> (<userid>): <clean|warning|failure>
+  <severity>: <check>: <message>
+    remediation: <one-line remediation>
+Audited N key(s): M finding(s) (F failure(s), W warning(s)).
+----
+
+JSON output is documented by the JSON Schema
+`docs/keyring-audit-schema.json` (`schema_version` 1).
+
+== Checks
+
+[cols="1,1,3",options="header"]
+|===
+| Check | Severity | Description
+
+| `legacy_hash`
+| failure
+| A self-issued signature uses a hash algorithm that the security profile
+  marks `insecure` or `prohibited` for key verification at the signature
+  creation time (for example SHA-1 created after 2024-01-19 or MD5 created
+  after 2012-01-01 under the default profile). Historical signatures that
+  the profile accepts at the default level are not reported.
+
+| `weak_algorithm`
+| failure
+| The key algorithm is marked `insecure` or `prohibited` by the security
+  profile for one of the usages declared in the key flags (certify, sign,
+  encrypt, or authenticate). Under the default profile this reports RSA and
+  ElGamal keys used for new encryption, and FIPS builds also report
+  non-approved algorithms.
+
+| `weak_key_size`
+| warning or failure
+| RSA, DSA, or ElGamal key sizes below 3072 bits are warnings and below 2048
+  bits are failures. Other algorithms report sizes only when the algorithm
+  exposes one.
+
+| `weak_curve`
+| warning
+| The key uses an elliptic curve outside the recommended set: NIST P-256,
+  NIST P-384, NIST P-521, brainpoolP384r1, brainpoolP512r1, Ed25519, Ed448,
+  Curve25519, and Curve448. This reports brainpoolP256r1, secp256k1, and
+  SM2 P-256.
+
+| `missing_expiration`
+| warning
+| No expiration is set. A subkey without its own expiration is not reported
+  when its primary key has a finite expiration, because the subkey is bounded
+  by the primary key.
+
+| `excessive_expiration`
+| warning
+| The expiration exceeds 50 years.
+
+| `revoked_key`
+| failure
+| The key is revoked but its key flags still mark it for use in new
+  operations.
+
+| `expired_key`
+| failure
+| The key has expired but its key flags still mark it for use in new
+  operations.
+
+| `unknown_critical_notation`
+| failure
+| A key signature contains a critical notation in its hashed area. Critical
+  notations are unsupported by the library and invalidate the signature;
+  critical notations in the unhashed area are ignored.
+
+| `unknown_critical_subpacket`
+| failure
+| A key signature contains an unhandled critical subpacket in its hashed
+  area, such as an unknown, reserved, private, or raw-only subpacket type.
+  The handled type set matches the library subpacket metadata table.
+
+| `inconsistent_key_flags`
+| warning
+| The key flags declare a usage the key algorithm cannot perform, or a subkey
+  declares certification usage, which only a primary key may perform.
+
+| `no_post_quantum_path`
+| warning
+| A version 4 (or older) key has no post-quantum algorithm in the primary key
+  or its subkeys. A version 6 key, or a version 4 key with a post-quantum
+  subkey such as ML-KEM-768+X25519, is considered to have a path and is not
+  reported.
+|===
+
+Findings for subkeys carry the subkey fingerprint in the `fingerprint` field
+and are collected in the report of their primary key. Keys are sorted by
+primary fingerprint and findings are emitted in a deterministic order.
+
+== Exit status
+
+[cols="1,3",options="header"]
+|===
+| Status | Meaning
+
+| `0`
+| All audited keys are clean.
+
+| `1`
+| The worst finding is a warning; there are no failures.
+
+| `2`
+| The worst finding is a failure, or the audit cannot run (for example an
+  unknown key filter). General command-line and initialization errors still
+  return `2` for `--audit`.
+|===
+
+== JSON report
+
+The JSON document has the following shape (full schema:
+`keyring-audit-schema.json`):
+
+[source,json]
+----
+{
+  "schema_version": 1,
+  "keys": [
+    {
+      "fingerprint": "0123456789ABCDEF...",
+      "keyid": "0123456789ABCDEF",
+      "userids": ["alice@example.com"],
+      "version": 4,
+      "algorithm": "RSA",
+      "bits": 2048,
+      "creation": 1735689600,
+      "expiration": 31536000,
+      "key_flags": 3,
+      "severity": "warning",
+      "findings": [
+        {
+          "check": "weak_key_size",
+          "severity": "warning",
+          "fingerprint": "0123456789ABCDEF...",
+          "message": "RSA key size 2048 bits is below the recommended 3072 bits",
+          "remediation": "Use a key of at least 3072 bits, or migrate to Ed25519 or ML-DSA-65+Ed25519."
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "keys": 1,
+    "findings": 1,
+    "warnings": 1,
+    "failures": 0,
+    "severity": "warning"
+  }
+}
+----
+
+Fields:
+
+* `schema_version`: integer, currently `1`.
+* `keys`: array of audited primary keys, sorted by `fingerprint`.
+  * `fingerprint`, `keyid`: uppercase hex strings.
+  * `userids`: array of User ID strings.
+  * `version`: key packet version.
+  * `algorithm`: canonical rnp algorithm name.
+  * `bits`: key size in bits, omitted when unavailable.
+  * `curve`: curve name, omitted for non-elliptic-curve keys.
+  * `creation`, `expiration`: Unix timestamp and expiration in seconds after
+    creation (`0` means no expiration).
+  * `key_flags`: key flags value from the self-signature or binding.
+  * `severity`: worst severity of the key (`clean`, `warning`, or `failure`).
+  * `findings`: array of finding objects with `check`, `severity`
+    (`warning` or `failure`), `fingerprint` of the affected key or subkey,
+    `message`, and `remediation`.
+* `summary`: aggregate `keys`, `findings`, `warnings`, `failures`, and
+  `severity`.

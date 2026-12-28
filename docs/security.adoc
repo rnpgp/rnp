@@ -36,6 +36,10 @@ and key generation (`RNP_SECURITY_GENERATE_KEY`). Rules without an action flag
 apply to every action. Public-key algorithm names (`RSA`, `ELGAMAL`) cover all
 OpenPGP algorithm identifiers of that family.
 
+The `rnpkeys --audit` command evaluates a keyring against the same active
+profile and reports hygiene findings and exit codes; see
+link:keyring-audit.adoc[Keyring hygiene audit].
+
 Default behavior relevant to interoperability and migration:
 
 * Legacy PKCS#1 v1.5 public-key encryption (RSA and ElGamal PKESK) is

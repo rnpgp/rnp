@@ -406,6 +406,13 @@ rnp_cmd(cli_rnp_t *rnp, optdefs_t cmd, const char *f)
         }
         return rnp->show_photo(f);
     }
+    case CMD_AUDIT: {
+        std::vector<std::string> filters;
+        if (f) {
+            filters.push_back(f);
+        }
+        return rnpkeys_audit(rnp, filters, rnp->cfg().get_bool(CFG_JSON), stdout) == 0;
+    }
     case CMD_VERSION:
         cli_rnp_print_praise();
         return true;

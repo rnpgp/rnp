@@ -219,6 +219,23 @@ rnp --verify-cat --source=${filename} --homedir=${keyringdir} ${filename}.sig
 ----
 
 
+== Auditing keyrings
+
+`rnpkeys --audit` evaluates keys against the active security profile and
+prints findings with a severity and a one-line remediation. Use `--json` for
+a machine-readable report and inspect the exit status in scripts and CI
+(`0` clean, `1` warnings, `2` failures):
+
+[source,console]
+----
+rnpkeys --homedir=${keyringdir} --audit
+rnpkeys --homedir=${keyringdir} --audit --json
+----
+
+See link:keyring-audit.adoc[Keyring hygiene audit] for the list of checks,
+the exit codes, and the JSON schema.
+
+
 == Check version
 
 The output of `rnp --version` contains the `git` hash of the version

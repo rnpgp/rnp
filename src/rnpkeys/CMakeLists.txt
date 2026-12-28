@@ -49,6 +49,7 @@ endif()
 
 # for the headers
 add_executable(rnpkeys
+  audit.cpp
   rnpkeys.cpp
   ../cli/cli_options.cpp
   tui.cpp
