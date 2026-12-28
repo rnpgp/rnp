@@ -390,11 +390,15 @@ KeyStore::add_key(Key &srckey)
         RNP_LOG_KEY("Failed to refresh key %s data", &srckey);
     }
     /* Revalidate non-self revocations for all keys in keyring, as added_key key could be a
-     * revoker. This must happen even when validation is deferred: a key restored from the
-     * keyring cache may be revoked by a revoker loaded later. Should not be time-consuming
-     * as `validate_desig_revokes()` has early exit. */
+     * revoker. This must happen even when validation is deferred: a validated key restored
+     * from the keyring cache may be revoked by a revoker loaded later. Unvalidated deferred
+     * keys resolve designated revokers when they are validated on demand against the full
+     * keyring. Should not be time-consuming as `validate_desig_revokes()` has early exit. */
     for (auto &key : keys) {
         if (&key == added_key) {
+            continue;
+        }
+        if (defer_validation && !key.validated()) {
             continue;
         }
         if (key.validate_desig_revokes(*this)) {
@@ -765,6 +769,9 @@ KeyStore::~KeyStore()
 void
 KeyStore::ensure_validated(Key &key)
 {
+    if (disable_validation) {
+        return;
+    }
     if (!key.validated()) {
         key.revalidate(*this);
     }
