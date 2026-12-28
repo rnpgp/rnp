@@ -27,6 +27,7 @@
 #ifndef RNP_KBX_BLOB_HPP
 #define RNP_KBX_BLOB_HPP
 
+#include <memory>
 #include <vector>
 #include "repgp/repgp_def.h"
 #include "fingerprint.hpp"
@@ -162,5 +163,13 @@ class kbx_pgp_blob_t : public kbx_blob_t {
 
     bool parse();
 };
+
+namespace rnp {
+
+/** Parse a single KBX blob from its raw image. Returns nullptr when the blob is
+ *  malformed or of an unsupported type. */
+std::unique_ptr<kbx_blob_t> kbx_parse_blob(const uint8_t *image, size_t image_len);
+
+} // namespace rnp
 
 #endif

@@ -330,10 +330,10 @@ KeyStore::add_subkey(Key &srckey, Key *oldkey)
     }
 
     /* validate all added keys if not disabled */
-    if (!disable_validation && !oldkey->validated()) {
+    if (!disable_validation && !defer_validation && !oldkey->validated()) {
         oldkey->validate_subkey(primary, secctx);
     }
-    if (!oldkey->refresh_data(primary, secctx)) {
+    if (!defer_validation && !oldkey->refresh_data(primary, secctx)) {
         RNP_LOG_KEY("Failed to refresh subkey %s data", &srckey);
         RNP_LOG_KEY("primary key is %s", primary);
     }
@@ -367,7 +367,7 @@ KeyStore::add_key(Key &srckey)
             keybyfp[srckey.fp()] = std::prev(keys.end());
             *added_key = Key(srckey);
             /* primary key may be added after subkeys, so let's handle this case correctly */
-            if (!refresh_subkey_grips(*added_key)) {
+            if (!defer_validation && !refresh_subkey_grips(*added_key)) {
                 RNP_LOG_KEY("failed to refresh subkey grips for %s", added_key);
             }
         } catch (const std::exception &e) {
@@ -384,10 +384,13 @@ KeyStore::add_key(Key &srckey)
     }
 
     /* validate all added keys if not disabled or already validated */
-    if (!disable_validation && !added_key->validated()) {
+    if (!disable_validation && !defer_validation && !added_key->validated()) {
         added_key->revalidate(*this);
-    } else if (!added_key->refresh_data(secctx)) {
+    } else if (!defer_validation && !added_key->refresh_data(secctx)) {
         RNP_LOG_KEY("Failed to refresh key %s data", &srckey);
+    }
+    if (defer_validation) {
+        return added_key;
     }
     /* Revalidate non-self revocations for all keys in keyring, as added_key key could be a
      * revoker. Should not be time-consuming as `validate_desig_revokes()` has early exit. */
@@ -747,5 +750,13 @@ KeyStore::KeyStore(const std::string &_path, SecurityContext &ctx, KeyFormat _fo
 KeyStore::~KeyStore()
 {
     clear();
+}
+
+void
+KeyStore::ensure_validated(Key &key)
+{
+    if (!key.validated()) {
+        key.revalidate(*this);
+    }
 }
 } // namespace rnp

@@ -84,6 +84,14 @@
   for failed verifications, signed as detached OpenPGP signatures verifiable
   with `rnp --verify`. The schema is documented in `docs/receipts.adoc`.
   (#2841)
+* Cache the parsed metadata of GPG and KBX public keyrings in
+  `<keyring>.cache` so repeated CLI invocations skip packet parsing and
+  indexing. The cache is keyed by the keyring SHA-256 hash and the librnp
+  version, validated on every load, falls back to a full parse when stale or
+  corrupt, never stores secret key material or signature and trust status,
+  and follows the keyring permissions. It can be disabled with
+  `RNP_NO_KEYRING_CACHE=1` or `RNP_LOAD_SAVE_NO_CACHE`, and rebuilt with
+  `RNP_LOAD_SAVE_REBUILD_CACHE` or `rnpkeys --rebuild-keyring-cache`. (#2838)
 * Make the security profile action-aware: add `RNP_SECURITY_SIGN_KEY`,
   `RNP_SECURITY_SIGN_DATA`, `RNP_SECURITY_ENCRYPT`, `RNP_SECURITY_DECRYPT` and
   `RNP_SECURITY_GENERATE_KEY` flags (and matching `SecurityAction` values) so
@@ -176,6 +184,9 @@
 
 #### General
 
+* Preserve the v5/v6 public key material length and secret key length fields
+  when a key packet is copied or assigned, so v6 keys keep those fields across
+  copies. (#2838)
 * Initialize the curve and the ECDH key-derivation and key-wrap parameters of
   the elliptic-curve key material, so that copying an ECDSA key does not read
   the uninitialized ECDH fields. UndefinedBehaviorSanitizer reported the load

@@ -34,8 +34,12 @@
 
 namespace rnp {
 
+struct KeyStoreCacheAccess;
+
 /* userid, built on top of userid packet structure */
 class UserID {
+    friend struct KeyStoreCacheAccess;
+
   private:
     pgp::SigIDs sigs_; /* all signatures related to this userid */
   public:

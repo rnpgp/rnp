@@ -46,11 +46,14 @@ using SignatureMap = std::unordered_map<pgp::SigID, Signature>;
 class KeyStore;
 class CertParams;
 class BindingParams;
+struct KeyStoreCacheAccess;
 
 enum class KeyFormat : int { Unknown, GPG, KBX, G10 };
 
 /* describes a user's key */
 class Key {
+    friend struct KeyStoreCacheAccess;
+
   private:
     SignatureMap        sigs_map_; /* map with subsigs stored by their id */
     pgp::SigIDs         sigs_;     /* subsig ids to lookup actual sig in map */

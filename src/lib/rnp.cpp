@@ -73,6 +73,7 @@
 #include "ffi-priv-types.h"
 #include "file-utils.h"
 #include "sec_policy.hpp"
+#include "librekey/key_store_cache.h"
 
 using rnp::ffi::extract_flag;
 using rnp::ffi::flags_to_key_type;
@@ -98,6 +99,8 @@ using rnp::ffi::parse_ks_format;
 static rnp::Key *get_key_require_public(rnp_key_handle_t handle);
 static rnp::Key *get_key_prefer_public(rnp_key_handle_t handle);
 static rnp::Key *get_key_require_secret(rnp_key_handle_t handle);
+static void      ensure_key_validated(rnp_ffi_t ffi, rnp::Key *key);
+static void      ensure_key_validated(rnp_key_handle_t handle, rnp::Key *key);
 
 static bool rnp_password_cb_bounce(const pgp_password_ctx_t *ctx,
                                    char *                    password,
@@ -140,7 +143,9 @@ static rnp::Key *
 ffi_key_provider(const pgp_key_request_ctx_t *ctx, void *userdata)
 {
     rnp_ffi_t ffi = (rnp_ffi_t) userdata;
-    return find_key(ffi, ctx->search, ctx->secret, true);
+    rnp::Key *key = find_key(ffi, ctx->search, ctx->secret, true);
+    ensure_key_validated(ffi, key);
+    return key;
 }
 
 static const id_str_pair sig_type_map[] = {{PGP_SIG_BINARY, "binary"},
@@ -2026,7 +2031,12 @@ try {
 FFI_GUARD
 
 static rnp_result_t
-load_keys_from_input(rnp_ffi_t ffi, rnp_input_t input, rnp::KeyStore *store, bool skipbad)
+load_keys_from_input(rnp_ffi_t      ffi,
+                     rnp_input_t    input,
+                     rnp::KeyStore *store,
+                     bool           skipbad,
+                     bool           no_cache,
+                     bool           rebuild_cache)
 {
     rnp::KeyProvider        chained(rnp_key_provider_store, store);
     const rnp::KeyProvider *key_providers[] = {&chained, &ffi->key_provider, NULL};
@@ -2041,9 +2051,23 @@ load_keys_from_input(rnp_ffi_t ffi, rnp_input_t input, rnp::KeyStore *store, boo
         return RNP_SUCCESS;
     }
 
+    const bool cache_allowed =
+      !no_cache && !rnp::KeyStoreCache::disabled_by_env() && !input->path.empty() &&
+      ((store->format == rnp::KeyFormat::GPG) || (store->format == rnp::KeyFormat::KBX));
+    if (cache_allowed && !rebuild_cache) {
+        if (rnp::KeyStoreCache::load(input->path, *store)) {
+            return RNP_SUCCESS;
+        }
+        store->clear();
+        store->defer_validation = false;
+    }
+
     // load the keys
     if (!store->load(input->src, &key_provider, skipbad)) {
         return RNP_ERROR_BAD_FORMAT;
+    }
+    if (cache_allowed) {
+        (void) rnp::KeyStoreCache::save(input->path, *store);
     }
     return RNP_SUCCESS;
 }
@@ -2070,8 +2094,13 @@ key_needs_conversion(const rnp::Key *key, const rnp::KeyStore *store)
 }
 
 static rnp_result_t
-do_load_keys(
-  rnp_ffi_t ffi, rnp_input_t input, rnp::KeyFormat format, key_type_t key_type, bool skipbad)
+do_load_keys(rnp_ffi_t      ffi,
+             rnp_input_t    input,
+             rnp::KeyFormat format,
+             key_type_t     key_type,
+             bool           skipbad,
+             bool           no_cache,
+             bool           rebuild_cache)
 {
     // create a temporary key store to hold the keys
     std::unique_ptr<rnp::KeyStore> tmp_store;
@@ -2084,10 +2113,38 @@ do_load_keys(
     }
 
     // load keys into our temporary store
-    rnp_result_t tmpret = load_keys_from_input(ffi, input, tmp_store.get(), skipbad);
+    rnp_result_t tmpret =
+      load_keys_from_input(ffi, input, tmp_store.get(), skipbad, no_cache, rebuild_cache);
     if (tmpret) {
         return tmpret;
     }
+
+    /* Keys restored from the keyring cache are added without validation: their status is
+     * computed lazily by the FFI accessors through KeyStore::ensure_validated(). */
+    struct DeferGuard {
+        rnp::KeyStore *pub;
+        rnp::KeyStore *sec;
+        bool           pub_prev;
+        bool           sec_prev;
+        bool           changed;
+        DeferGuard(rnp::KeyStore *p, rnp::KeyStore *s, bool defer)
+            : pub(p), sec(s), pub_prev(p->defer_validation), sec_prev(s->defer_validation),
+              changed(defer)
+        {
+            if (changed) {
+                pub->defer_validation = true;
+                sec->defer_validation = true;
+            }
+        }
+        ~DeferGuard()
+        {
+            if (changed) {
+                pub->defer_validation = pub_prev;
+                sec->defer_validation = sec_prev;
+            }
+        }
+    } defer_guard(ffi->pubring, ffi->secring, tmp_store->defer_validation);
+
     // go through all the loaded keys
     for (auto &key : tmp_store->keys) {
         // check that the key is the correct type and has not already been loaded
@@ -2161,7 +2218,13 @@ try {
     if (ret) {
         return ret;
     }
-    return do_load_keys(ffi, input, request.format, request.key_type, request.permissive);
+    return do_load_keys(ffi,
+                        input,
+                        request.format,
+                        request.key_type,
+                        request.permissive,
+                        request.no_cache,
+                        request.rebuild_cache);
 }
 FFI_GUARD
 
@@ -2635,6 +2698,7 @@ rnp_input_st::operator=(rnp_input_st &&input)
     app_ctx = input.app_ctx;
     input.app_ctx = NULL;
     src_directory = std::move(input.src_directory);
+    path = std::move(input.path);
     return *this;
 }
 
@@ -2669,6 +2733,7 @@ try {
             delete ob;
             return ret;
         }
+        ob->path = path;
     }
     *input = ob;
     return RNP_SUCCESS;
@@ -3095,6 +3160,7 @@ rnp_op_add_signature(rnp_ffi_t                 ffi,
             extkey = key->pub;
         }
     }
+    ensure_key_validated(key->ffi, extkey);
     auto *signkey = find_suitable_key(PGP_OP_SIGN,
                                       extkey,
                                       &key->ffi->key_provider,
@@ -3488,8 +3554,10 @@ try {
 #else
     bool       prefer_pqc = false;
 #endif
+    auto *recipient = get_key_prefer_public(handle);
+    ensure_key_validated(handle, recipient);
     auto *key = find_suitable_key(PGP_OP_ENCRYPT,
-                                  get_key_prefer_public(handle),
+                                  recipient,
                                   &handle->ffi->key_provider,
                                   false,
                                   prefer_pqc,
@@ -3497,11 +3565,8 @@ try {
                                   &op->ffi->context);
     if (!key) {
         /* distinguish a policy rejection from a genuinely unusable key */
-        if (find_suitable_key(PGP_OP_ENCRYPT,
-                              get_key_prefer_public(handle),
-                              &handle->ffi->key_provider,
-                              false,
-                              prefer_pqc)) {
+        if (find_suitable_key(
+              PGP_OP_ENCRYPT, recipient, &handle->ffi->key_provider, false, prefer_pqc)) {
             return RNP_ERROR_DEPRECATED_ALGORITHM;
         }
         return RNP_ERROR_NO_SUITABLE_KEY;
@@ -5268,6 +5333,7 @@ try {
     }
     /* Get the primary key */
     auto *primary = get_key_prefer_public(key);
+    ensure_key_validated(key, primary);
     if (!primary || !primary->is_primary() || !primary->usable_for(PGP_OP_VERIFY)) {
         FFI_LOG(key->ffi, "No valid signing primary key");
         return RNP_ERROR_BAD_PARAMETERS;
@@ -5277,6 +5343,7 @@ try {
     rnp::Key *pqc_sub = nullptr;
     if (subkey) {
         sub = get_key_prefer_public(subkey);
+        ensure_key_validated(subkey, sub);
         if (!sub || sub->is_primary() || !sub->usable_for(PGP_OP_ENCRYPT)) {
             FFI_LOG(key->ffi, "No encrypting subkey");
             return RNP_ERROR_KEY_NOT_FOUND;
@@ -5704,6 +5771,7 @@ signature_needs_removal(rnp_ffi_t       ffi,
     }
     /* validate signature if didn't */
     if (signer && !sig.validity.validated()) {
+        ensure_key_validated(ffi, signer);
         signer->validate_sig(key, sig, ffi->context);
     }
     /* we cannot check for invalid/expired if sig was not validated */
@@ -7332,6 +7400,36 @@ get_key_require_secret(rnp_key_handle_t handle)
     return handle->sec;
 }
 
+/* Keys restored from the parsed-keyring cache carry no validation state until it is
+ * first needed; compute it through the normal validation path, exactly as a fresh load
+ * would have done. Keys from a normal load are already validated and this is a no-op. */
+static void
+ensure_key_validated(rnp_ffi_t ffi, rnp::Key *key)
+{
+    if (!ffi || !key || key->validated()) {
+        return;
+    }
+    if (ffi->pubring && (ffi->pubring->get_key(key->fp()) == key)) {
+        ffi->pubring->ensure_validated(*key);
+        return;
+    }
+    if (ffi->secring && (ffi->secring->get_key(key->fp()) == key)) {
+        ffi->secring->ensure_validated(*key);
+        return;
+    }
+    if (ffi->pubring) {
+        ffi->pubring->ensure_validated(*key);
+    }
+}
+
+static void
+ensure_key_validated(rnp_key_handle_t handle, rnp::Key *key)
+{
+    if (handle) {
+        ensure_key_validated(handle->ffi, key);
+    }
+}
+
 static rnp_result_t
 key_get_uid_at(rnp::Key *key, size_t idx, char **uid)
 {
@@ -7485,6 +7583,7 @@ try {
     if (!key) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
+    ensure_key_validated(handle, key);
     if (key->has_primary_uid()) {
         return key_get_uid_at(key, key->get_primary_uid(), uid);
     }
@@ -7641,6 +7740,7 @@ try {
     if (!id) {
         return RNP_ERROR_NULL_POINTER;
     }
+    ensure_key_validated(uid->ffi, uid->key);
     *primary = uid->key->has_primary_uid() && (uid->key->get_primary_uid() == uid->idx);
     return RNP_SUCCESS;
 }
@@ -7656,6 +7756,7 @@ try {
     if (!id) {
         return RNP_ERROR_NULL_POINTER;
     }
+    ensure_key_validated(uid->ffi, uid->key);
     *valid = id->valid;
     return RNP_SUCCESS;
 }
@@ -8170,6 +8271,7 @@ try {
     if (!key) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
+    ensure_key_validated(handle, key);
     *count = key->revoker_count();
     return RNP_SUCCESS;
 }
@@ -8182,7 +8284,11 @@ try {
         return RNP_ERROR_NULL_POINTER;
     }
     auto *key = get_key_prefer_public(handle);
-    if (!key || (idx >= key->revoker_count())) {
+    if (!key) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    ensure_key_validated(handle, key);
+    if (idx >= key->revoker_count()) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
     return ret_fingerprint(key->get_revoker(idx), revoker);
@@ -8199,6 +8305,7 @@ try {
     if (!key) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
+    ensure_key_validated(handle, key);
     if (!key->revoked()) {
         *sig = NULL;
         return RNP_SUCCESS;
@@ -8842,6 +8949,7 @@ try {
             ssig->validity.mark_validated(RNP_ERROR_SIG_NO_SIGNER_KEY);
             return RNP_ERROR_KEY_NOT_FOUND;
         }
+        ensure_key_validated(sig->ffi, signer);
         signer->validate_sig(*sig->key, *ssig, sig->ffi->context);
     }
 
@@ -8990,6 +9098,7 @@ try {
         return RNP_ERROR_BAD_PARAMETERS;
     }
 
+    ensure_key_validated(uid->ffi, uid->key);
     *result = uid->key->get_uid(uid->idx).revoked;
     return RNP_SUCCESS;
 }
@@ -9007,6 +9116,7 @@ try {
     if (uid->idx >= uid->key->uid_count()) {
         return RNP_ERROR_BAD_STATE;
     }
+    ensure_key_validated(uid->ffi, uid->key);
     const auto &userid = uid->key->get_uid(uid->idx);
     if (!userid.revoked) {
         *sig = NULL;
@@ -9080,6 +9190,7 @@ try {
     if (!key) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
+    ensure_key_validated(handle, key);
     *flags = key->flags();
     return RNP_SUCCESS;
 }
@@ -9365,6 +9476,7 @@ try {
     if (!key) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
+    ensure_key_validated(handle, key);
     *result = key->flags() & flag;
     return RNP_SUCCESS;
 }
@@ -9395,6 +9507,7 @@ try {
     if (!key) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
+    ensure_key_validated(handle, key);
     *result = key->revoked();
     return RNP_SUCCESS;
 }
@@ -9410,9 +9523,7 @@ try {
     if (!key) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    if (!key->validated()) {
-        key->validate(*handle->ffi->pubring);
-    }
+    ensure_key_validated(handle, key);
     if (!key->validated()) {
         return RNP_ERROR_VERIFICATION_FAILED;
     }
@@ -9455,7 +9566,7 @@ try {
     }
 
     if (!key->validated()) {
-        key->validate(*handle->ffi->pubring);
+        ensure_key_validated(handle, key);
     }
     if (!key->validated()) {
         return RNP_ERROR_VERIFICATION_FAILED;
@@ -9470,7 +9581,7 @@ try {
             return RNP_SUCCESS;
         }
         if (!primary->validated()) {
-            primary->validate(*handle->ffi->pubring);
+            ensure_key_validated(handle, primary);
         }
         if (!primary->validated()) {
             return RNP_ERROR_VERIFICATION_FAILED;
@@ -9493,6 +9604,7 @@ try {
     if (!key) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
+    ensure_key_validated(handle, key);
     *result = key->expiration();
     return RNP_SUCCESS;
 }
@@ -9561,7 +9673,11 @@ try {
         return RNP_ERROR_NULL_POINTER;
     }
     auto *key = get_key_prefer_public(handle);
-    if (!key || !key->revoked()) {
+    if (!key) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    ensure_key_validated(handle, key);
+    if (!key->revoked()) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
     return ret_str_value(key->revocation().reason.c_str(), result);
@@ -9579,6 +9695,7 @@ rnp_key_is_revoked_with_code(rnp_key_handle_t handle, bool *result, int code)
         return RNP_ERROR_BAD_PARAMETERS;
     }
 
+    ensure_key_validated(handle, key);
     /* a key which is not revoked at all is a normal state, reported as false */
     *result = key->revoked() && (key->revocation().code == code);
     return RNP_SUCCESS;
@@ -9615,6 +9732,7 @@ try {
     if (!key) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
+    ensure_key_validated(handle, key);
     *result = key->expired();
     return RNP_SUCCESS;
 }
@@ -11169,6 +11287,7 @@ key_to_json(nlohmann::ordered_json &jso, rnp_key_handle_t handle, uint32_t flags
     if (!key) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
+    ensure_key_validated(handle, key);
 
     // type
     const char *str = pk_alg_name_by_id(key->alg());

@@ -1424,6 +1424,18 @@ build_rnpkeys_options()
                             commands,
                             4,
                             "Run without prompts."));
+    t.push_back(with_aliases(make_option(App::Rnpkeys,
+                                         RNPKEYS_CMD_REBUILD_KEYRING_CACHE,
+                                         "rebuild-keyring-cache",
+                                         '\0',
+                                         Arity::None,
+                                         ValueKind::Flag,
+                                         nullptr,
+                                         commands,
+                                         2,
+                                         "Rebuild the parsed keyring cache.",
+                                         OPTION_COMMAND),
+                             {"rebuild-cache"}));
 
     t.push_back(with_alias(make_option(App::Rnpkeys,
                                        RNPKEYS_OPT_HOMEDIR,

@@ -86,14 +86,15 @@
 #define CFG_AEAD "aead"             /* if nonzero then AEAD encryption mode, int */
 #define CFG_AEAD_CHUNK "aead_chunk" /* AEAD chunk size bits, int from 0 to 16 */
 #define CFG_KEYSTORE_DISABLED \
-    "disable_keystore"            /* indicates whether keystore must be initialized */
-#define CFG_FORCE "force"         /* force command to succeed operation */
-#define CFG_SECRET "secret"       /* indicates operation on secret key */
-#define CFG_WITH_SIGS "with-sigs" /* list keys with signatures */
-#define CFG_JSON "json"           /* list packets with JSON output */
-#define CFG_GRIPS "grips"         /* dump grips when dumping key packets */
-#define CFG_MPIS "mpis"           /* dump MPI values when dumping packets */
-#define CFG_RAW "raw"             /* dump raw packet contents (not with strip-confidential) */
+    "disable_keystore"                    /* indicates whether keystore must be initialized */
+#define CFG_FORCE "force"                 /* force command to succeed operation */
+#define CFG_SECRET "secret"               /* indicates operation on secret key */
+#define CFG_WITH_SIGS "with-sigs"         /* list keys with signatures */
+#define CFG_REBUILD_CACHE "rebuild-cache" /* reparse and rewrite the keyring cache */
+#define CFG_JSON "json"                   /* list packets with JSON output */
+#define CFG_GRIPS "grips"                 /* dump grips when dumping key packets */
+#define CFG_MPIS "mpis"                   /* dump MPI values when dumping packets */
+#define CFG_RAW "raw" /* dump raw packet contents (not with strip-confidential) */
 #define CFG_STRIP_CONFIDENTIAL "strip-confidential" /* mask confidential dump values */
 #define CFG_DUMP_DECRYPT "dump-decrypt" /* decrypt encrypted packets when dumping them */
 #define CFG_REV_TYPE "rev-type"         /* revocation reason code */

@@ -558,6 +558,8 @@ struct LoadKeysRequest {
     rnp::KeyFormat format{rnp::KeyFormat::Unknown};
     key_type_t     key_type{KEY_TYPE_NONE};
     bool           permissive{false};
+    bool           no_cache{false};
+    bool           rebuild_cache{false};
 };
 
 /** Typed request for rnp_save_keys(). */

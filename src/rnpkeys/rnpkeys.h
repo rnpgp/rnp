@@ -31,6 +31,7 @@ typedef enum {
     CMD_SHOW_PHOTO,
     CMD_AUDIT,
     CMD_SPLIT_PASSPHRASE,
+    CMD_REBUILD_KEYRING_CACHE,
     CMD_VERSION,
     CMD_HELP
 } optdefs_t;

@@ -342,6 +342,7 @@ enum class RnpkeysCommand {
     ShowPhoto,
     Audit,
     SplitPassphrase,
+    RebuildKeyringCache,
     Help,
     Version,
 };
