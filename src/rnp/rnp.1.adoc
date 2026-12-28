@@ -63,6 +63,9 @@ Displays version information. No options are expected.
 *--capabilities*::
 Prints the algorithm capability report for this build as a JSON document to the stdout: one entry per known algorithm with its type, OpenPGP algorithm identifier(s) and the specification assigning them, backend availability, build gates, policy status and NIST quantum security level. No options are expected.
 
+*--explain-policy* *--operation* _OP_ [*--algorithm* _ALG_]::
+Prints the security policy rules in effect for the operation _OP_ (_sign_, _verify_, _encrypt_, _decrypt_ or _generate-key_, with _sign-data_, _sign-key_, _verify-data_ and _verify-key_ available for the specific actions) together with the origin of each rule. With *--algorithm*, prints the decision for that algorithm and names the firing rule and its origin, which explains a specific rejection. Use *--current-time* to evaluate the policy at a chosen time, and *--policy-file* (or an environment policy) to include additional rules in the report.
+
 
 === ENCRYPTION AND SIGNING
 
@@ -399,6 +402,15 @@ By default *rnp* refuses to decrypt them. With this option such messages are dec
 Skip keys and signatures which fail to parse while loading keyrings or the key file, instead of failing the whole operation. +
 +
 By default *rnp* fails the operation when a keyring contains malformed material. Note that keys with an unknown or unsupported-in-this-build public key algorithm are always skipped (primary keys with all of their user ids and subkeys, or the unsupported subkey alone), regardless of this option. See *rnpkeys(1)* for the equivalent option used during key import.
+
+*--policy-file* _FILE_::
+Load additional security rules from a declarative JSON policy file. The rules are added to the built-in profile rules and tagged with the _policy-file_ origin. The file is validated completely when loaded: malformed JSON, unknown fields, unknown algorithms, actions or levels, and invalid values are rejected with an error before any rule is applied. The file format and the rule origins are documented in the security chapter of the RNP documentation.
+
+*--operation* _OP_::
+Selects the operation to explain with *--explain-policy*: _sign_, _verify_, _encrypt_, _decrypt_ or _generate-key_. The specific _sign-data_, _sign-key_, _verify-data_ and _verify-key_ actions are also accepted.
+
+*--algorithm* _ALG_::
+Selects the algorithm to explain with *--explain-policy*, for example _SHA1_, _CAST5_ or _RSA_. The report names the firing rule, its origin and the resulting decision.
 
 === Option summary
 

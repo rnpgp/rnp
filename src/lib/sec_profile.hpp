@@ -28,6 +28,8 @@
 
 #include <cstdint>
 #include <cstring>
+#include <deque>
+#include <string>
 #include <vector>
 #include <unordered_map>
 #include "repgp/repgp_def.h"
@@ -36,6 +38,10 @@
 
 namespace rnp {
 
+/** Map alternate public-key identifiers (RSA Sign-Only/Encrypt-Only, ElGamal
+ *  Encrypt-Or-Sign) to the canonical family identifier. */
+int canonical_security_feature(FeatureType type, int feature) noexcept;
+
 struct SecurityRule {
     FeatureType    type;
     int            feature;
@@ -43,6 +49,8 @@ struct SecurityRule {
     uint64_t       from;
     bool           override;
     SecurityAction action;
+    RuleOrigin     origin;
+    std::string    source; /* profile name, option, env var, policy path or API */
 
     SecurityRule(FeatureType    ftype,
                  int            fval,
@@ -50,7 +58,7 @@ struct SecurityRule {
                  uint64_t       ffrom = 0,
                  SecurityAction faction = SecurityAction::Any)
         : type(ftype), feature(fval), level(flevel), from(ffrom), override(false),
-          action(faction){};
+          action(faction), origin(RuleOrigin::Builtin){};
 
     bool operator==(const SecurityRule &src) const;
     bool operator!=(const SecurityRule &src) const;
@@ -59,6 +67,29 @@ struct SecurityRule {
                  int            fval,
                  uint64_t       ftime,
                  SecurityAction faction) const noexcept;
+};
+
+/** Result of evaluating the security profile for one feature/action pair.
+ *  Captures the firing rule and its origin alongside the effective level. */
+struct SecurityDecision {
+    FeatureType    type;
+    int            feature;
+    uint64_t       time;
+    SecurityAction action;
+    SecurityLevel  level;
+    bool           matched;
+    bool           override;
+    SecurityAction rule_action;
+    uint64_t       rule_from;
+    RuleOrigin     origin;
+    std::string    source;
+
+    SecurityDecision()
+        : type(FeatureType::Hash), feature(0), time(0), action(SecurityAction::Any),
+          level(SecurityLevel::Default), matched(false), override(false),
+          rule_action(SecurityAction::Any), rule_from(0), origin(RuleOrigin::Builtin)
+    {
+    }
 };
 
 /** Named algorithm-policy presets applied through rnp_ffi_set_security_preset(). */
@@ -72,34 +103,50 @@ class SecurityProfile {
   private:
     std::vector<SecurityRule> rules_;
     std::vector<SecurityRule> preset_rules_;
+    /* Recent decisions, recorded by level()/hash_level() for explain and
+     * diagnostics. Bounded so long verification loops cannot grow it without
+     * limit. Mutable because decisions are taken from const contexts. */
+    mutable std::deque<SecurityDecision> decisions_;
+    static const size_t                  MAX_DECISIONS = 4096;
+
+    void record_decision(const SecurityDecision &decision) const;
 
   public:
     size_t        size() const noexcept;
     SecurityRule &add_rule(const SecurityRule &rule);
     SecurityRule &add_rule(SecurityRule &&rule);
     bool          del_rule(const SecurityRule &rule);
-    bool          set_preset(SecurityPreset preset);
+    bool          set_preset(SecurityPreset preset,
+                             RuleOrigin     origin = RuleOrigin::AdminSet,
+                             const char *   source = nullptr);
     void          clear_rules(FeatureType type, int feature);
     void          clear_rules(FeatureType type);
     void          clear_rules();
 
-    bool                             has_rule(FeatureType    type,
-                                              int            value,
-                                              uint64_t       time,
-                                              SecurityAction action = SecurityAction::Any) const noexcept;
-    const SecurityRule &             get_rule(FeatureType    type,
-                                              int            value,
-                                              uint64_t       time,
-                                              SecurityAction action = SecurityAction::Any) const;
-    SecurityLevel                    hash_level(pgp_hash_alg_t hash,
-                                                uint64_t       time,
-                                                SecurityAction action = SecurityAction::Any) const noexcept;
-    SecurityLevel                    level(FeatureType    type,
-                                           int            value,
-                                           uint64_t       time,
-                                           SecurityAction action = SecurityAction::Any) const noexcept;
-    SecurityLevel                    def_level() const;
-    const std::vector<SecurityRule> &rules() const noexcept;
+    bool                has_rule(FeatureType    type,
+                                 int            value,
+                                 uint64_t       time,
+                                 SecurityAction action = SecurityAction::Any) const noexcept;
+    const SecurityRule &get_rule(FeatureType    type,
+                                 int            value,
+                                 uint64_t       time,
+                                 SecurityAction action = SecurityAction::Any) const;
+    SecurityLevel       hash_level(pgp_hash_alg_t hash,
+                                   uint64_t       time,
+                                   SecurityAction action = SecurityAction::Any) const noexcept;
+    SecurityLevel       level(FeatureType    type,
+                              int            value,
+                              uint64_t       time,
+                              SecurityAction action = SecurityAction::Any) const noexcept;
+    /** Evaluate the profile without recording a decision. */
+    SecurityDecision                    evaluate(FeatureType    type,
+                                                 int            value,
+                                                 uint64_t       time,
+                                                 SecurityAction action = SecurityAction::Any) const noexcept;
+    SecurityLevel                       def_level() const;
+    const std::vector<SecurityRule> &   rules() const noexcept;
+    const std::deque<SecurityDecision> &decisions() const noexcept;
+    void                                clear_decisions() const noexcept;
 };
 
 /** Shipped policy status of a registry algorithm name, derived from the

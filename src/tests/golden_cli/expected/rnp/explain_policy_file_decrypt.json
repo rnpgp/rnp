@@ -1,0 +1,16 @@
+{
+  "exit": 0,
+  "stdout": [
+    "operation: decrypt",
+    "time: 1800000000",
+    "algorithm: CAST5",
+    "type: cipher",
+    "decision: rejected",
+    "level: prohibited",
+    "rule: cipher CAST5 action=decrypt level=prohibited from=0 override=no",
+    "origin: policy-file",
+    "source: policy.json",
+    ""
+  ],
+  "stderr": []
+}

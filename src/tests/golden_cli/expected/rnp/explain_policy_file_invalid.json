@@ -1,0 +1,9 @@
+{
+  "exit": 2,
+  "stdout": [],
+  "stderr": [
+    "Failed to load policy file: policy file 'policy.json': rule 1: unknown algorithm 'BOGUS'",
+    "fatal: cannot initialise",
+    ""
+  ]
+}

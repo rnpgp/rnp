@@ -71,6 +71,7 @@
 #include "version.h"
 #include "ffi-priv-types.h"
 #include "file-utils.h"
+#include "sec_policy.hpp"
 
 using rnp::ffi::extract_flag;
 using rnp::ffi::flags_to_key_type;
@@ -1296,14 +1297,34 @@ get_feature_sec_level(rnp_ffi_t ffi, uint32_t flevel, rnp::SecurityLevel &level)
     return true;
 }
 
-rnp_result_t
-rnp_add_security_rule(rnp_ffi_t   ffi,
-                      const char *type,
-                      const char *name,
-                      uint32_t    flags,
-                      uint64_t    from,
-                      uint32_t    level)
-try {
+static bool
+get_runtime_security_origin(uint32_t value, rnp::RuleOrigin &origin)
+{
+    switch (value) {
+    case RNP_SECURITY_ORIGIN_ENVIRONMENT:
+        origin = rnp::RuleOrigin::Environment;
+        return true;
+    case RNP_SECURITY_ORIGIN_ADMIN_SET:
+        origin = rnp::RuleOrigin::AdminSet;
+        return true;
+    case RNP_SECURITY_ORIGIN_POLICY_FILE:
+        origin = rnp::RuleOrigin::PolicyFile;
+        return true;
+    default:
+        return false;
+    }
+}
+
+static rnp_result_t
+add_security_rule_internal(rnp_ffi_t       ffi,
+                           const char *    type,
+                           const char *    name,
+                           uint32_t        flags,
+                           uint64_t        from,
+                           uint32_t        level,
+                           rnp::RuleOrigin origin,
+                           const char *    source)
+{
     if (!ffi || !type || !name) {
         return RNP_ERROR_NULL_POINTER;
     }
@@ -1346,6 +1367,10 @@ try {
     /* add rule */
     rnp::SecurityRule newrule(ftype, fvalue, sec_level, from);
     newrule.override = rule_override;
+    newrule.origin = origin;
+    if (source) {
+        newrule.source = source;
+    }
     /* Add rule for any action */
     if (actions.empty()) {
         ffi->profile().add_rule(newrule);
@@ -1357,6 +1382,41 @@ try {
         ffi->profile().add_rule(newrule);
     }
     return RNP_SUCCESS;
+}
+
+rnp_result_t
+rnp_add_security_rule(rnp_ffi_t   ffi,
+                      const char *type,
+                      const char *name,
+                      uint32_t    flags,
+                      uint64_t    from,
+                      uint32_t    level)
+try {
+    return add_security_rule_internal(
+      ffi, type, name, flags, from, level, rnp::RuleOrigin::AdminSet, "rnp_add_security_rule");
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_add_security_rule_with_origin(rnp_ffi_t   ffi,
+                                  const char *type,
+                                  const char *name,
+                                  uint32_t    flags,
+                                  uint64_t    from,
+                                  uint32_t    level,
+                                  uint32_t    origin,
+                                  const char *source)
+try {
+    if (!ffi || !type || !name) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    rnp::RuleOrigin rule_origin;
+    if (!get_runtime_security_origin(origin, rule_origin)) {
+        FFI_LOG(ffi, "Invalid security rule origin: %" PRIu32, origin);
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    return add_security_rule_internal(
+      ffi, type, name, flags, from, level, rule_origin, source);
 }
 FFI_GUARD
 
@@ -1650,9 +1710,12 @@ try {
 }
 FFI_GUARD
 
-rnp_result_t
-rnp_ffi_set_security_preset(rnp_ffi_t ffi, uint32_t preset)
-try {
+static rnp_result_t
+set_security_preset_internal(rnp_ffi_t       ffi,
+                             uint32_t        preset,
+                             rnp::RuleOrigin origin,
+                             const char *    source)
+{
     if (!ffi) {
         return RNP_ERROR_NULL_POINTER;
     }
@@ -1670,7 +1733,245 @@ try {
     default:
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    return ffi->profile().set_preset(value) ? RNP_SUCCESS : RNP_ERROR_BAD_PARAMETERS;
+    return ffi->profile().set_preset(value, origin, source) ? RNP_SUCCESS :
+                                                              RNP_ERROR_BAD_PARAMETERS;
+}
+
+rnp_result_t
+rnp_ffi_set_security_preset(rnp_ffi_t ffi, uint32_t preset)
+try {
+    return set_security_preset_internal(
+      ffi, preset, rnp::RuleOrigin::AdminSet, "rnp_ffi_set_security_preset");
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_ffi_set_security_preset_with_origin(rnp_ffi_t   ffi,
+                                        uint32_t    preset,
+                                        uint32_t    origin,
+                                        const char *source)
+try {
+    if (!ffi) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    rnp::RuleOrigin rule_origin;
+    if (!get_runtime_security_origin(origin, rule_origin)) {
+        FFI_LOG(ffi, "Invalid security rule origin: %" PRIu32, origin);
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    return set_security_preset_internal(ffi, preset, rule_origin, source);
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_get_security_rule_origin_at(rnp_ffi_t ffi, size_t idx, char **origin, char **source)
+try {
+    if (!ffi) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    const auto &rules = ffi->profile().rules();
+    if (idx >= rules.size()) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    const auto &rule = rules[idx];
+    if (origin) {
+        rnp_result_t ret = ret_str_value(rnp::rule_origin_name(rule.origin), origin);
+        if (ret) {
+            return ret;
+        }
+    }
+    if (source) {
+        rnp_result_t ret = ret_str_value(rule.source.c_str(), source);
+        if (ret) {
+            return ret;
+        }
+    }
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_load_security_policy_file(rnp_ffi_t ffi, const char *path, char **error)
+try {
+    if (error) {
+        *error = NULL;
+    }
+    if (!ffi || !path) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    std::vector<rnp::SecurityRule> rules;
+    std::string                    err;
+    rnp_result_t                   ret =
+      rnp::load_security_policy_file(path, rnp::RuleOrigin::PolicyFile, rules, err);
+    if (ret) {
+        FFI_LOG(ffi, "%s", err.c_str());
+        if (error) {
+            if (ret_str_value(err.c_str(), error)) {
+                *error = NULL;
+            }
+        }
+        return ret;
+    }
+    for (const auto &rule : rules) {
+        ffi->profile().add_rule(rule);
+    }
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_get_last_security_policy_error(char **error)
+try {
+    if (!error) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    *error = NULL;
+    return ret_str_value(rnp::last_security_policy_error().c_str(), error);
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_explain_security_policy(
+  rnp_ffi_t ffi, const char *operation, const char *algorithm, char **report, char **error)
+try {
+    if (report) {
+        *report = NULL;
+    }
+    if (error) {
+        *error = NULL;
+    }
+    if (!ffi || !operation || !report) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    std::string out;
+    std::string err;
+    if (!rnp::explain_security_policy(ffi->profile(),
+                                      ffi->context.time(),
+                                      operation,
+                                      algorithm ? algorithm : "",
+                                      out,
+                                      err)) {
+        FFI_LOG(ffi, "%s", err.c_str());
+        if (error) {
+            if (ret_str_value(err.c_str(), error)) {
+                *error = NULL;
+            }
+        }
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    return ret_str_value(out.c_str(), report);
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_get_security_decision_count(rnp_ffi_t ffi, size_t *count)
+try {
+    if (!ffi || !count) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    *count = ffi->profile().decisions().size();
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_get_security_decision_at(rnp_ffi_t ffi,
+                             size_t    idx,
+                             char **   operation,
+                             char **   type,
+                             char **   algorithm,
+                             uint32_t *level,
+                             uint64_t *from,
+                             uint32_t *flags,
+                             char **   origin,
+                             char **   source)
+try {
+    if (!ffi) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    const auto &decisions = ffi->profile().decisions();
+    if (idx >= decisions.size()) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    const auto &decision = decisions[idx];
+    if (operation) {
+        rnp_result_t ret =
+          ret_str_value(rnp::security_action_name(decision.action), operation);
+        if (ret) {
+            return ret;
+        }
+    }
+    if (type) {
+        static const char *type_str[] = {"hash", "symmetric", "public-key"};
+        int                ti = static_cast<int>(decision.type);
+        if ((ti < 0) || (ti > 2)) {
+            return RNP_ERROR_BAD_STATE;
+        }
+        rnp_result_t ret = ret_str_value(type_str[ti], type);
+        if (ret) {
+            return ret;
+        }
+    }
+    if (algorithm) {
+        const char *alg_name = NULL;
+        switch (decision.type) {
+        case rnp::FeatureType::Hash:
+            alg_name = alg_name_by_id(rnp::registry::AlgType::Hash, decision.feature);
+            break;
+        case rnp::FeatureType::Cipher:
+            alg_name =
+              alg_name_by_id(rnp::registry::AlgType::SymmetricCipher, decision.feature);
+            break;
+        case rnp::FeatureType::PublicKey:
+            alg_name = pk_alg_name_by_id(decision.feature);
+            break;
+        }
+        rnp_result_t ret = ret_str_value(alg_name ? alg_name : "unknown", algorithm);
+        if (ret) {
+            return ret;
+        }
+    }
+    if (level) {
+        switch (decision.level) {
+        case rnp::SecurityLevel::Disabled:
+            *level = RNP_SECURITY_PROHIBITED;
+            break;
+        case rnp::SecurityLevel::Insecure:
+            *level = RNP_SECURITY_INSECURE;
+            break;
+        default:
+            *level = RNP_SECURITY_DEFAULT;
+            break;
+        }
+    }
+    if (from) {
+        *from = decision.matched ? decision.rule_from : 0;
+    }
+    if (flags) {
+        uint32_t value = 0;
+        if (decision.matched) {
+            if (decision.override) {
+                value |= RNP_SECURITY_OVERRIDE;
+            }
+            value |= security_action_flag(decision.rule_action);
+        }
+        *flags = value;
+    }
+    if (origin) {
+        const char * name = decision.matched ? rnp::rule_origin_name(decision.origin) : "none";
+        rnp_result_t ret = ret_str_value(name, origin);
+        if (ret) {
+            return ret;
+        }
+    }
+    if (source) {
+        rnp_result_t ret =
+          ret_str_value(decision.matched ? decision.source.c_str() : "", source);
+        if (ret) {
+            return ret;
+        }
+    }
+    return RNP_SUCCESS;
 }
 FFI_GUARD
 

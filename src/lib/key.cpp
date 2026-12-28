@@ -243,11 +243,8 @@ hash_needs_upgrade(pgp_hash_alg_t halg, const SecurityContext &ctx)
     if (halg == PGP_HASH_RIPEMD) {
         return true;
     }
-    SecurityRule rule(FeatureType::Hash, halg, ctx.profile.def_level());
-    if (ctx.profile.has_rule(FeatureType::Hash, halg, ctx.time(), SecurityAction::Any)) {
-        rule = ctx.profile.get_rule(FeatureType::Hash, halg, ctx.time(), SecurityAction::Any);
-    }
-    return rule.level != SecurityLevel::Default;
+    return ctx.profile.level(FeatureType::Hash, halg, ctx.time(), SecurityAction::Any) !=
+           SecurityLevel::Default;
 }
 
 static bool

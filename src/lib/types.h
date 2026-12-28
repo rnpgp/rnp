@@ -97,13 +97,17 @@ template <> struct hash<pgp::SigID> {
 namespace rnp {
 class rnp_exception : public std::exception {
     rnp_result_t code_;
+    std::string  message_;
 
   public:
-    rnp_exception(rnp_result_t code = RNP_ERROR_GENERIC) : code_(code){};
+    rnp_exception(rnp_result_t code = RNP_ERROR_GENERIC)
+        : code_(code), message_("rnp_exception"){};
+    rnp_exception(rnp_result_t code, const std::string &message)
+        : code_(code), message_(message){};
     virtual const char *
     what() const throw()
     {
-        return "rnp_exception";
+        return message_.c_str();
     };
     rnp_result_t
     code() const

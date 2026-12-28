@@ -1,0 +1,9 @@
+{
+  "exit": 2,
+  "stdout": [],
+  "stderr": [
+    "Failed to initialize FFI: RNP_SECURITY_POLICY: rule 1: unknown algorithm 'BOGUS'",
+    "fatal: cannot initialise",
+    ""
+  ]
+}

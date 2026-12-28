@@ -25,6 +25,7 @@
  */
 
 #include "sec_profile.hpp"
+#include "sec_policy.hpp"
 #include "crypto/alg_registry.h"
 #include "types.h"
 #include "defaults.h"
@@ -33,8 +34,8 @@
 #include <cstring>
 
 namespace rnp {
-static int
-canonical_feature(FeatureType type, int feature) noexcept
+int
+canonical_security_feature(FeatureType type, int feature) noexcept
 {
     if (type != FeatureType::PublicKey) {
         return feature;
@@ -73,8 +74,8 @@ SecurityRule::matches(FeatureType    ftype,
         return false;
     }
     if ((feature != fval) &&
-        !((type == FeatureType::PublicKey) &&
-          (canonical_feature(type, feature) == canonical_feature(ftype, fval)))) {
+        !((type == FeatureType::PublicKey) && (canonical_security_feature(type, feature) ==
+                                               canonical_security_feature(ftype, fval)))) {
         return false;
     }
     return (action == SecurityAction::Any) || (faction == SecurityAction::Any) ||
@@ -114,8 +115,8 @@ SecurityProfile::del_rule(const SecurityRule &rule)
             return true;
         }
         return (rule.type == FeatureType::PublicKey) &&
-               (canonical_feature(rule.type, item.feature) ==
-                canonical_feature(rule.type, rule.feature));
+               (canonical_security_feature(rule.type, item.feature) ==
+                canonical_security_feature(rule.type, rule.feature));
     };
     size_t old_size = rules_.size();
     rules_.erase(std::remove_if(rules_.begin(), rules_.end(), same_rule), rules_.end());
@@ -123,7 +124,7 @@ SecurityProfile::del_rule(const SecurityRule &rule)
 }
 
 bool
-SecurityProfile::set_preset(SecurityPreset preset)
+SecurityProfile::set_preset(SecurityPreset preset, RuleOrigin origin, const char *source)
 {
     /* Remove the rules added by the previous preset call (if any). */
     for (const auto &old : preset_rules_) {
@@ -157,6 +158,10 @@ SecurityProfile::set_preset(SecurityPreset preset)
         for (size_t c = 0; (c < registry::MAX_CODES) && info.codes[c].spec; c++) {
             SecurityRule rule(
               FeatureType::PublicKey, info.codes[c].id, SecurityLevel::Disabled);
+            rule.origin = origin;
+            if (source) {
+                rule.source = source;
+            }
             rules_.push_back(rule);
             preset_rules_.push_back(rule);
         }
@@ -175,8 +180,8 @@ SecurityProfile::clear_rules(FeatureType type, int feature)
                                     }
                                     return (item.feature == feature) ||
                                            ((type == FeatureType::PublicKey) &&
-                                            (canonical_feature(type, item.feature) ==
-                                             canonical_feature(type, feature)));
+                                            (canonical_security_feature(type, item.feature) ==
+                                             canonical_security_feature(type, feature)));
                                 }),
                  rules_.end());
 }
@@ -297,14 +302,51 @@ SecurityProfile::get_rule(FeatureType    type,
     return *res;
 }
 
+SecurityDecision
+SecurityProfile::evaluate(FeatureType    type,
+                          int            value,
+                          uint64_t       time,
+                          SecurityAction action) const noexcept
+{
+    SecurityDecision decision;
+    decision.type = type;
+    decision.feature = value;
+    decision.time = time;
+    decision.action = action;
+    const SecurityRule *res = select_rule(rules_, type, value, time, action);
+    if (!res) {
+        decision.level = def_level();
+        decision.matched = false;
+        return decision;
+    }
+    decision.level = res->level;
+    decision.matched = true;
+    decision.override = res->override;
+    decision.rule_action = res->action;
+    decision.rule_from = res->from;
+    decision.origin = res->origin;
+    decision.source = res->source;
+    return decision;
+}
+
+void
+SecurityProfile::record_decision(const SecurityDecision &decision) const
+{
+    if (decisions_.size() >= MAX_DECISIONS) {
+        decisions_.pop_front();
+    }
+    decisions_.push_back(decision);
+}
+
 SecurityLevel
 SecurityProfile::level(FeatureType    type,
                        int            value,
                        uint64_t       time,
                        SecurityAction action) const noexcept
 {
-    const SecurityRule *res = select_rule(rules_, type, value, time, action);
-    return res ? res->level : def_level();
+    SecurityDecision decision = evaluate(type, value, time, action);
+    record_decision(decision);
+    return decision.level;
 }
 
 SecurityLevel
@@ -325,6 +367,18 @@ const std::vector<SecurityRule> &
 SecurityProfile::rules() const noexcept
 {
     return rules_;
+}
+
+const std::deque<SecurityDecision> &
+SecurityProfile::decisions() const noexcept
+{
+    return decisions_;
+}
+
+void
+SecurityProfile::clear_decisions() const noexcept
+{
+    decisions_.clear();
 }
 
 static bool
@@ -370,6 +424,15 @@ append_profile_rules(SecurityProfile &profile, BuiltinProfile id)
             }
             SecurityRule rule(row.feature, feature, row.level, row.from, row.action);
             rule.override = row.override;
+            if (row.profile == BuiltinProfile::Fips) {
+                rule.origin = RuleOrigin::Fips;
+            } else {
+                rule.origin = RuleOrigin::Builtin;
+            }
+            const BuiltinProfileSpec *row_spec = builtin_profile_by_id(row.profile);
+            if (row_spec) {
+                rule.source = row_spec->name;
+            }
             profile.add_rule(rule);
         }
     }
@@ -397,6 +460,12 @@ SecurityContext::SecurityContext() : time_(0), prov_state_(NULL), rng(RNG::Type:
 #else
     profile = compile_security_profile(BuiltinProfile::Default);
 #endif
+    try {
+        load_environment_security_policies(profile);
+    } catch (...) {
+        rnp::backend_finish(prov_state_);
+        throw;
+    }
 }
 
 SecurityContext::~SecurityContext()

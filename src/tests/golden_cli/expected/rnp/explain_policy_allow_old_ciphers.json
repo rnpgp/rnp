@@ -1,0 +1,16 @@
+{
+  "exit": 0,
+  "stdout": [
+    "operation: encrypt",
+    "time: 1800000000",
+    "algorithm: CAST5",
+    "type: cipher",
+    "decision: allowed",
+    "level: default",
+    "rule: cipher CAST5 action=any level=default from=1727730000 override=yes",
+    "origin: environment",
+    "source: --allow-old-ciphers",
+    ""
+  ],
+  "stderr": []
+}

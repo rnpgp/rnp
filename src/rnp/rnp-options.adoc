@@ -10,6 +10,9 @@ Print RNP version information.
 *--capabilities*:::
 Print the algorithm capability report as JSON.
 
+*--explain-policy*:::
+Explain the security policy rules in effect for an operation.
+
 *-e*, *--encrypt*:::
 Encrypt data using the public key(s).
 
@@ -183,6 +186,15 @@ Skip keys/signatures which fail to parse during keyring loading.
 
 *--security-profile* preset:::
 Apply a post-quantum security preset: classical, hybrid or pq-only.
+
+*--policy-file* file:::
+Load additional security rules from a JSON policy file.
+
+*--operation* op:::
+Operation to explain with --explain-policy: sign, verify, encrypt, decrypt or generate-key.
+
+*--algorithm* alg:::
+Algorithm to explain with --explain-policy.
 
 *--allow-old-ciphers*:::
 Allow to use 64-bit ciphers (CAST5, 3DES, IDEA, BLOWFISH).

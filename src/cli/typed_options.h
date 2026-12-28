@@ -162,6 +162,7 @@ enum class RnpCommand {
     Help,
     Version,
     Capabilities,
+    ExplainPolicy,
     Protect,
     Process,
     ListPackets,
@@ -174,6 +175,7 @@ enum class RnpUserCommand {
     Help,
     Version,
     Capabilities,
+    ExplainPolicy,
     Encrypt,
     Decrypt,
     Sign,
@@ -249,6 +251,9 @@ struct RnpOptions {
     Optional<int>         zlevel;
     Optional<std::string> zalg;
     Optional<std::string> security_profile;
+    Optional<std::string> policy_file;
+    Optional<std::string> operation;
+    Optional<std::string> algorithm;
 };
 
 /* Typed options for the rnpsop command, shared by all subcommands. */
