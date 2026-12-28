@@ -389,11 +389,10 @@ KeyStore::add_key(Key &srckey)
     } else if (!defer_validation && !added_key->refresh_data(secctx)) {
         RNP_LOG_KEY("Failed to refresh key %s data", &srckey);
     }
-    if (defer_validation) {
-        return added_key;
-    }
     /* Revalidate non-self revocations for all keys in keyring, as added_key key could be a
-     * revoker. Should not be time-consuming as `validate_desig_revokes()` has early exit. */
+     * revoker. This must happen even when validation is deferred: a key restored from the
+     * keyring cache may be revoked by a revoker loaded later. Should not be time-consuming
+     * as `validate_desig_revokes()` has early exit. */
     for (auto &key : keys) {
         if (&key == added_key) {
             continue;
@@ -709,6 +708,17 @@ KeyStore::search(const KeySearch &search, Key *after)
     }
     if (after) {
         it = std::next(it);
+    }
+    if (search.type() == KeySearch::Type::UserID) {
+        /* A user ID is only searchable once the key validation has run; keys restored
+         * from the keyring cache defer that validation until it is needed. */
+        for (; it != keys.end(); ++it) {
+            ensure_validated(*it);
+            if (search.matches(*it)) {
+                return &(*it);
+            }
+        }
+        return nullptr;
     }
     it =
       std::find_if(it, keys.end(), [&search](const Key &key) { return search.matches(key); });
