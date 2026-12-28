@@ -189,6 +189,12 @@
   slower component instead of the sum of both. Every component must still
   verify; where threads are unavailable the components are checked serially as
   before. (#2836)
+* RSA key generation with the Botan backend searches the two prime candidates
+  concurrently on worker threads for RSA-2048 and larger non-FIPS builds,
+  using the backend RNG and primality test with a small-prime sieve and the
+  same key construction and validation as the serial path. FIPS builds and
+  builds where threads are unavailable keep the serial backend key generation
+  path. (#2837)
 * Encrypting to four or more recipients prepares the public-key encrypted
   session key packets of the recipients concurrently on worker threads, keeping
   the recipient order in the output, so a message to a large group no longer
