@@ -2553,6 +2553,11 @@ Key::validate_self_signatures(Key &primary, const SecurityContext &ctx)
 bool
 Key::validate_desig_revokes(KeyStore &keyring)
 {
+    if (!validated()) {
+        /* Keys restored from the keyring cache carry unvalidated signatures, and the
+         * designated revokers are collected from validated direct-key self-signatures. */
+        validate_self_signatures(keyring.secctx);
+    }
     refresh_revokers();
     if (proj_.revokers.empty()) {
         return false;
