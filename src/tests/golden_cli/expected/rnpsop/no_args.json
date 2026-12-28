@@ -31,7 +31,7 @@
     "      Create an inline-signed message from the DATA read from standard input.",
     "  encrypt [--no-armor] [--with-key-password=PASSWORD...] [--as={binary|text}] [--with-password=PASSWORD...] [--sign-with=KEYS...] [--profile=PROFILE] [--session-key-out=SESSIONKEY] [--for={storage|communications|any}] [CERTS...]",
     "      Encrypt DATA read from standard input to certificates and/or passwords.",
-    "  decrypt [--verifications-out=VERIFICATIONS] [--verify-with=CERTS...] [--authenticated-output] [--verify-not-before=DATE] [--verify-not-after=DATE] [--with-key-password=PASSWORD...] [--with-password=PASSWORD...] [--session-key-out=SESSIONKEY] [--with-session-key=SESSIONKEY...] [KEYS...]",
+    "  decrypt [--verifications-out=VERIFICATIONS] [--verify-with=CERTS...] [--authenticated-output] [--verify-not-before=DATE] [--verify-not-after=DATE] [--resource-limit=NAME=VALUE...] [--with-key-password=PASSWORD...] [--with-password=PASSWORD...] [--session-key-out=SESSIONKEY] [--with-session-key=SESSIONKEY...] [KEYS...]",
     "      Decrypt CIPHERTEXT read from standard input.",
     "  generate-key [--no-armor] [--with-key-password=PASSWORD] [--profile=PROFILE] [--signing-only] [USERID...]",
     "      Generate a new OpenPGP key.",
