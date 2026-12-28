@@ -6660,6 +6660,61 @@ try {
 }
 FFI_GUARD
 
+rnp_result_t
+rnp_op_generate_set_profile(rnp_op_generate_t op, const char *profile)
+try {
+    if (!op || !profile) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    const rnp::BuiltinProfileSpec *spec =
+      rnp::find_builtin_profile_for(profile, rnp::ProfileUsageGenerateKey);
+    if (!spec || !spec->generate_primary) {
+        FFI_LOG(op->ffi, "Unknown key generation profile: %s", profile);
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    const bool  primary = op->request().primary;
+    const char *alg_name = primary ? spec->generate_primary : spec->generate_subkey;
+    if (!alg_name) {
+        FFI_LOG(op->ffi, "Profile %s does not select a subkey algorithm", profile);
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    if (!primary && spec->generate_v6 && op->primary_pub &&
+        (op->primary_pub->version() != PGP_V6)) {
+        FFI_LOG(op->ffi, "Profile %s requires a version 6 primary key", profile);
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    pgp_pubkey_alg_t alg = PGP_PKA_NOTHING;
+    if (!str_to_pubkey_alg(alg_name, &alg)) {
+        FFI_LOG(op->ffi, "Profile %s algorithm is not supported: %s", profile, alg_name);
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
+    const pgp_pubkey_alg_t old_alg = op->request().keygen.alg();
+    const bool             default_flags = primary ?
+                                             (op->request().cert.flags ==
+                                  rnp::ffi::KeygenRequest::default_key_flags(old_alg, false)) :
+                                             (op->request().binding.flags ==
+                                  rnp::ffi::KeygenRequest::default_key_flags(old_alg, true));
+    op->request().keygen.set_alg(alg);
+    if (primary) {
+        if (spec->generate_v6) {
+            op->request().keygen.set_version(PGP_V6);
+        }
+    } else if (op->primary_pub) {
+        /* subkey version must match the primary key version */
+        op->request().keygen.set_version(op->primary_pub->version());
+    }
+    if (default_flags) {
+        if (primary) {
+            op->request().cert.flags = rnp::ffi::KeygenRequest::default_key_flags(alg, false);
+        } else {
+            op->request().binding.flags =
+              rnp::ffi::KeygenRequest::default_key_flags(alg, true);
+        }
+    }
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
 #if defined(RNP_CRYPTO_REFRESH)
 rnp_result_t
 rnp_op_generate_set_v6_key(rnp_op_generate_t op)

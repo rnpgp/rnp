@@ -4015,6 +4015,101 @@ add_pqc_subkey(rnp_ffi_t         ffi,
     assert_true(valid);
 }
 
+TEST_F(rnp_tests, test_ffi_op_generate_profile)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    rnp_op_generate_t op = NULL;
+
+    /* argument checks */
+    assert_rnp_success(rnp_op_generate_create(&op, ffi, "RSA"));
+    assert_rnp_failure(rnp_op_generate_set_profile(NULL, "rfc4880"));
+    assert_rnp_failure(rnp_op_generate_set_profile(op, NULL));
+    assert_rnp_failure(rnp_op_generate_set_profile(op, "unknown"));
+    assert_rnp_failure(rnp_op_generate_set_profile(op, "fips"));
+
+    /* rfc4880 profile selects RSA, version 4 */
+    assert_rnp_success(rnp_op_generate_set_profile(op, "rfc4880"));
+    assert_rnp_success(rnp_op_generate_set_bits(op, 1024));
+    assert_rnp_success(rnp_op_generate_set_userid(op, "profile-4880@rnp"));
+    assert_rnp_success(rnp_op_generate_execute(op));
+    rnp_key_handle_t primary = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(op, &primary));
+    char *alg = NULL;
+    assert_rnp_success(rnp_key_get_alg(primary, &alg));
+    assert_string_equal(alg, "RSA");
+    rnp_buffer_destroy(alg);
+    uint32_t version = 0;
+    assert_rnp_success(rnp_key_get_version(primary, &version));
+    assert_int_equal(version, PGP_V4);
+    rnp_op_generate_destroy(op);
+    op = NULL;
+
+#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
+    /* a version 6 profile cannot be selected for a subkey of a version 4 key */
+    rnp_op_generate_t subop = NULL;
+    assert_rnp_success(rnp_op_generate_subkey_create(&subop, ffi, primary, "RSA"));
+    assert_rnp_failure(rnp_op_generate_set_profile(subop, "rfc9980"));
+    rnp_op_generate_destroy(subop);
+    subop = NULL;
+
+    /* rfc9980 profile selects the post-quantum algorithms and version 6 */
+    assert_rnp_success(rnp_op_generate_create(&op, ffi, "RSA"));
+    assert_rnp_success(rnp_op_generate_set_profile(op, "security"));
+    assert_rnp_success(rnp_op_generate_set_userid(op, "profile-9980@rnp"));
+    assert_rnp_success(rnp_op_generate_execute(op));
+    rnp_key_handle_t pqc_primary = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(op, &pqc_primary));
+    assert_rnp_success(rnp_key_get_alg(pqc_primary, &alg));
+    assert_string_equal(alg, "ML-DSA-65+ED25519");
+    rnp_buffer_destroy(alg);
+    assert_rnp_success(rnp_key_get_version(pqc_primary, &version));
+    assert_int_equal(version, PGP_V6);
+    bool allow = false;
+    assert_rnp_success(rnp_key_allows_usage(pqc_primary, "sign", &allow));
+    assert_true(allow);
+    assert_rnp_success(rnp_key_allows_usage(pqc_primary, "certify", &allow));
+    assert_true(allow);
+    rnp_op_generate_destroy(op);
+    op = NULL;
+
+    assert_rnp_success(rnp_op_generate_subkey_create(&subop, ffi, pqc_primary, "RSA"));
+    assert_rnp_success(rnp_op_generate_set_profile(subop, "rfc9980"));
+    assert_rnp_success(rnp_op_generate_execute(subop));
+    rnp_key_handle_t pqc_sub = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(subop, &pqc_sub));
+    assert_rnp_success(rnp_key_get_alg(pqc_sub, &alg));
+    assert_string_equal(alg, RNP_ALGNAME_KYBER768_X25519);
+    rnp_buffer_destroy(alg);
+    assert_rnp_success(rnp_key_get_version(pqc_sub, &version));
+    assert_int_equal(version, PGP_V6);
+    assert_rnp_success(rnp_key_allows_usage(pqc_sub, "encrypt", &allow));
+    assert_true(allow);
+    rnp_op_generate_destroy(subop);
+    subop = NULL;
+
+    /* rfc9580 profile generates an ED448 primary with an X448 subkey */
+    assert_rnp_success(rnp_op_generate_create(&op, ffi, "RSA"));
+    assert_rnp_success(rnp_op_generate_set_profile(op, "performance"));
+    assert_rnp_success(rnp_op_generate_execute(op));
+    rnp_key_handle_t ed_primary = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(op, &ed_primary));
+    assert_rnp_success(rnp_key_get_alg(ed_primary, &alg));
+    assert_string_equal(alg, RNP_ALGNAME_ED448);
+    rnp_buffer_destroy(alg);
+    assert_rnp_success(rnp_key_get_version(ed_primary, &version));
+    assert_int_equal(version, PGP_V6);
+    rnp_op_generate_destroy(op);
+    op = NULL;
+    rnp_key_handle_destroy(ed_primary);
+    rnp_key_handle_destroy(pqc_sub);
+    rnp_key_handle_destroy(pqc_primary);
+#endif
+
+    rnp_key_handle_destroy(primary);
+    rnp_ffi_destroy(ffi);
+}
+
 TEST_F(rnp_tests, test_ffi_pqc_op_generate_all_algs)
 {
     /* rnpgp/rnp#2614: every RFC 9980 algorithm name is accepted by the

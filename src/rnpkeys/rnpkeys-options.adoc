@@ -109,6 +109,15 @@ Audit keys against the security profile.
 *--split-passphrase*:::
 Split a key's unlock secret into M-of-N passphrase shares.
 
+*--migrate-pqc*:::
+Migrate keys to post-quantum (version 6) keys.
+
+*--dry-run*:::
+Report what --migrate-pqc would do without changing the keyrings.
+
+*--batch*:::
+Run without prompts.
+
 *--homedir*, *--home* dir:::
 Override home directory (default is ~/.rnp/).
 

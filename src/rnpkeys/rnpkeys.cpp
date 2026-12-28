@@ -33,11 +33,14 @@
 #endif
 #include <string.h>
 #include <stdarg.h>
+#include <ctype.h>
 #include "cli/cli_options.h"
 #include "rnpkeys.h"
 #include "defaults.h"
 #include "str-utils.h"
 #include <set>
+#include <string>
+#include <vector>
 
 /* list keys */
 static bool
@@ -327,6 +330,777 @@ import(cli_rnp_t *rnp, const std::string &spec, int cmd)
     return res;
 }
 
+#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
+
+static bool
+migrate_key_fprint(rnp_key_handle_t key, std::string &fpr)
+{
+    char *raw = NULL;
+    if (rnp_key_get_fprint(key, &raw) || !raw) {
+        return false;
+    }
+    fpr = raw;
+    rnp_buffer_destroy(raw);
+    return true;
+}
+
+static std::string
+migrate_key_label(rnp_key_handle_t key)
+{
+    std::string fpr;
+    if (!migrate_key_fprint(key, fpr)) {
+        fpr = "?";
+    }
+    std::string label = "key " + fpr;
+    char *      uid = NULL;
+    if (!rnp_key_get_primary_uid(key, &uid) && uid) {
+        label += " \"" + std::string(uid) + "\"";
+    }
+    rnp_buffer_destroy(uid);
+    return label;
+}
+
+struct migrate_uid_info {
+    std::string text;
+    size_t      raw_index{};
+    bool        primary{};
+    bool        valid{};
+};
+
+static bool
+migrate_collect_uids(rnp_key_handle_t key, std::vector<migrate_uid_info> &uids)
+{
+    size_t count = 0;
+    if (rnp_key_get_uid_count(key, &count)) {
+        return false;
+    }
+    for (size_t idx = 0; idx < count; idx++) {
+        rnp_uid_handle_t uid = NULL;
+        if (rnp_key_get_uid_handle_at(key, idx, &uid) || !uid) {
+            return false;
+        }
+        uint32_t type = 0;
+        void *   data = NULL;
+        size_t   size = 0;
+        bool     primary = false;
+        bool     valid = false;
+        if (!rnp_uid_get_type(uid, &type) && (type == RNP_USER_ID) &&
+            !rnp_uid_get_data(uid, &data, &size)) {
+            migrate_uid_info info;
+            if (data && size) {
+                info.text.assign(static_cast<const char *>(data), size);
+            }
+            info.raw_index = idx;
+            if (!rnp_uid_is_primary(uid, &primary)) {
+                info.primary = primary;
+            }
+            if (!rnp_uid_is_valid(uid, &valid)) {
+                info.valid = valid;
+            }
+            if (!info.text.empty()) {
+                uids.push_back(info);
+            }
+        }
+        rnp_buffer_destroy(data);
+        rnp_uid_handle_destroy(uid);
+    }
+    return true;
+}
+
+static size_t
+migrate_primary_uid_index(const std::vector<migrate_uid_info> &uids)
+{
+    for (size_t i = 0; i < uids.size(); i++) {
+        if (uids[i].primary) {
+            return i;
+        }
+    }
+    for (size_t i = 0; i < uids.size(); i++) {
+        if (uids[i].valid) {
+            return i;
+        }
+    }
+    return 0;
+}
+
+static bool
+migrate_find_subkey(rnp_key_handle_t primary,
+                    const char *     alg,
+                    const char *     usage,
+                    std::string &    found_fpr)
+{
+    size_t count = 0;
+    if (rnp_key_get_subkey_count(primary, &count)) {
+        return false;
+    }
+    for (size_t idx = 0; idx < count; idx++) {
+        rnp_key_handle_t sub = NULL;
+        if (rnp_key_get_subkey_at(primary, idx, &sub) || !sub) {
+            continue;
+        }
+        bool  match = false;
+        char *subalg = NULL;
+        bool  revoked = false;
+        bool  expired = false;
+        bool  allowed = false;
+        if (!rnp_key_is_revoked(sub, &revoked) && !revoked &&
+            !rnp_key_is_expired(sub, &expired) && !expired && !rnp_key_get_alg(sub, &subalg) &&
+            subalg && !strcmp(subalg, alg) && !rnp_key_allows_usage(sub, usage, &allowed) &&
+            allowed) {
+            match = migrate_key_fprint(sub, found_fpr);
+        }
+        rnp_buffer_destroy(subalg);
+        rnp_key_handle_destroy(sub);
+        if (match) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool
+migrate_primary_is_pqc_signer(rnp_key_handle_t primary)
+{
+    char *alg = NULL;
+    bool  allowed = false;
+    bool  match = false;
+    if (!rnp_key_get_alg(primary, &alg) && alg &&
+        !strcmp(alg, RNP_ALGNAME_DILITHIUM3_ED25519) &&
+        !rnp_key_allows_usage(primary, "sign", &allowed) && allowed) {
+        match = true;
+    }
+    rnp_buffer_destroy(alg);
+    return match;
+}
+
+static bool
+migrate_has_password_source(cli_rnp_t *rnp)
+{
+    return rnp->cfg().has(CFG_PASSWD) || (rnp->cfg().get_int(CFG_PASSFD, -1) >= 0);
+}
+
+static bool
+migrate_confirm(cli_rnp_t *rnp, const std::string &prompt)
+{
+    char reply[10] = {0};
+    fprintf(rnp->userio_out, "%s (y/N) ", prompt.c_str());
+    fflush(rnp->userio_out);
+    if (!fgets(reply, sizeof(reply), rnp->userio_in)) {
+        return false;
+    }
+    rnp::strip_eol(reply);
+    return (strlen(reply) > 0) && (toupper((unsigned char) reply[0]) == 'Y');
+}
+
+static bool
+migrate_request_password(cli_rnp_t *rnp, rnp_key_handle_t key, std::string &password)
+{
+    char *raw = NULL;
+    if (rnp_request_password(rnp->ffi, key, "migrate", &raw) || !raw) {
+        ERR_MSG("Failed to obtain password for key.");
+        return false;
+    }
+    password = raw;
+    rnp_buffer_clear(raw, strlen(raw) + 1);
+    rnp_buffer_destroy(raw);
+    return true;
+}
+
+static std::string
+migrate_export_command(cli_rnp_t *rnp, const std::string &fpr)
+{
+    std::string cmd = "rnpkeys";
+    if (rnp->cfg().has(CFG_HOMEDIR)) {
+        cmd += " --homedir \"" + rnp->cfg().get_str(CFG_HOMEDIR) + "\"";
+    }
+    cmd += " --export-key " + fpr;
+    return cmd;
+}
+
+static bool
+migrate_generate_subkey(cli_rnp_t *        rnp,
+                        rnp_key_handle_t   primary,
+                        const char *       alg,
+                        const char *       usage,
+                        uint32_t           expiration,
+                        bool               protect,
+                        const std::string &password,
+                        rnp_key_handle_t & subkey)
+{
+    rnp_op_generate_t op = NULL;
+    if (rnp_op_generate_subkey_create(&op, rnp->ffi, primary, alg)) {
+        ERR_MSG("Failed to initialize generation of the %s subkey.", alg);
+        return false;
+    }
+    bool ok = false;
+    do {
+        if (rnp_op_generate_add_usage(op, usage)) {
+            ERR_MSG("Failed to set usage of the %s subkey.", alg);
+            break;
+        }
+        if (rnp_op_generate_set_expiration(op, expiration)) {
+            ERR_MSG("Failed to set expiration of the %s subkey.", alg);
+            break;
+        }
+        if (protect && rnp_op_generate_set_protection_password(op, password.c_str())) {
+            ERR_MSG("Failed to set protection password of the %s subkey.", alg);
+            break;
+        }
+        if (rnp_op_generate_execute(op)) {
+            ERR_MSG("Failed to generate the %s subkey.", alg);
+            break;
+        }
+        if (rnp_op_generate_get_key(op, &subkey)) {
+            ERR_MSG("Failed to get the generated %s subkey.", alg);
+            break;
+        }
+        ok = true;
+    } while (0);
+    rnp_op_generate_destroy(op);
+    return ok;
+}
+
+static void
+migrate_remove_key(rnp_key_handle_t key)
+{
+    if (key) {
+        rnp_key_remove(key,
+                       RNP_KEY_REMOVE_PUBLIC | RNP_KEY_REMOVE_SECRET | RNP_KEY_REMOVE_SUBKEYS);
+    }
+}
+
+static void
+migrate_remove_subkey(rnp_key_handle_t key)
+{
+    if (key) {
+        rnp_key_remove(key, RNP_KEY_REMOVE_PUBLIC | RNP_KEY_REMOVE_SECRET);
+    }
+}
+
+static bool
+migrate_cross_sign(rnp_key_handle_t old_key, size_t old_uid_index, rnp_key_handle_t new_key)
+{
+    rnp_uid_handle_t       old_uid = NULL;
+    rnp_uid_handle_t       new_uid = NULL;
+    rnp_signature_handle_t sig = NULL;
+    bool                   ok = false;
+
+    if (rnp_key_get_uid_handle_at(new_key, 0, &new_uid) || !new_uid) {
+        ERR_MSG("Failed to get the successor key user ID.");
+        goto done;
+    }
+    if (rnp_key_get_uid_handle_at(old_key, old_uid_index, &old_uid) || !old_uid) {
+        ERR_MSG("Failed to get the current key user ID.");
+        goto done;
+    }
+    if (rnp_key_certification_create(old_key, new_uid, RNP_CERTIFICATION_GENERIC, &sig)) {
+        ERR_MSG("Failed to create the successor key certification.");
+        goto done;
+    }
+    if (rnp_key_signature_sign(sig)) {
+        ERR_MSG("Failed to sign the successor key certification.");
+        goto done;
+    }
+    rnp_signature_handle_destroy(sig);
+    sig = NULL;
+    if (rnp_key_certification_create(new_key, old_uid, RNP_CERTIFICATION_GENERIC, &sig)) {
+        ERR_MSG("Failed to create the current key certification.");
+        goto done;
+    }
+    if (rnp_key_signature_sign(sig)) {
+        ERR_MSG("Failed to sign the current key certification.");
+        goto done;
+    }
+    ok = true;
+done:
+    rnp_signature_handle_destroy(sig);
+    rnp_uid_handle_destroy(new_uid);
+    rnp_uid_handle_destroy(old_uid);
+    return ok;
+}
+
+static bool
+migrate_uid_has_signer(rnp_key_handle_t key, size_t uid_index, const std::string &issuer_fpr)
+{
+    rnp_uid_handle_t uid = NULL;
+    if (rnp_key_get_uid_handle_at(key, uid_index, &uid) || !uid) {
+        return false;
+    }
+    bool   found = false;
+    size_t count = 0;
+    if (!rnp_uid_get_signature_count(uid, &count)) {
+        for (size_t idx = 0; (idx < count) && !found; idx++) {
+            rnp_signature_handle_t sig = NULL;
+            if (rnp_uid_get_signature_at(uid, idx, &sig) || !sig) {
+                continue;
+            }
+            char *fp = NULL;
+            if (!rnp_signature_get_key_fprint(sig, &fp) && fp && (issuer_fpr == fp)) {
+                found = true;
+            }
+            rnp_buffer_destroy(fp);
+            rnp_signature_handle_destroy(sig);
+        }
+    }
+    rnp_uid_handle_destroy(uid);
+    return found;
+}
+
+static bool
+migrate_find_successor(cli_rnp_t *      rnp,
+                       rnp_key_handle_t old_key,
+                       size_t           old_uid_index,
+                       std::string &    successor_fpr)
+{
+    std::string old_fpr;
+    if (!migrate_key_fprint(old_key, old_fpr)) {
+        return false;
+    }
+    std::vector<rnp_key_handle_t> keys;
+    if (!rnp->keys_matching(keys, "", 0)) {
+        return false;
+    }
+    bool found = false;
+    for (auto cand : keys) {
+        uint32_t    version = 0;
+        std::string cand_fpr;
+        if (rnp_key_get_version(cand, &version) || (version != 6) ||
+            !migrate_key_fprint(cand, cand_fpr) || (cand_fpr == old_fpr)) {
+            continue;
+        }
+        if (migrate_uid_has_signer(old_key, old_uid_index, cand_fpr) &&
+            migrate_uid_has_signer(cand, 0, old_fpr)) {
+            successor_fpr = cand_fpr;
+            found = true;
+            break;
+        }
+    }
+    clear_key_handles(keys);
+    return found;
+}
+
+static bool
+migrate_v6_key(cli_rnp_t *rnp, rnp_key_handle_t key, bool dry_run, bool batch)
+{
+    std::string sign_fpr;
+    std::string enc_fpr;
+    bool        sign_is_primary = false;
+    bool        have_sign =
+      migrate_find_subkey(key, RNP_ALGNAME_DILITHIUM3_ED25519, "sign", sign_fpr);
+    if (!have_sign && migrate_primary_is_pqc_signer(key)) {
+        sign_is_primary = migrate_key_fprint(key, sign_fpr);
+        have_sign = sign_is_primary;
+    }
+    bool have_enc = migrate_find_subkey(key, RNP_ALGNAME_KYBER768_X25519, "encrypt", enc_fpr);
+
+    if (have_sign && have_enc) {
+        fprintf(stdout,
+                "  skipped: already has ML-DSA-65+ED25519 signing %s %s and "
+                "ML-KEM-768+X25519 encryption subkey %s\n",
+                sign_is_primary ? "key" : "subkey",
+                sign_fpr.c_str(),
+                enc_fpr.c_str());
+        return true;
+    }
+    if (dry_run) {
+        if (!have_sign) {
+            fprintf(stdout, "  would add ML-DSA-65+ED25519 signing subkey\n");
+        } else {
+            fprintf(stdout,
+                    "  already has ML-DSA-65+ED25519 signing %s %s\n",
+                    sign_is_primary ? "key" : "subkey",
+                    sign_fpr.c_str());
+        }
+        if (!have_enc) {
+            fprintf(stdout, "  would add ML-KEM-768+X25519 encryption subkey\n");
+        } else {
+            fprintf(stdout,
+                    "  already has ML-KEM-768+X25519 encryption subkey %s\n",
+                    enc_fpr.c_str());
+        }
+        return true;
+    }
+
+    bool protected_key = false;
+    if (rnp_key_is_protected(key, &protected_key)) {
+        ERR_MSG("Failed to get key protection status.");
+        return false;
+    }
+    if (protected_key && batch && !migrate_has_password_source(rnp)) {
+        fprintf(stdout,
+                "  skipped: protected key requires --password or --pass-fd in batch mode\n");
+        return true;
+    }
+    if (!batch &&
+        !migrate_confirm(rnp, "Migrate " + migrate_key_label(key) + " to post-quantum?")) {
+        fprintf(stdout, "  skipped: migration declined\n");
+        return true;
+    }
+    std::string password;
+    if (protected_key) {
+        if (!migrate_request_password(rnp, key, password)) {
+            return false;
+        }
+        if (rnp_key_unlock(key, password.c_str())) {
+            ERR_MSG("Failed to unlock the secret key; is the password correct?");
+            return false;
+        }
+    }
+    uint32_t expiration = 0;
+    if (rnp_key_get_expiration(key, &expiration)) {
+        expiration = 0;
+    }
+    std::vector<rnp_key_handle_t> created;
+    bool                          ok = true;
+    if (!have_sign) {
+        rnp_key_handle_t sub = NULL;
+        if (!migrate_generate_subkey(rnp,
+                                     key,
+                                     RNP_ALGNAME_DILITHIUM3_ED25519,
+                                     "sign",
+                                     expiration,
+                                     protected_key,
+                                     password,
+                                     sub)) {
+            ok = false;
+        } else {
+            std::string fpr;
+            migrate_key_fprint(sub, fpr);
+            fprintf(stdout, "  added ML-DSA-65+ED25519 signing subkey %s\n", fpr.c_str());
+            created.push_back(sub);
+        }
+    } else {
+        fprintf(stdout,
+                "  already has ML-DSA-65+ED25519 signing %s %s\n",
+                sign_is_primary ? "key" : "subkey",
+                sign_fpr.c_str());
+    }
+    if (ok && !have_enc) {
+        rnp_key_handle_t sub = NULL;
+        if (!migrate_generate_subkey(rnp,
+                                     key,
+                                     RNP_ALGNAME_KYBER768_X25519,
+                                     "encrypt",
+                                     expiration,
+                                     protected_key,
+                                     password,
+                                     sub)) {
+            ok = false;
+        } else {
+            std::string fpr;
+            migrate_key_fprint(sub, fpr);
+            fprintf(stdout, "  added ML-KEM-768+X25519 encryption subkey %s\n", fpr.c_str());
+            created.push_back(sub);
+        }
+    } else if (ok) {
+        fprintf(
+          stdout, "  already has ML-KEM-768+X25519 encryption subkey %s\n", enc_fpr.c_str());
+    }
+    if (ok && !cli_rnp_save_keyrings(rnp)) {
+        ERR_MSG("Failed to save keyrings after migration.");
+        ok = false;
+    }
+    if (protected_key) {
+        rnp_key_lock(key);
+    }
+    if (!ok) {
+        for (auto handle : created) {
+            migrate_remove_subkey(handle);
+        }
+    }
+    for (auto handle : created) {
+        rnp_key_handle_destroy(handle);
+    }
+    return ok;
+}
+
+static bool
+migrate_v4_key(cli_rnp_t *rnp, rnp_key_handle_t key, bool dry_run, bool batch)
+{
+    std::vector<migrate_uid_info> uids;
+    if (!migrate_collect_uids(key, uids)) {
+        ERR_MSG("Failed to read the key user IDs.");
+        return false;
+    }
+    if (uids.empty()) {
+        fprintf(stdout, "  skipped: key has no user ID to transfer\n");
+        return true;
+    }
+    size_t      primary_idx = migrate_primary_uid_index(uids);
+    std::string successor_fpr;
+    if (migrate_find_successor(rnp, key, uids[primary_idx].raw_index, successor_fpr)) {
+        fprintf(stdout,
+                "  skipped: already has cross-certified version 6 successor key %s\n",
+                successor_fpr.c_str());
+        return true;
+    }
+    uint32_t expiration = 0;
+    if (rnp_key_get_expiration(key, &expiration)) {
+        expiration = 0;
+    }
+
+    if (dry_run) {
+        fprintf(stdout,
+                "  would create a version 6 successor key (ML-DSA-65+ED25519 primary, "
+                "ML-KEM-768+X25519 encryption subkey)\n");
+        for (const auto &uid : uids) {
+            fprintf(stdout, "  would copy user ID: %s\n", uid.text.c_str());
+        }
+        fprintf(stdout, "  would cross-certify the current key and the successor key\n");
+        fprintf(stdout, "  would print the commands to publish the new key\n");
+        return true;
+    }
+
+    bool protected_key = false;
+    if (rnp_key_is_protected(key, &protected_key)) {
+        ERR_MSG("Failed to get key protection status.");
+        return false;
+    }
+    if (protected_key && batch && !migrate_has_password_source(rnp)) {
+        fprintf(stdout,
+                "  skipped: protected key requires --password or --pass-fd in batch mode\n");
+        return true;
+    }
+    if (!batch &&
+        !migrate_confirm(rnp, "Migrate " + migrate_key_label(key) + " to post-quantum?")) {
+        fprintf(stdout, "  skipped: migration declined\n");
+        return true;
+    }
+    std::string password;
+    if (protected_key) {
+        if (!migrate_request_password(rnp, key, password)) {
+            return false;
+        }
+        if (rnp_key_unlock(key, password.c_str())) {
+            ERR_MSG("Failed to unlock the secret key; is the password correct?");
+            return false;
+        }
+    }
+
+    bool              ok = false;
+    rnp_op_generate_t op = NULL;
+    rnp_key_handle_t  new_key = NULL;
+    rnp_key_handle_t  new_sub = NULL;
+    std::string       old_fpr;
+    std::string       new_fpr;
+    migrate_key_fprint(key, old_fpr);
+
+    do {
+        if (rnp_op_generate_create(&op, rnp->ffi, RNP_ALGNAME_DILITHIUM3_ED25519)) {
+            ERR_MSG("Failed to initialize successor key generation.");
+            break;
+        }
+        if (rnp_op_generate_set_profile(op, "rfc9980")) {
+            ERR_MSG("Failed to select the rfc9980 key generation profile.");
+            break;
+        }
+        if (rnp_op_generate_set_userid(op, uids[primary_idx].text.c_str())) {
+            ERR_MSG("Failed to set the successor key user ID.");
+            break;
+        }
+        if (rnp_op_generate_set_expiration(op, expiration)) {
+            ERR_MSG("Failed to set the successor key expiration.");
+            break;
+        }
+        if (rnp_op_generate_add_usage(op, "certify") ||
+            rnp_op_generate_add_usage(op, "sign")) {
+            ERR_MSG("Failed to set the successor key usage.");
+            break;
+        }
+        if (rnp_op_generate_execute(op) || rnp_op_generate_get_key(op, &new_key)) {
+            ERR_MSG("Successor key generation failed.");
+            break;
+        }
+        bool uids_ok = true;
+        for (size_t idx = 0; idx < uids.size(); idx++) {
+            if (idx == primary_idx) {
+                continue;
+            }
+            if (rnp_key_add_uid(new_key,
+                                uids[idx].text.c_str(),
+                                NULL,
+                                0,
+                                RNP_KEY_USAGE_CERTIFY | RNP_KEY_USAGE_SIGN,
+                                false)) {
+                ERR_MSG("Failed to add user ID to the successor key.");
+                uids_ok = false;
+                break;
+            }
+        }
+        if (!uids_ok) {
+            break;
+        }
+        rnp_op_generate_destroy(op);
+        op = NULL;
+        if (rnp_op_generate_subkey_create(
+              &op, rnp->ffi, new_key, RNP_ALGNAME_KYBER768_X25519)) {
+            ERR_MSG("Failed to initialize successor subkey generation.");
+            break;
+        }
+        if (rnp_op_generate_set_profile(op, "rfc9980")) {
+            ERR_MSG("Failed to select the rfc9980 subkey generation profile.");
+            break;
+        }
+        if (rnp_op_generate_set_expiration(op, expiration) ||
+            rnp_op_generate_add_usage(op, "encrypt")) {
+            ERR_MSG("Failed to configure the successor subkey.");
+            break;
+        }
+        if (rnp_op_generate_execute(op) || rnp_op_generate_get_key(op, &new_sub)) {
+            ERR_MSG("Successor subkey generation failed.");
+            break;
+        }
+        if (protected_key) {
+            if (rnp_key_protect(new_key, password.c_str(), NULL, NULL, NULL, 0)) {
+                ERR_MSG("Failed to protect the successor key.");
+                break;
+            }
+            if (rnp_key_protect(new_sub, password.c_str(), NULL, NULL, NULL, 0)) {
+                ERR_MSG("Failed to protect the successor subkey.");
+                break;
+            }
+            if (rnp_key_unlock(new_key, password.c_str())) {
+                ERR_MSG("Failed to unlock the successor key.");
+                break;
+            }
+        }
+        if (!migrate_key_fprint(new_key, new_fpr)) {
+            ERR_MSG("Failed to get the successor key fingerprint.");
+            break;
+        }
+        if (!migrate_cross_sign(key, uids[primary_idx].raw_index, new_key)) {
+            break;
+        }
+        ok = true;
+    } while (0);
+
+    if (op) {
+        rnp_op_generate_destroy(op);
+    }
+    if (ok && !cli_rnp_save_keyrings(rnp)) {
+        ERR_MSG("Failed to save keyrings after migration.");
+        ok = false;
+    }
+    if (!ok && new_key) {
+        migrate_remove_key(new_key);
+    }
+    if (protected_key) {
+        rnp_key_lock(key);
+    }
+    if (ok) {
+        fprintf(stdout, "  created version 6 successor key %s\n", new_fpr.c_str());
+        for (const auto &uid : uids) {
+            fprintf(stdout, "  copied user ID: %s\n", uid.text.c_str());
+        }
+        fprintf(stdout,
+                "  cross-certification: %s signed %s and %s signed %s\n",
+                old_fpr.c_str(),
+                new_fpr.c_str(),
+                new_fpr.c_str(),
+                old_fpr.c_str());
+        fprintf(stdout,
+                "  to publish the new key:\n    %s\n",
+                migrate_export_command(rnp, new_fpr).c_str());
+        fprintf(stdout,
+                "  to publish the updated current key:\n    %s\n",
+                migrate_export_command(rnp, old_fpr).c_str());
+    }
+    rnp_key_handle_destroy(new_sub);
+    rnp_key_handle_destroy(new_key);
+    return ok;
+}
+
+static bool
+migrate_one_key(cli_rnp_t *rnp, rnp_key_handle_t key, bool dry_run, bool batch)
+{
+    std::string label = migrate_key_label(key);
+    uint32_t    version = 0;
+    if (rnp_key_get_version(key, &version)) {
+        ERR_MSG("Failed to get key version.");
+        return false;
+    }
+    bool revoked = false;
+    if (rnp_key_is_revoked(key, &revoked)) {
+        ERR_MSG("Failed to get key revocation status.");
+        return false;
+    }
+    if (revoked) {
+        fprintf(stdout, "%s: skipped: key is revoked\n", label.c_str());
+        return true;
+    }
+    bool have_secret = false;
+    if (rnp_key_have_secret(key, &have_secret)) {
+        ERR_MSG("Failed to check whether the key has a secret part.");
+        return false;
+    }
+    if (!have_secret) {
+        fprintf(stdout, "%s: skipped: no secret key\n", label.c_str());
+        return true;
+    }
+    char *ptype = NULL;
+    if (!rnp_key_get_protection_type(key, &ptype) && ptype &&
+        (!strcmp(ptype, "GPG-None") || !strcmp(ptype, "GPG-Smartcard"))) {
+        fprintf(stdout, "%s: skipped: secret key material is not available\n", label.c_str());
+        rnp_buffer_destroy(ptype);
+        return true;
+    }
+    rnp_buffer_destroy(ptype);
+    if ((version != 4) && (version != 6)) {
+        fprintf(stdout,
+                "%s: version %u: skipped: unsupported key version\n",
+                label.c_str(),
+                (unsigned) version);
+        return true;
+    }
+    fprintf(stdout,
+            "%s: version %u%s\n",
+            label.c_str(),
+            (unsigned) version,
+            dry_run ? " (dry run)" : "");
+    if (version == 6) {
+        return migrate_v6_key(rnp, key, dry_run, batch);
+    }
+    return migrate_v4_key(rnp, key, dry_run, batch);
+}
+
+static bool
+migrate_pqc(cli_rnp_t *rnp, const char *filter)
+{
+    if (rnp->cfg().get_bool(CFG_KEYSTORE_DISABLED)) {
+        ERR_MSG("Cannot migrate keys when the keystore is disabled (--keyfile).");
+        return false;
+    }
+    bool                          dry_run = rnp->cfg().get_bool(CFG_MIGRATE_DRY_RUN);
+    bool                          batch = rnp->cfg().get_bool(CFG_MIGRATE_BATCH);
+    std::vector<rnp_key_handle_t> keys;
+    if (!rnp->keys_matching(keys, filter ? filter : "", 0)) {
+        fprintf(stdout, "Key(s) not found.\n");
+        return false;
+    }
+    bool ok = true;
+    for (auto key : keys) {
+        if (!migrate_one_key(rnp, key, dry_run, batch)) {
+            ok = false;
+            break;
+        }
+    }
+    clear_key_handles(keys);
+    return ok;
+}
+
+#else
+
+static bool
+migrate_pqc(cli_rnp_t *rnp, const char *filter)
+{
+    (void) rnp;
+    (void) filter;
+    ERR_MSG("Post-quantum migration is not supported by this build.");
+    return false;
+}
+
+#endif
+
 /* do a command once for a specified file 'f' */
 bool
 rnp_cmd(cli_rnp_t *rnp, optdefs_t cmd, const char *f)
@@ -398,6 +1172,13 @@ rnp_cmd(cli_rnp_t *rnp, optdefs_t cmd, const char *f)
             return false;
         }
         return rnp->edit_key(f);
+    }
+    case CMD_MIGRATE_PQC: {
+        if (!f && rnp->cfg().get_count(CFG_USERID)) {
+            fs = rnp->cfg().get_str(CFG_USERID, 0);
+            f = fs.c_str();
+        }
+        return migrate_pqc(rnp, f);
     }
     case CMD_SHOW_PHOTO: {
         if (!f) {

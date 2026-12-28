@@ -30,6 +30,8 @@
 #include "env-utils.h"
 
 #include <fstream>
+#include <set>
+#include <cctype>
 
 #ifdef HAVE_SYS_WAIT_H
 #include <sys/wait.h>
@@ -1051,4 +1053,472 @@ TEST_F(rnp_tests, test_cli_rnp_results_option)
     assert_true(text.find("Good signature") != std::string::npos);
     delete_recursively(dir);
     free(dir);
+}
+
+#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
+
+static rnp_ffi_t
+load_cli_test_keyrings(const char *homedir)
+{
+    rnp_ffi_t   ffi = NULL;
+    std::string pub = rnp::path::append(homedir, "pubring.gpg");
+    std::string sec = rnp::path::append(homedir, "secring.gpg");
+    EXPECT_EQ(rnp_ffi_create(&ffi, "GPG", "GPG"), RNP_SUCCESS);
+    if (!ffi) {
+        return NULL;
+    }
+    rnp_input_t input = NULL;
+    EXPECT_EQ(rnp_input_from_path(&input, pub.c_str()), RNP_SUCCESS);
+    EXPECT_EQ(rnp_load_keys(ffi, "GPG", input, RNP_LOAD_SAVE_PUBLIC_KEYS), RNP_SUCCESS);
+    rnp_input_destroy(input);
+    input = NULL;
+    EXPECT_EQ(rnp_input_from_path(&input, sec.c_str()), RNP_SUCCESS);
+    EXPECT_EQ(rnp_load_keys(ffi, "GPG", input, RNP_LOAD_SAVE_SECRET_KEYS), RNP_SUCCESS);
+    rnp_input_destroy(input);
+    return ffi;
+}
+
+static void
+save_cli_test_keyrings(rnp_ffi_t ffi, const char *homedir)
+{
+    std::string  pub = rnp::path::append(homedir, "pubring.gpg");
+    std::string  sec = rnp::path::append(homedir, "secring.gpg");
+    rnp_output_t output = NULL;
+    EXPECT_EQ(rnp_output_to_path(&output, pub.c_str()), RNP_SUCCESS);
+    EXPECT_EQ(rnp_save_keys(ffi, "GPG", output, RNP_LOAD_SAVE_PUBLIC_KEYS), RNP_SUCCESS);
+    rnp_output_destroy(output);
+    output = NULL;
+    EXPECT_EQ(rnp_output_to_path(&output, sec.c_str()), RNP_SUCCESS);
+    EXPECT_EQ(rnp_save_keys(ffi, "GPG", output, RNP_LOAD_SAVE_SECRET_KEYS), RNP_SUCCESS);
+    rnp_output_destroy(output);
+}
+
+static std::set<std::string>
+cli_test_primary_fprs(rnp_ffi_t ffi)
+{
+    std::set<std::string>     res;
+    rnp_identifier_iterator_t it = NULL;
+    EXPECT_EQ(rnp_identifier_iterator_create(ffi, &it, "fingerprint"), RNP_SUCCESS);
+    if (!it) {
+        return res;
+    }
+    const char *fp = NULL;
+    while (!rnp_identifier_iterator_next(it, &fp) && fp) {
+        rnp_key_handle_t key = NULL;
+        if (!rnp_locate_key(ffi, "fingerprint", fp, &key) && key) {
+            bool sub = false;
+            if (!rnp_key_is_sub(key, &sub) && !sub) {
+                res.insert(fp);
+            }
+            rnp_key_handle_destroy(key);
+        }
+    }
+    rnp_identifier_iterator_destroy(it);
+    return res;
+}
+
+static bool
+cli_test_fpr_equal(const std::string &a, const std::string &b)
+{
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < a.size(); i++) {
+        if (tolower((unsigned char) a[i]) != tolower((unsigned char) b[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool
+cli_test_uid_has_valid_sig_from(rnp_key_handle_t   key,
+                                size_t             uid_idx,
+                                const std::string &issuer,
+                                size_t *           sig_count = nullptr)
+{
+    rnp_uid_handle_t uid = NULL;
+    if (rnp_key_get_uid_handle_at(key, uid_idx, &uid) || !uid) {
+        return false;
+    }
+    size_t count = 0;
+    if (rnp_uid_get_signature_count(uid, &count)) {
+        rnp_uid_handle_destroy(uid);
+        return false;
+    }
+    if (sig_count) {
+        *sig_count = count;
+    }
+    bool found = false;
+    for (size_t idx = 0; (idx < count) && !found; idx++) {
+        rnp_signature_handle_t sig = NULL;
+        if (rnp_uid_get_signature_at(uid, idx, &sig) || !sig) {
+            continue;
+        }
+        char *fp = NULL;
+        if (!rnp_signature_get_key_fprint(sig, &fp) && fp && cli_test_fpr_equal(issuer, fp)) {
+            found = (rnp_signature_is_valid(sig, 0) == RNP_SUCCESS);
+        }
+        rnp_buffer_destroy(fp);
+        rnp_signature_handle_destroy(sig);
+    }
+    rnp_uid_handle_destroy(uid);
+    return found;
+}
+
+TEST_F(rnp_tests, test_cli_rnpkeys_migrate_pqc)
+{
+    /* Version 4 key: dry-run, protected batch skip, migration, cross-certification,
+     * signing/encryption/decryption with the successor, and idempotence. */
+    char *homedir = make_temp_dir();
+    assert_int_equal(0,
+                     call_rnp("rnpkeys",
+                              "--homedir",
+                              homedir,
+                              "--password",
+                              "password",
+                              "--userid",
+                              "migrate-v4@rnp",
+                              "--generate-key",
+                              "--numbits",
+                              "1024",
+                              "--s2k-iterations",
+                              "65536",
+                              NULL));
+    std::string pubpath = rnp::path::append(homedir, "pubring.gpg");
+    std::string secpath = rnp::path::append(homedir, "secring.gpg");
+
+    /* add a second user ID so the successor must carry all of them */
+    rnp_ffi_t ffi = load_cli_test_keyrings(homedir);
+    auto      primaries = cli_test_primary_fprs(ffi);
+    assert_int_equal(primaries.size(), 1);
+    std::string      old_fpr = *primaries.begin();
+    rnp_key_handle_t old_key = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "fingerprint", old_fpr.c_str(), &old_key));
+    assert_rnp_success(rnp_key_unlock(old_key, "password"));
+    assert_rnp_success(rnp_key_add_uid(old_key,
+                                       "migrate-v4-alt@rnp",
+                                       NULL,
+                                       0,
+                                       RNP_KEY_USAGE_CERTIFY | RNP_KEY_USAGE_SIGN,
+                                       false));
+    assert_rnp_success(rnp_key_lock(old_key));
+    save_cli_test_keyrings(ffi, homedir);
+    rnp_uid_handle_t old_uid = NULL;
+    assert_rnp_success(rnp_key_get_uid_handle_at(old_key, 0, &old_uid));
+    size_t old_sigs_before = 0;
+    assert_rnp_success(rnp_uid_get_signature_count(old_uid, &old_sigs_before));
+    rnp_uid_handle_destroy(old_uid);
+    rnp_key_handle_destroy(old_key);
+    rnp_ffi_destroy(ffi);
+    old_key = NULL;
+
+    auto pub_before = file_to_vec(pubpath);
+    auto sec_before = file_to_vec(secpath);
+
+    /* dry run changes nothing */
+    assert_int_equal(
+      0,
+      call_rnp(
+        "rnpkeys", "--homedir", homedir, "--migrate-pqc", "--dry-run", "--batch", NULL));
+    assert_true(file_to_vec(pubpath) == pub_before);
+    assert_true(file_to_vec(secpath) == sec_before);
+
+    /* batch without a password source skips the protected key */
+    assert_int_equal(
+      0, call_rnp("rnpkeys", "--homedir", homedir, "--migrate-pqc", "--batch", NULL));
+    assert_true(file_to_vec(pubpath) == pub_before);
+    assert_true(file_to_vec(secpath) == sec_before);
+
+    assert_int_equal(0,
+                     call_rnp("rnpkeys",
+                              "--homedir",
+                              homedir,
+                              "--migrate-pqc",
+                              "--batch",
+                              "--password",
+                              "password",
+                              NULL));
+
+    ffi = load_cli_test_keyrings(homedir);
+    primaries = cli_test_primary_fprs(ffi);
+    assert_int_equal(primaries.size(), 2);
+    std::string new_fpr;
+    for (const auto &fp : primaries) {
+        if (fp != old_fpr) {
+            new_fpr = fp;
+        }
+    }
+    assert_false(new_fpr.empty());
+
+    rnp_key_handle_t new_key = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "fingerprint", new_fpr.c_str(), &new_key));
+    uint32_t version = 0;
+    assert_rnp_success(rnp_key_get_version(new_key, &version));
+    assert_int_equal(version, 6);
+    char *alg = NULL;
+    assert_rnp_success(rnp_key_get_alg(new_key, &alg));
+    assert_string_equal(alg, RNP_ALGNAME_DILITHIUM3_ED25519);
+    rnp_buffer_destroy(alg);
+    size_t uid_count = 0;
+    assert_rnp_success(rnp_key_get_uid_count(new_key, &uid_count));
+    assert_int_equal(uid_count, 2);
+    char *uid = NULL;
+    assert_rnp_success(rnp_key_get_uid_at(new_key, 0, &uid));
+    assert_string_equal(uid, "migrate-v4@rnp");
+    rnp_buffer_destroy(uid);
+    assert_rnp_success(rnp_key_get_uid_at(new_key, 1, &uid));
+    assert_string_equal(uid, "migrate-v4-alt@rnp");
+    rnp_buffer_destroy(uid);
+    bool valid = false;
+    assert_rnp_success(rnp_key_is_valid(new_key, &valid));
+    assert_true(valid);
+    bool have_secret = false;
+    assert_rnp_success(rnp_key_have_secret(new_key, &have_secret));
+    assert_true(have_secret);
+    bool protected_key = false;
+    assert_rnp_success(rnp_key_is_protected(new_key, &protected_key));
+    assert_true(protected_key);
+
+    size_t sub_count = 0;
+    assert_rnp_success(rnp_key_get_subkey_count(new_key, &sub_count));
+    assert_int_equal(sub_count, 1);
+    rnp_key_handle_t sub = NULL;
+    assert_rnp_success(rnp_key_get_subkey_at(new_key, 0, &sub));
+    assert_rnp_success(rnp_key_get_alg(sub, &alg));
+    assert_string_equal(alg, RNP_ALGNAME_KYBER768_X25519);
+    rnp_buffer_destroy(alg);
+    assert_rnp_success(rnp_key_get_version(sub, &version));
+    assert_int_equal(version, 6);
+    bool allow = false;
+    assert_rnp_success(rnp_key_allows_usage(sub, "encrypt", &allow));
+    assert_true(allow);
+    assert_rnp_success(rnp_key_is_valid(sub, &valid));
+    assert_true(valid);
+    protected_key = false;
+    assert_rnp_success(rnp_key_is_protected(sub, &protected_key));
+    assert_true(protected_key);
+    rnp_key_handle_destroy(sub);
+
+    /* cross-certification: old key certifies successor and successor certifies old key */
+    rnp_key_handle_t old_relocated = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "fingerprint", old_fpr.c_str(), &old_relocated));
+    size_t old_sigs_after = 0;
+    assert_true(cli_test_uid_has_valid_sig_from(old_relocated, 0, new_fpr, &old_sigs_after));
+    assert_int_equal(old_sigs_after, old_sigs_before + 1);
+    assert_true(cli_test_uid_has_valid_sig_from(new_key, 0, old_fpr));
+    assert_true(cli_test_uid_has_valid_sig_from(new_key, 0, new_fpr));
+    rnp_key_handle_destroy(old_relocated);
+    rnp_key_handle_destroy(new_key);
+    rnp_ffi_destroy(ffi);
+
+    /* signing and verification with the successor key */
+    std::string sigpath = rnp::path::append(homedir, "hello.sig");
+    std::string encpath = rnp::path::append(homedir, "hello.pgp");
+    std::string decpath = rnp::path::append(homedir, "hello.dec");
+    assert_int_equal(0,
+                     call_rnp("rnp",
+                              "--homedir",
+                              homedir,
+                              "--password",
+                              "password",
+                              "-u",
+                              new_fpr.c_str(),
+                              "--sign",
+                              FILES "/hello.txt",
+                              "--output",
+                              sigpath.c_str(),
+                              "--overwrite",
+                              NULL));
+    assert_int_equal(0,
+                     call_rnp("rnp", "--homedir", homedir, "--verify", sigpath.c_str(), NULL));
+
+    /* encryption and decryption with the successor's ML-KEM subkey */
+    assert_int_equal(0,
+                     call_rnp("rnp",
+                              "--homedir",
+                              homedir,
+                              "-r",
+                              new_fpr.c_str(),
+                              "--encrypt",
+                              FILES "/hello.txt",
+                              "--output",
+                              encpath.c_str(),
+                              "--overwrite",
+                              NULL));
+    assert_int_equal(0,
+                     call_rnp("rnp",
+                              "--homedir",
+                              homedir,
+                              "--password",
+                              "password",
+                              "--decrypt",
+                              encpath.c_str(),
+                              "--output",
+                              decpath.c_str(),
+                              "--overwrite",
+                              NULL));
+    assert_true(file_to_vec(decpath) == file_to_vec(FILES "/hello.txt"));
+
+    /* migrating again leaves the keyring unchanged */
+    auto pub_migrated = file_to_vec(pubpath);
+    auto sec_migrated = file_to_vec(secpath);
+    assert_int_equal(0,
+                     call_rnp("rnpkeys",
+                              "--homedir",
+                              homedir,
+                              "--migrate-pqc",
+                              "--batch",
+                              "--password",
+                              "password",
+                              NULL));
+    assert_true(file_to_vec(pubpath) == pub_migrated);
+    assert_true(file_to_vec(secpath) == sec_migrated);
+
+    /* Version 6 primary without post-quantum subkeys gains both subkeys. */
+    char *v6home = make_temp_dir();
+    assert_int_equal(0,
+                     call_rnp("rnpkeys",
+                              "--homedir",
+                              v6home,
+                              "--password",
+                              "password",
+                              "--userid",
+                              "migrate-v6@rnp",
+                              "--generate-key",
+                              "--alg",
+                              "SLH-DSA-SHAKE-128f",
+                              "--s2k-iterations",
+                              "65536",
+                              NULL));
+    assert_int_equal(0,
+                     call_rnp("rnpkeys",
+                              "--homedir",
+                              v6home,
+                              "--migrate-pqc",
+                              "--batch",
+                              "--password",
+                              "password",
+                              NULL));
+    ffi = load_cli_test_keyrings(v6home);
+    primaries = cli_test_primary_fprs(ffi);
+    assert_int_equal(primaries.size(), 1);
+    std::string      v6_fpr = *primaries.begin();
+    rnp_key_handle_t v6_key = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "fingerprint", v6_fpr.c_str(), &v6_key));
+    assert_rnp_success(rnp_key_get_version(v6_key, &version));
+    assert_int_equal(version, 6);
+    assert_rnp_success(rnp_key_get_subkey_count(v6_key, &sub_count));
+    assert_int_equal(sub_count, 2);
+    bool have_sign = false;
+    bool have_enc = false;
+    for (size_t idx = 0; idx < sub_count; idx++) {
+        sub = NULL;
+        assert_rnp_success(rnp_key_get_subkey_at(v6_key, idx, &sub));
+        assert_rnp_success(rnp_key_get_alg(sub, &alg));
+        bool sub_allow = false;
+        if (!strcmp(alg, RNP_ALGNAME_DILITHIUM3_ED25519)) {
+            assert_rnp_success(rnp_key_allows_usage(sub, "sign", &sub_allow));
+            assert_true(sub_allow);
+            have_sign = true;
+        } else if (!strcmp(alg, RNP_ALGNAME_KYBER768_X25519)) {
+            assert_rnp_success(rnp_key_allows_usage(sub, "encrypt", &sub_allow));
+            assert_true(sub_allow);
+            have_enc = true;
+        }
+        rnp_buffer_destroy(alg);
+        assert_rnp_success(rnp_key_get_version(sub, &version));
+        assert_int_equal(version, 6);
+        assert_rnp_success(rnp_key_is_valid(sub, &valid));
+        assert_true(valid);
+        rnp_key_handle_destroy(sub);
+    }
+    assert_true(have_sign);
+    assert_true(have_enc);
+    assert_rnp_success(rnp_key_is_valid(v6_key, &valid));
+    assert_true(valid);
+    rnp_key_handle_destroy(v6_key);
+    rnp_ffi_destroy(ffi);
+
+    /* encrypt and decrypt with the newly added ML-KEM subkey */
+    assert_int_equal(0,
+                     call_rnp("rnp",
+                              "--homedir",
+                              v6home,
+                              "-r",
+                              v6_fpr.c_str(),
+                              "--encrypt",
+                              FILES "/hello.txt",
+                              "--output",
+                              encpath.c_str(),
+                              "--overwrite",
+                              NULL));
+    assert_int_equal(0,
+                     call_rnp("rnp",
+                              "--homedir",
+                              v6home,
+                              "--password",
+                              "password",
+                              "--decrypt",
+                              encpath.c_str(),
+                              "--output",
+                              decpath.c_str(),
+                              "--overwrite",
+                              NULL));
+    assert_true(file_to_vec(decpath) == file_to_vec(FILES "/hello.txt"));
+
+    /* public-only keyring is reported and skipped without changes */
+    char *pubhome = make_temp_dir();
+    {
+        std::ofstream out(rnp::path::append(pubhome, "pubring.gpg").c_str(), std::ios::binary);
+        out.write(reinterpret_cast<const char *>(pub_before.data()), pub_before.size());
+    }
+    assert_int_equal(
+      0, call_rnp("rnpkeys", "--homedir", pubhome, "--migrate-pqc", "--batch", NULL));
+    assert_true(file_to_vec(rnp::path::append(pubhome, "pubring.gpg")) == pub_before);
+
+    /* revoked key is reported and skipped without changes */
+    char *revhome = make_temp_dir();
+    assert_int_equal(0,
+                     call_rnp("rnpkeys",
+                              "--homedir",
+                              revhome,
+                              "--password",
+                              "password",
+                              "--userid",
+                              "revoked-test@rnp",
+                              "--generate-key",
+                              "--numbits",
+                              "1024",
+                              "--s2k-iterations",
+                              "65536",
+                              NULL));
+    assert_int_equal(0,
+                     call_rnp("rnpkeys",
+                              "--homedir",
+                              revhome,
+                              "--password",
+                              "password",
+                              "--revoke-key",
+                              "revoked-test@rnp",
+                              "--force",
+                              NULL));
+    std::string revpub = rnp::path::append(revhome, "pubring.gpg");
+    std::string revsec = rnp::path::append(revhome, "secring.gpg");
+    auto        revpub_before = file_to_vec(revpub);
+    auto        revsec_before = file_to_vec(revsec);
+    assert_int_equal(
+      0, call_rnp("rnpkeys", "--homedir", revhome, "--migrate-pqc", "--batch", NULL));
+    assert_true(file_to_vec(revpub) == revpub_before);
+    assert_true(file_to_vec(revsec) == revsec_before);
+
+    delete_recursively(homedir);
+    delete_recursively(v6home);
+    delete_recursively(pubhome);
+    delete_recursively(revhome);
+    free(homedir);
+    free(v6home);
+    free(pubhome);
+    free(revhome);
+#endif
 }

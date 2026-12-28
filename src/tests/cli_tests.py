@@ -1469,6 +1469,113 @@ class Keystore(unittest.TestCase):
         self.assertEqual(ret, 0, 'failed to decrypt X448 message: ' + err)
         compare_files(src, dec, 'decrypted data mismatch')
 
+    def test_rnpkeys_migrate_pqc(self):
+        '''
+        rnpkeys --migrate-pqc: dry run leaves the keyrings unchanged, a version 4
+        key gets a cross-certified version 6 successor, the successor signs,
+        encrypts and decrypts, a second run is a no-op, and public-only and
+        revoked keys are reported and skipped.
+        '''
+        if not (RNP_PQC and RNP_CRYPTO_REFRESH):
+            self.skipTest('PQC with crypto-refresh support is required')
+        home = os.path.join(WORKDIR, 'migrate_pqc_home')
+        os.mkdir(home, 0o700)
+        ret, _, err = run_proc(RNPK, ['--homedir', home, '--password', PASSWORD,
+                                      '--userid', 'migrate-v4@rnp', '--generate-key',
+                                      '--numbits', '1024', '--s2k-iterations', '65536'])
+        self.assertEqual(ret, 0, 'key generation failed: ' + err)
+        pubpath = os.path.join(home, 'pubring.gpg')
+        secpath = os.path.join(home, 'secring.gpg')
+        pub_before = read_file_bytes(pubpath)
+        sec_before = read_file_bytes(secpath)
+
+        # dry run reports what would be done without changing the keyrings
+        ret, out, err = run_proc(RNPK, ['--homedir', home, '--migrate-pqc', '--dry-run',
+                                        '--batch'])
+        self.assertEqual(ret, 0, 'migration dry run failed: ' + err)
+        self.assertRegex(out, r'(?s)^.*version 4 \(dry run\).*$')
+        self.assertRegex(out, r'(?s)^.*would create a version 6 successor key.*$')
+        self.assertRegex(out, r'(?s)^.*would copy user ID: migrate-v4@rnp.*$')
+        self.assertRegex(out, r'(?s)^.*would cross-certify the current key and the successor key.*$')
+        self.assertRegex(out, r'(?s)^.*would print the commands to publish the new key.*$')
+        self.assertEqual(read_file_bytes(pubpath), pub_before)
+        self.assertEqual(read_file_bytes(secpath), sec_before)
+
+        # batch mode without a password source skips the protected key
+        ret, out, err = run_proc(RNPK, ['--homedir', home, '--migrate-pqc', '--batch'])
+        self.assertEqual(ret, 0, 'batch migration without password failed: ' + err)
+        self.assertRegex(out, r'(?s)^.*skipped: protected key requires --password or --pass-fd in batch mode.*$')
+        self.assertEqual(read_file_bytes(pubpath), pub_before)
+        self.assertEqual(read_file_bytes(secpath), sec_before)
+
+        # migrate the version 4 key
+        ret, out, err = run_proc(RNPK, ['--homedir', home, '--migrate-pqc', '--batch',
+                                        '--password', PASSWORD])
+        self.assertEqual(ret, 0, 'migration failed: ' + err)
+        self.assertRegex(out, r'(?s)^.*created version 6 successor key [0-9A-F]{64}.*$')
+        self.assertRegex(out, r'(?s)^.*copied user ID: migrate-v4@rnp.*$')
+        self.assertRegex(out, r'(?s)^.*cross-certification: [0-9A-F]{40} signed [0-9A-F]{64} and [0-9A-F]{64} signed [0-9A-F]{40}.*$')
+        self.assertRegex(out, r'(?s)^.*to publish the new key:\s+rnpkeys --homedir "[^"]*" --export-key [0-9A-F]{64}.*$')
+        m = re.search(r'created version 6 successor key ([0-9A-F]{64})', out)
+        self.assertIsNotNone(m, 'successor fingerprint was not reported')
+        successor = m.group(1)
+
+        # the migrated keyring validates and carries the post-quantum keys
+        ret, out, err = run_proc(RNPK, ['--homedir', home, '--list-keys'])
+        self.assertEqual(ret, 0, 'key listing failed: ' + err)
+        self.assertRegex(out, r'(?s)^.*ML-DSA-65\+ED25519.*$')
+        self.assertRegex(out, r'(?s)^.*ML-KEM-768\+X25519.*$')
+        self.assertNotRegex(out, r'(?s)^.*\[INVALID\].*$')
+
+        # signing, encryption and decryption work with the successor key
+        src, sig, enc, dec = reg_workfiles('migrate_pqc', '.txt', '.sig', '.pgp', '.dec')
+        random_text(src, 100)
+        ret, _, err = run_proc(RNP, ['--homedir', home, '--password', PASSWORD, '-u',
+                                     successor, '--sign', '--detach', '--output', sig, src])
+        self.assertEqual(ret, 0, 'signing with the successor failed: ' + err)
+        ret, _, err = run_proc(RNP, ['--homedir', home, '--verify', '--source', src, sig])
+        self.assertEqual(ret, 0, 'verifying with the successor failed: ' + err)
+        ret, _, err = run_proc(RNP, ['--homedir', home, '--encrypt', '--recipient',
+                                     successor, '--output', enc, src])
+        self.assertEqual(ret, 0, 'encryption to the successor failed: ' + err)
+        ret, _, err = run_proc(RNP, ['--homedir', home, '-d', '--password', PASSWORD,
+                                     '--output', dec, enc])
+        self.assertEqual(ret, 0, 'decryption with the successor failed: ' + err)
+        compare_files(src, dec, 'decrypted data mismatch')
+        remove_files(sig, enc, dec)
+
+        # a second run reports the migration as already done
+        ret, out, err = run_proc(RNPK, ['--homedir', home, '--migrate-pqc', '--batch',
+                                        '--password', PASSWORD])
+        self.assertEqual(ret, 0, 'second migration failed: ' + err)
+        self.assertRegex(out, r'(?s)^.*skipped: already has cross-certified version 6 successor key [0-9A-F]{64}.*$')
+        self.assertRegex(out, r'(?s)^.*skipped: already has ML-DSA-65\+ED25519 signing key [0-9A-F]{64} and ML-KEM-768\+X25519 encryption subkey [0-9A-F]{64}.*$')
+
+        # public-only keys are reported and skipped
+        pubhome = os.path.join(WORKDIR, 'migrate_pqc_pub')
+        os.mkdir(pubhome, 0o700)
+        with open(os.path.join(pubhome, 'pubring.gpg'), 'wb') as f:
+            f.write(pub_before)
+        ret, out, err = run_proc(RNPK, ['--homedir', pubhome, '--migrate-pqc', '--batch'])
+        self.assertEqual(ret, 0, 'public-only migration failed: ' + err)
+        self.assertRegex(out, r'(?s)^.*skipped: no secret key.*$')
+        self.assertEqual(read_file_bytes(os.path.join(pubhome, 'pubring.gpg')), pub_before)
+
+        # revoked keys are reported and skipped
+        revhome = os.path.join(WORKDIR, 'migrate_pqc_revoked')
+        os.mkdir(revhome, 0o700)
+        ret, _, err = run_proc(RNPK, ['--homedir', revhome, '--password', PASSWORD,
+                                      '--userid', 'migrate-revoked@rnp', '--generate-key',
+                                      '--numbits', '1024', '--s2k-iterations', '65536'])
+        self.assertEqual(ret, 0, 'revoked key generation failed: ' + err)
+        ret, _, err = run_proc(RNPK, ['--homedir', revhome, '--password', PASSWORD,
+                                      '--revoke-key', 'migrate-revoked@rnp', '--force'])
+        self.assertEqual(ret, 0, 'key revocation failed: ' + err)
+        ret, out, err = run_proc(RNPK, ['--homedir', revhome, '--migrate-pqc', '--batch',
+                                        '--password', PASSWORD])
+        self.assertEqual(ret, 0, 'revoked key migration failed: ' + err)
+        self.assertRegex(out, r'(?s)^.*skipped: key is revoked.*$')
+
     def test_rnpkeys_keygen_invalid_parameters(self):
         # Pass invalid numbits
         ret, _, err = run_proc(RNPK, ['--numbits', 'wrong', '--homedir', RNPDIR, '--password', 'password',

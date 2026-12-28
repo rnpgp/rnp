@@ -105,6 +105,8 @@
 #define CFG_ADD_SUBKEY "add-subkey"           /* add subkey to existing primary */
 #define CFG_ADD_PHOTO "add-photo"             /* add photo ID to existing primary */
 #define CFG_SET_KEY_EXPIRE "key-expire"       /* set/update key expiration time */
+#define CFG_MIGRATE_DRY_RUN "migrate-dry-run" /* report migration without changes */
+#define CFG_MIGRATE_BATCH "migrate-batch"     /* migrate without prompts */
 #define CFG_SOURCE "source"                   /* source for the detached signature */
 #define CFG_NOWRAP "no-wrap"  /* do not wrap the output in a literal data packet */
 #define CFG_CURTIME "curtime" /* date or timestamp to override the system's time */

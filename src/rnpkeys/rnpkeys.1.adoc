@@ -217,6 +217,43 @@ Allow usage of a weak hash algorithm.
 Allow usage of a SHA-1 key signatures.
 
 
+=== POST-QUANTUM MIGRATION
+
+*--migrate-pqc* [_FILTER_]::
+Migrate keys to post-quantum version 6 keys. Requires a build with
+post-quantum and crypto-refresh support. Without _FILTER_, every
+primary key in the keyrings is processed; with _FILTER_, only matching
+keys are processed. +
++
+For a version 6 primary key, the command adds the missing
+_ML-DSA-65+ED25519_ signing subkey and _ML-KEM-768+X25519_ encryption
+subkey. Subkeys that already use the corresponding algorithm are kept,
+and a key that already has both capabilities (including a primary key
+that is itself _ML-DSA-65+ED25519_ and can sign) is reported and
+skipped. +
++
+For a version 4 primary key, the command generates a successor version 6
+key carrying the same user IDs (an _ML-DSA-65+ED25519_ primary key with an
+_ML-KEM-768+X25519_ encryption subkey), has the old key certify the new
+key and the new key certify the old key (cross-certification), and prints
+the commands to publish the new key. The old key is kept. +
++
+The command reports, per key, what was done, what was skipped and why.
+Revoked keys, keys without a secret key and keys with unsupported
+versions are reported and skipped. +
++
+Additional options:
+
+*--dry-run*:::
+Report what the migration would do without changing the keyrings. No
+password is requested.
+
+*--batch*:::
+Run without prompts. Passwords must be supplied with *--password* or
+*--pass-fd*; protected keys without a password source are reported and
+skipped.
+
+
 === KEY/SIGNATURE IMPORT
 
 *--import*, *--import-keys*, *--import-sigs*::

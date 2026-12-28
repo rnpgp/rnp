@@ -35,18 +35,26 @@ namespace rnp {
 KeygenParams::KeygenParams(pgp_pubkey_alg_t alg, SecurityContext &ctx)
     : alg_(alg), hash_(PGP_HASH_UNKNOWN), version_(PGP_V4), ctx_(ctx)
 {
+    set_alg(alg);
+}
+
+void
+KeygenParams::set_alg(pgp_pubkey_alg_t value)
+{
+    alg_ = value;
+    version_ = PGP_V4;
 #if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
-    if (Key::is_pqc_v6_only_alg(alg)) {
+    if (Key::is_pqc_v6_only_alg(value)) {
         version_ = PGP_V6;
     }
 #endif
 #if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
     /* the persistent symmetric key packet is defined for version 6 only */
-    if (alg == PGP_PKA_PERSISTENT_SYMMETRIC) {
+    if (value == PGP_PKA_PERSISTENT_SYMMETRIC) {
         version_ = PGP_V6;
     }
 #endif
-    key_params_ = pgp::KeyParams::create(alg);
+    key_params_ = pgp::KeyParams::create(value);
 }
 
 void
