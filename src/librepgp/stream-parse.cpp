@@ -3901,9 +3901,8 @@ process_pgp_source(pgp_parse_handler_t *handler, pgp_source_t &src)
                     res = RNP_ERROR_RESOURCE_LIMIT;
                     break;
                 }
-                handler->ctx->res_input += read;
                 if (handler->ctx->max_input &&
-                    (handler->ctx->res_input > handler->ctx->max_input)) {
+                    (datasrc.readb + src.readb > handler->ctx->max_input)) {
                     RNP_LOG("the input size exceeds the resource limit");
                     handler->ctx->resource_error = RNP_ERROR_RESOURCE_LIMIT;
                     res = RNP_ERROR_RESOURCE_LIMIT;
@@ -3957,9 +3956,7 @@ process_pgp_source(pgp_parse_handler_t *handler, pgp_source_t &src)
                     res = RNP_ERROR_RESOURCE_LIMIT;
                     break;
                 }
-                handler->ctx->res_input += read;
-                if (handler->ctx->max_input &&
-                    (handler->ctx->res_input > handler->ctx->max_input)) {
+                if (handler->ctx->max_input && (src.readb > handler->ctx->max_input)) {
                     RNP_LOG("the input size exceeds the resource limit");
                     handler->ctx->resource_error = RNP_ERROR_RESOURCE_LIMIT;
                     res = RNP_ERROR_RESOURCE_LIMIT;
