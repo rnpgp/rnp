@@ -1,0 +1,72 @@
+name: source-tarball
+
+# Build and test the sources the way the release tarball ships them: exported
+# without any git metadata (see ci/build_tarball.sh). The release source
+# tarball has no commit information, so tests that read git-derived values,
+# such as the optional commit timestamp line of `rnpsop version --extended`
+# (issue #2833), must pass on this export as well. Failing here reports the
+# problem on the pull request instead of on the published tarball.
+
+on:
+  push:
+    branches:
+      - main
+      - 'release/**'
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: '${{ github.workflow }}-${{ github.head_ref || github.run_id }}'
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  source-export:
+    name: Build from a git-less source export and run the CLI golden suites
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    if: "!contains(github.event.head_commit.message, 'skip ci')"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          submodules: true
+          persist-credentials: false
+
+      - name: Export the sources without git metadata
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/source"
+          git archive HEAD | tar -x -C "${RUNNER_TEMP}/source"
+          rm -rf "${RUNNER_TEMP}/source/src/libsexpp"
+          mkdir -p "${RUNNER_TEMP}/source/src/libsexpp"
+          git -C src/libsexpp archive HEAD | tar -x -C "${RUNNER_TEMP}/source/src/libsexpp"
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get -y update
+          sudo apt-get -y install cmake libbz2-dev libbotan-2-dev
+
+      - name: Configure and build the export
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/source"
+          cmake -B build -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF -DCRYPTO_BACKEND=botan -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel "$(nproc)" --target rnp rnpkeys rnpsop
+
+      - name: Run the CLI golden and consistency suites
+        run: |
+          set -euo pipefail
+          tests="${RUNNER_TEMP}/source/src/tests"
+          build="${RUNNER_TEMP}/source/build"
+          python3 "${tests}/cli_golden_tests.py" \
+            --rnp "${build}/src/rnp/rnp" \
+            --rnpkeys "${build}/src/rnpkeys/rnpkeys" \
+            --rnpsop "${build}/src/rnpsop/rnpsop"
+          python3 "${tests}/cli_consistency.py" \
+            --rnp "${build}/src/rnp/rnp" \
+            --rnpkeys "${build}/src/rnpkeys/rnpkeys" \
+            --source-root "${RUNNER_TEMP}/source"

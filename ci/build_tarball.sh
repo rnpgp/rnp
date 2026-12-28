@@ -87,6 +87,14 @@ RNP_UNP=$(find "${RNP_CHK}" -mindepth 1 -maxdepth 1 -type d | head -n 1)
 cmake -B "${RNP_CHK}"/build -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=ON "${RNP_UNP}"
 cmake --build "${RNP_CHK}"/build --parallel "$(nproc)"
 
+# Run the CLI golden and consistency suites on the extracted tarball. The
+# tarball carries no git metadata, so tests that depend on git-derived values
+# (for example the optional commit timestamp line of `rnpsop version
+# --extended`, issue #2833) fail here instead of after the release is
+# published.
+ctest --test-dir "${RNP_CHK}"/build --output-on-failure --no-tests=error \
+      -R '^(cli-golden|cli-consistency)$'
+
 # Copy artifacts to the /opt/artifacts (skip when the renamed tarball
 # already lives there)
 if [ "$(dirname "${RNP_TGZ}")" != "${RNP_ART}" ]; then
