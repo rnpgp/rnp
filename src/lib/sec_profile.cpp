@@ -343,7 +343,9 @@ SecurityProfile &
 SecurityProfile::operator=(const SecurityProfile &other)
 {
     if (this != &other) {
-        std::scoped_lock lock(decisions_mtx_, other.decisions_mtx_);
+        std::unique_lock<std::mutex> self_lock(decisions_mtx_, std::defer_lock);
+        std::unique_lock<std::mutex> other_lock(other.decisions_mtx_, std::defer_lock);
+        std::lock(self_lock, other_lock);
         rules_ = other.rules_;
         preset_rules_ = other.preset_rules_;
         decisions_ = other.decisions_;
@@ -355,7 +357,9 @@ SecurityProfile &
 SecurityProfile::operator=(SecurityProfile &&other) noexcept
 {
     if (this != &other) {
-        std::scoped_lock lock(decisions_mtx_, other.decisions_mtx_);
+        std::unique_lock<std::mutex> self_lock(decisions_mtx_, std::defer_lock);
+        std::unique_lock<std::mutex> other_lock(other.decisions_mtx_, std::defer_lock);
+        std::lock(self_lock, other_lock);
         rules_ = std::move(other.rules_);
         preset_rules_ = std::move(other.preset_rules_);
         decisions_ = std::move(other.decisions_);
