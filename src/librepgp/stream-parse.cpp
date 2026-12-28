@@ -40,6 +40,7 @@
 #include "stream-ctx.h"
 #include "stream-def.h"
 #include "stream-parse.h"
+#include "stream-pipeline.h"
 #include "stream-armor.h"
 #include "stream-packet.h"
 #include "stream-sig.h"
@@ -3820,14 +3821,16 @@ init_armored_sequence(pgp_processing_ctx_t &ctx, pgp_source_t &src)
 rnp_result_t
 process_pgp_source(pgp_parse_handler_t *handler, pgp_source_t &src)
 {
-    rnp_result_t         res = RNP_ERROR_BAD_FORMAT;
-    rnp_result_t         fres;
-    pgp_processing_ctx_t ctx = {};
-    pgp_source_t *       decsrc = NULL;
-    pgp_source_t         datasrc = {0};
-    pgp_dest_t *         outdest = NULL;
-    bool                 closeout = true;
-    uint8_t *            readbuf = NULL;
+    rnp_result_t                         res = RNP_ERROR_BAD_FORMAT;
+    rnp_result_t                         fres;
+    std::unique_ptr<rnp::PipelineSource> pipe_src;
+    std::unique_ptr<rnp::PipelineDest>   pipe_dst;
+    pgp_processing_ctx_t                 ctx = {};
+    pgp_source_t *                       decsrc = NULL;
+    pgp_source_t                         datasrc = {0};
+    pgp_dest_t *                         outdest = NULL;
+    bool                                 closeout = true;
+    uint8_t *                            readbuf = NULL;
 
     ctx.handler = *handler;
     /* Shared decompressed-data budget across all compression layers of the message */
@@ -3845,17 +3848,29 @@ process_pgp_source(pgp_parse_handler_t *handler, pgp_source_t &src)
         handler->ctx->resource_error = RNP_ERROR_RESOURCE_LIMIT;
         return RNP_ERROR_RESOURCE_LIMIT;
     }
+
+    /* Large file inputs are read on a worker thread, so the crypto stage does
+     * not wait for storage I/O. Small inputs keep the single-threaded path and
+     * a failed thread start falls back to the original source. */
+    pgp_source_t *insrc = &src;
+    if (rnp::pipeline_source_eligible(src)) {
+        pipe_src = rnp::PipelineSource::create(src);
+        if (pipe_src) {
+            insrc = &pipe_src->src();
+        }
+    }
+
     /* Building readers sequence. Checking whether it is binary data */
-    if (is_pgp_source(src)) {
-        res = init_packet_sequence(ctx, src);
+    if (is_pgp_source(*insrc)) {
+        res = init_packet_sequence(ctx, *insrc);
     } else {
         /* Trying armored or cleartext data */
-        if (src.is_cleartext()) {
+        if (insrc->is_cleartext()) {
             /* Initializing cleartext message */
-            res = init_cleartext_sequence(ctx, src);
-        } else if (src.is_armored()) {
+            res = init_cleartext_sequence(ctx, *insrc);
+        } else if (insrc->is_armored()) {
             /* Initializing armored message */
-            res = init_armored_sequence(ctx, src);
+            res = init_armored_sequence(ctx, *insrc);
         } else {
             RNP_LOG("not an OpenPGP data provided");
             res = RNP_ERROR_BAD_FORMAT;
@@ -3902,7 +3917,7 @@ process_pgp_source(pgp_parse_handler_t *handler, pgp_source_t &src)
                     break;
                 }
                 if (handler->ctx->max_input &&
-                    (datasrc.readb + src.readb > handler->ctx->max_input)) {
+                    (datasrc.readb + insrc->readb > handler->ctx->max_input)) {
                     RNP_LOG("the input size exceeds the resource limit");
                     handler->ctx->resource_error = RNP_ERROR_RESOURCE_LIMIT;
                     res = RNP_ERROR_RESOURCE_LIMIT;
@@ -3939,6 +3954,16 @@ process_pgp_source(pgp_parse_handler_t *handler, pgp_source_t &src)
             goto finish;
         }
 
+        /* File output is written on a worker thread as well, so the crypto
+         * stage keeps going while storage is busy. */
+        pgp_dest_t *writedest = outdest;
+        if (pipe_src && rnp::pipeline_dest_eligible(*outdest)) {
+            pipe_dst = rnp::PipelineDest::create(*outdest);
+            if (pipe_dst) {
+                writedest = &pipe_dst->dst();
+            }
+        }
+
         /* reading the input */
         while (!decsrc->eof_) {
             size_t read = 0;
@@ -3956,7 +3981,7 @@ process_pgp_source(pgp_parse_handler_t *handler, pgp_source_t &src)
                     res = RNP_ERROR_RESOURCE_LIMIT;
                     break;
                 }
-                if (handler->ctx->max_input && (src.readb > handler->ctx->max_input)) {
+                if (handler->ctx->max_input && (insrc->readb > handler->ctx->max_input)) {
                     RNP_LOG("the input size exceeds the resource limit");
                     handler->ctx->resource_error = RNP_ERROR_RESOURCE_LIMIT;
                     res = RNP_ERROR_RESOURCE_LIMIT;
@@ -3966,12 +3991,29 @@ process_pgp_source(pgp_parse_handler_t *handler, pgp_source_t &src)
             if (ctx.signed_src) {
                 signed_src_update(ctx.signed_src, readbuf, read);
             }
-            dst_write(outdest, readbuf, read);
-            if (outdest->werr != RNP_SUCCESS) {
+            dst_write(writedest, readbuf, read);
+            if (writedest->werr != RNP_SUCCESS) {
                 RNP_LOG("failed to output data");
                 res = RNP_ERROR_WRITE;
                 break;
             }
+        }
+
+        /* Complete or discard the output stage before checking the message. */
+        if (res == RNP_SUCCESS) {
+            if (pipe_dst) {
+                rnp_result_t dres = pipe_dst->finish();
+                if (dres) {
+                    RNP_LOG("failed to output data");
+                    res = RNP_ERROR_WRITE;
+                }
+            }
+        } else if (pipe_dst) {
+            pipe_dst->cancel();
+        }
+        if (res != RNP_SUCCESS && pipe_src) {
+            /* Stop prefetching early, an error on one stage stops the others. */
+            pipe_src->stop();
         }
     }
 
@@ -3990,6 +4032,9 @@ process_pgp_source(pgp_parse_handler_t *handler, pgp_source_t &src)
     }
 
 finish:
+    if (pipe_src) {
+        pipe_src->stop();
+    }
     free(readbuf);
     return res;
 }

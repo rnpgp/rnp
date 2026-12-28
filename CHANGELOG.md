@@ -249,6 +249,13 @@
   fallback for other CPUs. Armour output and malformed-input rejection are
   unchanged, and CRC-24 now uses the shared implementation for all crypto
   backends. (#2835)
+* Overlap input prefetch and output writes with the crypto stage on worker
+  threads when decrypting, verifying, encrypting or signing an input file with
+  a known size of at least 4 MiB to a file or stdout. Each stage uses a bounded
+  ring of four 32 KiB buffers (128 KiB per stage), so the format is unchanged
+  and the extra memory stays bounded by the ring. Small inputs, memory and
+  callback streams, and builds where a worker thread cannot be started keep
+  the single-threaded path. (#2839)
 * Encrypting to four or more recipients prepares the public-key encrypted
   session key packets of the recipients concurrently on worker threads, keeping
   the recipient order in the output, so a message to a large group no longer

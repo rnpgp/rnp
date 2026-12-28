@@ -40,7 +40,9 @@
 #include <librepgp/stream-dump.h>
 #include <librepgp/stream-armor.h>
 #include <librepgp/stream-write.h>
+#include <librepgp/stream-pipeline.h>
 #include <algorithm>
+#include <stdio.h>
 #include "time-utils.h"
 
 static bool
@@ -2700,4 +2702,311 @@ TEST_F(rnp_tests, test_stream_armor_simd_roundtrip)
         assert_true(dearmor_message(lf, decoded));
         assert_true(decoded == data);
     }
+typedef struct stream_pipeline_src_state_t {
+    const uint8_t *data;
+    size_t         size;
+    size_t         pos;
+    size_t         fail_at;
+} stream_pipeline_src_state_t;
+
+static bool
+stream_pipeline_src_read(pgp_source_t *src, void *buf, size_t len, size_t *read)
+{
+    auto *state = static_cast<stream_pipeline_src_state_t *>(src->param);
+    if (state->pos >= state->fail_at) {
+        return false;
+    }
+    size_t left = std::min(len, state->fail_at - state->pos);
+    left = std::min(left, state->size - state->pos);
+    if (!left) {
+        *read = 0;
+        return true;
+    }
+    memcpy(buf, state->data + state->pos, left);
+    state->pos += left;
+    *read = left;
+    return true;
+}
+
+typedef struct stream_pipeline_dst_state_t {
+    size_t writes;
+    size_t fail_after;
+    size_t bytes;
+} stream_pipeline_dst_state_t;
+
+static rnp_result_t
+stream_pipeline_dst_write(pgp_dest_t *dst, const void *buf, size_t len)
+{
+    auto *state = static_cast<stream_pipeline_dst_state_t *>(dst->param);
+    if (state->writes++ >= state->fail_after) {
+        return RNP_ERROR_WRITE;
+    }
+    state->bytes += len;
+    return RNP_SUCCESS;
+}
+
+static bool
+stream_pipeline_fail_writer(void *app_ctx, const void *buf, size_t len)
+{
+    return false;
+}
+
+static void
+stream_pipeline_write_file(const char *path, const std::vector<uint8_t> &data)
+{
+    FILE *fp = fopen(path, "wb");
+    assert_non_null(fp);
+    assert_int_equal(fwrite(data.data(), 1, data.size(), fp), data.size());
+    fclose(fp);
+}
+
+TEST_F(rnp_tests, test_multithread_stream_pipeline_adapters)
+{
+    /* Memory sources/destinations are never pipelined, and file sources need
+     * a known size above the threshold. */
+    pgp_source_t src = {};
+    src.type = PGP_STREAM_FILE;
+    src.knownsize = true;
+    src.size = rnp::STREAM_PIPELINE_MIN_INPUT_SIZE - 1;
+    assert_false(rnp::pipeline_source_eligible(src));
+    src.size = rnp::STREAM_PIPELINE_MIN_INPUT_SIZE;
+    assert_true(rnp::pipeline_source_eligible(src));
+    src.knownsize = false;
+    assert_false(rnp::pipeline_source_eligible(src));
+    src.knownsize = true;
+    src.type = PGP_STREAM_MEMORY;
+    assert_false(rnp::pipeline_source_eligible(src));
+    src.type = PGP_STREAM_STDIN;
+    assert_true(rnp::pipeline_source_eligible(src));
+    src.type = PGP_STREAM_FILE;
+    src.error_ = true;
+    assert_false(rnp::pipeline_source_eligible(src));
+
+    pgp_dest_t dst = {};
+    assert_false(rnp::pipeline_dest_eligible(dst));
+    dst.write = stream_pipeline_dst_write;
+    assert_false(rnp::pipeline_dest_eligible(dst));
+    dst.type = PGP_STREAM_MEMORY;
+    assert_false(rnp::pipeline_dest_eligible(dst));
+    dst.type = PGP_STREAM_FILE;
+    assert_true(rnp::pipeline_dest_eligible(dst));
+    dst.type = PGP_STREAM_STDOUT;
+    assert_true(rnp::pipeline_dest_eligible(dst));
+
+    /* Data for the adapter round trips. */
+    std::vector<uint8_t> data(300000);
+    for (size_t i = 0; i < data.size(); i++) {
+        data[i] = static_cast<uint8_t>((i * 131 + (i >> 8) * 17) & 0xff);
+    }
+    const size_t chunk_sizes[] = {1, 777, rnp::STREAM_PIPELINE_BUFFER_SIZE, 100003, 65000};
+
+    /* Prefetch source returns the same bytes as the underlying source. */
+    pgp_source_t memsrc = {};
+    assert_rnp_success(init_mem_src(&memsrc, data.data(), data.size(), false));
+    auto psrc = rnp::PipelineSource::create(memsrc);
+    assert_non_null(psrc.get());
+    std::vector<uint8_t> prefetched;
+    std::vector<uint8_t> readbuf(4096);
+    for (size_t iter = 0;; iter++) {
+        size_t got = 0;
+        assert_true(psrc->src().read(
+          readbuf.data(), std::min(readbuf.size(), chunk_sizes[iter % 5]), &got));
+        if (!got) {
+            break;
+        }
+        prefetched.insert(prefetched.end(), readbuf.begin(), readbuf.begin() + got);
+    }
+    assert_int_equal(prefetched.size(), data.size());
+    assert_true(memcmp(prefetched.data(), data.data(), data.size()) == 0);
+    psrc->close();
+    assert_true(memsrc.eof());
+    memsrc.close();
+
+    /* Output pipeline produces the same bytes as writing to the destination. */
+    pgp_dest_t memdst = {};
+    assert_rnp_success(init_mem_dest(&memdst, NULL, 0));
+    auto pdst = rnp::PipelineDest::create(memdst);
+    assert_non_null(pdst.get());
+    for (size_t pos = 0, iter = 0; pos < data.size(); iter++) {
+        size_t chunk = std::min(chunk_sizes[iter % 5], data.size() - pos);
+        dst_write(&pdst->dst(), data.data() + pos, chunk);
+        assert_rnp_success(pdst->dst().werr);
+        pos += chunk;
+    }
+    assert_rnp_success(pdst->finish());
+    assert_int_equal(memdst.writeb, data.size());
+    assert_true(memcmp(mem_dest_get_memory(&memdst), data.data(), data.size()) == 0);
+    pdst.reset();
+    dst_close(&memdst, true);
+
+    /* An error of the underlying source is reported after the buffered data. */
+    const size_t                fail_at = 2 * rnp::STREAM_PIPELINE_BUFFER_SIZE;
+    std::vector<uint8_t>        faildata(fail_at + 100000, 0x42);
+    stream_pipeline_src_state_t sstate = {faildata.data(), faildata.size(), 0, fail_at};
+    pgp_source_t                failsrc = {};
+    assert_true(init_src_common(&failsrc, 0));
+    failsrc.raw_read = stream_pipeline_src_read;
+    failsrc.param = &sstate;
+    failsrc.type = PGP_STREAM_FILE;
+    failsrc.size = faildata.size();
+    failsrc.knownsize = true;
+    auto psrc_fail = rnp::PipelineSource::create(failsrc);
+    assert_non_null(psrc_fail.get());
+    std::vector<uint8_t> delivered;
+    bool                 ok = true;
+    for (;;) {
+        size_t got = 0;
+        if (!psrc_fail->src().read(readbuf.data(), readbuf.size(), &got)) {
+            ok = false;
+            break;
+        }
+        if (!got) {
+            break;
+        }
+        delivered.insert(delivered.end(), readbuf.begin(), readbuf.begin() + got);
+    }
+    assert_false(ok);
+    assert_true(psrc_fail->src().error());
+    assert_int_equal(delivered.size(), fail_at);
+    assert_true(memcmp(delivered.data(), faildata.data(), fail_at) == 0);
+    psrc_fail.reset();
+    failsrc.close();
+
+    /* An error of the underlying destination is propagated by finish() and by
+     * later writes, and stops the worker. */
+    stream_pipeline_dst_state_t dstate = {0, 1, 0};
+    pgp_dest_t                  faildst = {};
+    faildst.write = stream_pipeline_dst_write;
+    faildst.param = &dstate;
+    faildst.type = PGP_STREAM_FILE;
+    faildst.no_cache = true;
+    auto pdst_fail = rnp::PipelineDest::create(faildst);
+    assert_non_null(pdst_fail.get());
+    std::vector<uint8_t> outdata(20 * rnp::STREAM_PIPELINE_BUFFER_SIZE, 0x5a);
+    for (size_t pos = 0; pos < outdata.size(); pos += rnp::STREAM_PIPELINE_BUFFER_SIZE) {
+        dst_write(&pdst_fail->dst(), outdata.data() + pos, rnp::STREAM_PIPELINE_BUFFER_SIZE);
+        if (pdst_fail->dst().werr) {
+            break;
+        }
+    }
+    assert_rnp_failure(pdst_fail->finish());
+    assert_int_equal(dstate.writes, 2);
+    pdst_fail.reset();
+
+    /* A failure reported before any queued data is still returned by finish(). */
+    stream_pipeline_dst_state_t dstate2 = {0, 0, 0};
+    pgp_dest_t                  faildst2 = {};
+    faildst2.write = stream_pipeline_dst_write;
+    faildst2.param = &dstate2;
+    faildst2.type = PGP_STREAM_FILE;
+    faildst2.no_cache = true;
+    auto pdst_fail2 = rnp::PipelineDest::create(faildst2);
+    assert_non_null(pdst_fail2.get());
+    dst_write(&pdst_fail2->dst(), data.data(), 10);
+    assert_rnp_failure(pdst_fail2->finish());
+    pdst_fail2.reset();
+
+    /* Stopping a prefetch source before it reaches the end joins the worker. */
+    std::vector<uint8_t> big(2 * 1024 * 1024, 0x33);
+    for (int i = 0; i < 4; i++) {
+        pgp_source_t stopsrc = {};
+        assert_rnp_success(init_mem_src(&stopsrc, big.data(), big.size(), false));
+        auto psrc_stop = rnp::PipelineSource::create(stopsrc);
+        assert_non_null(psrc_stop.get());
+        uint8_t small[32];
+        size_t  got = 0;
+        assert_true(psrc_stop->src().read(small, sizeof(small), &got));
+        assert_int_equal(got, sizeof(small));
+        psrc_stop->stop();
+        psrc_stop->close();
+        stopsrc.close();
+    }
+}
+
+TEST_F(rnp_tests, test_multithread_stream_pipeline_file)
+{
+    const char *plain_path = "pipeline-plain.bin";
+    const char *enc_path = "pipeline-encrypted.pgp";
+    const char *dec_path = "pipeline-decrypted.bin";
+    unlink(plain_path);
+    unlink(enc_path);
+    unlink(dec_path);
+
+    /* Incompressible payload above the pipeline threshold. */
+    std::vector<uint8_t> payload(rnp::STREAM_PIPELINE_MIN_INPUT_SIZE + 12345);
+    uint32_t             x = 0x12345678;
+    for (size_t i = 0; i < payload.size(); i++) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        payload[i] = static_cast<uint8_t>(x);
+    }
+    stream_pipeline_write_file(plain_path, payload);
+
+    pgp_source_t fsrc = {};
+    assert_rnp_success(init_file_src(&fsrc, plain_path));
+    assert_true(rnp::pipeline_source_eligible(fsrc));
+    fsrc.close();
+
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(rnp_ffi_set_key_provider(ffi, unused_getkeycb, NULL));
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password"));
+
+    rnp_input_t      input = NULL;
+    rnp_output_t     output = NULL;
+    rnp_op_encrypt_t op = NULL;
+
+    /* Encrypt a large file: both the file source and the file destination are
+     * pipelined. */
+    assert_rnp_success(rnp_input_from_path(&input, plain_path));
+    assert_rnp_success(rnp_output_to_path(&output, enc_path));
+    assert_rnp_success(rnp_op_encrypt_create(&op, ffi, input, output));
+    assert_rnp_success(rnp_op_encrypt_add_password(op, "password", "SHA256", 1024, "AES128"));
+    assert_rnp_success(rnp_op_encrypt_set_compression(op, "Uncompressed", 0));
+    assert_rnp_success(rnp_op_encrypt_execute(op));
+    assert_rnp_success(rnp_op_encrypt_destroy(op));
+    assert_rnp_success(rnp_input_destroy(input));
+    assert_rnp_success(rnp_output_destroy(output));
+    assert_true(static_cast<uint64_t>(file_size(enc_path)) >=
+                rnp::STREAM_PIPELINE_MIN_INPUT_SIZE);
+
+    /* Decrypt the large file into a file: pipelined on both stages. */
+    assert_rnp_success(rnp_input_from_path(&input, enc_path));
+    assert_rnp_success(rnp_output_to_path(&output, dec_path));
+    assert_rnp_success(rnp_decrypt(ffi, input, output));
+    assert_rnp_success(rnp_input_destroy(input));
+    assert_rnp_success(rnp_output_destroy(output));
+    auto decrypted = file_to_vec(dec_path);
+    assert_int_equal(decrypted.size(), payload.size());
+    assert_true(memcmp(decrypted.data(), payload.data(), payload.size()) == 0);
+
+    /* Decrypt the same message through memory sources/destinations: the
+     * single-threaded path must produce identical output. */
+    auto enc = file_to_vec(enc_path);
+    assert_rnp_success(rnp_input_from_memory(&input, enc.data(), enc.size(), false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_decrypt(ffi, input, output));
+    uint8_t *decbuf = NULL;
+    size_t   declen = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &decbuf, &declen, false));
+    assert_int_equal(declen, payload.size());
+    assert_true(memcmp(decbuf, payload.data(), payload.size()) == 0);
+    assert_rnp_success(rnp_input_destroy(input));
+    assert_rnp_success(rnp_output_destroy(output));
+
+    /* A failing user writer on the single-threaded destination stops the
+     * prefetching source and reports the write failure. */
+    assert_rnp_success(rnp_input_from_path(&input, enc_path));
+    assert_rnp_success(
+      rnp_output_to_callback(&output, stream_pipeline_fail_writer, NULL, NULL));
+    assert_rnp_failure(rnp_decrypt(ffi, input, output));
+    assert_rnp_success(rnp_input_destroy(input));
+    assert_rnp_success(rnp_output_destroy(output));
+
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+    unlink(plain_path);
+    unlink(enc_path);
+    unlink(dec_path);
 }
