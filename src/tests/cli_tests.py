@@ -5310,6 +5310,14 @@ class Misc(unittest.TestCase):
         remove_files(sig, src)
 
     def test_operation_receipts(self):
+        # Earlier Misc tests may have cleared the keyrings: restore the
+        # signing and encryption keys this test relies on.
+        clear_keyrings()
+        rnp_genkey_rsa(KEY_ENCRYPT)
+        rnp_genkey_rsa(KEY_SIGN_GPG)
+        gpg_import_pubring()
+        gpg_import_secring()
+
         def sha256_bytes(data):
             return hashlib.sha256(data).hexdigest()
 

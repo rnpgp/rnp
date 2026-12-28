@@ -1511,16 +1511,16 @@ write_receipt(rnp_ffi_t                       ffi,
         if (err != SOP_OK) {
             return err;
         }
-        RnpInput             rin;
+        RnpInput             receipt_in;
         RnpOutput            rout;
         static const uint8_t empty = 0;
         const uint8_t *data = receipt.empty() ? &empty : (const uint8_t *) receipt.data();
-        if (rnp_input_from_memory(&rin.in, data, receipt.size(), true) ||
+        if (rnp_input_from_memory(&receipt_in.in, data, receipt.size(), true) ||
             rnp_output_to_memory(&rout.out, 0)) {
             return SOP_UNSPECIFIED_FAILURE;
         }
         rnp_op_sign_t op = NULL;
-        if (rnp_op_sign_detached_create(&op, ffi, rin.in, rout.out) ||
+        if (rnp_op_sign_detached_create(&op, ffi, receipt_in.in, rout.out) ||
             rnp_op_sign_set_hash(op, "SHA256")) {
             warn_msg("failed to initialize receipt signing");
             rnp_op_sign_destroy(op);
