@@ -96,6 +96,10 @@
 
 #### General
 
+* Initialize the curve and the ECDH key-derivation and key-wrap parameters of
+  the elliptic-curve key material, so that copying an ECDSA key does not read
+  the uninitialized ECDH fields. UndefinedBehaviorSanitizer reported the load
+  of an invalid `pgp_symm_alg_t` value in the ECDSA P-256 known-answer test.
 * Canonical text signatures (type 0x01) now convert only LF and CRLF line
   endings to CRLF for hashing. Extra CRs before LF, lone CRs and a trailing CR
   at end of file are hashed as content, so texts differing only in CR runs are
