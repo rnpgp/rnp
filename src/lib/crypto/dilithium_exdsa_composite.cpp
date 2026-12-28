@@ -28,6 +28,10 @@
 #include "types.h"
 #include "logging.h"
 
+#include <exception>
+#include <system_error>
+#include <thread>
+
 pgp_dilithium_exdsa_composite_key_t::~pgp_dilithium_exdsa_composite_key_t()
 {
 }
@@ -411,9 +415,35 @@ pgp_dilithium_exdsa_composite_public_key_t::verify(const pgp_dilithium_exdsa_sig
     dilithium_sig =
       std::vector<uint8_t>(sig->sig.data() + split_at, sig->sig.data() + sig->sig.size());
 
-    if (exdsa_key_.verify(exdsa_sig, hash, hash_len, hash_alg) != RNP_SUCCESS ||
-        !dilithium_key_.verify_signature(
-          hash, hash_len, dilithium_sig.data(), dilithium_sig.size())) {
+    /* The two component checks are independent and the ML-DSA check dominates
+     * the cost, so run it on a worker thread while the EdDSA/ECDSA component is
+     * checked on this thread. On a single-core machine, or when a thread cannot
+     * be started, the ML-DSA check runs on this thread as well. */
+    bool        dilithium_ok = false;
+    std::thread worker;
+    auto        verify_dilithium = [&]() {
+        try {
+            dilithium_ok = dilithium_key_.verify_signature(
+              hash, hash_len, dilithium_sig.data(), dilithium_sig.size());
+        } catch (const std::exception &e) {
+            RNP_LOG("could not verify the ML-DSA component: %s", e.what());
+        }
+    };
+    if (std::thread::hardware_concurrency() != 1) {
+        try {
+            worker = std::thread(verify_dilithium);
+        } catch (const std::system_error &) {
+            /* threads are unavailable: fall back to the serial path */
+        }
+    }
+    rnp_result_t exdsa_res = exdsa_key_.verify(exdsa_sig, hash, hash_len, hash_alg);
+    if (worker.joinable()) {
+        worker.join();
+    } else {
+        verify_dilithium();
+    }
+
+    if (exdsa_res != RNP_SUCCESS || !dilithium_ok) {
         RNP_LOG("could not verify composite signature");
         return RNP_ERROR_VERIFICATION_FAILED;
     }

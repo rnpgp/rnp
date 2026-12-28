@@ -128,6 +128,12 @@ TEST_F(rnp_tests, test_dilithium_exdsa_direct)
         sig.sig.data()[sig.sig.size() - 1] = ~sig.sig.data()[sig.sig.size() - 1];
         assert_rnp_failure(key.pub.verify(&sig, hash_alg, message, sizeof(message)));
         sig.sig.data()[sig.sig.size() - 1] = ~sig.sig.data()[sig.sig.size() - 1];
+
+        // Fails because a component is missing (signature shorter than both components)
+        size_t full_size = sig.sig.size();
+        sig.sig.resize(full_size / 2);
+        assert_rnp_failure(key.pub.verify(&sig, hash_alg, message, sizeof(message)));
+        sig.sig.resize(full_size);
     }
 }
 #endif
