@@ -1691,11 +1691,11 @@ armored_encode_b64_neon(uint8_t *out, const uint8_t *in, size_t groups)
     static const uint8_t shuf_arr[16] = {
       0, 1, 2, 0x80, 3, 4, 5, 0x80, 6, 7, 8, 0x80, 9, 10, 11, 0x80};
     const uint8x16_t shuf = vld1q_u8(shuf_arr);
-    uint8x16x4_t     alph;
-    alph.val[0] = vld1q_u8(B64ENC + 0);
-    alph.val[1] = vld1q_u8(B64ENC + 16);
-    alph.val[2] = vld1q_u8(B64ENC + 32);
-    alph.val[3] = vld1q_u8(B64ENC + 48);
+    uint8x16x4_t     alphabet;
+    alphabet.val[0] = vld1q_u8(B64ENC + 0);
+    alphabet.val[1] = vld1q_u8(B64ENC + 16);
+    alphabet.val[2] = vld1q_u8(B64ENC + 32);
+    alphabet.val[3] = vld1q_u8(B64ENC + 48);
     const uint32x4_t m0 = vdupq_n_u32(0x0000003fU);
     const uint32x4_t m1 = vdupq_n_u32(0x00000f00U);
     const uint32x4_t m2 = vdupq_n_u32(0x00003000U);
@@ -1721,7 +1721,7 @@ armored_encode_b64_neon(uint8_t *out, const uint8_t *in, size_t groups)
         y = vorrq_u32(y, vandq_u32(vshlq_n_u32(x, 10), m3));
         y = vorrq_u32(y, vandq_u32(vshrq_n_u32(x, 6), m4));
         y = vorrq_u32(y, vandq_u32(vshlq_n_u32(x, 8), m5));
-        vst1q_u8(out, vqtbl4q_u8(alph, vreinterpretq_u8_u32(y)));
+        vst1q_u8(out, vqtbl4q_u8(alphabet, vreinterpretq_u8_u32(y)));
         in += 12;
         out += 16;
         groups -= 4;
