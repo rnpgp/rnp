@@ -35,6 +35,7 @@
 #include <string>
 #include <list>
 #include <vector>
+#include <chrono>
 #include "key.hpp"
 #include "crypto/mem.h"
 #include "crypto/secure_bytes.h"
@@ -139,6 +140,19 @@ typedef struct rnp_ctx_t {
                                    authentication is verified */
     uint64_t max_auth_output{MAXIMUM_AUTHENTICATED_OUTPUT_SIZE}; /* held plaintext limit,
                                                                     0 = unlimited */
+    /* Resource limits for verification and decryption (resource profile), 0 = unlimited */
+    uint64_t max_input{MAXIMUM_INPUT_SIZE};           /* input bytes */
+    uint64_t max_packets{MAXIMUM_PACKET_COUNT};       /* packets seen */
+    uint64_t max_nesting{MAXIMUM_NESTING_LEVEL};      /* packet nesting depth */
+    uint64_t max_signatures{MAXIMUM_SIGNATURE_COUNT}; /* signatures per message */
+    uint64_t max_keys{MAXIMUM_KEY_COUNT};             /* keys per certificate */
+    uint64_t max_time_ms{0};                          /* processing time budget in ms */
+    /* Resource accounting during the operation */
+    uint64_t                              res_input{};
+    uint64_t                              res_packets{};
+    std::chrono::steady_clock::time_point res_deadline{};
+    bool                                  res_has_deadline{false};
+    rnp_result_t                          resource_error{}; /* set when a limit was hit */
     size_t s2k_tries{}; /* S2K derivations spent on the symmetric session keys of the
                          * operation so far, see MAX_S2K_TRIES */
 #if defined(ENABLE_CRYPTO_REFRESH)

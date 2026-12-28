@@ -110,11 +110,13 @@ rnp_result_t init_encrypted_src(pgp_parse_handler_t *handler,
  * @param decomp_left pointer to the message-wide budget of decompressed bytes, shared
  *        across all compression layers; nullptr disables the budget (the caller must
  *        bound the data itself, e.g. with the dump layer's limiting source).
+ * @param rctx operation context used to report a resource limit, may be nullptr.
  * @return RNP_SUCCESS or error code if operation failed
  */
 rnp_result_t init_compressed_src(pgp_source_t *src,
                                  pgp_source_t *readsrc,
-                                 uint64_t *    decomp_left);
+                                 uint64_t *    decomp_left,
+                                 rnp_ctx_t *   rctx);
 
 /* @brief Get compression algorithm used in compressed source
  * @param src compressed source, initialized with init_compressed_src

@@ -4443,7 +4443,6 @@ RNP_API rnp_result_t rnp_op_verify_execute(rnp_op_verify_t op);
  *  The limit counts decompressed bytes over all compression layers of the message,
  *  bounding the work a decompression bomb can force during verification/decryption.
  *  When the limit is exceeded, processing fails with an error.
- *
  *  @param op opaque verification context.
  *  @param limit maximum number of decompressed bytes allowed, summed across all
  *         compression layers. Default is 16 GiB. Pass 0 to disable the limit.
@@ -4467,6 +4466,47 @@ RNP_API rnp_result_t rnp_op_verify_set_output_limit(rnp_op_verify_t op, uint64_t
  */
 RNP_API rnp_result_t rnp_op_verify_set_authenticated_output_limit(rnp_op_verify_t op,
                                                                   uint64_t        limit);
+/** @brief Resource limits for verification and decryption.
+ *
+ *  The profile bounds the work an untrusted message can force during
+ *  verification/decryption. A value of 0 disables that limit. Use
+ *  rnp_resource_profile_init() to fill in the defaults: max_input_bytes 1 GiB,
+ *  max_decompressed_bytes 16 GiB, max_packets 65536, max_nesting_depth 32,
+ *  max_signatures 16384, max_keys 4096, and max_time_ms 0 (no time limit;
+ *  gateways should set a verification time budget). When a limit is hit,
+ *  processing fails with RNP_ERROR_RESOURCE_LIMIT and no verification result
+ *  is released.
+ */
+#ifndef RNP_RESOURCE_PROFILE_T_DEFINED
+#define RNP_RESOURCE_PROFILE_T_DEFINED
+typedef struct rnp_resource_profile_st {
+    uint64_t max_input_bytes;
+    uint64_t max_decompressed_bytes;
+    uint64_t max_packets;
+    uint64_t max_nesting_depth;
+    uint64_t max_signatures;
+    uint64_t max_keys;
+    uint64_t max_time_ms;
+} rnp_resource_profile_t;
+#endif
+
+/** @brief Fill a resource profile with the default limits.
+ *  @param profile profile to initialize. Cannot be NULL.
+ */
+RNP_API void rnp_resource_profile_init(rnp_resource_profile_t *profile);
+
+/** @brief Set the resource limits used by a verification operation.
+ *
+ *  The profile is copied; changing it afterwards has no effect. When a limit
+ *  is hit during rnp_op_verify_execute(), processing fails with
+ *  RNP_ERROR_RESOURCE_LIMIT and no verification result is produced.
+ *
+ *  @param op opaque verification context.
+ *  @param profile resource limits to apply. Cannot be NULL.
+ *  @return RNP_SUCCESS if call succeeded.
+ */
+RNP_API rnp_result_t rnp_op_verify_set_resource_profile(rnp_op_verify_t               op,
+                                                        const rnp_resource_profile_t *profile);
 
 /** @brief Add an explicit symmetric session key to try when decrypting the input.
  *

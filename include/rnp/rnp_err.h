@@ -119,7 +119,12 @@ enum {
      * layer failed in the authenticated-output mode; no plaintext was released. */
     RNP_ERROR_AUTHENTICATION_FAILED = 0x17000000,
     /* The decrypted plaintext exceeded the authenticated-output buffer limit. */
-    RNP_ERROR_OUTPUT_LIMIT_EXCEEDED
+    RNP_ERROR_OUTPUT_LIMIT_EXCEEDED,
+    /* Resource limit errors */
+    /* A configured resource limit (input size, decompressed data, packet count,
+     * nesting depth, signature count, key count or the verification time budget)
+     * was exceeded; no verification result is produced. */
+    RNP_ERROR_RESOURCE_LIMIT = 0x18000000
 };
 
 #endif

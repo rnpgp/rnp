@@ -728,6 +728,111 @@ TEST_F(rnp_tests, test_ffi_encrypt_pk)
     rnp_ffi_destroy(ffi);
 }
 
+TEST_F(rnp_tests, test_ffi_verify_resource_profile)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+
+    rnp_resource_profile_t profile;
+    rnp_resource_profile_init(&profile);
+    assert_true(profile.max_input_bytes > 0);
+    assert_true(profile.max_decompressed_bytes > 0);
+    assert_true(profile.max_packets > 0);
+    assert_true(profile.max_nesting_depth > 0);
+    assert_true(profile.max_signatures > 0);
+    assert_true(profile.max_keys > 0);
+    assert_int_equal(profile.max_time_ms, 0);
+    rnp_resource_profile_init(NULL);
+    assert_int_equal(rnp_op_verify_set_resource_profile(NULL, &profile),
+                     RNP_ERROR_NULL_POINTER);
+
+    std::vector<rnp_key_handle_t> keys;
+    for (int i = 0; i < 2; i++) {
+        rnp_op_generate_t gen = NULL;
+        assert_rnp_success(rnp_op_generate_create(&gen, ffi, "ECDSA"));
+        assert_rnp_success(rnp_op_generate_set_curve(gen, "NIST P-256"));
+        std::string uid = "resource-profile-" + std::to_string(i);
+        assert_rnp_success(rnp_op_generate_set_userid(gen, uid.c_str()));
+        assert_rnp_success(rnp_op_generate_execute(gen));
+        rnp_key_handle_t primary = NULL;
+        assert_rnp_success(rnp_op_generate_get_key(gen, &primary));
+        assert_rnp_success(rnp_op_generate_destroy(gen));
+        keys.push_back(primary);
+    }
+
+    const char *  plaintext = "resource profile signed message";
+    rnp_input_t   input = NULL;
+    rnp_output_t  sigout = NULL;
+    rnp_op_sign_t sign = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) plaintext, strlen(plaintext), false));
+    assert_rnp_success(rnp_output_to_memory(&sigout, 0));
+    assert_rnp_success(rnp_op_sign_create(&sign, ffi, input, sigout));
+    for (auto *key : keys) {
+        assert_rnp_success(rnp_op_sign_add_signature(sign, key, NULL));
+    }
+    assert_rnp_success(rnp_op_sign_execute(sign));
+    assert_rnp_success(rnp_op_sign_destroy(sign));
+    assert_rnp_success(rnp_input_destroy(input));
+    uint8_t *msg = NULL;
+    size_t   msglen = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(sigout, &msg, &msglen, true));
+    std::vector<uint8_t> signed_msg(msg, msg + msglen);
+    rnp_buffer_destroy(msg);
+    assert_rnp_success(rnp_output_destroy(sigout));
+
+    auto verify_profile = [&](uint64_t              max_signatures,
+                              uint64_t              max_packets,
+                              rnp_result_t &        res,
+                              std::vector<uint8_t> &out) {
+        out.clear();
+        rnp_input_t     vin = NULL;
+        rnp_output_t    vout = NULL;
+        rnp_op_verify_t op = NULL;
+        assert_rnp_success(
+          rnp_input_from_memory(&vin, signed_msg.data(), signed_msg.size(), false));
+        assert_rnp_success(rnp_output_to_memory(&vout, 0));
+        assert_rnp_success(rnp_op_verify_create(&op, ffi, vin, vout));
+        rnp_resource_profile_init(&profile);
+        profile.max_signatures = max_signatures;
+        if (max_packets) {
+            profile.max_packets = max_packets;
+        }
+        assert_rnp_success(rnp_op_verify_set_resource_profile(op, &profile));
+        res = rnp_op_verify_execute(op);
+        uint8_t *buf = NULL;
+        size_t   len = 0;
+        assert_rnp_success(rnp_output_memory_get_buf(vout, &buf, &len, false));
+        if (len) {
+            out.assign(buf, buf + len);
+        }
+        rnp_op_verify_destroy(op);
+        rnp_input_destroy(vin);
+        rnp_output_destroy(vout);
+    };
+
+    std::vector<uint8_t> out;
+    rnp_result_t         res = RNP_SUCCESS;
+    verify_profile(2, 0, res, out);
+    assert_rnp_success(res);
+    assert_int_equal(out.size(), strlen(plaintext));
+
+    /* the signature limit: the second signature exceeds it, output is withheld */
+    verify_profile(1, 0, res, out);
+    assert_int_equal(res, RNP_ERROR_RESOURCE_LIMIT);
+    assert_true(out.empty());
+
+    /* the packet count limit below the number of packets in the message */
+    verify_profile(2, 1, res, out);
+    assert_int_equal(res, RNP_ERROR_RESOURCE_LIMIT);
+    assert_true(out.empty());
+
+    for (auto *key : keys) {
+        rnp_key_handle_destroy(key);
+    }
+    rnp_ffi_destroy(ffi);
+}
+
 /* Legacy PKCS#1 v1.5 public-key encryption is disabled by the default
  * security profile, decryption remains allowed, and the action-scoped rules
  * can be overridden explicitly. */

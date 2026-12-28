@@ -76,6 +76,12 @@
 /* Maximum decrypted plaintext held in memory by the authenticated-output mode while
  * the authentication of the encryption layer is pending; 0 disables the limit. */
 #define MAXIMUM_AUTHENTICATED_OUTPUT_SIZE (4ULL * 1024 * 1024)
+/* Default resource limits for verification and decryption (see rnp_resource_profile_t
+ * in rnp.h). 0 disables a limit. */
+#define MAXIMUM_INPUT_SIZE (1ULL * 1024 * 1024 * 1024)
+#define MAXIMUM_PACKET_COUNT 65536
+#define MAXIMUM_SIGNATURE_COUNT 16384
+#define MAXIMUM_KEY_COUNT 4096
 
 /* Maximum cleartext message size buffered while verifying v6 cleartext
  * signatures (their salt is carried in the signature packet following the

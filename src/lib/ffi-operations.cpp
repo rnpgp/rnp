@@ -278,6 +278,12 @@ VerifyRequest::apply(rnp_ctx_t &ctx) const
     ctx.authenticated_output = authenticated_output;
     ctx.max_decompressed = max_decompressed;
     ctx.max_auth_output = max_auth_output;
+    ctx.max_input = max_input;
+    ctx.max_packets = max_packets;
+    ctx.max_nesting = max_nesting;
+    ctx.max_signatures = max_signatures;
+    ctx.max_keys = max_keys;
+    ctx.max_time_ms = max_time_ms;
     ctx.decrypt_session_keys = session_keys;
 }
 

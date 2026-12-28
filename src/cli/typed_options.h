@@ -308,6 +308,7 @@ struct SopOptions {
     std::vector<std::string> verify_args;
     std::vector<std::string> userids;
     std::vector<std::string> merge_certs;
+    std::vector<std::string> resource_limits;
 };
 
 /* Typed options for the rnpkeys command. */
