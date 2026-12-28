@@ -3444,21 +3444,13 @@ cli_share_read_file(const std::string &path, std::string &content)
 bool
 cli_rnp_is_share_file(const std::string &path)
 {
-    /* The path originates from the tool's own command line, so it is not
-     * untrusted data; the warning is suppressed. */
-    // codeql[cpp/path-injection]
-    FILE *fp = rnp_fopen(path.c_str(), "rb");
-    if (!fp) {
+    std::string content;
+    if (!cli_share_read_file(path, content)) {
         return false;
     }
-    char line[128] = {0};
-    bool got = fgets(line, sizeof(line), fp) != NULL;
-    fclose(fp);
-    if (!got) {
-        return false;
-    }
-    std::string first(line);
-    while (!first.empty() && ((first.back() == '\n') || (first.back() == '\r'))) {
+    size_t      end = content.find('\n');
+    std::string first = (end == std::string::npos) ? content : content.substr(0, end);
+    if (!first.empty() && (first.back() == '\r')) {
         first.pop_back();
     }
     return first == "-----BEGIN RNP PASSPHRASE SHARE-----";
