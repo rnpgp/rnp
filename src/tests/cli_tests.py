@@ -2,6 +2,7 @@
 
 import logging
 import functools
+import hashlib
 import json
 import os
 import os.path
@@ -5308,6 +5309,179 @@ class Misc(unittest.TestCase):
         self.assertRegex(err, r'(?s)^.*Good signature made.*$')
         remove_files(sig, src)
 
+    def test_operation_receipts(self):
+        def sha256_bytes(data):
+            return hashlib.sha256(data).hexdigest()
+
+        def sha256_file(path):
+            return sha256_bytes(read_file_bytes(path))
+
+        def check_receipt(path, op, mode=None, status='success'):
+            with open(path) as f:
+                receipt = json.load(f)
+            self.assertEqual(receipt['schema'], 'rnp-operation-receipt')
+            self.assertEqual(receipt['schema_version'], 1)
+            self.assertRegex(receipt['rnp_version'], r'^\d+\.\d+\.\d+')
+            self.assertEqual(receipt['operation'], op)
+            if mode is not None:
+                self.assertEqual(receipt['mode'], mode)
+            self.assertEqual(receipt['status'], status)
+            self.assertIsInstance(receipt['algorithm'], str)
+            self.assertTrue(receipt['algorithm'])
+            self.assertIsInstance(receipt['hash'], str)
+            self.assertTrue(receipt['hash'])
+            self.assertIsInstance(receipt['key_fingerprints'], list)
+            self.assertIsInstance(receipt['policy_profile'], str)
+            self.assertIn('started', receipt['timestamps'])
+            self.assertIn('finished', receipt['timestamps'])
+            self.assertGreaterEqual(receipt['timestamps']['finished'],
+                                    receipt['timestamps']['started'])
+            for field in ('input_sha256', 'output_sha256'):
+                self.assertRegex(receipt[field], r'^[0-9a-f]{64}$')
+            self.assertIn('input_size', receipt)
+            self.assertIn('output_size', receipt)
+            if status == 'failure':
+                self.assertTrue(receipt.get('failure_reason'))
+            else:
+                self.assertNotIn('failure_reason', receipt)
+            self.assertTrue(os.path.isfile(path + '.sig'))
+            ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--verify', path + '.sig'])
+            self.assertEqual(ret, 0, 'receipt signature verification failed: ' + err)
+            return receipt
+
+        signer = escape_regex(KEY_SIGN_GPG)
+        recipient = escape_regex(KEY_ENCRYPT)
+
+        # detached signature
+        src, dsig, drcpt = reg_workfiles('receipt', '.txt', '.txt.sig', '.detached.json')
+        random_text(src, 100)
+        params = ['--homedir', RNPDIR, '--password', PASSWORD, '--sign', '--detach',
+                  '--userid', signer, src, '--output', dsig, '--receipt', drcpt]
+        ret, _, err = run_proc(RNP, params)
+        self.assertEqual(ret, 0, err)
+        receipt = check_receipt(drcpt, 'sign', mode='detached')
+        self.assertEqual(receipt['algorithm'], 'RSA')
+        self.assertEqual(receipt['hash'], 'SHA256')
+        self.assertTrue(receipt['key_fingerprints'])
+        self.assertEqual(receipt['policy_profile'], 'default')
+        self.assertEqual(receipt['input_sha256'], sha256_file(src))
+        self.assertEqual(receipt['input_size'], os.path.getsize(src))
+        self.assertEqual(receipt['output_sha256'], sha256_file(dsig))
+        self.assertEqual(receipt['output_size'], os.path.getsize(dsig))
+        # offline verification with the signature and source as two arguments
+        ret, _, err = run_proc(
+            RNP, ['--homedir', RNPDIR, '--verify', drcpt + '.sig', drcpt])
+        self.assertEqual(ret, 0, err)
+
+        # cleartext signature
+        csig, crcpt = reg_workfiles('receipt', '.txt.asc', '.clear.json')
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--password', PASSWORD,
+                                     '--clearsign', '--userid', signer, src,
+                                     '--output', csig, '--receipt', crcpt])
+        self.assertEqual(ret, 0, err)
+        receipt = check_receipt(crcpt, 'sign', mode='cleartext')
+        self.assertEqual(receipt['input_sha256'], sha256_file(src))
+        self.assertEqual(receipt['output_sha256'], sha256_file(csig))
+
+        # attached (encrypted) signature
+        asig, arcpt = reg_workfiles('receipt', '.txt.pgp', '.attached.json')
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--password', PASSWORD,
+                                     '--sign', '--userid', signer, src,
+                                     '--output', asig, '--receipt', arcpt])
+        self.assertEqual(ret, 0, err)
+        receipt = check_receipt(arcpt, 'sign', mode='attached')
+        self.assertEqual(receipt['input_sha256'], sha256_file(src))
+        self.assertEqual(receipt['output_sha256'], sha256_file(asig))
+
+        # encrypt-and-sign
+        esig, ercpt = reg_workfiles('receipt', '.enc.pgp', '.encrypt.json')
+        ret, _, err = run_proc(
+            RNP, ['--homedir', RNPDIR, '--password', PASSWORD, '--allow-legacy-encryption',
+                  '--encrypt', '-r', recipient, '--sign', '--userid', signer, src,
+                  '--output', esig, '--receipt', ercpt])
+        self.assertEqual(ret, 0, err)
+        receipt = check_receipt(ercpt, 'encrypt', mode='binary')
+        self.assertEqual(receipt['algorithm'], 'AES256')
+        self.assertEqual(receipt['hash'], 'SHA256')
+        self.assertEqual(len(receipt['key_fingerprints']), 2)
+        self.assertEqual(receipt['input_sha256'], sha256_file(src))
+        self.assertEqual(receipt['output_sha256'], sha256_file(esig))
+
+        # decrypt
+        dec, decrcpt = reg_workfiles('receipt', '.dec', '.decrypt.json')
+        ret, _, err = run_proc(
+            RNP, ['--homedir', RNPDIR, '--password', PASSWORD, '--decrypt', esig,
+                  '--output', dec, '--receipt', decrcpt, '--receipt-key', signer])
+        self.assertEqual(ret, 0, err)
+        receipt = check_receipt(decrcpt, 'decrypt', mode='inline')
+        self.assertEqual(receipt['algorithm'], 'AES256')
+        self.assertEqual(receipt['input_sha256'], sha256_file(esig))
+        self.assertEqual(receipt['output_sha256'], sha256_file(src))
+        compare_files(src, dec, RNP_DATA_DIFFERS)
+
+        # detached verification (success and failure)
+        vrcpt, vdrcpt = reg_workfiles('receipt', '.verify.json', '.verify-fail.json')
+        ret, _, err = run_proc(
+            RNP, ['--homedir', RNPDIR, '--password', PASSWORD, '--verify', dsig,
+                  '--receipt', vrcpt, '--receipt-key', signer])
+        self.assertEqual(ret, 0, err)
+        receipt = check_receipt(vrcpt, 'verify', mode='detached')
+        self.assertEqual(receipt['input_sha256'], sha256_file(dsig))
+        self.assertEqual(receipt['source_sha256'], sha256_file(src))
+        self.assertEqual(receipt['source_size'], os.path.getsize(src))
+
+        bad = reg_workfiles('receipt-bad', '.bin')[0]
+        with open(bad, 'wb') as f:
+            f.write(read_file_bytes(src) + b'tampered')
+        ret, _, err = run_proc(
+            RNP, ['--homedir', RNPDIR, '--password', PASSWORD, '--verify', dsig,
+                  '--source', bad, '--receipt', vdrcpt, '--receipt-key', signer])
+        self.assertNotEqual(ret, 0)
+        receipt = check_receipt(vdrcpt, 'verify', mode='detached', status='failure')
+        self.assertIn('signature', receipt['failure_reason'].lower())
+        self.assertEqual(receipt['source_sha256'], sha256_file(bad))
+
+        # inline verification of the attached signature
+        ircpt = reg_workfiles('receipt-inline', '.json')[0]
+        ret, _, err = run_proc(
+            RNP, ['--homedir', RNPDIR, '--password', PASSWORD, '--verify', asig,
+                  '--receipt', ircpt, '--receipt-key', signer])
+        self.assertEqual(ret, 0, err)
+        receipt = check_receipt(ircpt, 'verify', mode='inline')
+        self.assertEqual(receipt['input_sha256'], sha256_file(asig))
+        self.assertEqual(receipt['output_sha256'], sha256_file(src))
+
+        # security profile recorded in the receipt
+        prcpt, psig = reg_workfiles('receipt-profile', '.json', '.sig')
+        ret, _, err = run_proc(
+            RNP, ['--homedir', RNPDIR, '--password', PASSWORD, '--security-profile',
+                  'classical', '--sign', '--detach', '--userid', signer, src,
+                  '--output', psig, '--receipt', prcpt])
+        self.assertEqual(ret, 0, err)
+        receipt = check_receipt(prcpt, 'sign', mode='detached')
+        self.assertEqual(receipt['policy_profile'], 'classical')
+
+        # tampering with the recorded input or output hash breaks the signature
+        original = read_file_bytes(drcpt)
+        for field in (b'input_sha256', b'output_sha256'):
+            with open(drcpt, 'rb') as f:
+                data = f.read()
+            marker = b'"' + field + b'":"'
+            pos = data.find(marker)
+            self.assertNotEqual(pos, -1)
+            pos += len(marker)
+            flipped = b'0' if data[pos:pos + 1] != b'0' else b'1'
+            tampered = data[:pos] + flipped + data[pos + 1:]
+            self.assertNotEqual(original, tampered)
+            with open(drcpt, 'wb') as f:
+                f.write(tampered)
+            ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--verify', drcpt + '.sig'])
+            self.assertNotEqual(ret, 0, 'tampered receipt accepted for ' + field.decode())
+            with open(drcpt, 'wb') as f:
+                f.write(original)
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--verify', drcpt + '.sig'])
+        self.assertEqual(ret, 0, err)
+
     def test_interactive_password(self):
         # Reuse password for subkey, say "yes"
         stdinstr = 'password\npassword\ny\n'
@@ -8087,6 +8261,79 @@ class RnpSop(unittest.TestCase):
         self.assertEqual(ret, 37)
         ret, _, err = self.sop_run_bytes(['sign', '--as=bogus', tsk1], data)
         self.assertEqual(ret, 41)
+
+    def test_receipt(self):
+        cert = self.write_keyfile('soprcpt.cert', self.UID1)
+        tsk = self.write_keyfile('soprcpt.tsk', self.UID1, secret=True)
+        pw, rcpt, sigfile, vrcpt, vfrcpt, encrcpt, decrcpt = reg_workfiles(
+            'soprcpt', '.pw', '.sign.json', '.sig', '.verify.json', '.fail.json',
+            '.enc.json', '.dec.json')
+        write_fixture_file(pw)
+        content = 'sop receipt payload\n'
+        data = content.encode()
+        sha = lambda b: hashlib.sha256(b).hexdigest()
+
+        def check_receipt(path, op, mode):
+            with open(path) as f:
+                r = json.load(f)
+            self.assertEqual(r['schema'], 'rnp-operation-receipt')
+            self.assertEqual(r['schema_version'], 1)
+            self.assertEqual(r['operation'], op)
+            self.assertEqual(r['mode'], mode)
+            for field in ('rnp_version', 'algorithm', 'hash', 'key_fingerprints',
+                          'policy_profile', 'timestamps', 'input_sha256',
+                          'input_size', 'output_sha256', 'output_size', 'status'):
+                self.assertIn(field, r)
+            self.assertTrue(os.path.isfile(path + '.sig'))
+            ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--verify', path + '.sig'])
+            self.assertEqual(ret, 0, err)
+            return r
+
+        ret, sig, err = self.sop_run_bytes(
+            ['sign', '--no-armor', '--with-key-password=' + pw,
+             '--receipt=' + rcpt, tsk], data)
+        self.assertEqual(ret, 0, err)
+        with open(sigfile, 'wb') as f:
+            f.write(sig)
+        r = check_receipt(rcpt, 'sign', 'detached')
+        self.assertEqual(r['input_sha256'], sha(data))
+        self.assertEqual(r['output_sha256'], sha(sig))
+        self.assertTrue(r['key_fingerprints'])
+
+        ret, out, err = self.sop_run(
+            ['verify', '--with-key-password=' + pw, '--receipt=' + vrcpt,
+             '--receipt-key=' + tsk, sigfile, cert], data)
+        self.assertEqual(ret, 0, err)
+        r = check_receipt(vrcpt, 'verify', 'detached')
+        self.assertEqual(r['input_sha256'], sha(sig))
+        self.assertEqual(r['source_sha256'], sha(data))
+        self.assertEqual(r['status'], 'success')
+
+        ret, out, err = self.sop_run(
+            ['verify', '--with-key-password=' + pw, '--receipt=' + vfrcpt,
+             '--receipt-key=' + tsk, sigfile, cert], b'tampered')
+        self.assertEqual(ret, 3)
+        r = check_receipt(vfrcpt, 'verify', 'detached')
+        self.assertEqual(r['status'], 'failure')
+        self.assertTrue(r['failure_reason'])
+
+        ret, ciphertext, err = self.sop_run_bytes(
+            ['encrypt', '--no-armor', '--with-key-password=' + pw,
+             '--receipt=' + encrcpt, '--receipt-key=' + tsk, cert], data)
+        self.assertEqual(ret, 0, err)
+        r = check_receipt(encrcpt, 'encrypt', 'binary')
+        self.assertEqual(r['algorithm'], 'AES256')
+        self.assertEqual(r['input_sha256'], sha(data))
+        self.assertEqual(r['output_sha256'], sha(ciphertext))
+
+        ret, plain, err = self.sop_run(
+            ['decrypt', '--with-key-password=' + pw, '--receipt=' + decrcpt,
+             '--receipt-key=' + tsk, tsk], ciphertext)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(plain, content)
+        r = check_receipt(decrcpt, 'decrypt', 'inline')
+        self.assertEqual(r['input_sha256'], sha(ciphertext))
+        self.assertEqual(r['output_sha256'], sha(data))
 
     def test_inline_sign(self):
         cert1 = self.write_keyfile('isctl.cert1', self.UID1)

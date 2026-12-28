@@ -40,6 +40,7 @@
 #include "key.hpp"
 #include "keygen.hpp"
 #include "sec_profile.hpp"
+#include "operation_receipt.hpp"
 #include "rekey/rnp_key_store.h"
 #include <librepgp/stream-ctx.h>
 
@@ -358,8 +359,11 @@ struct SignRequest {
     void apply(rnp_ctx_t &ctx) const noexcept;
 };
 
-/** Typed result for signing operations (no values are exposed by the API). */
+/** Typed result for signing operations. */
 struct SignResult {
+    OperationReceipt receipt;
+    Digest           input_digest;
+    Digest           output_digest;
 };
 
 /** Typed request for encryption (and encrypt-and-sign) operations. */
@@ -404,6 +408,9 @@ struct EncryptRequest {
 struct EncryptResult {
     pgp_symm_alg_t    session_key_alg{PGP_SA_UNKNOWN};
     rnp::secure_bytes session_key;
+    OperationReceipt  receipt;
+    Digest            input_digest;
+    Digest            output_digest;
 
     void
     set_session_key(pgp_symm_alg_t alg, rnp::secure_bytes &key) noexcept
@@ -437,6 +444,7 @@ struct VerifyRequest {
     uint64_t                       max_keys{MAXIMUM_KEY_COUNT};
     uint64_t                       max_time_ms{0};
     std::vector<rnp_session_key_t> session_keys;
+    std::string                    receipt_operation;
 
     /** Decode and validate rnp_op_verify_set_flags() bits. */
     rnp_result_t set_flags(rnp_ffi_t ffi, uint32_t flags);
@@ -460,6 +468,11 @@ struct VerifyResult {
     size_t                                  encrypted_layers{0};
     pgp_symm_alg_t                          session_key_alg{PGP_SA_UNKNOWN};
     rnp::secure_bytes                       session_key;
+    rnp_result_t                            status{RNP_SUCCESS};
+    OperationReceipt                        receipt;
+    Digest                                  input_digest;
+    Digest                                  output_digest;
+    Digest                                  source_digest;
 
     VerifyResult() = default;
     VerifyResult(const VerifyResult &) = delete;
@@ -712,6 +725,9 @@ struct rnp_op_verify_st
     rnp_input_t  input;
     rnp_input_t  detached_input{};
     rnp_output_t output{};
+    /* Active receipt stream wrappers, used by the parse callbacks. */
+    rnp::DigestSource *digest_source{};
+    rnp::DigestDest *  digest_dest{};
 
     /* Constructor for attached signature verification. */
     rnp_op_verify_st(rnp_ffi_t affi, rnp_input_t in, rnp_output_t out)

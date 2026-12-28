@@ -5,6 +5,7 @@ items:
 - { title: "Keyring hygiene audit", path: keyring-audit/ }
 - { title: "M-of-N passphrase splitting", path: passphrase-splitting/ }
 - { title: C API usage, path: c-usage/ }
+- { title: "Operation receipts", path: receipts/ }
 - { title: "Hardware tokens", path: hardware-tokens/ }
 - { title: "HSM and PKCS#11 keys", path: hsm/ }
 - { title: "Consuming librnp", path: packaging/ }

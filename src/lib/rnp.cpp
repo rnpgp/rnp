@@ -35,6 +35,7 @@
 #include "defaults.h"
 #include "pkcs11.hpp"
 #include <assert.h>
+#include <algorithm>
 #include <nlohmann/json.hpp>
 #include <librepgp/stream-ctx.h>
 #include <librepgp/stream-common.h>
@@ -3205,6 +3206,259 @@ rnp_op_set_file_mtime(rnp::ffi::SignConfig &cfg, uint32_t mtime)
     return RNP_SUCCESS;
 }
 
+/* -------------------------------------------------------------------------
+ * Operation receipts
+ * ------------------------------------------------------------------------- */
+
+static std::string
+receipt_fp_hex(const pgp::Fingerprint &fp)
+{
+    return rnp::bin_to_hex(fp.data(), fp.size(), rnp::HexFormat::Lowercase);
+}
+
+static void
+receipt_add_fp(std::vector<std::string> &fps, const pgp::Fingerprint &fp)
+{
+    if (!fp.size()) {
+        return;
+    }
+    std::string hex = receipt_fp_hex(fp);
+    if (std::find(fps.begin(), fps.end(), hex) == fps.end()) {
+        fps.push_back(std::move(hex));
+    }
+}
+
+static std::string
+receipt_pk_alg_name(unsigned alg)
+{
+    const char *name = rnp::registry::pk_name_by_id(alg);
+    return name ? name : "unknown";
+}
+
+static std::string
+receipt_alg_name(rnp::registry::AlgType type, int alg)
+{
+    if (!alg) {
+        return "none";
+    }
+    const char *name = rnp::registry::name_by_id(type, static_cast<unsigned>(alg));
+    return name ? name : "unknown";
+}
+
+static std::string
+receipt_policy_profile(rnp_ffi_t ffi)
+{
+    const char *preset = ffi->context.profile.preset_name();
+    if (preset) {
+        return preset;
+    }
+#if defined(RNP_FIPS_MODE)
+    return "fips";
+#else
+    return "default";
+#endif
+}
+
+static void
+receipt_set_digests(rnp::OperationReceipt &receipt,
+                    const rnp::Digest &    input,
+                    const rnp::Digest &    output)
+{
+    receipt.input_sha256 = input.sha256();
+    receipt.input_size = input.bytes();
+    receipt.output_sha256 = output.sha256();
+    receipt.output_size = output.bytes();
+}
+
+static void
+receipt_set_status(rnp::OperationReceipt &receipt, rnp_result_t ret)
+{
+    if (ret) {
+        receipt.status = "failure";
+        receipt.failure_reason = rnp_result_to_string(ret);
+    } else {
+        receipt.status = "success";
+        receipt.failure_reason.clear();
+    }
+}
+
+static void
+fill_sign_receipt(rnp::ffi::SignResult &       result,
+                  rnp_ffi_t                    ffi,
+                  const rnp::ffi::SignRequest &request,
+                  const rnp_ctx_t &            ctx,
+                  uint64_t                     started,
+                  uint64_t                     finished,
+                  rnp_result_t                 ret)
+{
+    auto &receipt = result.receipt;
+    receipt.reset();
+    receipt.operation = "sign";
+    receipt.mode = request.clearsign ? "cleartext" :
+                   request.detached  ? "detached" :
+                                       "attached";
+    receipt.policy_profile = receipt_policy_profile(ffi);
+    receipt.started = started;
+    receipt.finished = finished;
+    receipt_set_digests(receipt, result.input_digest, result.output_digest);
+    for (const auto &signer : ctx.signers) {
+        if (!signer.key) {
+            continue;
+        }
+        receipt_add_fp(receipt.key_fingerprints, signer.key->fp());
+        if (receipt.algorithm.empty()) {
+            receipt.algorithm = receipt_pk_alg_name(signer.key->alg());
+        }
+        if (receipt.hash.empty()) {
+            receipt.hash = receipt_alg_name(rnp::registry::AlgType::Hash, signer.halg);
+        }
+    }
+    if (receipt.algorithm.empty()) {
+        receipt.algorithm = "none";
+    }
+    if (receipt.hash.empty()) {
+        receipt.hash = receipt_alg_name(rnp::registry::AlgType::Hash, ctx.halg);
+    }
+    receipt_set_status(receipt, ret);
+}
+
+static void
+fill_encrypt_receipt(rnp::ffi::EncryptResult &       result,
+                     rnp_ffi_t                       ffi,
+                     const rnp::ffi::EncryptRequest &request,
+                     const rnp_ctx_t &               ctx,
+                     uint64_t                        started,
+                     uint64_t                        finished,
+                     rnp_result_t                    ret)
+{
+    auto &receipt = result.receipt;
+    receipt.reset();
+    receipt.operation = "encrypt";
+    receipt.mode = request.config.sig_text ? "text" : "binary";
+    receipt.policy_profile = receipt_policy_profile(ffi);
+    receipt.started = started;
+    receipt.finished = finished;
+    receipt_set_digests(receipt, result.input_digest, result.output_digest);
+    receipt.algorithm = receipt_alg_name(rnp::registry::AlgType::SymmetricCipher, ctx.ealg);
+    if (ctx.aalg != PGP_AEAD_NONE) {
+        receipt.aead = receipt_alg_name(rnp::registry::AlgType::Aead, ctx.aalg);
+    }
+    for (auto *recipient : ctx.recipients) {
+        if (recipient) {
+            receipt_add_fp(receipt.key_fingerprints, recipient->fp());
+        }
+    }
+    for (const auto &signer : ctx.signers) {
+        if (signer.key) {
+            receipt_add_fp(receipt.key_fingerprints, signer.key->fp());
+            if (receipt.hash.empty()) {
+                receipt.hash = receipt_alg_name(rnp::registry::AlgType::Hash, signer.halg);
+            }
+        }
+    }
+    if (receipt.hash.empty()) {
+        receipt.hash = receipt_alg_name(rnp::registry::AlgType::Hash, ctx.halg);
+    }
+    receipt_set_status(receipt, ret);
+}
+
+static const rnp::Key *
+receipt_signer_key(rnp_op_verify_t op, const pgp::pkt::Signature &sig)
+{
+    auto *pub = op->ffi->pubring->get_signer(sig);
+    if (pub) {
+        return pub;
+    }
+    return op->ffi->secring->get_signer(sig);
+}
+
+static void
+receipt_add_recipient_fp(rnp_op_verify_t                op,
+                         std::vector<std::string> &     fps,
+                         const rnp_recipient_handle_st &recipient)
+{
+    auto search = rnp::KeySearch::create(recipient.keyid);
+    if (!search) {
+        return;
+    }
+    rnp::Key *key = op->ffi->pubring->search(*search);
+    if (!key) {
+        key = op->ffi->secring->search(*search);
+    }
+    if (key) {
+        receipt_add_fp(fps, key->fp());
+    }
+}
+
+static void
+fill_verify_receipt(rnp_op_verify_t op, uint64_t started, uint64_t finished, rnp_result_t ret)
+{
+    auto &      result = op->result();
+    const auto &request = op->request();
+    auto &      receipt = result.receipt;
+    receipt.reset();
+    if (!request.receipt_operation.empty()) {
+        receipt.operation = request.receipt_operation;
+    } else {
+        receipt.operation = request.ignore_sigs ? "decrypt" : "verify";
+    }
+    receipt.mode = request.detached ? "detached" : "inline";
+    receipt.policy_profile = receipt_policy_profile(op->ffi);
+    receipt.started = started;
+    receipt.finished = finished;
+    receipt_set_digests(receipt, result.input_digest, result.output_digest);
+    if (request.detached) {
+        receipt.has_source = true;
+        receipt.source_sha256 = result.source_digest.sha256();
+        receipt.source_size = result.source_digest.bytes();
+    }
+    for (const auto &sig : result.signatures) {
+        if (receipt.hash.empty() && (sig.sig_pkt.halg != PGP_HASH_UNKNOWN)) {
+            receipt.hash = receipt_alg_name(rnp::registry::AlgType::Hash, sig.sig_pkt.halg);
+        }
+        if (receipt.algorithm.empty() && (sig.sig_pkt.palg != PGP_PKA_NOTHING)) {
+            receipt.algorithm = receipt_pk_alg_name(sig.sig_pkt.palg);
+        }
+        const rnp::Key *key = receipt_signer_key(op, sig.sig_pkt);
+        if (key) {
+            receipt_add_fp(receipt.key_fingerprints, key->fp());
+        } else if (sig.sig_pkt.has_keyfp()) {
+            receipt_add_fp(receipt.key_fingerprints, sig.sig_pkt.keyfp());
+        }
+    }
+    if (result.encrypted) {
+        if (receipt.operation == "decrypt" || receipt.algorithm.empty()) {
+            receipt.algorithm =
+              receipt_alg_name(rnp::registry::AlgType::SymmetricCipher, result.salg);
+        }
+        if (result.aead != PGP_AEAD_NONE) {
+            receipt.aead = receipt_alg_name(rnp::registry::AlgType::Aead, result.aead);
+        }
+        if (receipt.hash.empty()) {
+            if (result.used_symenc) {
+                receipt.hash =
+                  receipt_alg_name(rnp::registry::AlgType::Hash, result.used_symenc->halg);
+            } else if (!result.symencs.empty()) {
+                receipt.hash =
+                  receipt_alg_name(rnp::registry::AlgType::Hash, result.symencs.front().halg);
+            }
+        }
+        if (result.used_recipient) {
+            receipt_add_recipient_fp(op, receipt.key_fingerprints, *result.used_recipient);
+        }
+        for (const auto &recipient : result.recipients) {
+            receipt_add_recipient_fp(op, receipt.key_fingerprints, recipient);
+        }
+    }
+    if (receipt.algorithm.empty()) {
+        receipt.algorithm = "none";
+    }
+    if (receipt.hash.empty()) {
+        receipt.hash = "none";
+    }
+    receipt_set_status(receipt, ret);
+}
+
 rnp_result_t
 rnp_op_encrypt_create(rnp_op_encrypt_t *op,
                       rnp_ffi_t         ffi,
@@ -3595,23 +3849,46 @@ try {
         return ret;
     }
 
+    auto &   result = op->result();
+    uint64_t started = op->ffi->context.time();
+    result.input_digest.reset();
+    result.output_digest.reset();
+    result.receipt.reset();
+
     rnp_ctx_t ctx(op->ffi->context, op->ffi->key_provider, op->ffi->pass_provider);
     ret = op->request().prepare(op->ffi, ctx);
     if (ret) {
         /* Validation failed before execution consumed the streams, so the
          * request stays configurable as before. */
+        result.input_digest.finish();
+        result.output_digest.finish();
+        fill_encrypt_receipt(
+          result, op->ffi, op->request(), ctx, started, op->ffi->context.time(), ret);
         op->abort_execution();
         return ret;
     }
-    ret = rnp_encrypt_sign_src(ctx, op->input->src, op->output->dst);
-    if (ret) {
-        op->result().clear_session_key();
+
+    rnp::DigestSource input_src;
+    rnp::DigestDest   output_dst;
+    if (!input_src.wrap(op->input->src, result.input_digest) ||
+        !output_dst.wrap(op->output->dst, result.output_digest)) {
+        ret = RNP_ERROR_OUT_OF_MEMORY;
     } else {
-        op->result().set_session_key(ctx.used_session_key_alg, ctx.used_session_key);
+        ret = rnp_encrypt_sign_src(ctx, input_src.get(), output_dst.get());
+        output_dst.flush();
+    }
+    if (ret) {
+        result.clear_session_key();
+    } else {
+        result.set_session_key(ctx.used_session_key_alg, ctx.used_session_key);
     }
 
     dst_flush(&op->output->dst);
     op->output->keep = ret == RNP_SUCCESS;
+    result.input_digest.finish();
+    result.output_digest.finish();
+    fill_encrypt_receipt(
+      result, op->ffi, op->request(), ctx, started, op->ffi->context.time(), ret);
     op->end_stream_execution();
     return ret;
 }
@@ -3622,6 +3899,20 @@ rnp_op_encrypt_destroy(rnp_op_encrypt_t op)
 try {
     delete op;
     return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_op_encrypt_get_receipt(rnp_op_encrypt_t op, char **receipt)
+try {
+    if (!op || !receipt) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    *receipt = nullptr;
+    if (!op->executed() && op->result().receipt.operation.empty()) {
+        return RNP_ERROR_BAD_STATE;
+    }
+    return ret_str_value(op->result().receipt.canonical_json().c_str(), receipt);
 }
 FFI_GUARD
 
@@ -3863,18 +4154,41 @@ try {
         return ret;
     }
 
+    auto &   result = op->result();
+    uint64_t started = op->ffi->context.time();
+    result.input_digest.reset();
+    result.output_digest.reset();
+    result.receipt.reset();
+
     rnp_ctx_t ctx(op->ffi->context, op->ffi->key_provider, op->ffi->pass_provider);
     ret = op->request().prepare(op->ffi, ctx);
     if (ret) {
         /* Validation failed before execution consumed the streams, so the
          * request stays configurable as before. */
+        result.input_digest.finish();
+        result.output_digest.finish();
+        fill_sign_receipt(
+          result, op->ffi, op->request(), ctx, started, op->ffi->context.time(), ret);
         op->abort_execution();
         return ret;
     }
-    ret = rnp_sign_src(ctx, op->input->src, op->output->dst);
+
+    rnp::DigestSource input_src;
+    rnp::DigestDest   output_dst;
+    if (!input_src.wrap(op->input->src, result.input_digest) ||
+        !output_dst.wrap(op->output->dst, result.output_digest)) {
+        ret = RNP_ERROR_OUT_OF_MEMORY;
+    } else {
+        ret = rnp_sign_src(ctx, input_src.get(), output_dst.get());
+        output_dst.flush();
+    }
 
     dst_flush(&op->output->dst);
     op->output->keep = ret == RNP_SUCCESS;
+    result.input_digest.finish();
+    result.output_digest.finish();
+    fill_sign_receipt(
+      result, op->ffi, op->request(), ctx, started, op->ffi->context.time(), ret);
     op->end_stream_execution();
     return ret;
 }
@@ -3885,6 +4199,20 @@ rnp_op_sign_destroy(rnp_op_sign_t op)
 try {
     delete op;
     return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_op_sign_get_receipt(rnp_op_sign_t op, char **receipt)
+try {
+    if (!op || !receipt) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    *receipt = nullptr;
+    if (!op->executed() && op->result().receipt.operation.empty()) {
+        return RNP_ERROR_BAD_STATE;
+    }
+    return ret_str_value(op->result().receipt.canonical_json().c_str(), receipt);
 }
 FFI_GUARD
 
@@ -3943,6 +4271,13 @@ rnp_verify_src_provider(pgp_parse_handler_t *handler, pgp_source_t *src)
     if (!op->detached_input) {
         return false;
     }
+    if (op->digest_source) {
+        /* Hand the hashing wrapper over to the caller; its close callback
+         * releases the wrapper state without closing the borrowed source. */
+        *src = op->digest_source->take();
+        op->digest_source = nullptr;
+        return true;
+    }
     *src = op->detached_input->src;
     /* we should give ownership on src to caller */
     memset(&op->detached_input->src, 0, sizeof(op->detached_input->src));
@@ -3959,7 +4294,7 @@ rnp_verify_dest_provider(pgp_parse_handler_t *    handler,
     if (!op->output) {
         return false;
     }
-    *dst = &(op->output->dst);
+    *dst = op->digest_dest ? &op->digest_dest->get() : &(op->output->dst);
     *closedst = false;
     op->result().lithdr = lithdr ? *lithdr : pgp_literal_hdr_t();
     return true;
@@ -4267,6 +4602,13 @@ try {
         return ret;
     }
 
+    auto &   result = op->result();
+    uint64_t started = op->ffi->context.time();
+    result.input_digest.reset();
+    result.output_digest.reset();
+    result.source_digest.reset();
+    result.receipt.reset();
+
     rnp_ctx_t ctx(op->ffi->context, op->ffi->key_provider, op->ffi->pass_provider);
     op->request().apply(ctx);
     ctx.external_decryptor.cb = op->ffi->external_decryptor_cb;
@@ -4291,7 +4633,28 @@ try {
     handler.param = op;
     handler.ctx = &ctx;
 
-    ret = process_pgp_source(&handler, op->input->src);
+    rnp::DigestSource input_src;
+    rnp::DigestSource detached_src;
+    rnp::DigestDest   output_dst;
+    bool              wrapped = input_src.wrap(op->input->src, result.input_digest);
+    if (wrapped && op->detached_input) {
+        wrapped = detached_src.wrap(op->detached_input->src, result.source_digest);
+    }
+    if (wrapped && op->output) {
+        wrapped = output_dst.wrap(op->output->dst, result.output_digest);
+    }
+    if (!wrapped) {
+        ret = RNP_ERROR_OUT_OF_MEMORY;
+    } else {
+        op->digest_source = op->detached_input ? &detached_src : nullptr;
+        op->digest_dest = op->output ? &output_dst : nullptr;
+        ret = process_pgp_source(&handler, input_src.get());
+        op->digest_source = nullptr;
+        op->digest_dest = nullptr;
+        output_dst.flush();
+        input_src.close();
+        detached_src.close();
+    }
     /* For hidden recipients, patch used_recipient with the actual key id that was used.
      * kparam.last still points to the key that succeeded: the stream-parse loop breaks
      * immediately after a successful encrypted_try_key(), so the key provider is not
@@ -4323,6 +4686,11 @@ try {
         dst_flush(&op->output->dst);
         op->output->keep = ret == RNP_SUCCESS;
     }
+    result.input_digest.finish();
+    result.output_digest.finish();
+    result.source_digest.finish();
+    fill_verify_receipt(op, started, op->ffi->context.time(), ret);
+    result.status = ret;
     op->end_execution();
     return ret;
 }
@@ -4594,6 +4962,34 @@ rnp_op_verify_destroy(rnp_op_verify_t op)
 try {
     delete op;
     return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_op_verify_set_receipt_operation(rnp_op_verify_t op, const char *operation)
+try {
+    if (!op || !operation) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    if (strcmp(operation, "verify") && strcmp(operation, "decrypt")) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    op->request().receipt_operation = operation;
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_op_verify_get_receipt(rnp_op_verify_t op, char **receipt)
+try {
+    if (!op || !receipt) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    *receipt = nullptr;
+    if (!op->executed() && op->result().receipt.operation.empty()) {
+        return RNP_ERROR_BAD_STATE;
+    }
+    return ret_str_value(op->result().receipt.canonical_json().c_str(), receipt);
 }
 FFI_GUARD
 

@@ -135,6 +135,8 @@ SecurityProfile::set_preset(SecurityPreset preset, RuleOrigin origin, const char
     }
     preset_rules_.clear();
     if (preset == SecurityPreset::Hybrid) {
+        preset_ = preset;
+        preset_set_ = true;
         return true;
     }
     if ((preset != SecurityPreset::Classical) && (preset != SecurityPreset::PqOnly)) {
@@ -166,7 +168,33 @@ SecurityProfile::set_preset(SecurityPreset preset, RuleOrigin origin, const char
             preset_rules_.push_back(rule);
         }
     }
+    preset_ = preset;
+    preset_set_ = true;
     return true;
+}
+
+const char *
+SecurityProfile::preset_name() const noexcept
+{
+    if (!preset_set_) {
+        return nullptr;
+    }
+    switch (preset_) {
+    case SecurityPreset::Classical:
+        return "classical";
+    case SecurityPreset::Hybrid:
+        return "hybrid";
+    case SecurityPreset::PqOnly:
+        return "pq-only";
+    default:
+        return nullptr;
+    }
+}
+
+bool
+SecurityProfile::has_preset() const noexcept
+{
+    return preset_set_;
 }
 
 void
@@ -349,6 +377,8 @@ SecurityProfile::operator=(const SecurityProfile &other)
         rules_ = other.rules_;
         preset_rules_ = other.preset_rules_;
         decisions_ = other.decisions_;
+        preset_ = other.preset_;
+        preset_set_ = other.preset_set_;
     }
     return *this;
 }
@@ -363,6 +393,8 @@ SecurityProfile::operator=(SecurityProfile &&other) noexcept
         rules_ = std::move(other.rules_);
         preset_rules_ = std::move(other.preset_rules_);
         decisions_ = std::move(other.decisions_);
+        preset_ = other.preset_;
+        preset_set_ = other.preset_set_;
     }
     return *this;
 }

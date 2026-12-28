@@ -151,6 +151,12 @@ Passphrase protecting a passphrase share.
 *--results* file:::
 Write operation results to the specified file.
 
+*--receipt* file:::
+Write a signed operation receipt (JSON plus .sig) to file.
+
+*--receipt-key* key:::
+Sign the operation receipt with the specified key.
+
 *--numtries* num|unlimited:::
 Number of password attempts, or 'unlimited'.
 

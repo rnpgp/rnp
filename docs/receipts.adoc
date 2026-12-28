@@ -1,0 +1,200 @@
+= Operation receipts
+
+== Overview
+
+An operation receipt is a canonical JSON document that records what a
+signing, encryption, decryption or verification operation did, with which
+key, under which policy, and over which input and output bytes. Receipts are
+intended for build jobs and archival workflows that need auditable evidence
+which can be checked offline later.
+
+A receipt is always signed separately. The receipt file contains the
+canonical JSON bytes (with no trailing newline), and a detached binary
+OpenPGP signature over those exact bytes is written next to it with the
+`.sig` suffix. The signature uses SHA-256 and can be checked with the
+regular verification interfaces:
+
+[source,console]
+----
+rnp --verify receipt.json.sig
+rnp --verify receipt.json.sig receipt.json
+rnp --verify receipt.json.sig --source receipt.json
+----
+
+The first form resolves `receipt.json` by stripping the `.sig` extension
+from the signature file name; the second passes the signed source as a
+second positional argument. Any alteration of the receipt JSON, including the
+recorded input or output SHA-256 digest, invalidates the signature.
+
+== Producing receipts
+
+=== rnp command line
+
+The `--receipt FILE` option is accepted by `--sign`, `--clearsign`,
+`--encrypt`, `--decrypt` and `--verify`:
+
+[source,console]
+----
+rnp --sign --detach --userid alice artifact.bin \
+    --output artifact.bin.sig --receipt artifact.receipt.json
+----
+
+`rnp` writes `artifact.receipt.json` and `artifact.receipt.json.sig`. By
+default the receipt is signed with the same signing key that signed the
+data. For operations without a signing key (encryption without `--sign`,
+decryption and verification) select the receipt signing key with
+`--receipt-key KEY`.
+
+A failed verification still writes a receipt; its `status` is `failure` and
+`failure_reason` records the error.
+
+=== FFI
+
+The FFI returns the unsigned canonical JSON receipt after an operation has
+executed:
+
+- `rnp_op_sign_get_receipt()`
+- `rnp_op_encrypt_get_receipt()`
+- `rnp_op_verify_get_receipt()`
+
+Use `rnp_op_verify_set_receipt_operation()` to record `verify` or `decrypt`
+explicitly when the caller exposes both operations (the default is `decrypt`
+when `RNP_VERIFY_IGNORE_SIGS_ON_DECRYPT` is set and `verify` otherwise). To
+produce a verifiable receipt, write the returned string to a file and sign it
+with a detached signing operation using the desired key.
+
+=== rnpsop
+
+`rnpsop` accepts `--receipt FILE` on `sign`, `inline-sign`, `encrypt`,
+`decrypt`, `verify` and `inline-verify`. The receipt is signed with the
+operation signing keys when available; use `--receipt-key KEYS` to supply
+the receipt signing key for decryption and verification, or to override the
+signing key.
+
+== Schema version 1
+
+The receipt JSON is an object with the following fields. Future schema
+changes will increment `schema_version`.
+
+[cols="1,1,3",options="header"]
+|===
+| Field | Type | Description
+
+| `schema`
+| string
+| Always `rnp-operation-receipt`.
+
+| `schema_version`
+| integer
+| Schema version, currently `1`.
+
+| `rnp_version`
+| string
+| Version of the rnp library that produced the operation.
+
+| `operation`
+| string
+| One of `sign`, `encrypt`, `decrypt` or `verify`.
+
+| `mode`
+| string
+| Operation mode. For `sign`: `attached`, `detached` or `cleartext`.
+For `encrypt`: `binary` or `text`. For `verify` and `decrypt`: `inline` or
+`detached`.
+
+| `status`
+| string
+| `success` or `failure`.
+
+| `failure_reason`
+| string
+| Present when `status` is `failure`; contains a human-readable reason such
+as `Invalid signature`.
+
+| `algorithm`
+| string
+| Primary algorithm: the signing key algorithm for `sign` and signed
+`verify` operations, or the symmetric cipher for `encrypt` and `decrypt`
+operations. `none` when not applicable.
+
+| `hash`
+| string
+| Hash algorithm: the signature hash for `sign` and `verify`, or the
+signature or string-to-key hash for `encrypt` and signed `decrypt`. `none`
+when not applicable.
+
+| `aead`
+| string
+| Optional. Present when AEAD encryption was used, with the AEAD algorithm
+name (`OCB`, `GCM` or `EAX`).
+
+| `key_fingerprints`
+| array of strings
+| Lowercase hexadecimal fingerprints of the keys involved: signing keys for
+`sign`, signature keys for `verify`, recipient and signing keys for
+`encrypt`, and signature and recipient keys for `decrypt` where known.
+
+| `policy_profile`
+| string
+| Security policy profile in effect: `default`, `classical`, `hybrid`,
+`pq-only`, or `fips` for FIPS-mode builds without an explicit preset.
+
+| `timestamps`
+| object
+| Object with `started` and `finished`, both Unix timestamps in seconds.
+When the FFI timestamp override is active, those values are used.
+
+| `input_sha256`
+| string
+| Lowercase hexadecimal SHA-256 digest of the operation input stream.
+
+| `input_size`
+| integer
+| Byte count of the operation input stream.
+
+| `output_sha256`
+| string
+| Lowercase hexadecimal SHA-256 digest of the operation output stream.
+
+| `output_size`
+| integer
+| Byte count of the operation output stream.
+
+| `source_sha256`
+| string
+| Optional. Present for detached verification: SHA-256 digest of the
+detached data source that was verified.
+
+| `source_size`
+| integer
+| Optional. Present for detached verification: byte count of the detached
+data source.
+|===
+
+For detached verification, `input_sha256` and `input_size` describe the
+detached signature input, while `source_sha256` and `source_size` describe
+the signed data. For inline verification, `input_sha256` describes the
+signed message and `output_sha256` the extracted payload (which is still
+hashed when the payload is discarded by a verify-only invocation). For
+detached verification the output stream is empty, so `output_sha256` is the
+digest of the empty input and `output_size` is `0`.
+
+== Canonical JSON encoding
+
+To make receipts deterministic and directly signable:
+
+- The document is a single UTF-8 JSON object.
+- There is no insignificant whitespace (compact form).
+- Object keys are emitted in lexicographic order at every level.
+- Integers are decimal numbers without leading zeros.
+- Hex digests and fingerprints use lowercase hexadecimal characters.
+- The file contains no trailing newline after the closing brace.
+
+The detached signature is calculated over exactly these bytes.
+
+== Example
+
+[source,json]
+----
+{"algorithm":"RSA","hash":"SHA256","input_sha256":"664c405500e1cb0ed94696974be798fc22f320e2b466aa555a929f4c006d42c1","input_size":14,"key_fingerprints":["e95a3cbf583aa80a2ccc53aa7bc6709b15c23a4a"],"mode":"detached","operation":"sign","output_sha256":"09f250f6d79cc1bb780ac7a1f69957a52bfceb5602bfe916bbda033fcde41720","output_size":187,"policy_profile":"default","rnp_version":"0.19.0","schema":"rnp-operation-receipt","schema_version":1,"status":"success","timestamps":{"finished":1798469126,"started":1798469126}}
+----

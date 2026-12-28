@@ -73,6 +73,17 @@
   `--dry-run` and `--batch` modes. Add the `rnp_op_generate_set_profile()` FFI
   function to select a named key generation profile, including the RFC 9980
   post-quantum profile, on a key generation operation. (#2842)
+* Emit signed operation receipts for sign, encrypt, decrypt and verify. Add
+  `rnp <op> --receipt <file>` (with `--receipt-key <key>` where the operation
+  has no signing key) and the `rnpsop --receipt <file>` option; add
+  `rnp_op_sign_get_receipt()`, `rnp_op_encrypt_get_receipt()`,
+  `rnp_op_verify_get_receipt()` and `rnp_op_verify_set_receipt_operation()` to
+  the FFI. Receipts are canonical, versioned JSON documents recording the rnp
+  version, operation, mode, algorithm and hash, key fingerprints, policy
+  profile, timestamps, input and output SHA-256 digests, and failure reasons
+  for failed verifications, signed as detached OpenPGP signatures verifiable
+  with `rnp --verify`. The schema is documented in `docs/receipts.adoc`.
+  (#2841)
 * Make the security profile action-aware: add `RNP_SECURITY_SIGN_KEY`,
   `RNP_SECURITY_SIGN_DATA`, `RNP_SECURITY_ENCRYPT`, `RNP_SECURITY_DECRYPT` and
   `RNP_SECURITY_GENERATE_KEY` flags (and matching `SecurityAction` values) so

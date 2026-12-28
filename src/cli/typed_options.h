@@ -239,6 +239,8 @@ struct RnpOptions {
     Optional<std::string> cipher;
     Optional<std::string> output;
     Optional<std::string> results;
+    Optional<std::string> receipt;
+    Optional<std::string> receipt_key;
     Optional<std::string> creation;
     Optional<std::string> expiration;
     Optional<std::string> source;
@@ -302,6 +304,8 @@ struct SopOptions {
     std::string micalg_out;
     std::string verifications_out;
     std::string session_key_out;
+    std::string receipt;
+    bool        has_receipt = false;
     std::string as = "binary";
     std::string profile;
     std::string for_mode = "any";
@@ -312,6 +316,7 @@ struct SopOptions {
     std::vector<std::string> key_passwords;
     std::vector<std::string> old_passwords;
     std::vector<std::string> session_key_args;
+    std::vector<std::string> receipt_key_args;
     std::vector<std::string> sign_args;
     std::vector<std::string> verify_args;
     std::vector<std::string> userids;

@@ -173,6 +173,14 @@ Also you may use option *--source* to specify the exact source for the signed da
 +
 If data is encrypted, you may be asked for password as in the *--decrypt* command.
 
+=== OPERATION RECEIPTS
+
+The *--sign*, *--clearsign*, *--encrypt*, *--decrypt* and *--verify* commands accept *--receipt* _FILE_ to write a canonical JSON operation receipt to _FILE_ and its detached signature to _FILE.sig_. The receipt records the rnp version, the operation and its mode, the algorithm and hash, the key fingerprints involved, the policy profile in effect, the timestamps, and the SHA-256 digest and byte size of the input and output. Detached verification receipts also record the digest and size of the signed data source. A failed verification is recorded with a `failure` status and a `failure_reason`.
+
+The receipt is signed with the key used to sign the data. When the operation has no signing key (encryption without *--sign*, decryption or verification), give the receipt signing key with *--receipt-key* _KEY_. The receipt signature is a detached binary OpenPGP signature using SHA-256 and can be checked offline with *rnp --verify* _FILE.sig_ (also *rnp --verify* _FILE.sig_ _FILE_, or *rnp --verify* _FILE.sig_ *--source* _FILE_).
+
+The versioned receipt JSON schema is documented in `docs/receipts.adoc`.
+
 === OTHER COMMANDS
 
 *--list-packets*::

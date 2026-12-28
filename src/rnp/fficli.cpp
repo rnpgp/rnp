@@ -3190,7 +3190,139 @@ cli_rnp_key_fingerprint(rnp_key_handle_t key)
 }
 
 static bool
-cli_rnp_sign(const rnp_cfg &cfg, cli_rnp_t *rnp, rnp_input_t input, rnp_output_t output)
+cli_rnp_receipt_signing_key(cli_rnp_t *                    rnp,
+                            const std::string &            key_spec,
+                            std::vector<rnp_key_handle_t> &keys)
+{
+    if (!key_spec.empty()) {
+        return rnp->keys_matching(
+          keys, key_spec, CLI_SEARCH_SECRET | CLI_SEARCH_SUBKEYS | CLI_SEARCH_FIRST_ONLY);
+    }
+    std::vector<std::string> signers = rnp->cfg().get_list(CFG_SIGNERS);
+    return rnp->keys_matching(keys,
+                              signers,
+                              CLI_SEARCH_SECRET | CLI_SEARCH_DEFAULT | CLI_SEARCH_SUBKEYS |
+                                CLI_SEARCH_FIRST_ONLY);
+}
+
+static bool
+cli_rnp_write_receipt_file(const std::string &path, const std::string &receipt)
+{
+    FILE *fp = rnp_fopen(path.c_str(), "wb");
+    if (!fp) {
+        ERR_MSG("Cannot open receipt file '%s' for writing.", path.c_str());
+        return false;
+    }
+    bool written = fwrite(receipt.data(), 1, receipt.size(), fp) == receipt.size();
+    if (fclose(fp) != 0) {
+        written = false;
+    }
+    if (!written) {
+        ERR_MSG("Failed to write receipt file '%s'.", path.c_str());
+        return false;
+    }
+    return true;
+}
+
+/* Write the canonical JSON receipt to path and a detached binary signature
+ * over those exact bytes to path + ".sig". */
+static bool
+cli_rnp_write_receipt(cli_rnp_t *        rnp,
+                      const std::string &path,
+                      const std::string &receipt,
+                      const std::string &key_spec)
+{
+    if (receipt.empty()) {
+        ERR_MSG("Failed to obtain operation receipt.");
+        return false;
+    }
+    std::vector<rnp_key_handle_t> keys;
+    if (!cli_rnp_receipt_signing_key(rnp, key_spec, keys)) {
+        ERR_MSG("Failed to find a secret key to sign the receipt.");
+        return false;
+    }
+    if (!cli_rnp_write_receipt_file(path, receipt)) {
+        clear_key_handles(keys);
+        return false;
+    }
+    std::string   sigpath = path + ".sig";
+    rnp_input_t   input = NULL;
+    rnp_output_t  output = NULL;
+    rnp_op_sign_t op = NULL;
+    bool          res = false;
+    if (rnp_input_from_memory(
+          &input, (const uint8_t *) receipt.data(), receipt.size(), false) ||
+        rnp_output_to_file(&output, sigpath.c_str(), RNP_OUTPUT_FILE_OVERWRITE) ||
+        rnp_op_sign_detached_create(&op, rnp->ffi, input, output) ||
+        rnp_op_sign_set_hash(op, "SHA256") || rnp_op_sign_add_signature(op, keys[0], NULL) ||
+        rnp_op_sign_execute(op)) {
+        ERR_MSG("Failed to sign the operation receipt.");
+        goto done;
+    }
+    if (rnp_output_finish(output)) {
+        ERR_MSG("Failed to finalize the receipt signature.");
+        goto done;
+    }
+    res = true;
+done:
+    rnp_op_sign_destroy(op);
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+    clear_key_handles(keys);
+    return res;
+}
+
+static bool
+cli_rnp_get_sign_receipt(const rnp_cfg &cfg, rnp_op_sign_t op, std::string &receipt)
+{
+    if (!cfg.has(CFG_RECEIPT) || !op) {
+        return true;
+    }
+    char *       rcpt = NULL;
+    rnp_result_t ret = rnp_op_sign_get_receipt(op, &rcpt);
+    if (!ret && rcpt) {
+        receipt = rcpt;
+    }
+    rnp_buffer_destroy(rcpt);
+    return !ret;
+}
+
+static bool
+cli_rnp_get_encrypt_receipt(const rnp_cfg &cfg, rnp_op_encrypt_t op, std::string &receipt)
+{
+    if (!cfg.has(CFG_RECEIPT) || !op) {
+        return true;
+    }
+    char *       rcpt = NULL;
+    rnp_result_t ret = rnp_op_encrypt_get_receipt(op, &rcpt);
+    if (!ret && rcpt) {
+        receipt = rcpt;
+    }
+    rnp_buffer_destroy(rcpt);
+    return !ret;
+}
+
+static bool
+cli_rnp_get_verify_receipt(const rnp_cfg &cfg, rnp_op_verify_t op, std::string &receipt)
+{
+    if (!cfg.has(CFG_RECEIPT) || !op) {
+        return true;
+    }
+    char *       rcpt = NULL;
+    rnp_result_t ret = rnp_op_verify_get_receipt(op, &rcpt);
+    if (!ret && rcpt) {
+        receipt = rcpt;
+    }
+    rnp_buffer_destroy(rcpt);
+    return !ret;
+}
+
+static bool
+cli_rnp_sign(const rnp_cfg &cfg,
+             cli_rnp_t *    rnp,
+             rnp_input_t    input,
+             rnp_output_t   output,
+             std::string &  receipt)
 {
     rnp_op_sign_t op = NULL;
     rnp_result_t  ret = RNP_ERROR_GENERIC;
@@ -3278,6 +3410,10 @@ cli_rnp_sign(const rnp_cfg &cfg, cli_rnp_t *rnp, rnp_input_t input, rnp_output_t
             cli_rnp_policy_rejection_hint(rnp, mark, "sign", cfg.get_hashalg().c_str());
         }
     }
+    if (!cli_rnp_get_sign_receipt(cfg, op, receipt)) {
+        ERR_MSG("Failed to obtain operation receipt.");
+        res = false;
+    }
 done:
     clear_key_handles(signkeys);
     rnp_op_sign_destroy(op);
@@ -3288,7 +3424,8 @@ static bool
 cli_rnp_encrypt_and_sign(const rnp_cfg &cfg,
                          cli_rnp_t *    rnp,
                          rnp_input_t    input,
-                         rnp_output_t   output)
+                         rnp_output_t   output,
+                         std::string &  receipt)
 {
     rnp_op_encrypt_t op = NULL;
 
@@ -3474,6 +3611,10 @@ cli_rnp_encrypt_and_sign(const rnp_cfg &cfg,
                 cli_rnp_policy_rejection_hint(rnp, mark, "encrypt", NULL);
             }
         }
+    }
+    if (!cli_rnp_get_encrypt_receipt(cfg, op, receipt)) {
+        ERR_MSG("Failed to obtain operation receipt.");
+        res = false;
     }
 done:
     clear_key_handles(signkeys);
@@ -4148,18 +4289,32 @@ cli_rnp_protect_file(cli_rnp_t *rnp)
     rnp_input_t  input = NULL;
     rnp_output_t output = NULL;
 
+    const bool receipt_requested = rnp->cfg().has(CFG_RECEIPT);
+    if (rnp->cfg().has(CFG_RECEIPT_KEY) && !receipt_requested) {
+        ERR_MSG("--receipt-key requires --receipt");
+        return false;
+    }
+    const std::string receipt_key =
+      receipt_requested ? rnp->cfg().get_str(CFG_RECEIPT_KEY) : std::string();
+    const bool sign = rnp->cfg().get_bool(CFG_SIGN_NEEDED);
+    const bool encrypt =
+      rnp->cfg().get_bool(CFG_ENCRYPT_PK) || rnp->cfg().get_bool(CFG_ENCRYPT_SK);
+    if (receipt_requested && !sign && receipt_key.empty()) {
+        ERR_MSG("A receipt for encryption requires --receipt-key unless --sign is used");
+        return false;
+    }
+
     if (!rnp->init_io(Operation::EncryptOrSign, &input, &output)) {
         ERR_MSG("failed to open source or create output");
         return false;
     }
 
-    bool res = false;
-    bool sign = rnp->cfg().get_bool(CFG_SIGN_NEEDED);
-    bool encrypt = rnp->cfg().get_bool(CFG_ENCRYPT_PK) || rnp->cfg().get_bool(CFG_ENCRYPT_SK);
+    bool        res = false;
+    std::string receipt;
     if (sign && !encrypt) {
-        res = cli_rnp_sign(rnp->cfg(), rnp, input, output);
+        res = cli_rnp_sign(rnp->cfg(), rnp, input, output, receipt);
     } else if (encrypt) {
-        res = cli_rnp_encrypt_and_sign(rnp->cfg(), rnp, input, output);
+        res = cli_rnp_encrypt_and_sign(rnp->cfg(), rnp, input, output, receipt);
     } else {
         ERR_MSG("No operation specified");
     }
@@ -4169,6 +4324,10 @@ cli_rnp_protect_file(cli_rnp_t *rnp)
     }
     rnp_input_destroy(input);
     rnp_output_destroy(output);
+    if (receipt_requested && !receipt.empty() &&
+        !cli_rnp_write_receipt(rnp, rnp->cfg().get_str(CFG_RECEIPT), receipt, receipt_key)) {
+        res = false;
+    }
     return res;
 }
 
@@ -4332,6 +4491,18 @@ cli_rnp_inform_of_hidden_recipient(rnp_op_verify_t op)
 bool
 cli_rnp_process_file(cli_rnp_t *rnp)
 {
+    const bool receipt_requested = rnp->cfg().has(CFG_RECEIPT);
+    if (rnp->cfg().has(CFG_RECEIPT_KEY) && !receipt_requested) {
+        ERR_MSG("--receipt-key requires --receipt");
+        return false;
+    }
+    const std::string receipt_key =
+      receipt_requested ? rnp->cfg().get_str(CFG_RECEIPT_KEY) : std::string();
+    if (receipt_requested && receipt_key.empty()) {
+        ERR_MSG("A receipt for verification or decryption requires --receipt-key");
+        return false;
+    }
+
     rnp_input_t input = NULL;
     if (!rnp->init_io(Operation::Verify, &input, NULL)) {
         ERR_MSG("failed to open source");
@@ -4351,6 +4522,7 @@ cli_rnp_process_file(cli_rnp_t *rnp)
     rnp_op_verify_t                        verify = NULL;
     rnp_result_t                           ret = RNP_ERROR_GENERIC;
     bool                                   res = false;
+    std::string                            receipt;
     std::vector<rnp_op_verify_signature_t> sigs;
     size_t                                 scount = 0;
 
@@ -4412,6 +4584,10 @@ cli_rnp_process_file(cli_rnp_t *rnp)
             ret = rnp_op_verify_set_flags(verify, flags);
         }
     }
+    if (!ret && rnp->cfg().has(CFG_RECEIPT_OPERATION)) {
+        ret = rnp_op_verify_set_receipt_operation(verify,
+                                                  rnp->cfg().get_cstr(CFG_RECEIPT_OPERATION));
+    }
     if (ret) {
         ERR_MSG("Failed to initialize verification/decryption operation.");
         goto done;
@@ -4424,6 +4600,10 @@ cli_rnp_process_file(cli_rnp_t *rnp)
         if (!res) {
             cli_rnp_policy_rejection_hint(rnp, mark, NULL, NULL);
         }
+    }
+    if (!cli_rnp_get_verify_receipt(rnp->cfg(), verify, receipt)) {
+        ERR_MSG("Failed to obtain operation receipt.");
+        res = false;
     }
 
     /* Check whether we had hidden recipient on verification/decryption failure */
@@ -4464,6 +4644,10 @@ done:
     rnp_input_destroy(source);
     rnp_output_destroy(output);
     rnp_op_verify_destroy(verify);
+    if (receipt_requested && !receipt.empty() &&
+        !cli_rnp_write_receipt(rnp, rnp->cfg().get_str(CFG_RECEIPT), receipt, receipt_key)) {
+        res = false;
+    }
     return res;
 }
 

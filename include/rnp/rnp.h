@@ -4673,6 +4673,33 @@ RNP_API rnp_result_t rnp_op_sign_execute(rnp_op_sign_t op);
  */
 RNP_API rnp_result_t rnp_op_sign_destroy(rnp_op_sign_t op);
 
+/**
+ * @brief Get the canonical JSON operation receipt for this signing operation.
+ *
+ * A receipt is a versioned, canonical JSON document (UTF-8, compact, object
+ * keys in lexicographic order, no trailing newline) recording the rnp version,
+ * the operation and its mode, the algorithm and hash, the involved key
+ * fingerprints, the policy profile in effect, the start and finish timestamps,
+ * the SHA-256 digest and byte count of the input and output, and the operation
+ * status (with a failure reason when the operation failed). The schema is
+ * documented in docs/receipts.adoc.
+ *
+ * The returned string is unsigned JSON; to produce a verifiable receipt, write
+ * it to a file and sign that file with a detached signing operation using the
+ * same signing key (or another key chosen by the caller).
+ *
+ * Must be called after rnp_op_sign_execute(). The receipt is available even
+ * when execute() failed; it is not available before execute() (which returns
+ * RNP_ERROR_BAD_STATE). The caller owns the returned string and must free it
+ * with rnp_buffer_destroy().
+ *
+ * @param op signing operation context.
+ * @param receipt on success the allocated canonical JSON receipt string.
+ * @return RNP_SUCCESS, RNP_ERROR_NULL_POINTER, RNP_ERROR_BAD_STATE, or
+ *         RNP_ERROR_OUT_OF_MEMORY.
+ */
+RNP_API rnp_result_t rnp_op_sign_get_receipt(rnp_op_sign_t op, char **receipt);
+
 /* Verification */
 
 /** @brief Create verification operation context. This method should be used for embedded
@@ -5095,6 +5122,44 @@ RNP_API rnp_result_t rnp_symenc_get_s2k_iterations(rnp_symenc_handle_t symenc,
  *  @return RNP_SUCCESS if call succeeded.
  */
 RNP_API rnp_result_t rnp_op_verify_destroy(rnp_op_verify_t op);
+
+/**
+ * @brief Set the operation name recorded in the verification/decryption receipt.
+ *
+ * The default operation name is "decrypt" when
+ * RNP_VERIFY_IGNORE_SIGS_ON_DECRYPT was set through rnp_op_verify_set_flags()
+ * and "verify" otherwise. Callers which know the intended operation (for
+ * example a CLI exposing separate verify and decrypt commands) may select it
+ * explicitly.
+ *
+ * @param op verification operation context.
+ * @param operation either "verify" or "decrypt".
+ * @return RNP_SUCCESS, RNP_ERROR_NULL_POINTER, or RNP_ERROR_BAD_PARAMETERS.
+ */
+RNP_API rnp_result_t rnp_op_verify_set_receipt_operation(rnp_op_verify_t op,
+                                                         const char *    operation);
+
+/**
+ * @brief Get the canonical JSON operation receipt for this verification or
+ *        decryption operation.
+ *
+ * The receipt has the same schema and encoding as returned by
+ * rnp_op_sign_get_receipt() (see docs/receipts.adoc). Its operation field is
+ * "verify" or "decrypt"; for detached verification it additionally records the
+ * SHA-256 and size of the detached data source (source_sha256, source_size).
+ * For a failed verification the status is "failure" and failure_reason records
+ * why the operation failed.
+ *
+ * Must be called after rnp_op_verify_execute(). The receipt is available even
+ * when execute() failed. The caller owns the returned string and must free it
+ * with rnp_buffer_destroy().
+ *
+ * @param op verification operation context.
+ * @param receipt on success the allocated canonical JSON receipt string.
+ * @return RNP_SUCCESS, RNP_ERROR_NULL_POINTER, RNP_ERROR_BAD_STATE, or
+ *         RNP_ERROR_OUT_OF_MEMORY.
+ */
+RNP_API rnp_result_t rnp_op_verify_get_receipt(rnp_op_verify_t op, char **receipt);
 
 /** @brief Get signature verification status. To get more detailed signature information
  *         function rnp_op_verify_signature_get_handle() should be used.
@@ -5604,6 +5669,26 @@ RNP_API rnp_result_t rnp_op_encrypt_set_text(rnp_op_encrypt_t op, bool text);
 
 RNP_API rnp_result_t rnp_op_encrypt_execute(rnp_op_encrypt_t op);
 RNP_API rnp_result_t rnp_op_encrypt_destroy(rnp_op_encrypt_t op);
+
+/**
+ * @brief Get the canonical JSON operation receipt for this encryption
+ *        operation.
+ *
+ * The receipt has the same schema and encoding as returned by
+ * rnp_op_sign_get_receipt() (see docs/receipts.adoc). Its operation field is
+ * "encrypt"; key_fingerprints lists recipient keys and, for encrypt-and-sign,
+ * the signing keys.
+ *
+ * Must be called after rnp_op_encrypt_execute(). The receipt is available even
+ * when execute() failed. The caller owns the returned string and must free it
+ * with rnp_buffer_destroy().
+ *
+ * @param op encryption operation context.
+ * @param receipt on success the allocated canonical JSON receipt string.
+ * @return RNP_SUCCESS, RNP_ERROR_NULL_POINTER, RNP_ERROR_BAD_STATE, or
+ *         RNP_ERROR_OUT_OF_MEMORY.
+ */
+RNP_API rnp_result_t rnp_op_encrypt_get_receipt(rnp_op_encrypt_t op, char **receipt);
 
 /**
  * @brief Get the symmetric session key generated by the encryption operation.
