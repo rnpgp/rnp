@@ -6679,10 +6679,16 @@ try {
         return RNP_ERROR_BAD_PARAMETERS;
     }
     if (!primary && spec->generate_v6 && op->primary_pub &&
-        (op->primary_pub->version() != PGP_V6)) {
+        (op->primary_pub->version() != 6)) {
         FFI_LOG(op->ffi, "Profile %s requires a version 6 primary key", profile);
         return RNP_ERROR_BAD_PARAMETERS;
     }
+#if !defined(ENABLE_CRYPTO_REFRESH)
+    if (spec->generate_v6) {
+        FFI_LOG(op->ffi, "Profile %s requires crypto-refresh support", profile);
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
+#endif
     pgp_pubkey_alg_t alg = PGP_PKA_NOTHING;
     if (!str_to_pubkey_alg(alg_name, &alg)) {
         FFI_LOG(op->ffi, "Profile %s algorithm is not supported: %s", profile, alg_name);
@@ -6697,7 +6703,9 @@ try {
     op->request().keygen.set_alg(alg);
     if (primary) {
         if (spec->generate_v6) {
+#if defined(ENABLE_CRYPTO_REFRESH)
             op->request().keygen.set_version(PGP_V6);
+#endif
         }
     } else if (op->primary_pub) {
         /* subkey version must match the primary key version */

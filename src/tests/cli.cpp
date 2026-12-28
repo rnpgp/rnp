@@ -1520,5 +1520,5 @@ TEST_F(rnp_tests, test_cli_rnpkeys_migrate_pqc)
     free(v6home);
     free(pubhome);
     free(revhome);
-#endif
 }
+#endif
