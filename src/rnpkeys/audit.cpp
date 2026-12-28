@@ -855,7 +855,7 @@ audit_key(rnp_ffi_t ffi, rnp_key_handle_t primary, uint64_t now, KeyReport &repo
         }
     }
 
-    if ((primary_node.version > 0) && (primary_node.version < PGP_V6) && !has_pqc) {
+    if ((primary_node.version > 0) && (primary_node.version < 6) && !has_pqc) {
         add_finding(report,
                     "no_post_quantum_path",
                     Severity::Warning,
