@@ -63,21 +63,21 @@
 #define CFG_SHARE_PASSWORDS "share-passwords" /* list of share passphrases */
 #define CFG_SPLIT_SHARES "split-shares"       /* number of shares to generate */
 #define CFG_SPLIT_THRESHOLD "split-threshold" /* shares needed to reconstruct */
-#define CFG_PASSWORDC "passwordc"   /* number of passwords for symmetric encryption */
-#define CFG_NUMTRIES "numtries"     /* number of password request tries, or 'unlimited' */
-#define CFG_EXPIRATION "expiration" /* signature expiration time */
-#define CFG_CREATION "creation"     /* signature validity start */
-#define CFG_CIPHER "cipher"         /* symmetric encryption algorithm as string */
-#define CFG_HASH "hash"             /* hash algorithm used, string like 'SHA1'*/
-#define CFG_WEAK_HASH "weak-hash"   /* allow weak algorithms */
-#define CFG_ALLOW_SHA1 "allow-sha1" /* allow SHA-1 key signatures */
-#define CFG_S2K_ITER "s2k-iter"     /* number of S2K hash iterations to perform */
-#define CFG_S2K_MSEC "s2k-msec"     /* number of milliseconds S2K should target */
-#define CFG_ENCRYPT_PK "encrypt_pk" /* public key should be used during encryption */
-#define CFG_ENCRYPT_SK "encrypt_sk" /* password encryption should be used */
-#define CFG_IO_RESS "ress"          /* results stream (see --results) */
-#define CFG_RECEIPT "receipt"       /* path of the signed operation receipt */
-#define CFG_RECEIPT_KEY "receipt-key"             /* key used to sign the operation receipt */
+#define CFG_PASSWORDC "passwordc"     /* number of passwords for symmetric encryption */
+#define CFG_NUMTRIES "numtries"       /* number of password request tries, or 'unlimited' */
+#define CFG_EXPIRATION "expiration"   /* signature expiration time */
+#define CFG_CREATION "creation"       /* signature validity start */
+#define CFG_CIPHER "cipher"           /* symmetric encryption algorithm as string */
+#define CFG_HASH "hash"               /* hash algorithm used, string like 'SHA1'*/
+#define CFG_WEAK_HASH "weak-hash"     /* allow weak algorithms */
+#define CFG_ALLOW_SHA1 "allow-sha1"   /* allow SHA-1 key signatures */
+#define CFG_S2K_ITER "s2k-iter"       /* number of S2K hash iterations to perform */
+#define CFG_S2K_MSEC "s2k-msec"       /* number of milliseconds S2K should target */
+#define CFG_ENCRYPT_PK "encrypt_pk"   /* public key should be used during encryption */
+#define CFG_ENCRYPT_SK "encrypt_sk"   /* password encryption should be used */
+#define CFG_IO_RESS "ress"            /* results stream (see --results) */
+#define CFG_RECEIPT "receipt"         /* path of the signed operation receipt */
+#define CFG_RECEIPT_KEY "receipt-key" /* key used to sign the operation receipt */
 #define CFG_RECEIPT_OPERATION "receipt-operation" /* receipt operation label */
 #define CFG_NUMBITS "numbits"                     /* number of bits in generated key */
 #define CFG_EXPERT "expert"                       /* expert key generation mode */
