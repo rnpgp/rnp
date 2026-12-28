@@ -329,9 +329,44 @@ SecurityProfile::evaluate(FeatureType    type,
     return decision;
 }
 
+SecurityProfile::SecurityProfile(const SecurityProfile &other)
+{
+    *this = other;
+}
+
+SecurityProfile::SecurityProfile(SecurityProfile &&other) noexcept
+{
+    *this = std::move(other);
+}
+
+SecurityProfile &
+SecurityProfile::operator=(const SecurityProfile &other)
+{
+    if (this != &other) {
+        std::scoped_lock lock(decisions_mtx_, other.decisions_mtx_);
+        rules_ = other.rules_;
+        preset_rules_ = other.preset_rules_;
+        decisions_ = other.decisions_;
+    }
+    return *this;
+}
+
+SecurityProfile &
+SecurityProfile::operator=(SecurityProfile &&other) noexcept
+{
+    if (this != &other) {
+        std::scoped_lock lock(decisions_mtx_, other.decisions_mtx_);
+        rules_ = std::move(other.rules_);
+        preset_rules_ = std::move(other.preset_rules_);
+        decisions_ = std::move(other.decisions_);
+    }
+    return *this;
+}
+
 void
 SecurityProfile::record_decision(const SecurityDecision &decision) const
 {
+    std::lock_guard<std::mutex> lock(decisions_mtx_);
     if (decisions_.size() >= MAX_DECISIONS) {
         decisions_.pop_front();
     }
@@ -369,15 +404,17 @@ SecurityProfile::rules() const noexcept
     return rules_;
 }
 
-const std::deque<SecurityDecision> &
+std::deque<SecurityDecision>
 SecurityProfile::decisions() const noexcept
 {
+    std::lock_guard<std::mutex> lock(decisions_mtx_);
     return decisions_;
 }
 
 void
 SecurityProfile::clear_decisions() const noexcept
 {
+    std::lock_guard<std::mutex> lock(decisions_mtx_);
     decisions_.clear();
 }
 

@@ -515,7 +515,7 @@ TEST_F(rnp_tests, test_security_profile_origins_and_decisions)
         rnp::FeatureType::Hash, PGP_HASH_MD5, 1800000000, rnp::SecurityAction::SignData),
       rnp::SecurityLevel::Insecure);
     assert_int_equal(profile.decisions().size(), 1);
-    const auto &decision = profile.decisions().back();
+    const auto decision = profile.decisions().back();
     assert_true(decision.matched);
     assert_int_equal(decision.action, rnp::SecurityAction::SignData);
     assert_int_equal(decision.rule_action, rnp::SecurityAction::Any);
