@@ -112,13 +112,13 @@ class Signature {
 
 class Key {
   public:
-    pgp_curve_t curve;
+    pgp_curve_t curve = PGP_CURVE_UNKNOWN;
     mpi         p;
     /* secret mpi */
     mpi x;
     /* ecdh params */
-    pgp_hash_alg_t kdf_hash_alg; /* Hash used by kdf */
-    pgp_symm_alg_t key_wrap_alg; /* Symmetric algorithm used to wrap KEK*/
+    pgp_hash_alg_t kdf_hash_alg = PGP_HASH_UNKNOWN; /* Hash used by kdf */
+    pgp_symm_alg_t key_wrap_alg = PGP_SA_UNKNOWN;   /* Symmetric algorithm used to wrap KEK*/
 
     void
     clear_secret()
