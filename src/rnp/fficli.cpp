@@ -3411,8 +3411,9 @@ cli_share_read_file(const std::string &path, std::string &content)
 {
     /* The path originates from the tool's own command line, so it is not
      * untrusted data; the warning is suppressed. */
+    FILE *fp;
     // codeql[cpp/path-injection]
-    FILE *fp = rnp_fopen(path.c_str(), "rb");
+    fp = rnp_fopen(path.c_str(), "rb");
     if (!fp) {
         return false;
     }
