@@ -41,9 +41,10 @@
 #include "packet_metadata.hpp"
 #include "str-utils.h"
 #include "crypto/hash.hpp"
+#include "crypto/cpu_features.h"
 #include "utils.h"
 
-#define ARMORED_BLOCK_SIZE (4096)
+#define ARMORED_BLOCK_SIZE (PGP_INPUT_CACHE_SIZE)
 #define ARMORED_PEEK_BUF_SIZE 1024
 #define ARMORED_MIN_LINE_LENGTH (16)
 #define ARMORED_MAX_LINE_LENGTH (76)
@@ -342,6 +343,524 @@ static const uint8_t B64DEC[256] = {
   0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
   0xff};
 
+#if RNP_HAVE_X86_AVX2
+static inline bool
+armor_use_avx2()
+{
+    static const bool supported = rnp::cpu_supports_avx2();
+    return supported;
+}
+
+/* Map 32 base64 characters to 6-bit values. The mapped bytes are always
+ * stored (the caller has spare room in its buffer); the returned mask has
+ * one bit per valid byte so callers can find the first non-alphabet
+ * character and only advance by that many bytes.
+ *
+ * lut_lo gives, for each low nibble, the bit set of high nibbles that form
+ * a base64 character. roll gives the offset from the ASCII code to its
+ * 6-bit value for each high nibble; '/' is the only character needing an
+ * extra -3 adjustment. */
+RNP_TARGET_AVX2 static inline __m256i
+armor_b64_map32_avx2_vec(const uint8_t *src, uint32_t *mask)
+{
+    static const uint8_t lut_lo_arr[16] = {0xa8,
+                                           0xf8,
+                                           0xf8,
+                                           0xf8,
+                                           0xf8,
+                                           0xf8,
+                                           0xf8,
+                                           0xf8,
+                                           0xf8,
+                                           0xf8,
+                                           0xf0,
+                                           0x54,
+                                           0x50,
+                                           0x50,
+                                           0x50,
+                                           0x54};
+    static const uint8_t bit_arr[16] = {1, 2, 4, 8, 16, 32, 64, 128, 0, 0, 0, 0, 0, 0, 0, 0};
+    static const uint8_t roll_arr[16] = {
+      0, 0, 19, 4, 0xbf, 0xbf, 0xb9, 0xb9, 0, 0, 0, 0, 0, 0, 0, 0};
+    const __m256i c = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(src));
+    const __m256i hi = _mm256_and_si256(_mm256_srli_epi16(c, 4), _mm256_set1_epi8(0x0f));
+    const __m256i lo = _mm256_and_si256(c, _mm256_set1_epi8(0x0f));
+    const __m256i allow =
+      _mm256_shuffle_epi8(_mm256_broadcastsi128_si256(
+                            _mm_loadu_si128(reinterpret_cast<const __m128i *>(lut_lo_arr))),
+                          lo);
+    const __m256i bit = _mm256_shuffle_epi8(
+      _mm256_broadcastsi128_si256(_mm_loadu_si128(reinterpret_cast<const __m128i *>(bit_arr))),
+      hi);
+    const __m256i valid =
+      _mm256_xor_si256(_mm256_cmpeq_epi8(_mm256_and_si256(allow, bit), _mm256_setzero_si256()),
+                       _mm256_set1_epi8(-1));
+    const __m256i roll = _mm256_shuffle_epi8(_mm256_broadcastsi128_si256(_mm_loadu_si128(
+                                               reinterpret_cast<const __m128i *>(roll_arr))),
+                                             hi);
+    __m256i       val = _mm256_add_epi8(c, roll);
+    const __m256i slash = _mm256_cmpeq_epi8(c, _mm256_set1_epi8('/'));
+    val = _mm256_sub_epi8(val, _mm256_and_si256(slash, _mm256_set1_epi8(3)));
+    *mask = static_cast<uint32_t>(_mm256_movemask_epi8(valid));
+    return val;
+}
+
+RNP_TARGET_AVX2 static uint32_t
+armor_b64_map_avx2(const uint8_t *src, uint8_t *dst)
+{
+    uint32_t mask = 0;
+    __m256i  val = armor_b64_map32_avx2_vec(src, &mask);
+    _mm256_storeu_si256(reinterpret_cast<__m256i *>(dst), val);
+    return mask;
+}
+#endif
+
+#if RNP_HAVE_AARCH64_NEON
+/* Map 16 base64 characters to 6-bit values, also returning the per-byte
+ * validity mask (0xff where the character is in the base64 alphabet). */
+static inline uint8x16_t
+armor_b64_map16_neon_vec(const uint8_t *src, uint8x16_t *valid_out)
+{
+    static const uint8_t lut_lo_arr[16] = {0xa8,
+                                           0xf8,
+                                           0xf8,
+                                           0xf8,
+                                           0xf8,
+                                           0xf8,
+                                           0xf8,
+                                           0xf8,
+                                           0xf8,
+                                           0xf8,
+                                           0xf0,
+                                           0x54,
+                                           0x50,
+                                           0x50,
+                                           0x50,
+                                           0x54};
+    static const uint8_t roll_arr[16] = {
+      0, 0, 19, 4, 0xbf, 0xbf, 0xb9, 0xb9, 0, 0, 0, 0, 0, 0, 0, 0};
+    const uint8x16_t lut_lo = vld1q_u8(lut_lo_arr);
+    const uint8x16_t roll = vld1q_u8(roll_arr);
+    const uint8x16_t c = vld1q_u8(src);
+    const uint8x16_t hi = vshrq_n_u8(c, 4);
+    const uint8x16_t lo = vandq_u8(c, vdupq_n_u8(0x0f));
+    const uint8x16_t allow = vqtbl1q_u8(lut_lo, lo);
+    const uint8x16_t bit = vshlq_u8(vdupq_n_u8(1), vreinterpretq_s8_u8(hi));
+    *valid_out = vcgtq_u8(vandq_u8(allow, bit), vdupq_n_u8(0));
+    uint8x16_t       val = vaddq_u8(c, vqtbl1q_u8(roll, hi));
+    const uint8x16_t slash = vceqq_u8(c, vdupq_n_u8('/'));
+    return vbslq_u8(slash, vsubq_u8(val, vdupq_n_u8(3)), val);
+}
+
+/* Map 16 base64 characters to 6-bit values. The mapped bytes are always
+ * stored (the caller has spare room in its buffer). Returns false and sets
+ * first_invalid to the first non-alphabet position on failure. */
+static inline bool
+armor_b64_map_neon(const uint8_t *src, uint8_t *dst, size_t *first_invalid)
+{
+    uint8x16_t valid;
+    uint8x16_t val = armor_b64_map16_neon_vec(src, &valid);
+    vst1q_u8(dst, val);
+    if (vminvq_u8(valid) == 0xff) {
+        return true;
+    }
+    uint8_t m[16];
+    vst1q_u8(m, valid);
+    for (size_t i = 0; i < 16; i++) {
+        if (m[i] != 0xff) {
+            *first_invalid = i;
+            break;
+        }
+    }
+    return false;
+}
+
+/* Pack 16 six-bit values into the first 12 bytes of out. */
+static inline void
+armor_b64_pack16_neon(uint8_t *out, uint8x16_t vals)
+{
+    static const uint8_t shuf_arr[16] = {
+      2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12, 0x80, 0x80, 0x80, 0x80};
+    const uint8x16_t shuf = vld1q_u8(shuf_arr);
+    uint32x4_t       x = vreinterpretq_u32_u8(vals);
+    uint32x4_t       y = vandq_u32(vshlq_n_u32(x, 18), vdupq_n_u32(0x00fc0000U));
+    y = vorrq_u32(y, vandq_u32(vshlq_n_u32(x, 4), vdupq_n_u32(0x0003f000U)));
+    y = vorrq_u32(y, vandq_u32(vshrq_n_u32(x, 10), vdupq_n_u32(0x00000fc0U)));
+    y = vorrq_u32(y, vandq_u32(vshrq_n_u32(x, 24), vdupq_n_u32(0x0000003fU)));
+    uint8x16_t packed = vqtbl1q_u8(vreinterpretq_u8_u32(y), shuf);
+    uint64_t   low64 = vgetq_lane_u64(vreinterpretq_u64_u8(packed), 0);
+    uint32_t   mid32 = vgetq_lane_u32(vreinterpretq_u32_u8(packed), 2);
+    memcpy(out, &low64, 8);
+    memcpy(out + 8, &mid32, 4);
+}
+#endif
+
+static inline void
+armor_b64_decode_scalar(uint8_t *&out, const uint8_t *in, size_t groups)
+{
+    for (size_t i = 0; i < groups; i++) {
+        uint32_t b24 = ((uint32_t) in[0] << 18) | ((uint32_t) in[1] << 12) |
+                       ((uint32_t) in[2] << 6) | (uint32_t) in[3];
+        in += 4;
+        *out++ = (uint8_t)(b24 >> 16);
+        *out++ = (uint8_t)(b24 >> 8);
+        *out++ = (uint8_t)(b24 & 0xff);
+    }
+}
+
+#if RNP_HAVE_X86_AVX2
+static inline void
+armor_store12_avx2(uint8_t *dst, __m128i v)
+{
+    _mm_storel_epi64(reinterpret_cast<__m128i *>(dst), v);
+    uint32_t tail = static_cast<uint32_t>(_mm_cvtsi128_si32(_mm_srli_si128(v, 8)));
+    memcpy(dst + 8, &tail, 4);
+}
+
+/* Pack 32 six-bit values into 24 bytes of out. */
+RNP_TARGET_AVX2 static inline void
+armor_b64_pack32_avx2(uint8_t *out, __m256i x)
+{
+    const __m256i shuf = _mm256_setr_epi8(2,
+                                          1,
+                                          0,
+                                          6,
+                                          5,
+                                          4,
+                                          10,
+                                          9,
+                                          8,
+                                          14,
+                                          13,
+                                          12,
+                                          -1,
+                                          -1,
+                                          -1,
+                                          -1,
+                                          2,
+                                          1,
+                                          0,
+                                          6,
+                                          5,
+                                          4,
+                                          10,
+                                          9,
+                                          8,
+                                          14,
+                                          13,
+                                          12,
+                                          -1,
+                                          -1,
+                                          -1,
+                                          -1);
+    __m256i y = _mm256_and_si256(_mm256_slli_epi32(x, 18), _mm256_set1_epi32(0x00fc0000));
+    y = _mm256_or_si256(
+      y, _mm256_and_si256(_mm256_slli_epi32(x, 4), _mm256_set1_epi32(0x0003f000)));
+    y = _mm256_or_si256(
+      y, _mm256_and_si256(_mm256_srli_epi32(x, 10), _mm256_set1_epi32(0x00000fc0)));
+    y = _mm256_or_si256(
+      y, _mm256_and_si256(_mm256_srli_epi32(x, 24), _mm256_set1_epi32(0x0000003f)));
+    __m256i packed = _mm256_shuffle_epi8(y, shuf);
+    armor_store12_avx2(out, _mm256_castsi256_si128(packed));
+    armor_store12_avx2(out + 12, _mm256_extracti128_si256(packed, 1));
+}
+
+RNP_TARGET_AVX2 static void
+armor_b64_decode_avx2(uint8_t *&out, const uint8_t *in, size_t groups)
+{
+    while (groups >= 8) {
+        armor_b64_pack32_avx2(out, _mm256_loadu_si256(reinterpret_cast<const __m256i *>(in)));
+        out += 24;
+        in += 32;
+        groups -= 8;
+    }
+    armor_b64_decode_scalar(out, in, groups);
+}
+
+RNP_TARGET_AVX2 static bool
+armored_fast_decode_avx2(const uint8_t *src,
+                         size_t         srclen,
+                         uint8_t *      out,
+                         const uint8_t *pending,
+                         unsigned       pendinglen,
+                         size_t *       outlen,
+                         uint8_t        pending_out[3],
+                         unsigned *     new_pendinglen)
+{
+    uint8_t  pbuf[4];
+    unsigned p = pendinglen;
+    for (unsigned j = 0; j < p; j++) {
+        pbuf[j] = pending[j];
+    }
+    size_t i = 0;
+    size_t op = 0;
+    while (i < srclen) {
+        if (((srclen - i) >= 32) && (B64DEC[src[i]] < 64)) {
+            uint32_t mask = 0;
+            __m256i  mapped = armor_b64_map32_avx2_vec(src + i, &mask);
+            size_t   k = (mask == 0xffffffffU) ? 32 : (size_t) __builtin_ctz(~mask);
+            if (p == 0) {
+                size_t groups = k / 4;
+                if (groups) {
+                    armor_b64_pack32_avx2(out + op, mapped);
+                    op += groups * 3;
+                }
+                size_t rem = k % 4;
+                if (rem) {
+                    uint8_t tmp[32];
+                    _mm256_storeu_si256(reinterpret_cast<__m256i *>(tmp), mapped);
+                    for (size_t j = 0; j < rem; j++) {
+                        pbuf[j] = tmp[groups * 4 + j];
+                    }
+                    p = (unsigned) rem;
+                }
+            } else {
+                uint8_t tmp[32];
+                _mm256_storeu_si256(reinterpret_cast<__m256i *>(tmp), mapped);
+                for (size_t j = 0; j < k; j++) {
+                    pbuf[p++] = tmp[j];
+                    if (p == 4) {
+                        out[op++] = (uint8_t)((pbuf[0] << 2) | (pbuf[1] >> 4));
+                        out[op++] = (uint8_t)((pbuf[1] << 4) | (pbuf[2] >> 2));
+                        out[op++] = (uint8_t)((pbuf[2] << 6) | pbuf[3]);
+                        p = 0;
+                    }
+                }
+            }
+            i += k;
+            if (k == 32) {
+                continue;
+            }
+        }
+        uint8_t v = B64DEC[src[i]];
+        if (v < 64) {
+            pbuf[p++] = v;
+            i++;
+            if (p == 4) {
+                out[op++] = (uint8_t)((pbuf[0] << 2) | (pbuf[1] >> 4));
+                out[op++] = (uint8_t)((pbuf[1] << 4) | (pbuf[2] >> 2));
+                out[op++] = (uint8_t)((pbuf[2] << 6) | pbuf[3]);
+                p = 0;
+            }
+        } else if (v == 0xfd) {
+            i++;
+        } else {
+            return false;
+        }
+    }
+    for (unsigned j = 0; j < p; j++) {
+        pending_out[j] = pbuf[j];
+    }
+    *new_pendinglen = p;
+    *outlen = op;
+    return true;
+}
+#endif
+
+#if RNP_HAVE_AARCH64_NEON
+static inline void
+armor_b64_decode_neon(uint8_t *&out, const uint8_t *in, size_t groups)
+{
+    while (groups >= 4) {
+        armor_b64_pack16_neon(out, vld1q_u8(in));
+        out += 12;
+        in += 16;
+        groups -= 4;
+    }
+    armor_b64_decode_scalar(out, in, groups);
+}
+
+static bool
+armored_fast_decode_neon(const uint8_t *src,
+                         size_t         srclen,
+                         uint8_t *      out,
+                         const uint8_t *pending,
+                         unsigned       pendinglen,
+                         size_t *       outlen,
+                         uint8_t        pending_out[3],
+                         unsigned *     new_pendinglen)
+{
+    uint8_t  pbuf[4];
+    unsigned p = pendinglen;
+    for (unsigned j = 0; j < p; j++) {
+        pbuf[j] = pending[j];
+    }
+    size_t i = 0;
+    size_t op = 0;
+    while (i < srclen) {
+        if (((srclen - i) >= 16) && (B64DEC[src[i]] < 64)) {
+            uint8x16_t valid;
+            uint8x16_t mapped = armor_b64_map16_neon_vec(src + i, &valid);
+            size_t     k;
+            if (vminvq_u8(valid) == 0xff) {
+                k = 16;
+            } else {
+                uint8_t m[16];
+                vst1q_u8(m, valid);
+                k = 0;
+                while ((k < 16) && (m[k] == 0xff)) {
+                    k++;
+                }
+            }
+            if (p == 0) {
+                size_t groups = k / 4;
+                if (groups) {
+                    armor_b64_pack16_neon(out + op, mapped);
+                    op += groups * 3;
+                }
+                size_t rem = k % 4;
+                if (rem) {
+                    uint8_t tmp[16];
+                    vst1q_u8(tmp, mapped);
+                    for (size_t j = 0; j < rem; j++) {
+                        pbuf[j] = tmp[groups * 4 + j];
+                    }
+                    p = (unsigned) rem;
+                }
+            } else {
+                uint8_t tmp[16];
+                vst1q_u8(tmp, mapped);
+                for (size_t j = 0; j < k; j++) {
+                    pbuf[p++] = tmp[j];
+                    if (p == 4) {
+                        out[op++] = (uint8_t)((pbuf[0] << 2) | (pbuf[1] >> 4));
+                        out[op++] = (uint8_t)((pbuf[1] << 4) | (pbuf[2] >> 2));
+                        out[op++] = (uint8_t)((pbuf[2] << 6) | pbuf[3]);
+                        p = 0;
+                    }
+                }
+            }
+            i += k;
+            if (k == 16) {
+                continue;
+            }
+        }
+        uint8_t v = B64DEC[src[i]];
+        if (v < 64) {
+            pbuf[p++] = v;
+            i++;
+            if (p == 4) {
+                out[op++] = (uint8_t)((pbuf[0] << 2) | (pbuf[1] >> 4));
+                out[op++] = (uint8_t)((pbuf[1] << 4) | (pbuf[2] >> 2));
+                out[op++] = (uint8_t)((pbuf[2] << 6) | pbuf[3]);
+                p = 0;
+            }
+        } else if (v == 0xfd) {
+            i++;
+        } else {
+            return false;
+        }
+    }
+    for (unsigned j = 0; j < p; j++) {
+        pending_out[j] = pbuf[j];
+    }
+    *new_pendinglen = p;
+    *outlen = op;
+    return true;
+}
+#endif
+
+static inline void
+armored_decode_b64(uint8_t *&out, const uint8_t *in, size_t groups)
+{
+#if RNP_HAVE_AARCH64_NEON
+    armor_b64_decode_neon(out, in, groups);
+#elif RNP_HAVE_X86_AVX2
+    if (armor_use_avx2()) {
+        armor_b64_decode_avx2(out, in, groups);
+    } else {
+        armor_b64_decode_scalar(out, in, groups);
+    }
+#else
+    armor_b64_decode_scalar(out, in, groups);
+#endif
+}
+
+static inline bool
+armored_fast_decode(const uint8_t *src,
+                    size_t         srclen,
+                    uint8_t *      out,
+                    const uint8_t *pending,
+                    unsigned       pendinglen,
+                    size_t *       outlen,
+                    uint8_t        pending_out[3],
+                    unsigned *     new_pendinglen)
+{
+#if RNP_HAVE_AARCH64_NEON
+    return armored_fast_decode_neon(
+      src, srclen, out, pending, pendinglen, outlen, pending_out, new_pendinglen);
+#elif RNP_HAVE_X86_AVX2
+    if (armor_use_avx2()) {
+        return armored_fast_decode_avx2(
+          src, srclen, out, pending, pendinglen, outlen, pending_out, new_pendinglen);
+    }
+    return false;
+#else
+    (void) src;
+    (void) srclen;
+    (void) out;
+    (void) pending;
+    (void) pendinglen;
+    (void) outlen;
+    (void) pending_out;
+    (void) new_pendinglen;
+    return false;
+#endif
+}
+
+/* Scan base64 input, stripping whitespace and decoding 6-bit values into
+ * dptr, exactly like the historical scalar loop, with a SIMD fast path for
+ * runs of alphabet characters. */
+static bool
+armored_scan_b64(
+  uint8_t *&bptr, const uint8_t *bend, uint8_t *&dptr, bool noheaders, bool &eofb64)
+{
+    while (bptr < bend) {
+#if RNP_HAVE_AARCH64_NEON
+        if (((size_t)(bend - bptr) >= 16) && (B64DEC[*bptr] < 64)) {
+            size_t first_invalid = 0;
+            if (armor_b64_map_neon(bptr, dptr, &first_invalid)) {
+                bptr += 16;
+                dptr += 16;
+                continue;
+            }
+            bptr += first_invalid;
+            dptr += first_invalid;
+        }
+#elif RNP_HAVE_X86_AVX2
+        if (armor_use_avx2() && ((size_t)(bend - bptr) >= 32) && (B64DEC[*bptr] < 64)) {
+            uint32_t mask = armor_b64_map_avx2(bptr, dptr);
+            if (mask == 0xffffffffU) {
+                bptr += 32;
+                dptr += 32;
+                continue;
+            }
+            unsigned first_invalid = (unsigned) __builtin_ctz(~mask);
+            bptr += first_invalid;
+            dptr += first_invalid;
+        }
+#endif
+        uint8_t bval = B64DEC[*(bptr++)];
+        if (bval < 64) {
+            *(dptr++) = bval;
+        } else if (bval == 0xfe) {
+            /* '=' means the base64 padding or the beginning of checksum */
+            eofb64 = true;
+            break;
+        } else if (bval == 0xff) {
+            auto ch = *(bptr - 1);
+            /* OpenPGP message headers without the crc and without trailing = */
+            if ((ch == CH_DASH) && !noheaders) {
+                eofb64 = true;
+                break;
+            }
+            RNP_LOG("wrong base64 character 0x%02hhX", ch);
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool
 armor_read_padding(pgp_source_t &src, size_t *read)
 {
@@ -488,13 +1007,11 @@ static bool
 armored_src_read(pgp_source_t *src, void *buf, size_t len, size_t *readres)
 {
     pgp_source_armored_param_t *param = (pgp_source_armored_param_t *) src->param;
-    uint8_t  b64buf[ARMORED_BLOCK_SIZE];     /* input base64 data with spaces and so on */
-    uint8_t  decbuf[ARMORED_BLOCK_SIZE + 4]; /* decoded 6-bit values */
-    uint8_t *bufptr = (uint8_t *) buf;       /* for better readability below */
-    uint8_t *bptr, *bend;                    /* pointer to input data in b64buf */
-    uint8_t *dptr, *dend, *pend; /* pointers to decoded data in decbuf: working pointer, last
-                                    available byte, last byte to process */
-    uint8_t  bval;
+    uint8_t                     decbuf[ARMORED_BLOCK_SIZE + 4 + 64]; /* decoded 6-bit values */
+    uint8_t *                   bufptr = (uint8_t *) buf; /* for better readability below */
+    uint8_t *b64buf, *bptr, *bend; /* pointer to input data in source cache */
+    uint8_t *dptr, *dend, *pend;   /* pointers to decoded data in decbuf: working pointer, last
+                                      available byte, last byte to process */
     uint32_t b24;
     size_t   read = 0;
     size_t   left = len;
@@ -534,7 +1051,7 @@ armored_src_read(pgp_source_t *src, void *buf, size_t len, size_t *readres)
     dend = decbuf + param->brestlen;
 
     do {
-        if (!param->readsrc->peek(b64buf, sizeof(b64buf), &read)) {
+        if (!param->readsrc->peek(NULL, sizeof(param->readsrc->cache->buf), &read)) {
             return false;
         }
         if (!read) {
@@ -542,27 +1059,37 @@ armored_src_read(pgp_source_t *src, void *buf, size_t len, size_t *readres)
             return false;
         }
 
+        b64buf = param->readsrc->cache->buf + param->readsrc->cache->pos;
+
+        /* Fast path: decode a clean chunk directly into the output buffer,
+         * fusing the SIMD character mapping and 3-byte packing. Anything
+         * for the generic path (padding, trailer or an invalid character)
+         * is left for the code below. */
+        if (!param->noheaders && ((size_t)(dend - decbuf) <= 3)) {
+            unsigned plen = (unsigned) (dend - decbuf);
+            size_t   max_out = ((size_t)(dend - decbuf) + read) / 4 * 3;
+            size_t   produced = 0;
+            uint8_t  newpend[3] = {0};
+            unsigned newplen = 0;
+            if ((left >= max_out + 32) &&
+                armored_fast_decode(
+                  b64buf, read, bufptr, decbuf, plen, &produced, newpend, &newplen)) {
+                if (newplen) {
+                    memcpy(decbuf, newpend, newplen);
+                }
+                dend = decbuf + newplen;
+                bufptr += produced;
+                left -= produced;
+                param->readsrc->skip(read);
+                continue;
+            }
+        }
+
         dptr = dend;
         bptr = b64buf;
         bend = b64buf + read;
-        /* checking input data, stripping away whitespaces, checking for end of the b64 data */
-        while (bptr < bend) {
-            if ((bval = B64DEC[*(bptr++)]) < 64) {
-                *(dptr++) = bval;
-            } else if (bval == 0xfe) {
-                /* '=' means the base64 padding or the beginning of checksum */
-                param->eofb64 = true;
-                break;
-            } else if (bval == 0xff) {
-                auto ch = *(bptr - 1);
-                /* OpenPGP message headers without the crc and without trailing = */
-                if ((ch == CH_DASH) && !param->noheaders) {
-                    param->eofb64 = true;
-                    break;
-                }
-                RNP_LOG("wrong base64 character 0x%02hhX", ch);
-                return false;
-            }
+        if (!armored_scan_b64(bptr, bend, dptr, param->noheaders, param->eofb64)) {
+            return false;
         }
 
         dend = dptr;
@@ -578,15 +1105,8 @@ armored_src_read(pgp_source_t *src, void *buf, size_t len, size_t *readres)
         }
 
         /* this one would the most performance-consuming part for large chunks */
-        while (dptr < pend) {
-            b24 = *dptr++ << 18;
-            b24 |= *dptr++ << 12;
-            b24 |= *dptr++ << 6;
-            b24 |= *dptr++;
-            *bufptr++ = b24 >> 16;
-            *bufptr++ = b24 >> 8;
-            *bufptr++ = b24 & 0xff;
-        }
+        armored_decode_b64(bufptr, dptr, (size_t)(pend - dptr) / 4);
+        dptr = pend;
 
         /* moving rest to the beginning of decbuf */
         memmove(decbuf, dptr, dend - dptr);
@@ -637,15 +1157,8 @@ armored_src_read(pgp_source_t *src, void *buf, size_t len, size_t *readres)
     dptr = decbuf;
     pend = decbuf + (dend - decbuf) / 4 * 4;
     bptr = param->rest;
-    while (dptr < pend) {
-        b24 = *dptr++ << 18;
-        b24 |= *dptr++ << 12;
-        b24 |= *dptr++ << 6;
-        b24 |= *dptr++;
-        *bptr++ = b24 >> 16;
-        *bptr++ = b24 >> 8;
-        *bptr++ = b24 & 0xff;
-    }
+    armored_decode_b64(bptr, dptr, (size_t)(pend - dptr) / 4);
+    dptr = pend;
 
     if (!armored_update_crc(param, buf, bufptr - (uint8_t *) buf)) {
         return false;
@@ -1069,6 +1582,170 @@ armored_encode3(uint8_t *out, uint8_t *in)
     out[3] = B64ENC[in[2] & 0xff];
 }
 
+static inline uint8_t *
+armored_encode_b64_scalar(uint8_t *out, const uint8_t *in, size_t groups)
+{
+    for (size_t i = 0; i < groups; i++) {
+        uint32_t t = ((uint32_t) in[0] << 16) | ((uint32_t) in[1] << 8) | (uint32_t) in[2];
+        in += 3;
+        *out++ = B64ENC[(t >> 18) & 0xff];
+        *out++ = B64ENC[(t >> 12) & 0xff];
+        *out++ = B64ENC[(t >> 6) & 0xff];
+        *out++ = B64ENC[t & 0xff];
+    }
+    return out;
+}
+
+#if RNP_HAVE_X86_AVX2
+RNP_TARGET_AVX2 static inline __m256i
+armor_b64_ascii_avx2(__m256i idx)
+{
+    __m256i r = _mm256_add_epi8(idx, _mm256_set1_epi8(65));
+    r = _mm256_add_epi8(
+      r, _mm256_and_si256(_mm256_cmpgt_epi8(idx, _mm256_set1_epi8(25)), _mm256_set1_epi8(6)));
+    r = _mm256_add_epi8(
+      r,
+      _mm256_and_si256(_mm256_cmpgt_epi8(idx, _mm256_set1_epi8(51)), _mm256_set1_epi8(-75)));
+    r = _mm256_add_epi8(
+      r,
+      _mm256_and_si256(_mm256_cmpgt_epi8(idx, _mm256_set1_epi8(61)), _mm256_set1_epi8(-15)));
+    r = _mm256_add_epi8(
+      r, _mm256_and_si256(_mm256_cmpgt_epi8(idx, _mm256_set1_epi8(62)), _mm256_set1_epi8(3)));
+    return r;
+}
+
+RNP_TARGET_AVX2 static uint8_t *
+armored_encode_b64_avx2(uint8_t *out, const uint8_t *in, size_t groups)
+{
+    const __m256i shuf = _mm256_setr_epi8(0,
+                                          1,
+                                          2,
+                                          -1,
+                                          3,
+                                          4,
+                                          5,
+                                          -1,
+                                          6,
+                                          7,
+                                          8,
+                                          -1,
+                                          9,
+                                          10,
+                                          11,
+                                          -1,
+                                          0,
+                                          1,
+                                          2,
+                                          -1,
+                                          3,
+                                          4,
+                                          5,
+                                          -1,
+                                          6,
+                                          7,
+                                          8,
+                                          -1,
+                                          9,
+                                          10,
+                                          11,
+                                          -1);
+    const __m256i m0 = _mm256_set1_epi32(0x0000003f);
+    const __m256i m1 = _mm256_set1_epi32(0x00000f00);
+    const __m256i m2 = _mm256_set1_epi32(0x00003000);
+    const __m256i m3 = _mm256_set1_epi32(0x003c0000);
+    const __m256i m4 = _mm256_set1_epi32(0x00030000);
+    const __m256i m5 = _mm256_set1_epi32(0x3f000000);
+    while (groups >= 8) {
+        __m128i lo = _mm_loadu_si128(reinterpret_cast<const __m128i *>(in));
+        __m128i hi;
+        if (groups >= 10) {
+            hi = _mm_loadu_si128(reinterpret_cast<const __m128i *>(in + 12));
+        } else {
+            hi = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(in + 12));
+            uint32_t tail4;
+            memcpy(&tail4, in + 20, 4);
+            hi =
+              _mm_or_si128(hi, _mm_slli_si128(_mm_cvtsi32_si128(static_cast<int>(tail4)), 8));
+        }
+        __m256i v = _mm256_inserti128_si256(_mm256_castsi128_si256(lo), hi, 1);
+        __m256i x = _mm256_shuffle_epi8(v, shuf);
+        __m256i y = _mm256_and_si256(_mm256_srli_epi32(x, 2), m0);
+        y = _mm256_or_si256(y, _mm256_and_si256(_mm256_srli_epi32(x, 4), m1));
+        y = _mm256_or_si256(y, _mm256_and_si256(_mm256_slli_epi32(x, 12), m2));
+        y = _mm256_or_si256(y, _mm256_and_si256(_mm256_slli_epi32(x, 10), m3));
+        y = _mm256_or_si256(y, _mm256_and_si256(_mm256_srli_epi32(x, 6), m4));
+        y = _mm256_or_si256(y, _mm256_and_si256(_mm256_slli_epi32(x, 8), m5));
+        _mm256_storeu_si256(reinterpret_cast<__m256i *>(out), armor_b64_ascii_avx2(y));
+        in += 24;
+        out += 32;
+        groups -= 8;
+    }
+    return armored_encode_b64_scalar(out, in, groups);
+}
+#endif
+
+#if RNP_HAVE_AARCH64_NEON
+static inline uint8_t *
+armored_encode_b64_neon(uint8_t *out, const uint8_t *in, size_t groups)
+{
+    static const uint8_t shuf_arr[16] = {
+      0, 1, 2, 0x80, 3, 4, 5, 0x80, 6, 7, 8, 0x80, 9, 10, 11, 0x80};
+    const uint8x16_t shuf = vld1q_u8(shuf_arr);
+    uint8x16x4_t     alph;
+    alph.val[0] = vld1q_u8(B64ENC + 0);
+    alph.val[1] = vld1q_u8(B64ENC + 16);
+    alph.val[2] = vld1q_u8(B64ENC + 32);
+    alph.val[3] = vld1q_u8(B64ENC + 48);
+    const uint32x4_t m0 = vdupq_n_u32(0x0000003fU);
+    const uint32x4_t m1 = vdupq_n_u32(0x00000f00U);
+    const uint32x4_t m2 = vdupq_n_u32(0x00003000U);
+    const uint32x4_t m3 = vdupq_n_u32(0x003c0000U);
+    const uint32x4_t m4 = vdupq_n_u32(0x00030000U);
+    const uint32x4_t m5 = vdupq_n_u32(0x3f000000U);
+    while (groups >= 4) {
+        uint8x16_t raw;
+        if (groups >= 6) {
+            raw = vld1q_u8(in);
+        } else {
+            uint64_t lo64;
+            uint32_t hi32;
+            memcpy(&lo64, in, 8);
+            memcpy(&hi32, in + 8, 4);
+            raw = vreinterpretq_u8_u64(
+              vcombine_u64(vcreate_u64(lo64), vcreate_u64((uint64_t) hi32)));
+        }
+        uint32x4_t x = vreinterpretq_u32_u8(vqtbl1q_u8(raw, shuf));
+        uint32x4_t y = vandq_u32(vshrq_n_u32(x, 2), m0);
+        y = vorrq_u32(y, vandq_u32(vshrq_n_u32(x, 4), m1));
+        y = vorrq_u32(y, vandq_u32(vshlq_n_u32(x, 12), m2));
+        y = vorrq_u32(y, vandq_u32(vshlq_n_u32(x, 10), m3));
+        y = vorrq_u32(y, vandq_u32(vshrq_n_u32(x, 6), m4));
+        y = vorrq_u32(y, vandq_u32(vshlq_n_u32(x, 8), m5));
+        vst1q_u8(out, vqtbl4q_u8(alph, vreinterpretq_u8_u32(y)));
+        in += 12;
+        out += 16;
+        groups -= 4;
+    }
+    return armored_encode_b64_scalar(out, in, groups);
+}
+#endif
+
+static inline uint8_t *
+armored_encode_b64(uint8_t *out, const uint8_t *in, size_t nbytes)
+{
+    size_t groups = nbytes / 3;
+#if RNP_HAVE_AARCH64_NEON
+    return armored_encode_b64_neon(out, in, groups);
+#elif RNP_HAVE_X86_AVX2
+    if (armor_use_avx2()) {
+        return armored_encode_b64_avx2(out, in, groups);
+    }
+    return armored_encode_b64_scalar(out, in, groups);
+#else
+    return armored_encode_b64_scalar(out, in, groups);
+#endif
+}
+
 static rnp_result_t
 armored_dst_write(pgp_dest_t *dst, const void *buf, size_t len)
 {
@@ -1141,14 +1818,8 @@ armored_dst_write(pgp_dest_t *dst, const void *buf, size_t len)
         }
 
         /* processing one line */
-        while (bufptr < inlend) {
-            uint32_t t = (bufptr[0] << 16) | (bufptr[1] << 8) | (bufptr[2]);
-            bufptr += 3;
-            *encptr++ = B64ENC[(t >> 18) & 0xff];
-            *encptr++ = B64ENC[(t >> 12) & 0xff];
-            *encptr++ = B64ENC[(t >> 6) & 0xff];
-            *encptr++ = B64ENC[t & 0xff];
-        }
+        encptr = armored_encode_b64(encptr, bufptr, (size_t)(inlend - bufptr));
+        bufptr = inlend;
 
         /* adding line ending */
         if (!param->lout) {

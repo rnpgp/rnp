@@ -509,7 +509,6 @@ if(CRYPTO_BACKEND_OPENSSL)
     crypto/elgamal_ossl.cpp
     crypto/hash_common.cpp
     crypto/hash_ossl.cpp
-    crypto/hash_crc24.cpp
     crypto/mpi.cpp
     crypto/rng_ossl.cpp
     crypto/rsa_ossl.cpp
@@ -608,6 +607,8 @@ else()
   message(FATAL_ERROR "Unknown crypto backend: ${CRYPTO_BACKEND}.")
 endif()
 list(APPEND CRYPTO_SOURCES crypto/backend_version.cpp)
+# Backend-independent: CRC-24 is shared by all backends and SIMD-accelerated.
+list(APPEND CRYPTO_SOURCES crypto/hash_crc24.cpp)
 # Backend-independent: the single-source algorithm registry.
 list(APPEND CRYPTO_SOURCES crypto/alg_registry.cpp)
 

@@ -26,8 +26,10 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <string.h>
 #include "utils.h"
 #include "hash_crc24.hpp"
+#include "cpu_features.h"
 
 static const uint32_t T0[256] = {
   0x00000000, 0x00FB4C86, 0x000DD58A, 0x00F6990C, 0x00E1E693, 0x001AAA15, 0x00EC3319,
@@ -258,6 +260,258 @@ crc24_final(uint32_t crc)
     return (BSWAP32(crc) >> 8);
 }
 
+#if RNP_HAVE_X86_AVX2 || RNP_HAVE_AARCH64_PMULL
+
+/*
+ * Vectorised CRC-24 folding with carry-less multiplication (issue #2835).
+ *
+ * The CRC-24/OpenPGP recurrence is
+ *     C' = (C * x^128 + B * x^24) mod P,  P = x^24 + x^23 + x^18 + ...
+ * for a 16-byte big-endian block B. The vector loop folds 16-byte blocks
+ * into a 128-bit accumulator using the constants x^64, x^128 and x^192
+ * reduced modulo P, then the accumulator is reduced once at the end. The
+ * initial state is folded in with x^104 mod P so the trailing division by
+ * x^24 is folded into the final reduction. Byte counts that are not a
+ * multiple of 16 are finished with the scalar code below.
+ */
+static const uint32_t CRC24_K64 = 0x36eb3d;  /* x^64 mod P */
+static const uint32_t CRC24_K104 = 0x77292b; /* x^104 mod P */
+static const uint32_t CRC24_K128 = 0x6243da; /* x^128 mod P */
+static const uint32_t CRC24_K192 = 0xb22b31; /* x^192 mod P */
+static const uint32_t CRC24_K256 = 0xcb800e; /* x^256 mod P */
+static const uint32_t CRC24_K320 = 0xd15ed7; /* x^320 mod P */
+static const uint32_t CRC24_K384 = 0x01cd94; /* x^384 mod P */
+static const uint32_t CRC24_K448 = 0x3b20e3; /* x^448 mod P */
+static const uint32_t CRC24_K512 = 0x7db43e; /* x^512 mod P */
+static const uint32_t CRC24_K576 = 0xb937a7; /* x^576 mod P */
+
+#define CRC24_POLY 0x1864cfbULL
+#define CRC24_SIMD_MIN_LENGTH 64
+
+/* Polynomial remainder of a value below 2^64 modulo P. */
+static inline uint32_t
+crc24_mod64(uint64_t v)
+{
+    for (int bit = 63; bit >= 24; bit--) {
+        if (v & (UINT64_C(1) << bit)) {
+            v ^= CRC24_POLY << (bit - 24);
+        }
+    }
+    return (uint32_t) v;
+}
+
+/* Carry-less product of two 24-bit values, reduced modulo P. */
+static inline uint32_t
+crc24_mulmod24(uint32_t a, uint32_t b)
+{
+    uint64_t aa = a;
+    uint64_t r = 0;
+    while (b) {
+        if (b & 1) {
+            r ^= aa;
+        }
+        aa <<= 1;
+        b >>= 1;
+    }
+    return crc24_mod64(r);
+}
+
+typedef uint32_t (*crc24_fold_fn)(uint32_t, const uint8_t *, size_t);
+
+static uint32_t
+crc24_update_folded(uint32_t state, const uint8_t *in, size_t length, crc24_fold_fn fold)
+{
+    size_t   blocks = length / 16;
+    size_t   tail = length - blocks * 16;
+    uint32_t crc = BSWAP32(state) >> 8;
+    crc = fold(crc, in, blocks);
+    uint32_t internal = BSWAP32(crc << 8);
+    if (tail) {
+        return crc24_update(internal, in + blocks * 16, tail);
+    }
+    return internal;
+}
+
+#endif
+
+#if RNP_HAVE_X86_AVX2
+
+RNP_TARGET_AVX2_PCLMUL static inline __m128i
+crc24_load_be16_avx2(const uint8_t *in)
+{
+    __m128i       v = _mm_loadu_si128(reinterpret_cast<const __m128i *>(in));
+    const __m128i bswap = _mm_setr_epi8(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+    return _mm_shuffle_epi8(v, bswap);
+}
+
+RNP_TARGET_AVX2_PCLMUL static inline __m128i
+crc24_clmul64_avx2(uint64_t a, uint64_t b)
+{
+    __m128i va = _mm_cvtsi64_si128(static_cast<long long>(a));
+    __m128i vb = _mm_cvtsi64_si128(static_cast<long long>(b));
+    return _mm_clmulepi64_si128(va, vb, 0x00);
+}
+
+RNP_TARGET_AVX2_PCLMUL static inline __m128i
+crc24_fold_pow_avx2(__m128i a, uint32_t k_hi, uint32_t k_lo)
+{
+    uint64_t lo = static_cast<uint64_t>(_mm_cvtsi128_si64(a));
+    uint64_t hi = static_cast<uint64_t>(_mm_cvtsi128_si64(_mm_srli_si128(a, 8)));
+    return _mm_xor_si128(crc24_clmul64_avx2(hi, k_hi), crc24_clmul64_avx2(lo, k_lo));
+}
+
+RNP_TARGET_AVX2_PCLMUL static inline __m128i
+crc24_fold128_avx2(__m128i a)
+{
+    return crc24_fold_pow_avx2(a, CRC24_K192, CRC24_K128);
+}
+
+RNP_TARGET_AVX2_PCLMUL static inline __m128i
+crc24_fold256_avx2(__m128i a)
+{
+    return crc24_fold_pow_avx2(a, CRC24_K320, CRC24_K256);
+}
+
+RNP_TARGET_AVX2_PCLMUL static inline __m128i
+crc24_fold512_avx2(__m128i a)
+{
+    return crc24_fold_pow_avx2(a, CRC24_K576, CRC24_K512);
+}
+
+RNP_TARGET_AVX2_PCLMUL static inline uint32_t
+crc24_reduce_avx2(__m128i acc)
+{
+    uint64_t lo = static_cast<uint64_t>(_mm_cvtsi128_si64(acc));
+    uint64_t hi = static_cast<uint64_t>(_mm_cvtsi128_si64(_mm_srli_si128(acc, 8)));
+    __m128i  r = _mm_xor_si128(crc24_clmul64_avx2(hi, CRC24_K64),
+                              _mm_cvtsi64_si128(static_cast<long long>(lo)));
+    uint64_t r_lo = static_cast<uint64_t>(_mm_cvtsi128_si64(r));
+    uint64_t r_hi = static_cast<uint64_t>(_mm_cvtsi128_si64(_mm_srli_si128(r, 8)));
+    __m128i  r2 = _mm_xor_si128(crc24_clmul64_avx2(r_hi, CRC24_K64),
+                               _mm_cvtsi64_si128(static_cast<long long>(r_lo)));
+    uint32_t rem = crc24_mod64(static_cast<uint64_t>(_mm_cvtsi128_si64(r2)));
+    return crc24_mod64(static_cast<uint64_t>(rem) << 24);
+}
+
+RNP_TARGET_AVX2_PCLMUL static uint32_t
+crc24_fold_blocks_avx2(uint32_t crc, const uint8_t *in, size_t blocks)
+{
+    uint32_t init_term = crc24_mulmod24(crc, CRC24_K104);
+    __m128i  a0 = _mm_xor_si128(crc24_load_be16_avx2(in),
+                               _mm_cvtsi64_si128(static_cast<long long>(init_term)));
+    __m128i  a1 = crc24_load_be16_avx2(in + 16);
+    __m128i  a2 = crc24_load_be16_avx2(in + 32);
+    __m128i  a3 = crc24_load_be16_avx2(in + 48);
+    size_t   groups = blocks / 4;
+    size_t   off = 64;
+    for (size_t g = 1; g < groups; g++, off += 64) {
+        a0 = _mm_xor_si128(crc24_fold512_avx2(a0), crc24_load_be16_avx2(in + off));
+        a1 = _mm_xor_si128(crc24_fold512_avx2(a1), crc24_load_be16_avx2(in + off + 16));
+        a2 = _mm_xor_si128(crc24_fold512_avx2(a2), crc24_load_be16_avx2(in + off + 32));
+        a3 = _mm_xor_si128(crc24_fold512_avx2(a3), crc24_load_be16_avx2(in + off + 48));
+    }
+    __m128i acc = _mm_xor_si128(
+      _mm_xor_si128(crc24_fold_pow_avx2(a0, CRC24_K448, CRC24_K384), crc24_fold256_avx2(a1)),
+      _mm_xor_si128(crc24_fold128_avx2(a2), a3));
+    for (size_t b = groups * 4; b < blocks; b++) {
+        acc = _mm_xor_si128(crc24_fold128_avx2(acc), crc24_load_be16_avx2(in + b * 16));
+    }
+    return crc24_reduce_avx2(acc);
+}
+
+#endif
+
+#if RNP_HAVE_AARCH64_PMULL
+
+RNP_AARCH64_CRYPTO_TARGET static inline uint64x2_t
+crc24_load_be16_neon(const uint8_t *in)
+{
+    static const uint8_t rev_arr[16] = {15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0};
+    return vreinterpretq_u64_u8(vqtbl1q_u8(vld1q_u8(in), vld1q_u8(rev_arr)));
+}
+
+RNP_AARCH64_CRYPTO_TARGET static inline uint64x2_t
+crc24_clmul64_neon(uint64_t a, uint64_t b)
+{
+    poly128_t p = vmull_p64(static_cast<poly64_t>(a), static_cast<poly64_t>(b));
+    return vreinterpretq_u64_p128(p);
+}
+
+RNP_AARCH64_CRYPTO_TARGET static inline uint64x2_t
+crc24_xor_low_lane_neon(uint64x2_t v, uint64_t low)
+{
+    uint64x2_t lv = vcombine_u64(vcreate_u64(low), vcreate_u64(0));
+    return veorq_u64(v, lv);
+}
+
+RNP_AARCH64_CRYPTO_TARGET static inline uint64x2_t
+crc24_fold_pow_neon(uint64x2_t a, uint32_t k_hi, uint32_t k_lo)
+{
+    uint64_t   hi = vgetq_lane_u64(a, 1);
+    uint64_t   lo = vgetq_lane_u64(a, 0);
+    uint64x2_t p_hi = crc24_clmul64_neon(hi, k_hi);
+    uint64x2_t p_lo = crc24_clmul64_neon(lo, k_lo);
+    return veorq_u64(p_hi, p_lo);
+}
+
+RNP_AARCH64_CRYPTO_TARGET static inline uint64x2_t
+crc24_fold128_neon(uint64x2_t a)
+{
+    return crc24_fold_pow_neon(a, CRC24_K192, CRC24_K128);
+}
+
+RNP_AARCH64_CRYPTO_TARGET static inline uint64x2_t
+crc24_fold256_neon(uint64x2_t a)
+{
+    return crc24_fold_pow_neon(a, CRC24_K320, CRC24_K256);
+}
+
+RNP_AARCH64_CRYPTO_TARGET static inline uint64x2_t
+crc24_fold512_neon(uint64x2_t a)
+{
+    return crc24_fold_pow_neon(a, CRC24_K576, CRC24_K512);
+}
+
+RNP_AARCH64_CRYPTO_TARGET static inline uint32_t
+crc24_reduce_neon(uint64x2_t acc)
+{
+    uint64_t   a_hi = vgetq_lane_u64(acc, 1);
+    uint64_t   a_lo = vgetq_lane_u64(acc, 0);
+    uint64x2_t r = crc24_xor_low_lane_neon(crc24_clmul64_neon(a_hi, CRC24_K64), a_lo);
+    uint64_t   r_hi = vgetq_lane_u64(r, 1);
+    uint64_t   r_lo = vgetq_lane_u64(r, 0);
+    uint64x2_t r2 = crc24_xor_low_lane_neon(crc24_clmul64_neon(r_hi, CRC24_K64), r_lo);
+    uint32_t   rem = crc24_mod64(vgetq_lane_u64(r2, 0));
+    return crc24_mod64(static_cast<uint64_t>(rem) << 24);
+}
+
+RNP_AARCH64_CRYPTO_TARGET static uint32_t
+crc24_fold_blocks_neon(uint32_t crc, const uint8_t *in, size_t blocks)
+{
+    uint32_t   init_term = crc24_mulmod24(crc, CRC24_K104);
+    uint64x2_t a0 = crc24_xor_low_lane_neon(crc24_load_be16_neon(in), init_term);
+    uint64x2_t a1 = crc24_load_be16_neon(in + 16);
+    uint64x2_t a2 = crc24_load_be16_neon(in + 32);
+    uint64x2_t a3 = crc24_load_be16_neon(in + 48);
+    size_t     groups = blocks / 4;
+    size_t     off = 64;
+    for (size_t g = 1; g < groups; g++, off += 64) {
+        a0 = veorq_u64(crc24_fold512_neon(a0), crc24_load_be16_neon(in + off));
+        a1 = veorq_u64(crc24_fold512_neon(a1), crc24_load_be16_neon(in + off + 16));
+        a2 = veorq_u64(crc24_fold512_neon(a2), crc24_load_be16_neon(in + off + 32));
+        a3 = veorq_u64(crc24_fold512_neon(a3), crc24_load_be16_neon(in + off + 48));
+    }
+    uint64x2_t acc = veorq_u64(
+      veorq_u64(crc24_fold_pow_neon(a0, CRC24_K448, CRC24_K384), crc24_fold256_neon(a1)),
+      veorq_u64(crc24_fold128_neon(a2), a3));
+    for (size_t b = groups * 4; b < blocks; b++) {
+        acc = veorq_u64(crc24_fold128_neon(acc), crc24_load_be16_neon(in + b * 16));
+    }
+    return crc24_reduce_neon(acc);
+}
+
+#endif
+
 namespace rnp {
 
 CRC24_RNP::CRC24_RNP()
@@ -278,7 +532,20 @@ CRC24_RNP::create()
 void
 CRC24_RNP::add(const void *buf, size_t len)
 {
-    state_ = crc24_update(state_, static_cast<const uint8_t *>(buf), len);
+    const uint8_t *in = static_cast<const uint8_t *>(buf);
+#if RNP_HAVE_X86_AVX2
+    if ((len >= CRC24_SIMD_MIN_LENGTH) && cpu_supports_avx2() && cpu_supports_pclmul()) {
+        state_ = crc24_update_folded(state_, in, len, crc24_fold_blocks_avx2);
+        return;
+    }
+#endif
+#if RNP_HAVE_AARCH64_PMULL
+    if ((len >= CRC24_SIMD_MIN_LENGTH) && cpu_supports_pmull()) {
+        state_ = crc24_update_folded(state_, in, len, crc24_fold_blocks_neon);
+        return;
+    }
+#endif
+    state_ = crc24_update(state_, in, len);
 }
 
 std::array<uint8_t, 3>
