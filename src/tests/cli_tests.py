@@ -9309,6 +9309,237 @@ class RnpSop(unittest.TestCase):
         self.assertEqual(ret, 71)
 
 
+class KeyringAudit(unittest.TestCase):
+
+    AUDIT_TIME = 1751328000
+    AUDIT_KEYRING = 'test_key_audit/keyring.asc'
+    AUDIT_CLEAN = 'test_key_audit/clean.asc'
+    AUDIT_PQC_PATH = 'test_key_audit/pqc-path.asc'
+
+    REMEDIATIONS = {
+        'legacy_hash':
+            'Re-create the self-signatures with SHA-256 or a stronger hash algorithm.',
+        'weak_algorithm':
+            'Replace the key with an algorithm allowed by the security profile, for '
+            'example Ed25519, ECDH, or ML-KEM-768+X25519.',
+        'weak_key_size':
+            'Use a key of at least 3072 bits, or migrate to Ed25519 or '
+            'ML-DSA-65+Ed25519.',
+        'weak_curve':
+            'Use NIST P-256, NIST P-384, NIST P-521, brainpoolP384r1, brainpoolP512r1, '
+            'Ed25519, Ed448, Curve25519, or Curve448.',
+        'missing_expiration':
+            'Set an expiration time of at most 50 years, for example with '
+            'rnpkeys --set-expire.',
+        'excessive_expiration':
+            'Set an expiration time of at most 50 years.',
+        'revoked_key':
+            'Stop using the revoked key, remove it from active keyrings, and publish '
+            'its revocation.',
+        'expired_key':
+            'Renew the key expiration with rnpkeys --set-expire, replace the key, or '
+            'remove it from active keyrings.',
+        'unknown_critical_notation':
+            'Remove the critical notation or re-create the signature without it.',
+        'unknown_critical_subpacket':
+            'Remove the unknown critical subpacket or re-create the signature without it.',
+        'inconsistent_key_flags':
+            'Re-create the self-signature with key flags matching the algorithm '
+            'capabilities.',
+        'no_post_quantum_path':
+            'Add a post-quantum subkey such as ML-KEM-768+X25519, or migrate to a '
+            'version 6 certificate with ML-DSA-65+Ed25519 or ML-KEM-768+X25519.',
+    }
+
+    def audit_cmd(self, keyfile, extra=None):
+        params = ['--keyfile', data_path(keyfile), '--audit', '--current-time',
+                  str(self.AUDIT_TIME)]
+        if extra:
+            params += extra
+        return run_proc(RNPK, params)
+
+    def test_audit_keyring_findings(self):
+        ret, out, err = self.audit_cmd(self.AUDIT_KEYRING, ['--json'])
+        self.assertEqual(ret, 2, err)
+        doc = json.loads(out)
+        self.assertEqual(doc['schema_version'], 1)
+
+        # The JSON document is stable across runs.
+        ret2, out2, _ = self.audit_cmd(self.AUDIT_KEYRING, ['--json'])
+        self.assertEqual(ret2, 2)
+        self.assertEqual(out, out2)
+
+        keys = {key['userids'][0]: key for key in doc['keys']}
+        expected_uids = {
+            'legacy-sha1@audit', 'legacy-md5@audit',
+            'missing-expiration@audit', 'excessive-expiration@audit',
+            'weak-size@audit', 'weak-size-warning@audit', 'weak-curve@audit',
+            'revoked@audit', 'expired@audit', 'weak-algorithm@audit',
+            'inconsistent-flags@audit', 'unknown-critical-subpacket@audit',
+            'critical-key',
+        }
+        self.assertEqual(set(keys.keys()), expected_uids)
+
+        all_checks = set()
+        for key in doc['keys']:
+            for finding in key['findings']:
+                self.assertIn(finding['check'], self.REMEDIATIONS)
+                self.assertEqual(finding['remediation'],
+                                 self.REMEDIATIONS[finding['check']],
+                                 str(key['userids']) + ': ' + str(finding))
+                self.assertIn(finding['severity'], ('warning', 'failure'))
+                self.assertTrue(finding['message'])
+                self.assertTrue(finding['fingerprint'])
+                all_checks.add(finding['check'])
+        self.assertEqual(all_checks, set(self.REMEDIATIONS.keys()))
+
+        expected = {
+            'legacy_hash': [('legacy-sha1@audit', 'failure'),
+                            ('legacy-md5@audit', 'failure')],
+            'weak_algorithm': [('weak-algorithm@audit', 'failure')],
+            'weak_key_size': [('weak-size@audit', 'failure'),
+                              ('weak-size-warning@audit', 'warning')],
+            'weak_curve': [('weak-curve@audit', 'warning')],
+            'missing_expiration': [('missing-expiration@audit', 'warning')],
+            'excessive_expiration': [('excessive-expiration@audit', 'warning')],
+            'revoked_key': [('revoked@audit', 'failure')],
+            'expired_key': [('expired@audit', 'failure')],
+            'unknown_critical_notation': [('critical-key', 'failure')],
+            'unknown_critical_subpacket': [('unknown-critical-subpacket@audit', 'failure')],
+            'inconsistent_key_flags': [('inconsistent-flags@audit', 'warning')],
+            'no_post_quantum_path': [('legacy-sha1@audit', 'warning')],
+        }
+        for check, owners in expected.items():
+            for uid, severity in owners:
+                findings = [f for f in keys[uid]['findings'] if f['check'] == check]
+                self.assertTrue(findings, 'missing %s for %s' % (check, uid))
+                self.assertEqual(findings[0]['severity'], severity, check + ' ' + uid)
+
+        self.assertIn('SHA1', [f['message'] for f in keys['legacy-sha1@audit']['findings']
+                               if f['check'] == 'legacy_hash'][0])
+        self.assertIn('MD5', [f['message'] for f in keys['legacy-md5@audit']['findings']
+                              if f['check'] == 'legacy_hash'][0])
+        self.assertEqual(keys['weak-curve@audit']['curve'], 'secp256k1')
+        self.assertEqual(keys['revoked@audit']['severity'], 'failure')
+        self.assertEqual(keys['missing-expiration@audit']['severity'], 'warning')
+
+        summary = doc['summary']
+        self.assertEqual(summary['keys'], len(doc['keys']))
+        total = sum(len(k['findings']) for k in doc['keys'])
+        self.assertEqual(summary['findings'], total)
+        self.assertEqual(summary['warnings'] + summary['failures'], total)
+        self.assertEqual(summary['failures'], 10)
+        self.assertEqual(summary['severity'], 'failure')
+
+        # Validate against the documented JSON schema when jsonschema is available,
+        # and always check the schema file's required field sets.
+        schema_path = os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                                   '..', '..', 'docs', 'keyring-audit-schema.json')
+        with open(schema_path) as f:
+            schema = json.load(f)
+        self.assertEqual(schema['properties']['schema_version']['const'], 1)
+        try:
+            import jsonschema
+            jsonschema.validate(doc, schema)
+        except ImportError:
+            self.assertEqual(set(doc.keys()), {'schema_version', 'keys', 'summary'})
+            for key in doc['keys']:
+                self.assertTrue(set(
+                    ['fingerprint', 'keyid', 'userids', 'version', 'algorithm', 'creation',
+                     'expiration', 'key_flags', 'severity', 'findings']).issubset(key.keys()))
+                for finding in key['findings']:
+                    self.assertEqual(set(finding.keys()),
+                                     {'check', 'severity', 'fingerprint', 'message',
+                                      'remediation'})
+
+    def test_audit_text_output(self):
+        ret, out, err = self.audit_cmd(self.AUDIT_KEYRING)
+        self.assertEqual(ret, 2, err)
+        self.assertRegex(out, r'(?m)^Key [0-9A-F]+ \(revoked@audit\): failure$')
+        self.assertIn('  failure: revoked_key: ', out)
+        self.assertIn('    remediation: Stop using the revoked key,', out)
+        self.assertIn('  warning: no_post_quantum_path: ', out)
+        self.assertRegex(out, r'(?m)^Audited 13 key\(s\): \d+ finding\(s\) \(\d+ failure\(s\), '
+                              r'\d+ warning\(s\)\)\.$')
+
+    def test_audit_exit_codes(self):
+        for uid, expected in [('revoked@audit', 2), ('expired@audit', 2),
+                              ('legacy-sha1@audit', 2), ('missing-expiration@audit', 1),
+                              ('weak-curve@audit', 1), ('inconsistent-flags@audit', 1)]:
+            ret, _, err = self.audit_cmd(self.AUDIT_KEYRING, [uid])
+            self.assertEqual(ret, expected, uid + ': ' + err)
+
+        # Expiration is evaluated at --current-time.
+        ret, out, _ = self.audit_cmd(self.AUDIT_KEYRING, [
+            '--current-time', '1735689600', '--json', 'expired@audit'])
+        self.assertEqual(ret, 1)
+        doc = json.loads(out)
+        checks = [f['check'] for f in doc['keys'][0]['findings']]
+        self.assertNotIn('expired_key', checks)
+        self.assertEqual(checks, ['no_post_quantum_path'])
+
+        # An unknown filter fails with status 2 and a clear error.
+        ret, _, err = self.audit_cmd(self.AUDIT_KEYRING, ['nobody@audit'])
+        self.assertEqual(ret, 2)
+        self.assertIn('Cannot find key matching "nobody@audit"', err)
+
+    def test_audit_clean_keys(self):
+        if RNP_CRYPTO_REFRESH:
+            ret, out, err = self.audit_cmd(self.AUDIT_CLEAN, ['--json'])
+            self.assertEqual(ret, 0, err)
+            doc = json.loads(out)
+            self.assertEqual(doc['summary'], {
+                'keys': 1, 'findings': 0, 'warnings': 0, 'failures': 0,
+                'severity': 'clean'})
+            key = doc['keys'][0]
+            self.assertEqual(key['userids'], ['clean@audit'])
+            self.assertEqual(key['version'], 6)
+            self.assertEqual(key['algorithm'], 'ED25519')
+            self.assertEqual(key['findings'], [])
+            ret, out, _ = self.audit_cmd(self.AUDIT_CLEAN)
+            self.assertEqual(ret, 0)
+            self.assertIn('Key ' + key['fingerprint'] + ' (clean@audit): clean', out)
+        if RNP_PQC and RNP_CRYPTO_REFRESH:
+            # A version 4 key with a post-quantum subkey has a post-quantum path.
+            ret, out, err = self.audit_cmd(self.AUDIT_PQC_PATH, ['--json'])
+            self.assertEqual(ret, 0, err)
+            doc = json.loads(out)
+            self.assertEqual(doc['summary']['severity'], 'clean')
+            key = doc['keys'][0]
+            self.assertEqual(key['version'], 4)
+            self.assertEqual(key['userids'], ['pqc-path@audit'])
+            self.assertEqual(key['findings'], [])
+
+    def test_audit_empty_keyring(self):
+        emptydir = os.path.join(WORKDIR, 'audit-empty')
+        shutil.rmtree(emptydir, ignore_errors=True)
+        os.mkdir(emptydir, 0o700)
+        ret, out, _ = run_proc(RNPK, ['--homedir', emptydir, '--audit', '--json',
+                                      '--current-time', str(self.AUDIT_TIME)])
+        self.assertEqual(ret, 0)
+        doc = json.loads(out)
+        self.assertEqual(doc['keys'], [])
+        self.assertEqual(doc['summary'], {
+            'keys': 0, 'findings': 0, 'warnings': 0, 'failures': 0,
+            'severity': 'clean'})
+
+    def test_audit_security_profile_agreement(self):
+        ret, out, err = self.audit_cmd(self.AUDIT_KEYRING, ['--json',
+                                                              'legacy-sha1@audit'])
+        self.assertEqual(ret, 2, err)
+        checks = [f['check'] for f in json.loads(out)['keys'][0]['findings']]
+        self.assertIn('legacy_hash', checks)
+
+        # The option installs a VERIFY_KEY override rule in the FFI profile; the
+        # audit queries the same rule engine and must drop the finding (and the
+        # self-signature is now valid, restoring flags and expiration).
+        ret, out, err = self.audit_cmd(self.AUDIT_KEYRING, [
+            '--json', '--allow-sha1-key-sigs', 'legacy-sha1@audit'])
+        self.assertEqual(ret, 1, err)
+        checks = [f['check'] for f in json.loads(out)['keys'][0]['findings']]
+        self.assertEqual(checks, ['no_post_quantum_path'])
+
+
 def test_suites(tests):
     if hasattr(tests, '__iter__'):
         for x in tests:

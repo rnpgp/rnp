@@ -95,6 +95,8 @@ handle_keys_option(cli::RnpkeysOptions &opts, const cli::ParsedOption &parsed)
         return set_keys_command(opts, cli::RnpkeysCommand::EditKey);
     case cli::RNPKEYS_CMD_SHOW_PHOTO:
         return set_keys_command(opts, cli::RnpkeysCommand::ShowPhoto);
+    case cli::RNPKEYS_CMD_AUDIT:
+        return set_keys_command(opts, cli::RnpkeysCommand::Audit);
 
     case cli::RNPKEYS_OPT_COREDUMPS:
 #ifdef _WIN32
@@ -231,6 +233,9 @@ handle_keys_option(cli::RnpkeysOptions &opts, const cli::ParsedOption &parsed)
     case cli::RNPKEYS_OPT_VERBOSE:
         opts.verbose = true;
         return 0;
+    case cli::RNPKEYS_OPT_JSON:
+        opts.json = true;
+        return 0;
     case cli::RNPKEYS_OPT_DEBUG:
         ERR_MSG("Option --debug is deprecated, ignoring.");
         return 0;
@@ -318,6 +323,9 @@ rnpkeys_options_to_cfg(const cli::RnpkeysOptions &opts, rnp_cfg &cfg)
     if (opts.verbose) {
         cfg.set_bool(CFG_VERBOSE, true);
     }
+    if (opts.json) {
+        cfg.set_bool(CFG_JSON, true);
+    }
     if (opts.coredumps) {
         cfg.set_bool(CFG_COREDUMPS, true);
     }
@@ -400,6 +408,8 @@ keys_command_to_optdefs(cli::RnpkeysCommand cmd)
         return CMD_EDIT_KEY;
     case cli::RnpkeysCommand::ShowPhoto:
         return CMD_SHOW_PHOTO;
+    case cli::RnpkeysCommand::Audit:
+        return CMD_AUDIT;
     case cli::RnpkeysCommand::Version:
         return CMD_VERSION;
     case cli::RnpkeysCommand::Help:
@@ -518,14 +528,22 @@ rnpkeys_main(int argc, char **argv)
     rnpkeys_options_to_cfg(options, cfg);
 
     if (!rnpkeys_init(rnp, cfg)) {
-        return EXIT_FAILURE;
+        return options.command == cli::RnpkeysCommand::Audit ? 2 : EXIT_FAILURE;
     }
 
     if (!cli_rnp_setup(&rnp)) {
-        return EXIT_FAILURE;
+        return options.command == cli::RnpkeysCommand::Audit ? 2 : EXIT_FAILURE;
     }
 
     optdefs_t cmd = keys_command_to_optdefs(options.command);
+
+    if (cmd == CMD_AUDIT) {
+        std::vector<std::string> filters = parsed.positionals;
+        for (const auto &uid : options.userids.items) {
+            filters.push_back(uid);
+        }
+        return rnpkeys_audit(&rnp, filters, options.json, stdout);
+    }
 
     /* now do the required action for each of the command line args */
     if (parsed.positionals.empty()) {

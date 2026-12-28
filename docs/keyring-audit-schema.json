@@ -1,0 +1,173 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://www.rnpgp.org/schemas/keyring-audit.schema.json",
+  "title": "RNP keyring audit report",
+  "description": "Output of rnpkeys --audit --json. Schema version 1.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "keys", "summary"],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "keys": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/key"
+      }
+    },
+    "summary": {
+      "$ref": "#/$defs/summary"
+    }
+  },
+  "$defs": {
+    "severity": {
+      "enum": ["clean", "warning", "failure"]
+    },
+    "finding_severity": {
+      "enum": ["warning", "failure"]
+    },
+    "check": {
+      "type": "string",
+      "enum": [
+        "legacy_hash",
+        "weak_algorithm",
+        "weak_key_size",
+        "weak_curve",
+        "missing_expiration",
+        "excessive_expiration",
+        "revoked_key",
+        "expired_key",
+        "unknown_critical_notation",
+        "unknown_critical_subpacket",
+        "inconsistent_key_flags",
+        "no_post_quantum_path"
+      ]
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["check", "severity", "fingerprint", "message", "remediation"],
+      "properties": {
+        "check": {
+          "$ref": "#/$defs/check"
+        },
+        "severity": {
+          "$ref": "#/$defs/finding_severity"
+        },
+        "fingerprint": {
+          "type": "string",
+          "pattern": "^[0-9A-Fa-f]+$",
+          "description": "Fingerprint of the affected primary key or subkey."
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "remediation": {
+          "type": "string",
+          "minLength": 1,
+          "description": "One-line instruction to resolve the finding."
+        }
+      }
+    },
+    "key": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fingerprint",
+        "keyid",
+        "userids",
+        "version",
+        "algorithm",
+        "creation",
+        "expiration",
+        "key_flags",
+        "severity",
+        "findings"
+      ],
+      "properties": {
+        "fingerprint": {
+          "type": "string",
+          "pattern": "^[0-9A-Fa-f]+$"
+        },
+        "keyid": {
+          "type": "string",
+          "pattern": "^[0-9A-Fa-f]+$"
+        },
+        "userids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "algorithm": {
+          "type": "string"
+        },
+        "bits": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Key size in bits; omitted when the algorithm does not expose a size."
+        },
+        "curve": {
+          "type": "string",
+          "description": "Curve name; omitted for non-elliptic-curve keys."
+        },
+        "creation": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Creation timestamp in seconds since the Unix epoch."
+        },
+        "expiration": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Expiration in seconds after creation; 0 means no expiration."
+        },
+        "key_flags": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Key flags from the primary key's self-signature or subkey binding."
+        },
+        "severity": {
+          "$ref": "#/$defs/severity"
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/finding"
+          }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["keys", "findings", "warnings", "failures", "severity"],
+      "properties": {
+        "keys": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "findings": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "warnings": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failures": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "severity": {
+          "$ref": "#/$defs/severity"
+        }
+      }
+    }
+  }
+}

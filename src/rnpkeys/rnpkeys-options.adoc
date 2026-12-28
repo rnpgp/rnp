@@ -103,6 +103,9 @@ Set key expiration time.
 *--showphoto*:::
 Extract the photo ID of the key.
 
+*--audit*:::
+Audit keys against the security profile.
+
 *--homedir*, *--home* dir:::
 Override home directory (default is ~/.rnp/).
 
@@ -132,6 +135,9 @@ Do not write anything to the TTY.
 
 *--verbose*:::
 Print additional information about the ongoing operation.
+
+*--json*:::
+Print machine-readable JSON output (with --audit).
 
 *--current-time* time:::
 Override system's time.

@@ -2,6 +2,9 @@
 #define RNPKEYS_H_
 
 #include <stdbool.h>
+#include <stdio.h>
+#include <string>
+#include <vector>
 #ifdef HAVE_SYS_PARAM_H
 #include <sys/param.h>
 #else
@@ -25,11 +28,27 @@ typedef enum {
     CMD_REMOVE_KEY,
     CMD_EDIT_KEY,
     CMD_SHOW_PHOTO,
+    CMD_AUDIT,
     CMD_VERSION,
     CMD_HELP
 } optdefs_t;
 
 bool rnp_cmd(cli_rnp_t *rnp, optdefs_t cmd, const char *f);
+
+/**
+ * @brief Audit the keys matching the filters against the security profile.
+ *
+ * @param rnp initialized rnp context with loaded keyrings.
+ * @param filters key selectors; an empty list audits every key in the keyring.
+ * @param json print machine-readable JSON instead of text.
+ * @param out output stream.
+ * @return 0 when all audited keys are clean, 1 when the worst finding is a warning,
+ *         or 2 when the worst finding is a failure (also for audit errors).
+ */
+int rnpkeys_audit(cli_rnp_t *                     rnp,
+                  const std::vector<std::string> &filters,
+                  bool                            json,
+                  FILE *                          out);
 
 /**
  * @brief Initializes rnpkeys. Function allocates memory dynamically for

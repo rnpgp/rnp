@@ -1270,6 +1270,17 @@ build_rnpkeys_options()
                             2,
                             "Extract the photo ID of the key.",
                             OPTION_COMMAND));
+    t.push_back(make_option(App::Rnpkeys,
+                            RNPKEYS_CMD_AUDIT,
+                            "audit",
+                            '\0',
+                            Arity::None,
+                            ValueKind::Flag,
+                            nullptr,
+                            commands,
+                            2,
+                            "Audit keys against the security profile.",
+                            OPTION_COMMAND));
 
     t.push_back(with_alias(make_option(App::Rnpkeys,
                                        RNPKEYS_OPT_HOMEDIR,
@@ -1374,6 +1385,16 @@ build_rnpkeys_options()
                             options,
                             2,
                             "Print additional information about the ongoing operation."));
+    t.push_back(make_option(App::Rnpkeys,
+                            RNPKEYS_OPT_JSON,
+                            "json",
+                            '\0',
+                            Arity::None,
+                            ValueKind::Flag,
+                            nullptr,
+                            options,
+                            2,
+                            "Print machine-readable JSON output (with --audit)."));
     t.push_back(make_option(App::Rnpkeys,
                             RNPKEYS_OPT_CURRENT_TIME,
                             "current-time",

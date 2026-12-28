@@ -101,6 +101,49 @@ Additional options:
 Additionally display signatures of listed keys.
 
 
+=== KEYRING AUDIT
+
+*--audit* [_KEY_..._]::
+Evaluate each selected key (and its subkeys) in the keyring against the active
+security profile and report findings with a severity and a one-line remediation.
+_KEY_ filters are key ids, fingerprints, user ids, or search patterns; without a
+filter every key in the keyring is audited. +
++
+The checks cover legacy hash algorithms in self-signatures (for example SHA-1
+and MD5, as judged by the active security profile at the signature creation
+time), missing or very long key expiration (over 50 years), weak key sizes and
+curves, revoked or expired keys that are still marked for new operations,
+unknown critical subpackets or critical notations, inconsistent key flags, key
+algorithms rejected by the security profile, and version 4 (or older) keys
+without a post-quantum algorithm or path. +
++
+The audit queries the same security profile rule engine as the library
+(`rnp_get_security_rule()`), so runtime rules, presets, and option overrides
+such as *--allow-sha1-key-sigs* or *--allow-weak-hash* affect the audit in the
+same way as key and signature operations. +
++
+Output is human-readable by default, or JSON with *--json*. The JSON document
+format is documented in the Keyring Audit chapter of the RNP documentation and
+in `docs/keyring-audit-schema.json`. +
++
+The exit status is *0* when an audit is clean, *1* when the worst finding is a
+warning, and *2* when the worst finding is a failure (or when the audit cannot
+run, for example when a key filter matches no key). See *EXIT STATUS* below. +
++
+Additional options:
+
+*--json*:::
+Print the audit report as a JSON document instead of text.
+
+*--userid* _FILTER_:::
+Audit keys matching the specified user id filter in addition to any _KEY_
+arguments.
+
+*--current-time* _TIME_:::
+Evaluate expiration and security rules at the specified time instead of the
+current system time.
+
+
 === KEY GENERATION
 
 *-g*, *--generate-key*::
@@ -443,6 +486,11 @@ Print additional information about the ongoing operation. +
 During the key import *rnpkeys* reports the number of the key it is about to process, and
 names the last successfully processed key if the import stops in the middle of the input.
 
+*--json*::
+Print machine-readable JSON output. Currently used with *--audit*; see the
+*KEYRING AUDIT* section for the report contents and `docs/keyring-audit.adoc`
+for the schema.
+
 ==== Option summary
 
 include::rnpkeys-options.adoc[]
@@ -450,11 +498,16 @@ include::rnpkeys-options.adoc[]
 == EXIT STATUS
 
 _0_::
-  Success.
+  Success. For *--audit*, all audited keys are clean.
 
 _1_::
   Failure, including command-line syntax errors, invalid option values,
-  conflicting commands, and initialization errors.
+  conflicting commands, and initialization errors. For *--audit*, the worst
+  finding is a warning and there are no failures.
+
+_2_::
+  Returned by *--audit* when the worst finding is a failure, or when the audit
+  cannot run (for example when a requested key filter matches no key).
 
 _Non-zero_::
   Failure.
