@@ -641,6 +641,7 @@ add_library(librnp-obj OBJECT
   ../librepgp/stream-key.cpp
   ../librepgp/stream-packet.cpp
   ../librepgp/stream-parse.cpp
+  ../librepgp/stream-pipeline.cpp
   ../librepgp/stream-sig.cpp
   ../librepgp/stream-write.cpp
   ${CRYPTO_REFRESH_SOURCES}

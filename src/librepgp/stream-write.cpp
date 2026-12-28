@@ -48,6 +48,7 @@
 #include "stream-def.h"
 #include "stream-ctx.h"
 #include "stream-write.h"
+#include "stream-pipeline.h"
 #include "stream-packet.h"
 #include "stream-armor.h"
 #include "stream-sig.h"
@@ -2610,27 +2611,44 @@ rnp_sign_src(rnp_ctx_t &ctx, pgp_source_t &src, pgp_dest_t &dst)
        signing stream
        literal data stream, partial writing stream - if not detached or cleartext signature
     */
-    DestPipeline pipeline;
-    pgp_dest_t * wstream = NULL;
-    pgp_dest_t * sstream = NULL;
-    rnp_result_t ret = RNP_SUCCESS;
+    std::unique_ptr<rnp::PipelineSource> pipe_src;
+    std::unique_ptr<rnp::PipelineDest>   pipe_dst;
+    DestPipeline                         pipeline;
+    pgp_dest_t *                         wstream = NULL;
+    pgp_dest_t *                         sstream = NULL;
+    rnp_result_t                         ret = RNP_SUCCESS;
 
     try {
+        pgp_source_t *insrc = &src;
+        pgp_dest_t *  outdst = &dst;
+        if (rnp::pipeline_source_eligible(src)) {
+            pipe_src = rnp::PipelineSource::create(src);
+        }
+        if (pipe_src) {
+            insrc = &pipe_src->src();
+            if (rnp::pipeline_dest_eligible(dst)) {
+                pipe_dst = rnp::PipelineDest::create(dst);
+            }
+            if (pipe_dst) {
+                outdst = &pipe_dst->dst();
+            }
+        }
+
         /* pushing armoring stream, which will write to the output */
         if (ctx.armor && !ctx.clearsign) {
             pgp_armored_msg_t msgt =
               ctx.detached ? PGP_ARMORED_SIGNATURE : PGP_ARMORED_MESSAGE;
-            pipeline.add<rnp::ArmoredDest>(dst, msgt);
+            pipeline.add<rnp::ArmoredDest>(*outdst, msgt);
         }
 
         /* if compression is enabled then pushing compressing stream */
         if (!ctx.detached && !ctx.clearsign && (ctx.zlevel > 0)) {
-            pipeline.add<CompressedDestNode>(ctx, pipeline.downstream(dst));
+            pipeline.add<CompressedDestNode>(ctx, pipeline.downstream(*outdst));
         }
 
         /* pushing signing stream, which will use handler->ctx to distinguish between
          * attached/detached/cleartext signature */
-        auto &sign_node = pipeline.add<SignedDestNode>(ctx, pipeline.downstream(dst));
+        auto &sign_node = pipeline.add<SignedDestNode>(ctx, pipeline.downstream(*outdst));
         if (!ctx.clearsign) {
             sstream = &sign_node.dst();
         }
@@ -2648,7 +2666,8 @@ rnp_sign_src(rnp_ctx_t &ctx, pgp_source_t &src, pgp_dest_t &dst)
             }
             build_literal_hdr(ctx, hdr, v6_output);
 
-            auto &literal_node = pipeline.add<LiteralDestNode>(hdr, pipeline.downstream(dst));
+            auto &literal_node =
+              pipeline.add<LiteralDestNode>(hdr, pipeline.downstream(*outdst));
             signed_dst_set_literal_hdr(sign_node.dst(), hdr);
             wstream = &literal_node.dst();
         }
@@ -2663,7 +2682,7 @@ rnp_sign_src(rnp_ctx_t &ctx, pgp_source_t &src, pgp_dest_t &dst)
         }
 
         /* process source with streams stack */
-        ret = process_stream_sequence(src, pipeline, sstream, wstream);
+        ret = process_stream_sequence(*insrc, pipeline, sstream, wstream);
     } catch (const rnp::rnp_exception &e) {
         RNP_LOG("%s", e.what());
         ret = e.code();
@@ -2672,6 +2691,20 @@ rnp_sign_src(rnp_ctx_t &ctx, pgp_source_t &src, pgp_dest_t &dst)
         ret = RNP_ERROR_GENERIC; // LCOV_EXCL_LINE
     }
     pipeline.close(ret != RNP_SUCCESS);
+    if (pipe_dst) {
+        if (ret == RNP_SUCCESS) {
+            rnp_result_t dres = pipe_dst->finish();
+            if (dres) {
+                RNP_LOG("failed to output data");
+                ret = dres;
+            }
+        } else {
+            pipe_dst->cancel();
+        }
+    }
+    if (pipe_src) {
+        pipe_src->stop();
+    }
     return ret;
 }
 
@@ -2685,9 +2718,11 @@ rnp_encrypt_sign_src(rnp_ctx_t &ctx, pgp_source_t &src, pgp_dest_t &dst)
        signing stream
        literal data stream, partial writing stream
     */
-    DestPipeline pipeline;
-    pgp_dest_t * sstream = NULL;
-    rnp_result_t ret = RNP_SUCCESS;
+    std::unique_ptr<rnp::PipelineSource> pipe_src;
+    std::unique_ptr<rnp::PipelineDest>   pipe_dst;
+    DestPipeline                         pipeline;
+    pgp_dest_t *                         sstream = NULL;
+    rnp_result_t                         ret = RNP_SUCCESS;
 
     /* we may use only attached signatures here */
     if (ctx.clearsign || ctx.detached) {
@@ -2696,22 +2731,37 @@ rnp_encrypt_sign_src(rnp_ctx_t &ctx, pgp_source_t &src, pgp_dest_t &dst)
     }
 
     try {
+        pgp_source_t *insrc = &src;
+        pgp_dest_t *  outdst = &dst;
+        if (rnp::pipeline_source_eligible(src)) {
+            pipe_src = rnp::PipelineSource::create(src);
+        }
+        if (pipe_src) {
+            insrc = &pipe_src->src();
+            if (rnp::pipeline_dest_eligible(dst)) {
+                pipe_dst = rnp::PipelineDest::create(dst);
+            }
+            if (pipe_dst) {
+                outdst = &pipe_dst->dst();
+            }
+        }
+
         /* pushing armoring stream, which will write to the output */
         if (ctx.armor) {
-            pipeline.add<rnp::ArmoredDest>(dst, PGP_ARMORED_MESSAGE);
+            pipeline.add<rnp::ArmoredDest>(*outdst, PGP_ARMORED_MESSAGE);
         }
 
         /* pushing encrypting stream, which will write to the output or armoring stream */
-        pipeline.add<EncryptedDestNode>(ctx, pipeline.downstream(dst));
+        pipeline.add<EncryptedDestNode>(ctx, pipeline.downstream(*outdst));
 
         /* if compression is enabled then pushing compressing stream */
         if (ctx.zlevel > 0) {
-            pipeline.add<CompressedDestNode>(ctx, pipeline.downstream(dst));
+            pipeline.add<CompressedDestNode>(ctx, pipeline.downstream(*outdst));
         }
 
         /* pushing signing stream if we have signers */
         if (!ctx.signers.empty()) {
-            auto &sign_node = pipeline.add<SignedDestNode>(ctx, pipeline.downstream(dst));
+            auto &sign_node = pipeline.add<SignedDestNode>(ctx, pipeline.downstream(*outdst));
             sstream = &sign_node.dst();
         }
 
@@ -2725,7 +2775,7 @@ rnp_encrypt_sign_src(rnp_ctx_t &ctx, pgp_source_t &src, pgp_dest_t &dst)
             }
             build_literal_hdr(ctx, hdr, v6_output);
 
-            pipeline.add<LiteralDestNode>(hdr, pipeline.downstream(dst));
+            pipeline.add<LiteralDestNode>(hdr, pipeline.downstream(*outdst));
 
             if (sstream) {
                 signed_dst_set_literal_hdr(*sstream, hdr);
@@ -2734,7 +2784,7 @@ rnp_encrypt_sign_src(rnp_ctx_t &ctx, pgp_source_t &src, pgp_dest_t &dst)
 
         /* process source with streams stack */
         ret = process_stream_sequence(
-          src, pipeline, sstream, &pipeline.dst_at(pipeline.size() - 1));
+          *insrc, pipeline, sstream, &pipeline.dst_at(pipeline.size() - 1));
     } catch (const rnp::rnp_exception &e) {
         RNP_LOG("%s", e.what());
         ret = e.code();
@@ -2743,6 +2793,20 @@ rnp_encrypt_sign_src(rnp_ctx_t &ctx, pgp_source_t &src, pgp_dest_t &dst)
         ret = RNP_ERROR_GENERIC; // LCOV_EXCL_LINE
     }
     pipeline.close(ret != RNP_SUCCESS);
+    if (pipe_dst) {
+        if (ret == RNP_SUCCESS) {
+            rnp_result_t dres = pipe_dst->finish();
+            if (dres) {
+                RNP_LOG("failed to output data");
+                ret = dres;
+            }
+        } else {
+            pipe_dst->cancel();
+        }
+    }
+    if (pipe_src) {
+        pipe_src->stop();
+    }
     return ret;
 }
 
