@@ -106,6 +106,9 @@ Extract the photo ID of the key.
 *--audit*:::
 Audit keys against the security profile.
 
+*--split-passphrase*:::
+Split a key's unlock secret into M-of-N passphrase shares.
+
 *--homedir*, *--home* dir:::
 Override home directory (default is ~/.rnp/).
 
@@ -114,6 +117,15 @@ Password, which should be used during operation.
 
 *--pass-fd* num:::
 Read password(s) from the file descriptor.
+
+*--shares* file|num:::
+Share file(s) to unlock with, or share count with --split-passphrase.
+
+*--threshold* num:::
+Number of shares required to reconstruct (with --split-passphrase).
+
+*--share-passphrase*, *--share-password* passphrase:::
+Passphrase protecting a passphrase share.
 
 *--force*:::
 Force operation (like secret key removal).

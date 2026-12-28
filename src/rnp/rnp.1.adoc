@@ -45,7 +45,9 @@ Without the *--armor* option, output will be in binary.
 If _COMMAND_ requires public or private keys, *rnp* will look for the keyrings in *~/.rnp*. The options *--homedir* and *--keyfile* override this (see below).
 
 If _COMMAND_ needs a password, *rnp* will ask for it via *stdin* or *tty*,
-unless the *--password* or *--pass-fd* option was specified.
+unless the *--password* or *--pass-fd* option was specified. A protected key
+can also be unlocked with M-of-N passphrase shares supplied via *--shares*
+(see *rnpkeys(1)* and *--split-passphrase*).
 
 
 == COMMANDS
@@ -319,6 +321,17 @@ Use the specified password when it is needed. +
 +
 WARNING: Not recommended for production use due to potential security issues.
 Use *--pass-fd* for batch operations instead.
+
+*--shares* _FILE_ ...::
+Use M-of-N passphrase shares to unlock protected keys in place of
+*--password*. Multiple share files may follow a single *--shares* option or
+be given with repeated *--shares* options. The shares are created with
+*rnpkeys --split-passphrase*.
+
+*--share-passphrase* _PASSPHRASE_::
+Supply the passphrase protecting a passphrase share (or leave the share
+passphrases to *--pass-fd* or an interactive prompt). The alias
+*--share-password* is accepted.
 
 *--passwords* _COUNT_::
 Set the number of passwords for *--symmetric* encryption. +

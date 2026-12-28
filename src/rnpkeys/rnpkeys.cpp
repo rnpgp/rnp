@@ -413,6 +413,8 @@ rnp_cmd(cli_rnp_t *rnp, optdefs_t cmd, const char *f)
         }
         return rnpkeys_audit(rnp, filters, rnp->cfg().get_bool(CFG_JSON), stdout) == 0;
     }
+    case CMD_SPLIT_PASSPHRASE:
+        return cli_rnp_split_passphrase(rnp, f);
     case CMD_VERSION:
         cli_rnp_print_praise();
         return true;

@@ -235,6 +235,35 @@ rnpkeys --homedir=${keyringdir} --audit --json
 See link:keyring-audit.adoc[Keyring hygiene audit] for the list of checks,
 the exit codes, and the JSON schema.
 
+== Splitting a key passphrase into M-of-N shares
+
+A secret key's passphrase can be replaced by a random unlock secret split
+into N share files with threshold M, so that any M custodians can unlock the
+key:
+
+[source,console]
+----
+rnpkeys --homedir=${keyringdir} --split-passphrase \
+        --shares 5 --threshold 3 --userid ${userid} --output share
+----
+
+This writes `share-1.share` through `share-5.share`. The key remains a
+standard OpenPGP passphrase-protected key, now protected by the random
+unlock secret; the previous passphrase no longer unlocks it. Unlock with
+any three shares in place of `--password`:
+
+[source,console]
+----
+rnp --homedir=${keyringdir} \
+    --shares share-1.share share-3.share share-5.share \
+    --sign ${filename}
+----
+
+Shares may optionally be protected with per-share passphrases
+(`--share-passphrase`). The share file format, the ceremony details and its
+limits are described in link:passphrase-splitting.adoc[M-of-N passphrase
+splitting].
+
 
 == Check version
 

@@ -139,6 +139,12 @@ Password used during operation.
 *--pass-fd* num:::
 Read password(s) from the file descriptor.
 
+*--shares* file:::
+Passphrase share file(s) to unlock protected keys.
+
+*--share-passphrase*, *--share-password* passphrase:::
+Passphrase protecting a passphrase share.
+
 *--results* file:::
 Write operation results to the specified file.
 

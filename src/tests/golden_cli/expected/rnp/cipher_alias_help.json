@@ -63,6 +63,8 @@
     "  --overwrite                         Overwrite output file without a prompt.",
     "  --password password                 Password used during operation.",
     "  --pass-fd num                       Read password(s) from the file descriptor.",
+    "  --shares file                       Passphrase share file(s) to unlock protected keys.",
+    "  --share-passphrase passphrase       Passphrase protecting a passphrase share.",
     "  --results file                      Write operation results to the specified file.",
     "  --numtries num|unlimited            Number of password attempts, or 'unlimited'.",
     "  --s2k-iterations num                Set the number of iterations for the S2K process.",

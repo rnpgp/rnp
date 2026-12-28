@@ -2,12 +2,12 @@
 .\"     Title: rnp
 .\"    Author: RNP
 .\" Generator: Asciidoctor 2.0.26
-.\"      Date: 2026-12-20
+.\"      Date: 2026-12-28
 .\"    Manual: RNP Manual
 .\"    Source: RNP 0.18.1
 .\"  Language: English
 .\"
-.TH "RNP" "1" "2026-12-20" "RNP 0.18.1" "RNP Manual"
+.TH "RNP" "1" "2026-12-28" "RNP 0.18.1" "RNP Manual"
 .ie \n(.g .ds Aq \(aq
 .el       .ds Aq '
 .ss \n[.ss] 0
@@ -109,7 +109,9 @@ Without the \fB\-\-armor\fP option, output will be in binary.
 If \fICOMMAND\fP requires public or private keys, \fBrnp\fP will look for the keyrings in \fB~/.rnp\fP. The options \fB\-\-homedir\fP and \fB\-\-keyfile\fP override this (see below).
 .sp
 If \fICOMMAND\fP needs a password, \fBrnp\fP will ask for it via \fBstdin\fP or \fBtty\fP,
-unless the \fB\-\-password\fP or \fB\-\-pass\-fd\fP option was specified.
+unless the \fB\-\-password\fP or \fB\-\-pass\-fd\fP option was specified. A protected key
+can also be unlocked with M\-of\-N passphrase shares supplied via \fB\-\-shares\fP
+(see \fBrnpkeys(1)\fP and \fB\-\-split\-passphrase\fP).
 .SH "COMMANDS"
 .SS "INFORMATIONAL"
 .sp
@@ -543,6 +545,21 @@ Use \fB\-\-pass\-fd\fP for batch operations instead.
 .RE
 .RE
 .sp
+\fB\-\-shares\fP \fIFILE\fP .\|.\|.
+.RS 4
+Use M\-of\-N passphrase shares to unlock protected keys in place of
+\fB\-\-password\fP. Multiple share files may follow a single \fB\-\-shares\fP option or
+be given with repeated \fB\-\-shares\fP options. The shares are created with
+\fBrnpkeys \-\-split\-passphrase\fP.
+.RE
+.sp
+\fB\-\-share\-passphrase\fP \fIPASSPHRASE\fP
+.RS 4
+Supply the passphrase protecting a passphrase share (or leave the share
+passphrases to \fB\-\-pass\-fd\fP or an interactive prompt). The alias
+\fB\-\-share\-password\fP is accepted.
+.RE
+.sp
 \fB\-\-passwords\fP \fICOUNT\fP
 .RS 4
 Set the number of passwords for \fB\-\-symmetric\fP encryption.
@@ -900,6 +917,16 @@ Password used during operation.
 Read password(s) from the file descriptor.
 .RE
 .sp
+\fB\-\-shares\fP file
+.RS 4
+Passphrase share file(s) to unlock protected keys.
+.RE
+.sp
+\fB\-\-share\-passphrase\fP, \fB\-\-share\-password\fP passphrase
+.RS 4
+Passphrase protecting a passphrase share.
+.RE
+.sp
 \fB\-\-results\fP file
 .RS 4
 Write operation results to the specified file.
@@ -960,9 +987,19 @@ Override file name, stored inside of OpenPGP message.
 Skip keys/signatures which fail to parse during keyring loading.
 .RE
 .sp
+\fB\-\-security\-profile\fP preset
+.RS 4
+Apply a post\-quantum security preset: classical, hybrid or pq\-only.
+.RE
+.sp
 \fB\-\-allow\-old\-ciphers\fP
 .RS 4
 Allow to use 64\-bit ciphers (CAST5, 3DES, IDEA, BLOWFISH).
+.RE
+.sp
+\fB\-\-allow\-legacy\-encryption\fP
+.RS 4
+Allow deprecated PKCS#1 v1.5 public\-key encryption.
 .RE
 .sp
 \fB\-\-allow\-hidden\fP

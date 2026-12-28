@@ -672,6 +672,7 @@ add_library(librnp-obj OBJECT
   userid.cpp
   keygen.cpp
   key.cpp
+  passphrase_split.cpp
   smartcard.cpp
   pkcs11.cpp
   ffi-operations.cpp

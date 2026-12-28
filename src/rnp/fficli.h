@@ -73,7 +73,8 @@ class cli_rnp_t {
     size_t      reuse_password_for_subkey{}; // count of subkeys
     std::string reuse_primary_fprint;
     char *      reused_password{};
-    bool        hidden_msg{}; /* true if hidden recipient message was displayed */
+    char *      share_secret{}; /* reconstructed passphrase from --shares */
+    bool        hidden_msg{};   /* true if hidden recipient message was displayed */
 
     static int ret_code(bool success);
 
@@ -251,6 +252,8 @@ bool        cli_rnp_check_old_ciphers(cli_rnp_t *rnp);
 bool        cli_rnp_setup(cli_rnp_t *rnp);
 bool        cli_rnp_protect_file(cli_rnp_t *rnp);
 bool        cli_rnp_process_file(cli_rnp_t *rnp);
+bool        cli_rnp_split_passphrase(cli_rnp_t *rnp, const char *key);
+bool        cli_rnp_is_share_file(const std::string &path);
 std::string cli_rnp_escape_string(const std::string &src);
 void        cli_rnp_print_praise(void);
 void        cli_rnp_print_feature(FILE *fp, const char *type, const char *printed_type);

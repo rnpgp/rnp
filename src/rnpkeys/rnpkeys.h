@@ -29,6 +29,7 @@ typedef enum {
     CMD_EDIT_KEY,
     CMD_SHOW_PHOTO,
     CMD_AUDIT,
+    CMD_SPLIT_PASSPHRASE,
     CMD_VERSION,
     CMD_HELP
 } optdefs_t;

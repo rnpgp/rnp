@@ -38,12 +38,14 @@
 #include <string>
 #include <system_error>
 #include <vector>
+#include <algorithm>
 #include <iterator>
 #include <cassert>
 #include <ctype.h>
 #ifdef _MSC_VER
 #include "uniwin.h"
 #else
+#include <fcntl.h>
 #include <sys/param.h>
 #include <unistd.h>
 #endif
@@ -526,6 +528,25 @@ ffi_pass_callback_file(rnp_ffi_t        ffi,
 }
 
 static bool
+ffi_pass_callback_share_secret(rnp_ffi_t        ffi,
+                               void *           app_ctx,
+                               rnp_key_handle_t key,
+                               const char *     pgp_context,
+                               char             buf[],
+                               size_t           buf_len)
+{
+    cli_rnp_t *rnp = static_cast<cli_rnp_t *>(app_ctx);
+    if (!rnp || !rnp->share_secret || !buf || !buf_len) {
+        return false;
+    }
+    if (strlen(rnp->share_secret) >= buf_len) {
+        return false;
+    }
+    strncpy(buf, rnp->share_secret, buf_len);
+    return true;
+}
+
+static bool
 ffi_pass_callback_string(rnp_ffi_t        ffi,
                          void *           app_ctx,
                          rnp_key_handle_t key,
@@ -821,6 +842,11 @@ cli_rnp_t::end()
         rnp_buffer_clear(reused_password, strlen(reused_password));
         free(reused_password);
         reused_password = NULL;
+    }
+    if (share_secret) {
+        rnp_buffer_clear(share_secret, strlen(share_secret) + 1);
+        rnp_buffer_destroy(share_secret);
+        share_secret = NULL;
     }
     reuse_password_for_subkey = 0;
 }
@@ -3271,11 +3297,349 @@ done:
     return res;
 }
 
+struct cli_share_header {
+    std::string identifier;
+    size_t      threshold = 0;
+    size_t      shares = 0;
+    size_t      index = 0;
+    bool        encrypted = false;
+};
+
+static bool
+cli_share_split_lines(const std::string &content, std::vector<std::string> &lines)
+{
+    lines.clear();
+    size_t pos = 0;
+    while (pos < content.size()) {
+        size_t      nl = content.find('\n', pos);
+        std::string line =
+          (nl == std::string::npos) ? content.substr(pos) : content.substr(pos, nl - pos);
+        if (!line.empty() && (line.back() == '\r')) {
+            line.pop_back();
+        }
+        lines.push_back(std::move(line));
+        if (nl == std::string::npos) {
+            break;
+        }
+        pos = nl + 1;
+    }
+    while (!lines.empty() && lines.back().empty()) {
+        lines.pop_back();
+    }
+    return !lines.empty();
+}
+
+static bool
+cli_share_parse_header(const std::string &content, cli_share_header &h)
+{
+    std::vector<std::string> lines;
+    if (!cli_share_split_lines(content, lines) || (lines.size() < 3)) {
+        return false;
+    }
+    if (lines.front() != "-----BEGIN RNP PASSPHRASE SHARE-----") {
+        return false;
+    }
+    bool have_end = false;
+    bool have_identifier = false;
+    bool have_threshold = false;
+    bool have_shares = false;
+    bool have_index = false;
+    bool have_encryption = false;
+    for (size_t i = 1; i < lines.size(); i++) {
+        const std::string &line = lines[i];
+        if (line == "-----END RNP PASSPHRASE SHARE-----") {
+            have_end = (i + 1 == lines.size());
+            break;
+        }
+        size_t sep = line.find(": ");
+        if (sep == std::string::npos) {
+            return false;
+        }
+        std::string key = line.substr(0, sep);
+        std::string val = line.substr(sep + 2);
+        int         num = 0;
+        if (key == "Identifier") {
+            if (have_identifier || (val.size() != 32) || !rnp::is_hex(val)) {
+                return false;
+            }
+            h.identifier = val;
+            have_identifier = true;
+        } else if (key == "Threshold") {
+            if (have_threshold || !rnp::str_to_int(val, num) || (num < 2) || (num > 255)) {
+                return false;
+            }
+            h.threshold = static_cast<size_t>(num);
+            have_threshold = true;
+        } else if (key == "Shares") {
+            if (have_shares || !rnp::str_to_int(val, num) || (num < 2) || (num > 255)) {
+                return false;
+            }
+            h.shares = static_cast<size_t>(num);
+            have_shares = true;
+        } else if (key == "Index") {
+            if (have_index || !rnp::str_to_int(val, num) || (num < 1) || (num > 255)) {
+                return false;
+            }
+            h.index = static_cast<size_t>(num);
+            have_index = true;
+        } else if (key == "Encryption") {
+            if (have_encryption) {
+                return false;
+            }
+            if (val == "AES256-CFB") {
+                h.encrypted = true;
+            } else if (val == "none") {
+                h.encrypted = false;
+            } else {
+                return false;
+            }
+            have_encryption = true;
+        }
+    }
+    if (!have_end || !have_identifier || !have_threshold || !have_shares || !have_index ||
+        !have_encryption) {
+        return false;
+    }
+    if ((h.threshold > h.shares) || (h.index > h.shares)) {
+        return false;
+    }
+    return true;
+}
+
+static bool
+cli_share_read_file(const std::string &path, std::string &content)
+{
+    FILE *fp = rnp_fopen(path.c_str(), "rb");
+    if (!fp) {
+        return false;
+    }
+    content.clear();
+    char   buf[4096];
+    bool   ok = true;
+    size_t total = 0;
+    while (ok) {
+        size_t n = fread(buf, 1, sizeof(buf), fp);
+        if (n) {
+            total += n;
+            if (total > 65536) {
+                ok = false;
+                break;
+            }
+            content.append(buf, n);
+        }
+        if (n < sizeof(buf)) {
+            if (ferror(fp)) {
+                ok = false;
+            }
+            break;
+        }
+    }
+    fclose(fp);
+    return ok;
+}
+
+bool
+cli_rnp_is_share_file(const std::string &path)
+{
+    FILE *fp = rnp_fopen(path.c_str(), "rb");
+    if (!fp) {
+        return false;
+    }
+    char line[128] = {0};
+    bool got = fgets(line, sizeof(line), fp) != NULL;
+    fclose(fp);
+    if (!got) {
+        return false;
+    }
+    std::string first(line);
+    while (!first.empty() && ((first.back() == '\n') || (first.back() == '\r'))) {
+        first.pop_back();
+    }
+    return first == "-----BEGIN RNP PASSPHRASE SHARE-----";
+}
+
+static bool
+cli_rnp_share_passphrases(cli_rnp_t *                          rnp,
+                          const std::vector<cli_share_header> &headers,
+                          std::vector<std::string> &           passwords)
+{
+    passwords.assign(headers.size(), "");
+    bool need = false;
+    for (const auto &header : headers) {
+        need = need || header.encrypted;
+    }
+    if (!need) {
+        return true;
+    }
+
+    rnp_cfg &cfg = rnp->cfg();
+    if (cfg.get_count(CFG_SHARE_PASSWORDS)) {
+        std::vector<std::string> given = cfg.get_list(CFG_SHARE_PASSWORDS);
+        if (given.size() == 1) {
+            std::fill(passwords.begin(), passwords.end(), given[0]);
+            return true;
+        }
+        if (given.size() != headers.size()) {
+            ERR_MSG("Expected one passphrase per share (%zu), got %zu.",
+                    headers.size(),
+                    given.size());
+            return false;
+        }
+        passwords = std::move(given);
+        return true;
+    }
+    if (cfg.has(CFG_PASSWD)) {
+        const std::string passwd = cfg.get_str(CFG_PASSWD);
+        std::fill(passwords.begin(), passwords.end(), passwd);
+        return true;
+    }
+    if (rnp->passfp) {
+        for (size_t i = 0; i < headers.size(); i++) {
+            if (!headers[i].encrypted) {
+                continue;
+            }
+            char buf[1024] = {0};
+            if (!fgets(buf, sizeof(buf), rnp->passfp)) {
+                ERR_MSG("Failed to read the passphrase for share '%s'.",
+                        headers[i].identifier.c_str());
+                return false;
+            }
+            rnp::strip_eol(buf);
+            passwords[i] = buf;
+            rnp_buffer_clear(buf, sizeof(buf));
+        }
+        return true;
+    }
+    for (size_t i = 0; i < headers.size(); i++) {
+        if (!headers[i].encrypted) {
+            continue;
+        }
+        char        buf[1024] = {0};
+        std::string prompt = "Enter passphrase for share '" + headers[i].identifier + "': ";
+        if (!stdin_getpass(prompt.c_str(), buf, sizeof(buf), *rnp)) {
+            ERR_MSG("Failed to read the passphrase for share '%s'.",
+                    headers[i].identifier.c_str());
+            return false;
+        }
+        passwords[i] = buf;
+        rnp_buffer_clear(buf, sizeof(buf));
+    }
+    return true;
+}
+
+static bool
+cli_rnp_setup_shares(cli_rnp_t *rnp)
+{
+    std::vector<std::string>      paths = rnp->cfg().get_list(CFG_SHARES);
+    std::vector<cli_share_header> headers;
+    std::vector<std::string>      docs;
+    if (paths.empty()) {
+        return true;
+    }
+    for (const auto &path : paths) {
+        std::string content;
+        if (!cli_share_read_file(path, content)) {
+            ERR_MSG("Failed to read passphrase share file '%s'.", path.c_str());
+            return false;
+        }
+        cli_share_header header;
+        if (!cli_share_parse_header(content, header)) {
+            ERR_MSG("Invalid passphrase share file '%s'.", path.c_str());
+            return false;
+        }
+        headers.push_back(std::move(header));
+        docs.push_back(std::move(content));
+    }
+
+    const cli_share_header &first = headers[0];
+    for (size_t i = 0; i < headers.size(); i++) {
+        if (!rnp::str_case_eq(headers[i].identifier.c_str(), first.identifier.c_str())) {
+            ERR_MSG("Passphrase shares belong to different sets.");
+            return false;
+        }
+        if ((headers[i].threshold != first.threshold) || (headers[i].shares != first.shares)) {
+            ERR_MSG("Passphrase shares have inconsistent threshold or share count.");
+            return false;
+        }
+        for (size_t j = 0; j < i; j++) {
+            if (headers[i].index == headers[j].index) {
+                ERR_MSG("Duplicate passphrase share index %zu.", headers[i].index);
+                return false;
+            }
+        }
+    }
+    if (headers.size() < first.threshold) {
+        ERR_MSG("Not enough passphrase shares: need at least %zu, got %zu.",
+                first.threshold,
+                headers.size());
+        return false;
+    }
+
+    std::vector<std::string> passwords;
+    if (!cli_rnp_share_passphrases(rnp, headers, passwords)) {
+        return false;
+    }
+
+    std::vector<const char *> doc_ptrs;
+    std::vector<const char *> pw_ptrs;
+    bool                      have_password = false;
+    for (size_t i = 0; i < docs.size(); i++) {
+        doc_ptrs.push_back(docs[i].c_str());
+        pw_ptrs.push_back(passwords[i].empty() ? "" : passwords[i].c_str());
+        have_password = have_password || !passwords[i].empty();
+    }
+    char *       secret = NULL;
+    rnp_result_t ret = rnp_passphrase_reconstruct(
+      doc_ptrs.data(), have_password ? pw_ptrs.data() : NULL, doc_ptrs.size(), &secret);
+    for (auto &pw : passwords) {
+        if (!pw.empty()) {
+            rnp_buffer_clear(&pw[0], pw.size());
+        }
+    }
+    if (ret != RNP_SUCCESS) {
+        switch (ret) {
+        case RNP_ERROR_NOT_ENOUGH_DATA:
+            ERR_MSG("Not enough passphrase shares: need at least %zu.", first.threshold);
+            break;
+        case RNP_ERROR_BAD_PASSWORD:
+            ERR_MSG("Failed to unlock a protected passphrase share: wrong share passphrase "
+                    "or corrupted share.");
+            break;
+        case RNP_ERROR_BAD_PARAMETERS:
+            ERR_MSG("Invalid passphrase shares: duplicate shares or shares from different "
+                    "sets.");
+            break;
+        case RNP_ERROR_BAD_FORMAT:
+            ERR_MSG("Invalid or corrupted passphrase share.");
+            break;
+        default:
+            ERR_MSG("Failed to reconstruct passphrase from shares: %s",
+                    rnp_result_to_string(ret));
+            break;
+        }
+        return false;
+    }
+
+    if (rnp->share_secret) {
+        rnp_buffer_clear(rnp->share_secret, strlen(rnp->share_secret) + 1);
+        rnp_buffer_destroy(rnp->share_secret);
+    }
+    rnp->share_secret = secret;
+    if (rnp_ffi_set_pass_provider(rnp->ffi, ffi_pass_callback_share_secret, rnp)) {
+        return false;
+    }
+    return true;
+}
+
 bool
 cli_rnp_setup(cli_rnp_t *rnp)
 {
-    /* unset CFG_PASSWD and empty CFG_PASSWD are different cases */
-    if (rnp->cfg().has(CFG_PASSWD)) {
+    if (rnp->cfg().get_count(CFG_SHARES)) {
+        if (!cli_rnp_setup_shares(rnp)) {
+            return false;
+        }
+    } else if (rnp->cfg().has(CFG_PASSWD)) {
+        /* unset CFG_PASSWD and empty CFG_PASSWD are different cases */
         const std::string &passwd = rnp->cfg().get_str(CFG_PASSWD);
         if (rnp_ffi_set_pass_provider(
               rnp->ffi, ffi_pass_callback_string, (void *) passwd.c_str())) {
@@ -3284,6 +3648,215 @@ cli_rnp_setup(cli_rnp_t *rnp)
     }
     rnp->pswdtries = rnp->cfg().get_pswdtries();
     return true;
+}
+
+static bool
+cli_share_write_file(const std::string &path, const std::string &content, bool overwrite)
+{
+    if (!overwrite && rnp_file_exists(path.c_str())) {
+        ERR_MSG("Share file '%s' already exists; use --overwrite to replace it.",
+                path.c_str());
+        return false;
+    }
+    int fd = rnp_open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) {
+        ERR_MSG("Failed to open share file '%s' for writing.", path.c_str());
+        return false;
+    }
+    FILE *fp = rnp_fdopen(fd, "wb");
+    if (!fp) {
+#ifdef _WIN32
+        _close(fd);
+#else
+        close(fd);
+#endif
+        ERR_MSG("Failed to open share file '%s' for writing.", path.c_str());
+        return false;
+    }
+    bool ok = fwrite(content.data(), 1, content.size(), fp) == content.size();
+    if (fclose(fp) != 0) {
+        ok = false;
+    }
+    if (!ok) {
+        rnp_unlink(path.c_str());
+        ERR_MSG("Failed to write share file '%s'.", path.c_str());
+        return false;
+    }
+    return true;
+}
+
+bool
+cli_rnp_split_passphrase(cli_rnp_t *rnp, const char *key)
+{
+    rnp_cfg &cfg = rnp->cfg();
+    int      shares = cfg.get_int(CFG_SPLIT_SHARES, 0);
+    int      threshold = cfg.get_int(CFG_SPLIT_THRESHOLD, 0);
+    if ((shares < 2) || (shares > 255)) {
+        ERR_MSG("Invalid number of shares %d: must be between 2 and 255.", shares);
+        return false;
+    }
+    if ((threshold < 2) || (threshold > shares)) {
+        ERR_MSG("Invalid threshold %d: must be between 2 and the number of shares (%d).",
+                threshold,
+                shares);
+        return false;
+    }
+
+    std::string spec;
+    if (key && *key) {
+        spec = key;
+    } else if (cfg.get_count(CFG_USERID)) {
+        spec = cfg.get_str(CFG_USERID, 0);
+    } else {
+        spec = rnp->defkey();
+    }
+    if (spec.empty()) {
+        ERR_MSG("You need to specify a key to split the passphrase for.");
+        return false;
+    }
+
+    size_t count = 0;
+    auto   primary = rnp->key_matching(spec, CLI_SEARCH_SECRET, &count);
+    if (!primary || (count != 1)) {
+        if (count > 1) {
+            ERR_MSG("Ambiguous input: too many secret keys found for '%s'.", spec.c_str());
+        } else {
+            ERR_MSG("Secret key matching '%s' not found.", spec.c_str());
+        }
+        return false;
+    }
+    if (!primary->is_primary()) {
+        ERR_MSG("Key '%s' is not a primary key.", spec.c_str());
+        return false;
+    }
+
+    /* Protect the primary key and every secret subkey with the same unlock
+     * secret. */
+    std::vector<rnp_key_handle_t>             secret_keys;
+    std::vector<std::unique_ptr<rnpffi::Key>> subkeys;
+    secret_keys.push_back(primary->handle());
+    size_t sub_count = 0;
+    if (!rnp_key_get_subkey_count(primary->handle(), &sub_count)) {
+        for (size_t i = 0; i < sub_count; i++) {
+            rnp_key_handle_t sub = NULL;
+            if (rnp_key_get_subkey_at(primary->handle(), i, &sub) || !sub) {
+                continue;
+            }
+            bool has_secret = false;
+            if (!rnp_key_have_secret(sub, &has_secret) && has_secret) {
+                subkeys.emplace_back(new rnpffi::Key(sub));
+                secret_keys.push_back(sub);
+            } else {
+                rnp_key_handle_destroy(sub);
+            }
+        }
+    }
+
+    std::string  secret;
+    char *       secret_ptr = NULL;
+    rnp_result_t ret = rnp_entropy_encode_human_readable(rnp->ffi, NULL, NULL, &secret_ptr);
+    if ((ret != RNP_SUCCESS) || !secret_ptr) {
+        ERR_MSG("Failed to generate a random unlock secret: %s", rnp_result_to_string(ret));
+        return false;
+    }
+    secret = secret_ptr;
+    rnp_buffer_clear(secret_ptr, strlen(secret_ptr) + 1);
+    rnp_buffer_destroy(secret_ptr);
+
+    bool                     res = false;
+    char **                  docs = NULL;
+    size_t                   doc_count = 0;
+    std::vector<std::string> written;
+
+    for (auto handle : secret_keys) {
+        ret = rnp_key_protect(handle, secret.c_str(), NULL, NULL, NULL, 0);
+        if (ret != RNP_SUCCESS) {
+            if (ret == RNP_ERROR_KEY_ON_TOKEN) {
+                ERR_MSG("Cannot split the passphrase for a key stored on a token.");
+            } else {
+                ERR_MSG("Failed to re-protect key with the unlock secret: %s (check the "
+                        "current passphrase)",
+                        rnp_result_to_string(ret));
+            }
+            goto done;
+        }
+    }
+
+    {
+        std::vector<std::string> share_pws = cfg.get_list(CFG_SHARE_PASSWORDS);
+        if ((share_pws.size() == 1) && (shares > 1)) {
+            share_pws.assign(static_cast<size_t>(shares), share_pws[0]);
+        }
+        if (!share_pws.empty() && (share_pws.size() != static_cast<size_t>(shares))) {
+            ERR_MSG("--share-passphrase must be given once per share (%d), or once for all "
+                    "shares.",
+                    shares);
+            goto done;
+        }
+        std::vector<const char *> pw_ptrs;
+        for (const auto &pw : share_pws) {
+            pw_ptrs.push_back(pw.c_str());
+        }
+        ret = rnp_passphrase_split(secret.c_str(),
+                                   static_cast<size_t>(shares),
+                                   static_cast<size_t>(threshold),
+                                   pw_ptrs.empty() ? NULL : pw_ptrs.data(),
+                                   &docs,
+                                   &doc_count);
+        for (auto &pw : share_pws) {
+            if (!pw.empty()) {
+                rnp_buffer_clear(&pw[0], pw.size());
+            }
+        }
+        if (ret != RNP_SUCCESS) {
+            ERR_MSG("Failed to split passphrase: %s", rnp_result_to_string(ret));
+            goto done;
+        }
+    }
+
+    {
+        std::string prefix = cfg.has(CFG_OUTFILE) ? cfg.get_str(CFG_OUTFILE) : "";
+        if (prefix.empty()) {
+            prefix = "share";
+        } else if (rnp_dir_exists(prefix.c_str())) {
+            prefix = rnp::path::append(prefix, "share");
+        }
+        for (size_t i = 0; i < doc_count; i++) {
+            std::string path = prefix + "-" + std::to_string(i + 1) + ".share";
+            if (!cli_share_write_file(path, docs[i], cfg.get_bool(CFG_OVERWRITE))) {
+                for (const auto &written_path : written) {
+                    rnp_unlink(written_path.c_str());
+                }
+                goto done;
+            }
+            written.push_back(path);
+            fprintf(
+              stdout, "Share %zu of %zu written to '%s'.\n", i + 1, doc_count, path.c_str());
+        }
+    }
+
+    if (!cli_rnp_save_keyrings(rnp)) {
+        ERR_MSG("Failed to save keyrings with the new unlock secret.");
+        for (const auto &written_path : written) {
+            rnp_unlink(written_path.c_str());
+        }
+        goto done;
+    }
+    fprintf(stdout,
+            "Passphrase split into %zu shares with threshold %d; the key's passphrase has "
+            "been replaced by a random unlock secret.\n",
+            doc_count,
+            threshold);
+    res = true;
+
+done:
+    if (docs) {
+        rnp_passphrase_shares_destroy(docs, doc_count);
+    }
+    if (!secret.empty()) {
+        rnp_buffer_clear(&secret[0], secret.size());
+    }
+    return res;
 }
 
 bool

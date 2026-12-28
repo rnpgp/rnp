@@ -41,6 +41,18 @@
   key flags, profile-rejected key algorithms, and version 4 keys without a
   post-quantum path. Exit status is 0 for a clean audit, 1 for warnings, and 2
   for failures; the JSON report has a documented schema (#2843).
+* Add M-of-N passphrase splitting for key protection: `rnpkeys
+  --split-passphrase --shares N --threshold M` replaces a secret key's
+  passphrase with a random unlock secret and splits it into N Shamir shares
+  over GF(256), while keeping standard OpenPGP secret-key protection. `rnp`
+  and `rnpkeys` accept `--shares` in place of `--password` (with optional
+  per-share passphrases via `--share-passphrase`); share files carry a magic
+  marker, version, random set identifier, threshold, share index and SHA-256
+  checksum, and reconstruction runs in constant time with the combined secret
+  wiped after use. Add the `rnp_passphrase_split()`,
+  `rnp_passphrase_reconstruct()` and `rnp_passphrase_shares_destroy()` FFI
+  entry points, tests, and documentation of the ceremony, share file format
+  and limits (#2846).
 * Make the security profile action-aware: add `RNP_SECURITY_SIGN_KEY`,
   `RNP_SECURITY_SIGN_DATA`, `RNP_SECURITY_ENCRYPT`, `RNP_SECURITY_DECRYPT` and
   `RNP_SECURITY_GENERATE_KEY` flags (and matching `SecurityAction` values) so

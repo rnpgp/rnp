@@ -52,7 +52,9 @@ This behavior may be overridden with the _--homedir_ option.
 
 If _COMMAND_ needs a password, the command will prompt the caller
 via _stdin_ or _tty_, unless the *--password* or *--pass-fd*
-options were also used.
+options were also used. Protected keys can also be unlocked with
+M-of-N passphrase shares supplied via *--shares* (see
+*--split-passphrase* and the *--shares* option).
 
 === SPECIFYING KEYS
 
@@ -332,6 +334,27 @@ Extract the photo ID (image from a User Attribute packet) of the specified key. 
 The image is written to _stdout_ by default, or to the file specified with *--output*.
 If the key has no photo ID, the command fails.
 
+=== PASSPHRASE SPLITTING
+
+*--split-passphrase* _[KEY]_::
+Replace the secret key's passphrase with a fresh random unlock secret and
+split that unlock secret into M-of-N passphrase shares using Shamir secret
+sharing over GF(256). The key keeps its standard OpenPGP passphrase
+protection; the previous passphrase no longer unlocks it. Any M shares
+reconstruct the unlock secret and unlock the key. +
++
+Requires *--shares* _N_ and *--threshold* _M_, with 2 <= M <= N <= 255. The
+share files are written as _PREFIX-1.share_ through _PREFIX-N.share_, where
+_PREFIX_ is the argument of *--output* (if it names an existing directory,
+the files are written inside it with the prefix _share_; the default prefix
+is _share_ in the current directory). `--share-passphrase` may be given once per share to protect each
+share with its own passphrase, or once to protect all shares with the same
+passphrase. +
++
+Unlock operations of *rnpkeys* and *rnp* accept *--shares* _FILE_ ... in
+place of *--password*. See the *--shares* option below. The share file
+format, ceremony and limits are documented in the RNP documentation.
+
 === OPTIONS
 
 *--homedir* _DIR_::
@@ -417,6 +440,23 @@ Use the specified password when it is needed. +
 +
 WARNING: Not recommended for production use due to potential security issues.
 Use *--pass-fd* for batch operations instead.
+
+*--shares* _FILE_ ...::
+Use passphrase shares to unlock protected keys in place of *--password*.
+Multiple share files may follow a single *--shares* option or be given with
+repeated *--shares* options. With *--split-passphrase*, this option takes the
+number of shares _N_ to generate instead of share file names.
+
+*--threshold* _M_::
+With *--split-passphrase*, set the number of shares required to reconstruct
+the unlock secret. Must be between 2 and the number of shares.
+
+*--share-passphrase* _PASSPHRASE_::
+Protect a generated share with a passphrase (with *--split-passphrase*,
+given once per share or once for all shares), or supply the passphrase for a
+protected share when unlocking. The alias *--share-password* is accepted.
+Passing passphrases on the command line exposes them to the process table;
+prefer *--pass-fd* or an interactive prompt for production use.
 
 *--with-sigs*::
 Print signature information when listing keys via the *-l* command.

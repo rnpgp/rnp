@@ -138,6 +138,7 @@ set(RNP_TEST_SOURCES
   key-prefs.cpp
   key-protect.cpp
   key-store-search.cpp
+  passphrase-split.cpp
   key-unlock.cpp
   key-validate.cpp
   large-packet.cpp

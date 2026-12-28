@@ -3628,6 +3628,96 @@ RNP_API rnp_result_t rnp_key_protect_ex(rnp_key_handle_t               handle,
  **/
 RNP_API rnp_result_t rnp_key_unprotect(rnp_key_handle_t key, const char *password);
 
+/** @brief Split a passphrase into M-of-N shares for key protection.
+ *
+ *  The passphrase is encoded in a fixed-size Shamir secret-sharing package
+ *  over GF(256) and split into `shares` share documents, any `threshold` of
+ *  which reconstruct the passphrase.  Fewer than `threshold` shares reveal no
+ *  information about the passphrase.  Share documents carry a magic marker,
+ *  version, a random set identifier, the threshold and total share count, the
+ *  share index, the share value and a SHA-256 checksum; they never contain
+ *  the passphrase or any data derived from the key.  Splitting and
+ *  reconstruction are performed in constant time with respect to the secret
+ *  and the reconstructed passphrase is wiped from internal buffers after use.
+ *
+ *  Each share may optionally be encrypted with its own passphrase using
+ *  AES-256-CFB with an iterated-and-salted SHA-256 S2K.  The share passphrase
+ *  protects the share file only; share files never contain the passphrase.
+ *
+ *  The share document format is described in docs/passphrase-splitting.adoc.
+ *
+ *  @param passphrase the passphrase to split, a NUL-terminated string of
+ *         1 to 255 bytes.  Cannot be NULL or empty.
+ *  @param shares total number of shares to generate, 2 to 255 inclusive.
+ *  @param threshold number of shares required to reconstruct, 2 to `shares`
+ *         inclusive.
+ *  @param share_passphrases optional array of `shares` entries giving the
+ *         passphrase protecting each share in index order.  Pass NULL to
+ *         create unprotected shares, or store NULL or an empty string in an
+ *         entry to leave that share unprotected.
+ *  @param out_shares on success receives an array of `shares` newly allocated
+ *         share documents.  Each string and the array itself must be
+ *         released with rnp_passphrase_shares_destroy() (or each string with
+ *         rnp_buffer_destroy() and the array with free()).  Cannot be NULL.
+ *  @param out_count receives the number of generated shares.  Cannot be NULL.
+ *  @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if a required
+ *          pointer is NULL, RNP_ERROR_BAD_PARAMETERS for an empty or oversized
+ *          passphrase, invalid share/threshold counts, or an invalid
+ *          share_passphrases array.
+ */
+RNP_API rnp_result_t rnp_passphrase_split(const char *       passphrase,
+                                          size_t             shares,
+                                          size_t             threshold,
+                                          const char *const *share_passphrases,
+                                          char ***           out_shares,
+                                          size_t *           out_count);
+
+/** @brief Reconstruct a passphrase from M-of-N shares.
+ *
+ *  Each entry of `shares` is a share document produced by
+ *  rnp_passphrase_split().  A duplicate share index, shares from different
+ *  sets, or shares with inconsistent parameters are rejected.  At least the
+ *  threshold number of shares must be supplied.  Reconstruction is performed
+ *  in constant time with respect to the secret and the combined passphrase is
+ *  wiped from internal buffers after use.
+ *
+ *  @param shares array of share document strings, cannot be NULL.
+ *  @param share_passphrases optional array of `count` entries giving the
+ *         passphrase for each share in the same order as `shares`.  Pass NULL
+ *         when all shares are unprotected.  For an unencrypted share the
+ *         corresponding entry is ignored; for an encrypted share it must be
+ *         supplied.
+ *  @param count number of shares, must be at least the threshold.  Cannot be
+ *         zero.
+ *  @param passphrase on success receives the reconstructed passphrase as a
+ *         NUL-terminated string.  The caller must clear it with
+ *         rnp_buffer_clear() and release it with rnp_buffer_destroy().
+ *         Cannot be NULL.
+ *  @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if a required
+ *          pointer is NULL, RNP_ERROR_NOT_ENOUGH_DATA if fewer than the
+ *          threshold number of shares were supplied, RNP_ERROR_BAD_PARAMETERS
+ *          for duplicate shares, shares from different sets, mismatched
+ *          share parameters, or a mismatched share_passphrases array,
+ *          RNP_ERROR_BAD_PASSWORD when an encrypted share is missing its
+ *          passphrase or its passphrase is wrong, and RNP_ERROR_BAD_FORMAT
+ *          when a share document is malformed or its checksum does not match.
+ */
+RNP_API rnp_result_t rnp_passphrase_reconstruct(const char *const *shares,
+                                                const char *const *share_passphrases,
+                                                size_t             count,
+                                                char **            passphrase);
+
+/** @brief Release an array of share documents returned by
+ *         rnp_passphrase_split().
+ *
+ *  Clears and frees every string in `shares` and then frees the array.
+ *  Safe to call with NULL or a zero count.
+ *
+ *  @param shares array returned through rnp_passphrase_split(), may be NULL.
+ *  @param count number of entries in `shares`.
+ */
+RNP_API void rnp_passphrase_shares_destroy(char **shares, size_t count);
+
 /**
  * @brief Check whether key is primary key.
  *
