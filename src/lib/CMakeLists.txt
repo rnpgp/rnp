@@ -1002,6 +1002,11 @@ get_target_property(_librnp_interface_libs librnp INTERFACE_LINK_LIBRARIES)
 foreach (_lib ${_librnp_interface_libs})
   string(REGEX REPLACE "^\\$<LINK_ONLY:(.*)>$" "\\1" _lib "${_lib}")
   if (TARGET ${_lib})
+    get_target_property(_type ${_lib} TYPE)
+    if (_type STREQUAL "INTERFACE_LIBRARY")
+      # e.g. Threads::Threads carries flags only: there is no library file to name
+      continue ()
+    endif ()
     get_target_property(_imported ${_lib} IMPORTED)
     get_target_property(_location ${_lib} IMPORTED_LOCATION)
     if (_imported AND NOT _location)
@@ -1031,6 +1036,10 @@ foreach (_lib ${_librnp_interface_libs})
     string(APPEND LIBRNP_PRIVATE_LIBS " ${_lib}")
   endif ()
 endforeach()
+# Where the platform has a separate thread library, static consumers need it too.
+if (CMAKE_THREAD_LIBS_INIT)
+  string(APPEND LIBRNP_PRIVATE_LIBS " ${CMAKE_THREAD_LIBS_INIT}")
+endif ()
 string(STRIP "${LIBRNP_PRIVATE_LIBS}" LIBRNP_PRIVATE_LIBS)
 
 # create a pkgconfig .pc too

@@ -62,6 +62,7 @@
 #include <algorithm>
 #include <atomic>
 #include <memory>
+#include <system_error>
 #include <thread>
 #include <utility>
 #ifdef ENABLE_CRYPTO_REFRESH
