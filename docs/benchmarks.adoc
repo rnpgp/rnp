@@ -52,10 +52,17 @@ ECDSA P-256, ML-DSA-65+Ed25519, and ML-KEM-768+X25519 (ML-DSA-65+Ed25519
 primary plus ML-KEM subkey, as needed for a PQC encryption key).
 
 |`SigBench/Sign/*`
-|Detached signature over a fixed 1 MiB payload: RSA-2048 and Ed25519.
+|Detached signature over a fixed 1 MiB payload: RSA-2048, Ed25519,
+ML-DSA-65+Ed25519 and ML-DSA-87+Ed448.
 
 |`SigBench/Verify/*`
-|Detached signature verification of the same payload/signatures.
+|Detached signature verification of the same payload/signatures; the two
+components of a composite signature are verified concurrently.
+
+|`SigBench/ShortVerify/*`
+|Detached signature verification over a 64-byte payload, so the hash cost is
+negligible and the row shows the signature verification cost itself, including
+the concurrent component checks of a composite signature.
 
 |`EncBench/Encrypt/*`
 |Encrypt 1 MiB to one recipient: SEIPD v1 (CFB) or v2 (PKESK v6 + AEAD-OCB,
@@ -77,8 +84,9 @@ an ECDH subkey): the per-recipient session key wraps dominate beyond a
 handful of recipients, and are prepared concurrently.
 |===
 
-All data-processing benchmarks use a fixed deterministic 1 MiB payload; keys
-are generated unprotected so S2K cost never contaminates the timings.
+All data-processing benchmarks other than `SigBench/ShortVerify` use a fixed
+deterministic 1 MiB payload; keys are generated unprotected so S2K cost never
+contaminates the timings.
 
 Continuous benchmarking
 -----------------------

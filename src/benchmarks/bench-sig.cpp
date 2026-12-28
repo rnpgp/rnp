@@ -1,5 +1,7 @@
 /*
- * Detached sign/verify benchmarks over a fixed 1 MiB payload (issue #510).
+ * Detached sign/verify benchmarks over a fixed 1 MiB payload, plus a
+ * 64-byte-payload verification row that isolates the signature check
+ * (issue #510).
  *
  * Copyright (c) 2026 Ribose Inc.
  * All rights reserved.
@@ -94,6 +96,62 @@ sig_label(int code)
     }
 }
 
+std::vector<uint8_t>
+detached_signature(rnp_ffi_t ffi, rnp_key_handle_t key, const std::vector<uint8_t> &payload)
+{
+    rnp_input_t   input = memory_input(payload.data(), payload.size());
+    rnp_output_t  sigout = memory_output();
+    rnp_op_sign_t sop = NULL;
+    check(rnp_op_sign_detached_create(&sop, ffi, input, sigout),
+          "rnp_op_sign_detached_create");
+    check(rnp_op_sign_add_signature(sop, key, NULL), "rnp_op_sign_add_signature");
+    check(rnp_op_sign_set_hash(sop, "SHA256"), "rnp_op_sign_set_hash");
+    check(rnp_op_sign_execute(sop), "rnp_op_sign_execute");
+    check(rnp_op_sign_destroy(sop), "rnp_op_sign_destroy");
+    check(rnp_input_destroy(input), "rnp_input_destroy");
+
+    uint8_t *sigbuf = NULL;
+    size_t   siglen = 0;
+    check(rnp_output_memory_get_buf(sigout, &sigbuf, &siglen, true),
+          "rnp_output_memory_get_buf");
+    check(rnp_output_destroy(sigout), "rnp_output_destroy");
+    std::vector<uint8_t> sig(sigbuf, sigbuf + siglen);
+    rnp_buffer_destroy(sigbuf);
+    return sig;
+}
+
+void
+verify_loop(benchmark::State &          state,
+            rnp_ffi_t                   ffi,
+            const std::vector<uint8_t> &payload,
+            const std::vector<uint8_t> &sig)
+{
+    for (auto _ : state) {
+        rnp_input_t     data = memory_input(payload.data(), payload.size());
+        rnp_input_t     sig_in = memory_input(sig.data(), sig.size());
+        rnp_op_verify_t op = NULL;
+        check(rnp_op_verify_detached_create(&op, ffi, data, sig_in),
+              "rnp_op_verify_detached_create");
+        check(rnp_op_verify_execute(op), "rnp_op_verify_execute");
+        size_t count = 0;
+        check(rnp_op_verify_get_signature_count(op, &count),
+              "rnp_op_verify_get_signature_count");
+        if (count != 1) {
+            state.SkipWithError("expected exactly one signature");
+            return;
+        }
+        rnp_op_verify_signature_t vsig = NULL;
+        check(rnp_op_verify_get_signature_at(op, 0, &vsig), "rnp_op_verify_get_signature_at");
+        if (rnp_op_verify_signature_get_status(vsig) != RNP_SUCCESS) {
+            state.SkipWithError("signature did not verify");
+            return;
+        }
+        check(rnp_op_verify_destroy(op), "rnp_op_verify_destroy");
+        check(rnp_input_destroy(data), "rnp_input_destroy");
+        check(rnp_input_destroy(sig_in), "rnp_input_destroy");
+    }
+}
+
 } // namespace
 
 BENCHMARK_DEFINE_F(SigBench, Sign)
@@ -122,58 +180,28 @@ BENCHMARK_DEFINE_F(SigBench, Verify)
 (benchmark::State &state)
 {
     /* produce the signature once; the benchmark measures verification only */
-    const auto &  payload = payload_1mib();
-    rnp_input_t   input = memory_input(payload.data(), payload.size());
-    rnp_output_t  sigout = memory_output();
-    rnp_op_sign_t sop = NULL;
-    check(rnp_op_sign_detached_create(&sop, ffi()->handle, input, sigout),
-          "rnp_op_sign_detached_create");
-    check(rnp_op_sign_add_signature(sop, key(), NULL), "rnp_op_sign_add_signature");
-    check(rnp_op_sign_set_hash(sop, "SHA256"), "rnp_op_sign_set_hash");
-    check(rnp_op_sign_execute(sop), "rnp_op_sign_execute");
-    check(rnp_op_sign_destroy(sop), "rnp_op_sign_destroy");
-    check(rnp_input_destroy(input), "rnp_input_destroy");
+    const auto &         payload = payload_1mib();
+    std::vector<uint8_t> sig = detached_signature(ffi()->handle, key(), payload);
+    verify_loop(state, ffi()->handle, payload, sig);
+    state.SetLabel(sig_label(state.range(0)));
+}
 
-    uint8_t *sigbuf = NULL;
-    size_t   siglen = 0;
-    check(rnp_output_memory_get_buf(sigout, &sigbuf, &siglen, true),
-          "rnp_output_memory_get_buf");
-    check(rnp_output_destroy(sigout), "rnp_output_destroy");
-    std::unique_ptr<uint8_t, void (*)(void *)> sigbuf_guard{
-      sigbuf, [](void *p) { rnp_buffer_destroy(p); }};
-    sigbuf = NULL;
-
-    const char *label = sig_label(state.range(0));
-    for (auto _ : state) {
-        rnp_input_t     data = memory_input(payload.data(), payload.size());
-        rnp_input_t     sig = memory_input(sigbuf_guard.get(), siglen);
-        rnp_op_verify_t op = NULL;
-        check(rnp_op_verify_detached_create(&op, ffi()->handle, data, sig),
-              "rnp_op_verify_detached_create");
-        check(rnp_op_verify_execute(op), "rnp_op_verify_execute");
-        size_t count = 0;
-        check(rnp_op_verify_get_signature_count(op, &count),
-              "rnp_op_verify_get_signature_count");
-        if (count != 1) {
-            state.SkipWithError("expected exactly one signature");
-            return;
-        }
-        rnp_op_verify_signature_t vsig = NULL;
-        check(rnp_op_verify_get_signature_at(op, 0, &vsig), "rnp_op_verify_get_signature_at");
-        if (rnp_op_verify_signature_get_status(vsig) != RNP_SUCCESS) {
-            state.SkipWithError("signature did not verify");
-            return;
-        }
-        check(rnp_op_verify_destroy(op), "rnp_op_verify_destroy");
-        check(rnp_input_destroy(data), "rnp_input_destroy");
-        check(rnp_input_destroy(sig), "rnp_input_destroy");
-    }
-    state.SetLabel(label);
+BENCHMARK_DEFINE_F(SigBench, ShortVerify)
+(benchmark::State &state)
+{
+    /* A 64-byte payload keeps the hash cost negligible, so the row shows the
+     * signature verification cost itself, including the concurrent component
+     * checks of a composite signature. */
+    static const std::vector<uint8_t> payload(64, 0x5a);
+    std::vector<uint8_t>              sig = detached_signature(ffi()->handle, key(), payload);
+    verify_loop(state, ffi()->handle, payload, sig);
+    state.SetLabel(sig_label(state.range(0)));
 }
 
 static const bool sig_registered = [] {
     BENCHMARK_REGISTER_F(SigBench, Sign)->Arg(0)->Arg(1)->Arg(2)->Arg(3);
     BENCHMARK_REGISTER_F(SigBench, Verify)->Arg(0)->Arg(1)->Arg(2)->Arg(3);
+    BENCHMARK_REGISTER_F(SigBench, ShortVerify)->Arg(0)->Arg(1)->Arg(2)->Arg(3);
     return true;
 }();
 
