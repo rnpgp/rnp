@@ -148,7 +148,6 @@ typedef struct rnp_ctx_t {
     uint64_t max_keys{MAXIMUM_KEY_COUNT};             /* keys per certificate */
     uint64_t max_time_ms{0};                          /* processing time budget in ms */
     /* Resource accounting during the operation */
-    uint64_t                              res_input{};
     uint64_t                              res_packets{};
     std::chrono::steady_clock::time_point res_deadline{};
     bool                                  res_has_deadline{false};
