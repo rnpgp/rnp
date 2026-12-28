@@ -24,6 +24,15 @@
   no verification result is produced. `rnpsop` exposes the limits through the
   repeatable `--resource-limit NAME=VALUE` option and the `RNPSOP_MAX_*`
   environment variables. (#2847)
+* Windows MSVC prebuilt bundles for ARM64 (`aarch64-pc-windows-msvc`) and
+  for Debug (`-debug` suffix), in addition to the existing x64 Release
+  bundle: `ci/build_prebuilt.ps1` runs each requested target and
+  configuration in its own Visual Studio developer environment, resolves
+  the vcpkg dependencies from the baseline pinned in
+  `ci/prebuilt-versions.env` (`VCPKG_COMMIT`) and records the vcpkg commit
+  in `MANIFEST.txt`. The static Botan link defines `BOTAN_DLL` empty, so
+  the Windows + Botan prebuilt is part of the release matrix again. The
+  x64 Release bundle keeps its name and location. (#2857)
 * Make the security profile action-aware: add `RNP_SECURITY_SIGN_KEY`,
   `RNP_SECURITY_SIGN_DATA`, `RNP_SECURITY_ENCRYPT`, `RNP_SECURITY_DECRYPT` and
   `RNP_SECURITY_GENERATE_KEY` flags (and matching `SecurityAction` values) so
