@@ -1,5 +1,35 @@
 # ci/build_prebuilt_impl.ps1
-# Windows MSVC static prebuilt bundle implementation invoked by build_prebuilt.ps1.
+#
+# Windows MSVC static prebuilt bundle implementation. Run by
+# ci/build_prebuilt.ps1 inside the Visual Studio developer shell of the
+# requested target architecture; it is not meant to be called directly.
+#
+# Uses vcpkg manifest mode with the baseline pinned in
+# ci/prebuilt-versions.env (VCPKG_COMMIT) to install a static dependency
+# stack (bzip2, zlib, getopt, dirent, botan or openssl), builds librnp as a
+# static library against it and stages everything into a release-ready
+# tarball with the same layout as the Linux/macOS builds produced by
+# build_prebuilt.sh.
+#
+# Notes:
+#   * The vcpkg triplets are x64-windows-static and arm64-windows-static:
+#     every dependency is compiled with the static MSVC runtime (/MT for
+#     Release, /MTd for Debug). librnp is built with the matching
+#     CMAKE_MSVC_RUNTIME_LIBRARY so the archives link without an LNK2038
+#     runtime-library mismatch.
+#   * The botan port in vcpkg enables a different module set than the
+#     ci/botan3-pqc-modules file used by build_prebuilt.sh. rnp's CMake
+#     feature detection should fail loudly if any required module is
+#     missing; bump VCPKG_COMMIT or override the botan feature flags in
+#     vcpkg if so.
+#   * The OpenSSL bundle requires OpenSSL 3.5 or newer (PQC); the script
+#     fails when vcpkg resolves an older version.
+#
+# Output (in -OutputRoot):
+#   rnp-<version>-<target>-<backend>[-debug].tar.gz
+#   rnp-<version>-<target>-<backend>[-debug].sha256
+#   rnp-<version>-<target>-<backend>[-debug].tar.gz.asc      (classical
+#   rnp-<version>-<target>-<backend>[-debug].tar.gz.pq.asc   signatures, see lib/sign.ps1)
 [CmdletBinding()]
 param(
     [Parameter(Mandatory=$true)][ValidateSet('amd64','arm64')][string]$Arch,
