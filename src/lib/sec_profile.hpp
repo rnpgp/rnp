@@ -29,6 +29,7 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <mutex>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -107,11 +108,18 @@ class SecurityProfile {
      * diagnostics. Bounded so long verification loops cannot grow it without
      * limit. Mutable because decisions are taken from const contexts. */
     mutable std::deque<SecurityDecision> decisions_;
+    mutable std::mutex                   decisions_mtx_;
     static const size_t                  MAX_DECISIONS = 4096;
 
     void record_decision(const SecurityDecision &decision) const;
 
   public:
+    SecurityProfile() = default;
+    SecurityProfile(const SecurityProfile &other);
+    SecurityProfile(SecurityProfile &&other) noexcept;
+    SecurityProfile &operator=(const SecurityProfile &other);
+    SecurityProfile &operator=(SecurityProfile &&other) noexcept;
+
     size_t        size() const noexcept;
     SecurityRule &add_rule(const SecurityRule &rule);
     SecurityRule &add_rule(SecurityRule &&rule);
@@ -139,14 +147,14 @@ class SecurityProfile {
                               uint64_t       time,
                               SecurityAction action = SecurityAction::Any) const noexcept;
     /** Evaluate the profile without recording a decision. */
-    SecurityDecision                    evaluate(FeatureType    type,
-                                                 int            value,
-                                                 uint64_t       time,
-                                                 SecurityAction action = SecurityAction::Any) const noexcept;
-    SecurityLevel                       def_level() const;
-    const std::vector<SecurityRule> &   rules() const noexcept;
-    const std::deque<SecurityDecision> &decisions() const noexcept;
-    void                                clear_decisions() const noexcept;
+    SecurityDecision                 evaluate(FeatureType    type,
+                                              int            value,
+                                              uint64_t       time,
+                                              SecurityAction action = SecurityAction::Any) const noexcept;
+    SecurityLevel                    def_level() const;
+    const std::vector<SecurityRule> &rules() const noexcept;
+    std::deque<SecurityDecision>     decisions() const noexcept;
+    void                             clear_decisions() const noexcept;
 };
 
 /** Shipped policy status of a registry algorithm name, derived from the
