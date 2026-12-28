@@ -2702,6 +2702,8 @@ TEST_F(rnp_tests, test_stream_armor_simd_roundtrip)
         assert_true(dearmor_message(lf, decoded));
         assert_true(decoded == data);
     }
+}
+
 typedef struct stream_pipeline_src_state_t {
     const uint8_t *data;
     size_t         size;
