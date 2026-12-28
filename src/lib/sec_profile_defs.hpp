@@ -63,6 +63,175 @@ enum class SecurityAction {
     GenerateKey
 };
 
+/** Provenance of a security rule: where the rule came from. */
+enum class RuleOrigin : uint8_t {
+    Builtin = 0, /* compiled-in default profile rows */
+    Fips,        /* compiled-in FIPS profile rows */
+    Environment, /* process environment: env vars and CLI compatibility flags */
+    AdminSet,    /* rules added at runtime through the FFI */
+    PolicyFile,  /* rules loaded from a declarative policy file */
+};
+
+inline const char *
+rule_origin_name(RuleOrigin origin) noexcept
+{
+    switch (origin) {
+    case RuleOrigin::Builtin:
+        return "built-in";
+    case RuleOrigin::Fips:
+        return "fips";
+    case RuleOrigin::Environment:
+        return "environment";
+    case RuleOrigin::AdminSet:
+        return "admin-set";
+    case RuleOrigin::PolicyFile:
+        return "policy-file";
+    }
+    return "unknown";
+}
+
+inline bool
+parse_rule_origin(const char *name, RuleOrigin &origin) noexcept
+{
+    if (!name) {
+        return false;
+    }
+    if (strcmp(name, "built-in") == 0) {
+        origin = RuleOrigin::Builtin;
+    } else if (strcmp(name, "fips") == 0) {
+        origin = RuleOrigin::Fips;
+    } else if (strcmp(name, "environment") == 0) {
+        origin = RuleOrigin::Environment;
+    } else if (strcmp(name, "admin-set") == 0) {
+        origin = RuleOrigin::AdminSet;
+    } else if (strcmp(name, "policy-file") == 0) {
+        origin = RuleOrigin::PolicyFile;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+inline const char *
+feature_type_name(FeatureType type) noexcept
+{
+    switch (type) {
+    case FeatureType::Hash:
+        return "hash";
+    case FeatureType::Cipher:
+        return "cipher";
+    case FeatureType::PublicKey:
+        return "public-key";
+    }
+    return "unknown";
+}
+
+inline bool
+parse_feature_type(const char *name, FeatureType &type) noexcept
+{
+    if (!name) {
+        return false;
+    }
+    if ((strcmp(name, "hash") == 0) || (strcmp(name, "hash-algorithm") == 0)) {
+        type = FeatureType::Hash;
+    } else if ((strcmp(name, "cipher") == 0) || (strcmp(name, "symmetric") == 0) ||
+               (strcmp(name, "symmetric-algorithm") == 0)) {
+        type = FeatureType::Cipher;
+    } else if ((strcmp(name, "public-key") == 0) || (strcmp(name, "pk") == 0) ||
+               (strcmp(name, "public-key-algorithm") == 0)) {
+        type = FeatureType::PublicKey;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+inline const char *
+security_action_name(SecurityAction action) noexcept
+{
+    switch (action) {
+    case SecurityAction::Any:
+        return "any";
+    case SecurityAction::VerifyKey:
+        return "verify-key";
+    case SecurityAction::VerifyData:
+        return "verify-data";
+    case SecurityAction::SignKey:
+        return "sign-key";
+    case SecurityAction::SignData:
+        return "sign-data";
+    case SecurityAction::Encrypt:
+        return "encrypt";
+    case SecurityAction::Decrypt:
+        return "decrypt";
+    case SecurityAction::GenerateKey:
+        return "generate-key";
+    }
+    return "any";
+}
+
+inline bool
+parse_security_action(const char *name, SecurityAction &action) noexcept
+{
+    if (!name) {
+        return false;
+    }
+    if (strcmp(name, "any") == 0) {
+        action = SecurityAction::Any;
+    } else if (strcmp(name, "verify-key") == 0) {
+        action = SecurityAction::VerifyKey;
+    } else if ((strcmp(name, "verify-data") == 0) || (strcmp(name, "verify") == 0)) {
+        action = SecurityAction::VerifyData;
+    } else if (strcmp(name, "sign-key") == 0) {
+        action = SecurityAction::SignKey;
+    } else if ((strcmp(name, "sign-data") == 0) || (strcmp(name, "sign") == 0)) {
+        action = SecurityAction::SignData;
+    } else if (strcmp(name, "encrypt") == 0) {
+        action = SecurityAction::Encrypt;
+    } else if (strcmp(name, "decrypt") == 0) {
+        action = SecurityAction::Decrypt;
+    } else if ((strcmp(name, "generate-key") == 0) || (strcmp(name, "generate_key") == 0) ||
+               (strcmp(name, "generate") == 0) || (strcmp(name, "key-generation") == 0) ||
+               (strcmp(name, "keygen") == 0)) {
+        action = SecurityAction::GenerateKey;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+inline const char *
+security_level_name(SecurityLevel level) noexcept
+{
+    switch (level) {
+    case SecurityLevel::Disabled:
+        return "prohibited";
+    case SecurityLevel::Insecure:
+        return "insecure";
+    case SecurityLevel::Default:
+        return "default";
+    }
+    return "default";
+}
+
+inline bool
+parse_security_level(const char *name, SecurityLevel &level) noexcept
+{
+    if (!name) {
+        return false;
+    }
+    if ((strcmp(name, "prohibited") == 0) || (strcmp(name, "disabled") == 0)) {
+        level = SecurityLevel::Disabled;
+    } else if (strcmp(name, "insecure") == 0) {
+        level = SecurityLevel::Insecure;
+    } else if (strcmp(name, "default") == 0) {
+        level = SecurityLevel::Default;
+    } else {
+        return false;
+    }
+    return true;
+}
+
 /** Built-in profiles. None is a sentinel for "no base profile". */
 enum class BuiltinProfile : uint8_t {
     None = 0,

@@ -227,5 +227,67 @@
     "name": "decrypt_list_packets_order",
     "description": "--list-packets with --decrypt enables decryption of dumped packets",
     "argv": ["--homedir", "{HOME}", "--list-packets", "--decrypt", "input.txt"]
+  },
+  {
+    "name": "explain_policy_encrypt_cast5",
+    "description": "--explain-policy names the firing built-in rule and origin for CAST5 encryption",
+    "argv": ["--explain-policy", "--operation", "encrypt", "--algorithm", "CAST5", "--current-time", "1800000000"]
+  },
+  {
+    "name": "explain_policy_allow_old_ciphers",
+    "description": "--explain-policy reports the environment origin of a CLI compatibility override",
+    "argv": ["--explain-policy", "--operation", "encrypt", "--algorithm", "CAST5", "--allow-old-ciphers", "--current-time", "1800000000"]
+  },
+  {
+    "name": "explain_policy_file_decrypt",
+    "description": "--policy-file adds rules with the policy-file origin and can prohibit decryption",
+    "files": {
+      "policy.json": "{\"version\":1,\"rules\":[{\"algorithm\":\"CAST5\",\"action\":\"decrypt\",\"level\":\"prohibited\"}]}\n"
+    },
+    "argv": ["--policy-file", "policy.json", "--explain-policy", "--operation", "decrypt", "--algorithm", "CAST5", "--current-time", "1800000000"]
+  },
+  {
+    "name": "explain_policy_env",
+    "description": "RNP_SECURITY_POLICY rules are tagged with the environment origin",
+    "env": {
+      "RNP_SECURITY_POLICY": "{\"rules\":[{\"algorithm\":\"CAST5\",\"action\":\"encrypt\",\"level\":\"default\",\"override\":true}]}"
+    },
+    "argv": ["--explain-policy", "--operation", "encrypt", "--algorithm", "CAST5", "--current-time", "1800000000"]
+  },
+  {
+    "name": "explain_policy_file_invalid",
+    "description": "An unknown algorithm in a policy file is rejected at load time",
+    "files": {
+      "policy.json": "{\"version\":1,\"rules\":[{\"algorithm\":\"BOGUS\",\"level\":\"insecure\"}]}\n"
+    },
+    "argv": ["--policy-file", "policy.json", "--explain-policy", "--operation", "encrypt", "--algorithm", "CAST5"]
+  },
+  {
+    "name": "explain_policy_missing_operation",
+    "description": "--explain-policy requires --operation",
+    "argv": ["--explain-policy"]
+  },
+  {
+    "name": "explain_policy_invalid_operation",
+    "description": "An unknown --operation value is rejected by the option parser",
+    "argv": ["--explain-policy", "--operation", "bogus"]
+  },
+  {
+    "name": "weak_hash_rejection_hint",
+    "description": "A security policy rejection prints a hint pointing to --explain-policy",
+    "argv": ["--hash", "MD5", "--sign", "input.txt"]
+  },
+  {
+    "name": "explain_policy_env_invalid",
+    "description": "An invalid RNP_SECURITY_POLICY is rejected with a clear error at FFI initialization",
+    "env": {
+      "RNP_SECURITY_POLICY": "{\"rules\":[{\"algorithm\":\"BOGUS\",\"level\":\"insecure\"}]}"
+    },
+    "argv": ["--explain-policy", "--operation", "encrypt", "--algorithm", "CAST5"]
+  },
+  {
+    "name": "explain_policy_invalid_algorithm",
+    "description": "--explain-policy reports an unknown algorithm",
+    "argv": ["--explain-policy", "--operation", "encrypt", "--algorithm", "BOGUS"]
   }
 ]

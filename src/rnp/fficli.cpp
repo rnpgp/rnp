@@ -609,6 +609,91 @@ cli_rnp_t::~cli_rnp_t()
 #endif
 }
 
+static const char *
+cli_rnp_policy_operation(const rnp_cfg &cfg)
+{
+    if (cfg.has(CFG_KG_PRIMARY_ALG) || cfg.has(CFG_NUMBITS)) {
+        return "generate-key";
+    }
+    if (cfg.get_bool(CFG_SIGN_NEEDED)) {
+        return "sign";
+    }
+    if (cfg.get_bool(CFG_ENCRYPT_PK) || cfg.get_bool(CFG_ENCRYPT_SK)) {
+        return "encrypt";
+    }
+    if (cfg.get_bool(CFG_NEEDSSECKEY)) {
+        return "decrypt";
+    }
+    return "sign";
+}
+
+static void
+cli_rnp_print_policy_hint(const char *operation, const char *algorithm)
+{
+    if (algorithm && *algorithm) {
+        ERR_MSG("Hint: run 'rnp --explain-policy --operation %s --algorithm %s' to see the "
+                "security policy rule in effect.",
+                operation,
+                algorithm);
+    } else {
+        ERR_MSG("Hint: run 'rnp --explain-policy --operation %s' to see the security policy "
+                "rules in effect.",
+                operation);
+    }
+}
+
+static size_t
+cli_rnp_policy_decision_mark(cli_rnp_t *rnp)
+{
+    size_t count = 0;
+    if (rnp && rnp->ffi && !rnp_get_security_decision_count(rnp->ffi, &count)) {
+        return count;
+    }
+    return 0;
+}
+
+/* Point the user at --explain-policy for the recorded rejecting rule, falling
+ * back to the supplied operation and algorithm when no decision was recorded
+ * (for example when the check queried a rule directly). */
+static void
+cli_rnp_policy_rejection_hint(cli_rnp_t * rnp,
+                              size_t      mark,
+                              const char *fallback_operation,
+                              const char *fallback_algorithm)
+{
+    char * operation = NULL;
+    char * algorithm = NULL;
+    size_t count = 0;
+    if (rnp && rnp->ffi && !rnp_get_security_decision_count(rnp->ffi, &count)) {
+        for (size_t idx = count; idx > mark; idx--) {
+            uint32_t level = RNP_SECURITY_DEFAULT;
+            operation = NULL;
+            algorithm = NULL;
+            if (!rnp_get_security_decision_at(rnp->ffi,
+                                              idx - 1,
+                                              &operation,
+                                              NULL,
+                                              &algorithm,
+                                              &level,
+                                              NULL,
+                                              NULL,
+                                              NULL,
+                                              NULL) &&
+                (level < RNP_SECURITY_DEFAULT) && operation && algorithm) {
+                cli_rnp_print_policy_hint(operation, algorithm);
+                rnp_buffer_destroy(operation);
+                rnp_buffer_destroy(algorithm);
+                return;
+            }
+            rnp_buffer_destroy(operation);
+            rnp_buffer_destroy(algorithm);
+        }
+    }
+    if (fallback_operation) {
+        cli_rnp_print_policy_hint(fallback_operation, fallback_algorithm);
+    }
+}
+
 int
 cli_rnp_t::ret_code(bool success)
 {
@@ -684,8 +769,29 @@ cli_rnp_t::init(const rnp_cfg &cfg)
         return false;
     }
     if (rnp_ffi_create(&ffi, pformat.c_str(), sformat.c_str())) {
-        ERR_MSG("Failed to initialize FFI");
+        char *policy_error = NULL;
+        rnp_get_last_security_policy_error(&policy_error);
+        if (policy_error && *policy_error) {
+            ERR_MSG("Failed to initialize FFI: %s", policy_error);
+        } else {
+            ERR_MSG("Failed to initialize FFI");
+        }
+        rnp_buffer_destroy(policy_error);
         return false;
+    }
+
+    if (cfg_.has(CFG_POLICY_FILE)) {
+        const std::string &policy_file = cfg_.get_str(CFG_POLICY_FILE);
+        char *             policy_error = NULL;
+        rnp_result_t       pret =
+          rnp_load_security_policy_file(ffi, policy_file.c_str(), &policy_error);
+        if (pret) {
+            ERR_MSG("Failed to load policy file: %s",
+                    policy_error ? policy_error : rnp_result_to_string(pret));
+            rnp_buffer_destroy(policy_error);
+            goto done;
+        }
+        rnp_buffer_destroy(policy_error);
     }
 
     if (cfg_.has(CFG_ALLOW_SHA1)) {
@@ -693,18 +799,26 @@ cli_rnp_t::init(const rnp_cfg &cfg)
         uint64_t from = 0;
         uint32_t level = 0;
         rnp_get_security_rule(ffi, RNP_FEATURE_HASH_ALG, "SHA1", now, NULL, &from, &level);
-        rnp_add_security_rule(ffi,
-                              RNP_FEATURE_HASH_ALG,
-                              "SHA1",
-                              RNP_SECURITY_OVERRIDE | RNP_SECURITY_VERIFY_KEY,
-                              from,
-                              RNP_SECURITY_DEFAULT);
+        rnp_add_security_rule_with_origin(ffi,
+                                          RNP_FEATURE_HASH_ALG,
+                                          "SHA1",
+                                          RNP_SECURITY_OVERRIDE | RNP_SECURITY_VERIFY_KEY,
+                                          from,
+                                          RNP_SECURITY_DEFAULT,
+                                          RNP_SECURITY_ORIGIN_ENVIRONMENT,
+                                          "--allow-sha1-key-sigs");
     }
 
     if (cfg_.has(CFG_WEAK_HASH)) {
         for (const char *alg : {"MD5", "SHA1", "RIPEMD160"}) {
-            rnp_add_security_rule(
-              ffi, RNP_FEATURE_HASH_ALG, alg, RNP_SECURITY_OVERRIDE, 0, RNP_SECURITY_DEFAULT);
+            rnp_add_security_rule_with_origin(ffi,
+                                              RNP_FEATURE_HASH_ALG,
+                                              alg,
+                                              RNP_SECURITY_OVERRIDE,
+                                              0,
+                                              RNP_SECURITY_DEFAULT,
+                                              RNP_SECURITY_ORIGIN_ENVIRONMENT,
+                                              "--allow-weak-hash");
         }
     }
 
@@ -713,53 +827,65 @@ cli_rnp_t::init(const rnp_cfg &cfg)
         uint64_t from = 0;
         uint32_t level = 0;
         rnp_get_security_rule(ffi, RNP_FEATURE_SYMM_ALG, "CAST5", now, NULL, &from, &level);
-        rnp_add_security_rule(ffi,
-                              RNP_FEATURE_SYMM_ALG,
-                              "CAST5",
-                              RNP_SECURITY_OVERRIDE,
-                              from,
-                              RNP_SECURITY_DEFAULT);
+        rnp_add_security_rule_with_origin(ffi,
+                                          RNP_FEATURE_SYMM_ALG,
+                                          "CAST5",
+                                          RNP_SECURITY_OVERRIDE,
+                                          from,
+                                          RNP_SECURITY_DEFAULT,
+                                          RNP_SECURITY_ORIGIN_ENVIRONMENT,
+                                          "--allow-old-ciphers");
         rnp_get_security_rule(
           ffi, RNP_FEATURE_SYMM_ALG, "TRIPLEDES", now, NULL, &from, &level);
-        rnp_add_security_rule(ffi,
-                              RNP_FEATURE_SYMM_ALG,
-                              "TRIPLEDES",
-                              RNP_SECURITY_OVERRIDE,
-                              from,
-                              RNP_SECURITY_DEFAULT);
+        rnp_add_security_rule_with_origin(ffi,
+                                          RNP_FEATURE_SYMM_ALG,
+                                          "TRIPLEDES",
+                                          RNP_SECURITY_OVERRIDE,
+                                          from,
+                                          RNP_SECURITY_DEFAULT,
+                                          RNP_SECURITY_ORIGIN_ENVIRONMENT,
+                                          "--allow-old-ciphers");
         rnp_get_security_rule(ffi, RNP_FEATURE_SYMM_ALG, "IDEA", now, NULL, &from, &level);
-        rnp_add_security_rule(ffi,
-                              RNP_FEATURE_SYMM_ALG,
-                              "IDEA",
-                              RNP_SECURITY_OVERRIDE,
-                              from,
-                              RNP_SECURITY_DEFAULT);
+        rnp_add_security_rule_with_origin(ffi,
+                                          RNP_FEATURE_SYMM_ALG,
+                                          "IDEA",
+                                          RNP_SECURITY_OVERRIDE,
+                                          from,
+                                          RNP_SECURITY_DEFAULT,
+                                          RNP_SECURITY_ORIGIN_ENVIRONMENT,
+                                          "--allow-old-ciphers");
         rnp_get_security_rule(ffi, RNP_FEATURE_SYMM_ALG, "BLOWFISH", now, NULL, &from, &level);
-        rnp_add_security_rule(ffi,
-                              RNP_FEATURE_SYMM_ALG,
-                              "BLOWFISH",
-                              RNP_SECURITY_OVERRIDE,
-                              from,
-                              RNP_SECURITY_DEFAULT);
+        rnp_add_security_rule_with_origin(ffi,
+                                          RNP_FEATURE_SYMM_ALG,
+                                          "BLOWFISH",
+                                          RNP_SECURITY_OVERRIDE,
+                                          from,
+                                          RNP_SECURITY_DEFAULT,
+                                          RNP_SECURITY_ORIGIN_ENVIRONMENT,
+                                          "--allow-old-ciphers");
     }
 
     if (cfg_.has(CFG_ALLOW_LEGACY_ENCRYPTION)) {
         size_t fips_enabled = 0;
         rnp_is_fips_mode_enabled(ffi, &fips_enabled);
-        rnp_add_security_rule(ffi,
-                              RNP_FEATURE_PK_ALG,
-                              "RSA",
-                              RNP_SECURITY_OVERRIDE | RNP_SECURITY_ENCRYPT,
-                              0,
-                              RNP_SECURITY_DEFAULT);
+        rnp_add_security_rule_with_origin(ffi,
+                                          RNP_FEATURE_PK_ALG,
+                                          "RSA",
+                                          RNP_SECURITY_OVERRIDE | RNP_SECURITY_ENCRYPT,
+                                          0,
+                                          RNP_SECURITY_DEFAULT,
+                                          RNP_SECURITY_ORIGIN_ENVIRONMENT,
+                                          "--allow-legacy-encryption");
         /* ElGamal remains disabled in FIPS builds. */
         if (!fips_enabled) {
-            rnp_add_security_rule(ffi,
-                                  RNP_FEATURE_PK_ALG,
-                                  "ELGAMAL",
-                                  RNP_SECURITY_OVERRIDE | RNP_SECURITY_ENCRYPT,
-                                  0,
-                                  RNP_SECURITY_DEFAULT);
+            rnp_add_security_rule_with_origin(ffi,
+                                              RNP_FEATURE_PK_ALG,
+                                              "ELGAMAL",
+                                              RNP_SECURITY_OVERRIDE | RNP_SECURITY_ENCRYPT,
+                                              0,
+                                              RNP_SECURITY_DEFAULT,
+                                              RNP_SECURITY_ORIGIN_ENVIRONMENT,
+                                              "--allow-legacy-encryption");
         }
     }
 
@@ -776,7 +902,8 @@ cli_rnp_t::init(const rnp_cfg &cfg)
             ERR_MSG("Unknown security profile preset: %s", preset.c_str());
             goto done;
         }
-        if (rnp_ffi_set_security_preset(ffi, value)) {
+        if (rnp_ffi_set_security_preset_with_origin(
+              ffi, value, RNP_SECURITY_ORIGIN_ENVIRONMENT, "--security-profile")) {
             ERR_MSG("Failed to apply security profile preset: %s", preset.c_str());
             goto done;
         }
@@ -1175,9 +1302,17 @@ cli_rnp_t::add_new_subkey(const std::string &key)
         ERR_MSG("Failed to set hash algorithm.");
         goto done;
     }
-    if (rnp_op_generate_execute(genkey) || rnp_op_generate_get_key(genkey, &subkey)) {
-        ERR_MSG("Subkey generation failed.");
-        goto done;
+    {
+        size_t       mark = cli_rnp_policy_decision_mark(this);
+        rnp_result_t gret = rnp_op_generate_execute(genkey);
+        if (gret || rnp_op_generate_get_key(genkey, &subkey)) {
+            ERR_MSG("Subkey generation failed.");
+            if (gret == RNP_ERROR_DEPRECATED_ALGORITHM) {
+                cli_rnp_policy_rejection_hint(
+                  this, mark, "generate-key", lcfg.get_cstr(CFG_KG_SUBKEY_ALG));
+            }
+            goto done;
+        }
     }
     if (rnp_request_password(ffi, subkey, "protect", &password)) {
         ERR_MSG("Failed to obtain protection password.");
@@ -1863,9 +1998,18 @@ cli_rnp_generate_key(cli_rnp_t *rnp, const char *username)
 #endif
 
     fprintf(rnp->userio_out, "Generating a new key...\n");
-    if (rnp_op_generate_execute(genkey) || rnp_op_generate_get_key(genkey, &primary)) {
-        ERR_MSG("Primary key generation failed.");
-        goto done;
+    {
+        size_t       mark = cli_rnp_policy_decision_mark(rnp);
+        rnp_result_t gret = rnp_op_generate_execute(genkey);
+        if (gret || rnp_op_generate_get_key(genkey, &primary)) {
+            ERR_MSG("Primary key generation failed.");
+            if ((gret == RNP_ERROR_DEPRECATED_ALGORITHM) ||
+                (gret == RNP_ERROR_SIG_WEAK_HASH)) {
+                cli_rnp_policy_rejection_hint(
+                  rnp, mark, "generate-key", cfg.get_cstr(CFG_KG_PRIMARY_ALG));
+            }
+            goto done;
+        }
     }
 
     if (!cfg.has(CFG_KG_SUBKEY_ALG)) {
@@ -1908,9 +2052,18 @@ cli_rnp_generate_key(cli_rnp_t *rnp, const char *username)
         rnp_op_generate_set_v6_key(genkey);
     }
 #endif
-    if (rnp_op_generate_execute(genkey) || rnp_op_generate_get_key(genkey, &subkey)) {
-        ERR_MSG("Subkey generation failed.");
-        goto done;
+    {
+        size_t       mark = cli_rnp_policy_decision_mark(rnp);
+        rnp_result_t gret = rnp_op_generate_execute(genkey);
+        if (gret || rnp_op_generate_get_key(genkey, &subkey)) {
+            ERR_MSG("Subkey generation failed.");
+            if ((gret == RNP_ERROR_DEPRECATED_ALGORITHM) ||
+                (gret == RNP_ERROR_SIG_WEAK_HASH)) {
+                cli_rnp_policy_rejection_hint(
+                  rnp, mark, "generate-key", cfg.get_cstr(CFG_KG_SUBKEY_ALG));
+            }
+            goto done;
+        }
     }
 
 #if defined(ENABLE_PQC)
@@ -1950,9 +2103,18 @@ cli_rnp_generate_key(cli_rnp_t *rnp, const char *username)
             rnp_op_generate_set_v6_key(genkey);
         }
 #endif
-        if (rnp_op_generate_execute(genkey) || rnp_op_generate_get_key(genkey, &subkey2)) {
-            ERR_MSG("Subkey generation failed.");
-            goto done;
+        {
+            size_t       mark = cli_rnp_policy_decision_mark(rnp);
+            rnp_result_t gret = rnp_op_generate_execute(genkey);
+            if (gret || rnp_op_generate_get_key(genkey, &subkey2)) {
+                ERR_MSG("Subkey generation failed.");
+                if ((gret == RNP_ERROR_DEPRECATED_ALGORITHM) ||
+                    (gret == RNP_ERROR_SIG_WEAK_HASH)) {
+                    cli_rnp_policy_rejection_hint(
+                      rnp, mark, "generate-key", cfg.get_cstr(CFG_KG_SUBKEY_2_ALG));
+                }
+                goto done;
+            }
         }
     }
 #endif
@@ -3107,7 +3269,15 @@ cli_rnp_sign(const rnp_cfg &cfg, cli_rnp_t *rnp, rnp_input_t input, rnp_output_t
     }
 
     /* execute sign operation */
-    res = !rnp_op_sign_execute(op);
+    {
+        size_t mark = cli_rnp_policy_decision_mark(rnp);
+        ret = rnp_op_sign_execute(op);
+        res = !ret;
+        if (!res &&
+            ((ret == RNP_ERROR_SIG_WEAK_HASH) || (ret == RNP_ERROR_DEPRECATED_ALGORITHM))) {
+            cli_rnp_policy_rejection_hint(rnp, mark, "sign", cfg.get_hashalg().c_str());
+        }
+    }
 done:
     clear_key_handles(signkeys);
     rnp_op_sign_destroy(op);
@@ -3204,9 +3374,11 @@ cli_rnp_encrypt_and_sign(const rnp_cfg &cfg,
         }
 
         for (int i = 0; i < cfg.get_int(CFG_PASSWORDC, 1); i++) {
+            size_t mark = cli_rnp_policy_decision_mark(rnp);
             if (rnp_op_encrypt_add_password(
                   op, NULL, halg.c_str(), iterations, ealg.c_str())) {
                 ERR_MSG("Failed to add encrypting password");
+                cli_rnp_policy_rejection_hint(rnp, mark, "encrypt", ealg.c_str());
                 goto done;
             }
         }
@@ -3231,6 +3403,13 @@ cli_rnp_encrypt_and_sign(const rnp_cfg &cfg,
                             "encryption key or pass --allow-legacy-encryption to allow "
                             "legacy RSA/ElGamal encryption.",
                             cli_rnp_key_fingerprint(key).c_str());
+                    char *key_alg = NULL;
+                    rnp_key_get_alg(key, &key_alg);
+                    cli_rnp_policy_rejection_hint(rnp,
+                                                  cli_rnp_policy_decision_mark(rnp),
+                                                  "encrypt",
+                                                  key_alg ? key_alg : "");
+                    rnp_buffer_destroy(key_alg);
                 } else {
                     ERR_MSG("Failed to add recipient");
                 }
@@ -3285,10 +3464,16 @@ cli_rnp_encrypt_and_sign(const rnp_cfg &cfg,
     }
 
     /* execute encrypt or encrypt-and-sign operation */
-    ret = rnp_op_encrypt_execute(op);
-    res = (ret == RNP_SUCCESS);
-    if (ret != RNP_SUCCESS) {
-        ERR_MSG("Operation failed: %s", rnp_result_to_string(ret));
+    {
+        size_t mark = cli_rnp_policy_decision_mark(rnp);
+        ret = rnp_op_encrypt_execute(op);
+        res = (ret == RNP_SUCCESS);
+        if (ret != RNP_SUCCESS) {
+            ERR_MSG("Operation failed: %s", rnp_result_to_string(ret));
+            if ((ret == RNP_ERROR_DEPRECATED_ALGORITHM) || (ret == RNP_ERROR_SIG_WEAK_HASH)) {
+                cli_rnp_policy_rejection_hint(rnp, mark, "encrypt", NULL);
+            }
+        }
     }
 done:
     clear_key_handles(signkeys);
@@ -3882,6 +4067,10 @@ cli_rnp_check_weak_hash(cli_rnp_t *rnp)
     if (security_level < RNP_SECURITY_DEFAULT) {
         ERR_MSG("Hash algorithm \'%s\' is cryptographically weak!",
                 rnp->cfg().get_hashalg().c_str());
+        cli_rnp_policy_rejection_hint(rnp,
+                                      cli_rnp_policy_decision_mark(rnp),
+                                      cli_rnp_policy_operation(rnp->cfg()),
+                                      rnp->cfg().get_hashalg().c_str());
         return false;
     }
     /* TODO: check other weak algorithms and key sizes */
@@ -3913,9 +4102,43 @@ cli_rnp_check_old_ciphers(cli_rnp_t *rnp)
     if (security_level < RNP_SECURITY_DEFAULT) {
         ERR_MSG("Cipher algorithm \'%s\' is cryptographically weak!",
                 rnp->cfg().get_cipher().c_str());
+        cli_rnp_policy_rejection_hint(rnp,
+                                      cli_rnp_policy_decision_mark(rnp),
+                                      cli_rnp_policy_operation(rnp->cfg()),
+                                      rnp->cfg().get_cipher().c_str());
         return false;
     }
     /* TODO: check other weak algorithms and key sizes */
+    return true;
+}
+
+bool
+cli_rnp_explain_policy(cli_rnp_t *rnp)
+{
+    const std::string &operation = rnp->cfg().get_str(CFG_OPERATION);
+    if (operation.empty()) {
+        ERR_MSG("--explain-policy requires --operation <op>");
+        return false;
+    }
+    const std::string &algorithm = rnp->cfg().get_str(CFG_ALGORITHM);
+    char *             report = NULL;
+    char *             error = NULL;
+    rnp_result_t       ret =
+      rnp_explain_security_policy(rnp->ffi,
+                                  operation.c_str(),
+                                  algorithm.empty() ? NULL : algorithm.c_str(),
+                                  &report,
+                                  &error);
+    if (ret) {
+        ERR_MSG("%s", error ? error : rnp_result_to_string(ret));
+        rnp_buffer_destroy(error);
+        return false;
+    }
+    if (report) {
+        fputs(report, stdout);
+    }
+    rnp_buffer_destroy(report);
+    rnp_buffer_destroy(error);
     return true;
 }
 
@@ -4194,7 +4417,14 @@ cli_rnp_process_file(cli_rnp_t *rnp)
         goto done;
     }
 
-    res = !rnp_op_verify_execute(verify);
+    {
+        size_t mark = cli_rnp_policy_decision_mark(rnp);
+        ret = rnp_op_verify_execute(verify);
+        res = !ret;
+        if (!res) {
+            cli_rnp_policy_rejection_hint(rnp, mark, NULL, NULL);
+        }
+    }
 
     /* Check whether we had hidden recipient on verification/decryption failure */
     if (!res && !rnp->cfg().get_bool(CFG_ALLOW_HIDDEN)) {

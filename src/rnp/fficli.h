@@ -254,6 +254,7 @@ bool        cli_rnp_protect_file(cli_rnp_t *rnp);
 bool        cli_rnp_process_file(cli_rnp_t *rnp);
 bool        cli_rnp_split_passphrase(cli_rnp_t *rnp, const char *key);
 bool        cli_rnp_is_share_file(const std::string &path);
+bool        cli_rnp_explain_policy(cli_rnp_t *rnp);
 std::string cli_rnp_escape_string(const std::string &src);
 void        cli_rnp_print_praise(void);
 void        cli_rnp_print_feature(FILE *fp, const char *type, const char *printed_type);

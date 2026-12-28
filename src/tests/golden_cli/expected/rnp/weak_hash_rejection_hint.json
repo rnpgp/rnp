@@ -1,0 +1,12 @@
+{
+  "exit": 2,
+  "stdout": [],
+  "stderr": [
+    "Keyring directory '<HOME>/.rnp' is empty.",
+    "Use \"rnpkeys\" command to generate a new key or import existing keys from the file or GnuPG keyrings.",
+    "Hash algorithm 'MD5' is cryptographically weak!",
+    "Hint: run 'rnp --explain-policy --operation sign --algorithm MD5' to see the security policy rule in effect.",
+    "Weak hash algorithm detected. Pass --allow-weak-hash option if you really want to use it.",
+    ""
+  ]
+}

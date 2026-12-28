@@ -1,0 +1,8 @@
+{
+  "exit": 2,
+  "stdout": [],
+  "stderr": [
+    "unknown operation 'bogus'; expected sign, verify, encrypt, decrypt or generate-key",
+    ""
+  ]
+}

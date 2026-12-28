@@ -61,6 +61,7 @@ enum rnp_cfg_command {
     CMD_VERSION,
     CMD_HELP,
     CMD_CAPABILITIES,
+    CMD_EXPLAIN_POLICY,
 };
 
 #define EXIT_ERROR 2
@@ -99,6 +100,9 @@ rnp_cmd(cli_rnp_t *rnp)
     case CMD_VERSION:
         cli_rnp_print_praise();
         ret = true;
+        break;
+    case CMD_EXPLAIN_POLICY:
+        ret = cli_rnp_explain_policy(rnp);
         break;
     default:
         print_usage();
@@ -207,6 +211,10 @@ set_rnp_command(cli::RnpOptions &opts, cli::RnpUserCommand cmd, const std::strin
         opts.keystore.disabled = true;
         newcmd = cli::RnpCommand::Capabilities;
         break;
+    case cli::RnpUserCommand::ExplainPolicy:
+        opts.keystore.disabled = true;
+        newcmd = cli::RnpCommand::ExplainPolicy;
+        break;
     default:
         newcmd = cli::RnpCommand::Help;
         break;
@@ -239,6 +247,8 @@ handle_rnp_option(cli::RnpOptions &opts, const cli::ParsedOption &parsed)
         return set_rnp_command(opts, cli::RnpUserCommand::Version, parsed.value);
     case cli::RNP_CMD_CAPABILITIES:
         return set_rnp_command(opts, cli::RnpUserCommand::Capabilities, parsed.value);
+    case cli::RNP_CMD_EXPLAIN_POLICY:
+        return set_rnp_command(opts, cli::RnpUserCommand::ExplainPolicy, parsed.value);
     case cli::RNP_CMD_ENCRYPT:
         return set_rnp_command(opts, cli::RnpUserCommand::Encrypt, parsed.value);
     case cli::RNP_CMD_DECRYPT:
@@ -451,6 +461,15 @@ handle_rnp_option(cli::RnpOptions &opts, const cli::ParsedOption &parsed)
     case cli::RNP_OPT_SECURITY_PROFILE:
         opts.security_profile = parsed.value;
         return 0;
+    case cli::RNP_OPT_POLICY_FILE:
+        opts.policy_file = parsed.value;
+        return 0;
+    case cli::RNP_OPT_OPERATION:
+        opts.operation = parsed.value;
+        return 0;
+    case cli::RNP_OPT_ALGORITHM:
+        opts.algorithm = parsed.value;
+        return 0;
     case cli::RNP_OPT_S2K_ITER:
         opts.s2k_iter = parsed.int_value;
         return 0;
@@ -492,6 +511,9 @@ rnp_options_to_cfg(const cli::RnpOptions &opts, rnp_cfg &cfg)
         break;
     case cli::RnpCommand::Capabilities:
         cfg.set_int(CFG_COMMAND, CMD_CAPABILITIES);
+        break;
+    case cli::RnpCommand::ExplainPolicy:
+        cfg.set_int(CFG_COMMAND, CMD_EXPLAIN_POLICY);
         break;
     case cli::RnpCommand::Protect:
         cfg.set_int(CFG_COMMAND, CMD_PROTECT);
@@ -632,6 +654,15 @@ rnp_options_to_cfg(const cli::RnpOptions &opts, rnp_cfg &cfg)
     }
     if (opts.security_profile.present()) {
         cfg.set_str(CFG_SECURITY_PROFILE, opts.security_profile.value());
+    }
+    if (opts.policy_file.present()) {
+        cfg.set_str(CFG_POLICY_FILE, opts.policy_file.value());
+    }
+    if (opts.operation.present()) {
+        cfg.set_str(CFG_OPERATION, opts.operation.value());
+    }
+    if (opts.algorithm.present()) {
+        cfg.set_str(CFG_ALGORITHM, opts.algorithm.value());
     }
     if (opts.coredumps) {
         cfg.set_bool(CFG_COREDUMPS, true);
@@ -790,6 +821,10 @@ rnp_main(int argc, char **argv)
         ERR_MSG("Conflicting commands!");
         return cli::map_exit_code(cli::App::Rnp, cli::CliStatus::InvalidArgument);
     }
+    if ((options.command == cli::RnpCommand::ExplainPolicy) && !options.operation.present()) {
+        ERR_MSG("--explain-policy requires --operation <op>");
+        return cli::map_exit_code(cli::App::Rnp, cli::CliStatus::InvalidArgument);
+    }
     switch (options.command) {
     case cli::RnpCommand::Version:
         cli_rnp_print_praise();
@@ -826,16 +861,18 @@ rnp_main(int argc, char **argv)
         return EXIT_ERROR;
     }
 
-    if (!cli_rnp_check_weak_hash(&rnp)) {
-        ERR_MSG("Weak hash algorithm detected. Pass --allow-weak-hash option if you really "
-                "want to use it.");
-        return EXIT_ERROR;
-    }
+    if (cfg.get_int(CFG_COMMAND) != CMD_EXPLAIN_POLICY) {
+        if (!cli_rnp_check_weak_hash(&rnp)) {
+            ERR_MSG("Weak hash algorithm detected. Pass --allow-weak-hash option if you "
+                    "really want to use it.");
+            return EXIT_ERROR;
+        }
 
-    if (!cli_rnp_check_old_ciphers(&rnp)) {
-        ERR_MSG("Old cipher detected. Pass --allow-old-ciphers option if you really "
-                "want to use it.");
-        return EXIT_ERROR;
+        if (!cli_rnp_check_old_ciphers(&rnp)) {
+            ERR_MSG("Old cipher detected. Pass --allow-old-ciphers option if you really "
+                    "want to use it.");
+            return EXIT_ERROR;
+        }
     }
 
     bool disable_ks = rnp.cfg().get_bool(CFG_KEYSTORE_DISABLED);
@@ -852,6 +889,10 @@ rnp_main(int argc, char **argv)
 
     if (!cli_rnp_setup(&rnp)) {
         return EXIT_ERROR;
+    }
+
+    if (cfg.get_int(CFG_COMMAND) == CMD_EXPLAIN_POLICY) {
+        return cli_rnp_t::ret_code(rnp_cmd(&rnp));
     }
 
     /* now do the required action for each of the command line args */

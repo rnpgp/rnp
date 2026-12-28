@@ -53,6 +53,19 @@
   `rnp_passphrase_reconstruct()` and `rnp_passphrase_shares_destroy()` FFI
   entry points, tests, and documentation of the ceremony, share file format
   and limits (#2846).
+* Explain security policy decisions and load declarative policy files:
+  security rules now record their origin (built-in, FIPS, environment,
+  admin-set or policy-file) and every rule decision records the firing rule
+  and origin. Add `rnp --explain-policy --operation <op> [--algorithm <alg>]`
+  to print the rules in effect or explain a specific rejection (policy
+  rejection messages point to it), and `rnp --policy-file <file>` plus the
+  FFI `rnp_load_security_policy_file()` to load per-action, per-algorithm
+  rules from a validated JSON policy file in addition to the built-in
+  profiles. New FFI calls `rnp_get_security_rule_origin_at()`,
+  `rnp_explain_security_policy()`, `rnp_get_security_decision_count()`,
+  `rnp_get_security_decision_at()`, `rnp_add_security_rule_with_origin()` and
+  `rnp_ffi_set_security_preset_with_origin()` expose the same provenance and
+  diagnostics. (#2844)
 * Make the security profile action-aware: add `RNP_SECURITY_SIGN_KEY`,
   `RNP_SECURITY_SIGN_DATA`, `RNP_SECURITY_ENCRYPT`, `RNP_SECURITY_DECRYPT` and
   `RNP_SECURITY_GENERATE_KEY` flags (and matching `SecurityAction` values) so

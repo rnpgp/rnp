@@ -72,6 +72,192 @@ finally the most recently added rule. Without an override, a `Disabled` rule
 wins over rules at other levels; otherwise the latest `from` applies and the
 stricter level breaks ties.
 
+=== Rule origins
+
+Every rule carries an origin and a source string describing where it came
+from. The same origin and source are recorded alongside each security rule
+decision (sign, verify, encrypt, decrypt and key generation checks), exposed
+by `rnp_get_security_rule_origin_at()`, `rnp_get_security_decision_at()`
+and the `rnp --explain-policy` output.
+
+[cols="1,3",options="header"]
+|===
+| Origin | Meaning and source
+| `built-in` | Rules compiled from the built-in default profile rows. The
+  source is the built-in profile name (`default`).
+| `fips` | Rules compiled from the built-in FIPS profile rows when `rnp` is
+  built with `ENABLE_FIPS_MODE=On`. The source is `fips`.
+| `environment` | Rules supplied by the process environment: the
+  `RNP_SECURITY_POLICY_FILE` and `RNP_SECURITY_POLICY` environment variables,
+  the CLI compatibility flags (`--allow-weak-hash`, `--allow-sha1-key-sigs`,
+  `--allow-old-ciphers`, `--allow-legacy-encryption`) and the
+  `--security-profile` preset. The source is the variable name, option name
+  or policy path.
+| `admin-set` | Rules added at runtime through `rnp_add_security_rule()` or
+  `rnp_add_security_rule_with_origin()` and rules added by
+  `rnp_ffi_set_security_preset()`. The source is the API name or the source
+  supplied with the rule.
+| `policy-file` | Rules loaded from a declarative policy file with
+  `rnp --policy-file` or `rnp_load_security_policy_file()`. The source is the
+  policy file path.
+|===
+
+The `--explain-policy` command and the `rnp_explain_security_policy()` FFI
+call report these origins together with the firing rule.
+
+=== Explaining policy decisions
+
+`rnp` can print the rules in effect for an operation and the origin of each
+rule:
+
+----
+rnp --explain-policy --operation encrypt
+rnp --explain-policy --operation encrypt --algorithm CAST5
+rnp --explain-policy --operation sign --algorithm MD5 --current-time 1800000000
+----
+
+The `--operation` value is one of `sign`, `verify`, `encrypt`, `decrypt` or
+`generate-key`; the specific `sign-data`, `sign-key`, `verify-data` and
+`verify-key` actions are also accepted. Without `--algorithm`, the command
+lists every rule in effect for that operation (rules that apply to the
+operation or to all actions, evaluated at the effective time) with its
+feature type, algorithm, action, level, `from` time, override flag, origin
+and source.
+
+With `--algorithm`, the command explains the decision for that algorithm:
+
+----
+operation: encrypt
+time: 1800000000
+algorithm: CAST5
+type: cipher
+decision: rejected
+level: insecure
+rule: cipher CAST5 action=encrypt level=insecure from=1727730000 override=no
+origin: built-in
+source: default
+----
+
+The `decision` line is `allowed` at the default level and `rejected` when a
+rule marks the algorithm `insecure` or `prohibited`. The `rule`, `origin` and
+`source` lines name the firing rule and where it came from; when no rule
+matches they are `none`. `--current-time` selects the time used to evaluate
+time-based rules, and `--policy-file` or the environment variables below add
+rules to the active profile before the report is produced.
+
+When an operation is rejected by the security policy, the `rnp` error message
+includes a hint pointing to the explanation:
+
+----
+Hint: run 'rnp --explain-policy --operation sign --algorithm MD5' to see the security policy rule in effect.
+----
+
+Applications can produce the same report through
+`rnp_explain_security_policy()` and can enumerate the recorded decisions with
+`rnp_get_security_decision_count()` and `rnp_get_security_decision_at()`.
+
+=== Declarative policy files
+
+A declarative policy file sets rules per action and algorithm. It is loaded
+on top of the built-in profile rules (it does not replace them) through
+`rnp --policy-file FILE` or `rnp_load_security_policy_file()`. When no
+policy file is given, behaviour is unchanged.
+
+The file is a JSON object with an optional `version` (must be `1` when
+present) and a `rules` array:
+
+[source,json]
+----
+{
+  "version": 1,
+  "rules": [
+    {
+      "type": "cipher",
+      "algorithm": "CAST5",
+      "action": "encrypt",
+      "level": "prohibited",
+      "from": 1727730000,
+      "override": false
+    },
+    {
+      "type": "hash",
+      "algorithm": "MD5",
+      "action": "sign-data",
+      "level": "default",
+      "override": true
+    },
+    {
+      "algorithm": "RSA",
+      "action": "generate-key",
+      "level": "prohibited"
+    }
+  ]
+}
+----
+
+Each rule object accepts the following fields:
+
+[cols="1,1,3",options="header"]
+|===
+| Field | Required | Meaning
+| `algorithm` | yes | Algorithm name from the algorithm registry (for example
+  `SHA1`, `CAST5`, `RSA`, `ML-DSA-65+ED25519`), matched case-insensitively.
+  Unknown names are rejected.
+| `type` | no | Feature type: `hash`, `cipher` (alias `symmetric`) or
+  `public-key`. Inferred from the algorithm when omitted; when present it
+  must match the algorithm's registry type.
+| `action` | no | Action the rule applies to: `any` (default), `verify-key`,
+  `verify-data`, `sign-key`, `sign-data`, `encrypt`, `decrypt` or
+  `generate-key`. The aliases `sign`, `verify`, `generate` and
+  `key-generation` are accepted. Unknown actions are rejected.
+| `level` | yes | `prohibited` (alias `disabled`), `insecure` or `default`.
+  Unknown levels are rejected.
+| `from` | no | Unix timestamp from which the rule is active (default `0`, a
+  non-negative integer).
+| `override` | no | Boolean (default `false`). An override rule takes
+  precedence over all other rules for the feature, as for
+  `RNP_SECURITY_OVERRIDE`, and can relax a `prohibited` rule or re-enable an
+  algorithm for a specific action.
+|===
+
+Unknown fields, wrong value types, missing required fields, unknown
+algorithms, unknown actions or levels, and malformed JSON are rejected at
+load time with a diagnostic message naming the offending rule. The policy is
+validated completely before any rule is added, so a failed load leaves the
+active profile unchanged. Rules loaded from a policy file carry the
+`policy-file` origin and the file path as their source.
+
+Two environment variables load policy files or inline JSON automatically when
+an `rnp` security context is created, with the `environment` origin:
+
+* `RNP_SECURITY_POLICY_FILE`: path to a policy JSON file.
+* `RNP_SECURITY_POLICY`: inline JSON policy object (or a path to a policy
+  file when the value does not start with `{`).
+
+An invalid environment policy is rejected when the security context is
+created; the diagnostic is available through
+`rnp_get_last_security_policy_error()` and is printed by the `rnp` CLI.
+
+The FFI loader returns detailed diagnostics through its optional `error`
+buffer:
+
+[source,c]
+----
+#include <rnp/rnp.h>
+
+char *error = NULL;
+rnp_result_t ret = rnp_load_security_policy_file(ffi, "policy.json", &error);
+if (ret != RNP_SUCCESS) {
+    fprintf(stderr, "policy error: %s\n", error ? error : "unknown");
+    rnp_buffer_destroy(error);
+}
+----
+
+To tag rules added programmatically, use `rnp_add_security_rule_with_origin()`
+with one of the `RNP_SECURITY_ORIGIN_*` values, or
+`rnp_ffi_set_security_preset_with_origin()`. Query a rule's origin with
+`rnp_get_security_rule_origin_at()`.
+
 === Post-quantum security presets
 
 Three named presets classify public-key algorithms by the algorithm

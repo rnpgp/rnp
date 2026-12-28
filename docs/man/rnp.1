@@ -129,6 +129,11 @@ Displays version information. No options are expected.
 .RS 4
 Prints the algorithm capability report for this build as a JSON document to the stdout: one entry per known algorithm with its type, OpenPGP algorithm identifier(s) and the specification assigning them, backend availability, build gates, policy status and NIST quantum security level. No options are expected.
 .RE
+.sp
+\fB\-\-explain\-policy\fP \fB\-\-operation\fP \fIOP\fP [\fB\-\-algorithm\fP \fIALG\fP]
+.RS 4
+Prints the security policy rules in effect for the operation \fIOP\fP (\fIsign\fP, \fIverify\fP, \fIencrypt\fP, \fIdecrypt\fP or \fIgenerate\-key\fP, with \fIsign\-data\fP, \fIsign\-key\fP, \fIverify\-data\fP and \fIverify\-key\fP available for the specific actions) together with the origin of each rule. With \fB\-\-algorithm\fP, prints the decision for that algorithm and names the firing rule and its origin, which explains a specific rejection. Use \fB\-\-current\-time\fP to evaluate the policy at a chosen time, and \fB\-\-policy\-file\fP (or an environment policy) to include additional rules in the report.
+.RE
 .SS "ENCRYPTION AND SIGNING"
 .sp
 \fB\-e\fP, \fB\-\-encrypt\fP
@@ -695,6 +700,21 @@ Skip keys and signatures which fail to parse while loading keyrings or the key f
 .sp
 By default \fBrnp\fP fails the operation when a keyring contains malformed material. Note that keys with an unknown or unsupported\-in\-this\-build public key algorithm are always skipped (primary keys with all of their user ids and subkeys, or the unsupported subkey alone), regardless of this option. See \fBrnpkeys(1)\fP for the equivalent option used during key import.
 .RE
+.sp
+\fB\-\-policy\-file\fP \fIFILE\fP
+.RS 4
+Load additional security rules from a declarative JSON policy file. The rules are added to the built\-in profile rules and tagged with the \fIpolicy\-file\fP origin. The file is validated completely when loaded: malformed JSON, unknown fields, unknown algorithms, actions or levels, and invalid values are rejected with an error before any rule is applied. The file format and the rule origins are documented in the security chapter of the RNP documentation.
+.RE
+.sp
+\fB\-\-operation\fP \fIOP\fP
+.RS 4
+Selects the operation to explain with \fB\-\-explain\-policy\fP: \fIsign\fP, \fIverify\fP, \fIencrypt\fP, \fIdecrypt\fP or \fIgenerate\-key\fP. The specific \fIsign\-data\fP, \fIsign\-key\fP, \fIverify\-data\fP and \fIverify\-key\fP actions are also accepted.
+.RE
+.sp
+\fB\-\-algorithm\fP \fIALG\fP
+.RS 4
+Selects the algorithm to explain with \fB\-\-explain\-policy\fP, for example \fISHA1\fP, \fICAST5\fP or \fIRSA\fP. The report names the firing rule, its origin and the resulting decision.
+.RE
 .SS "Option summary"
 .sp
 \fB\-h\fP, \fB\-\-help\fP
@@ -710,6 +730,11 @@ Print RNP version information.
 \fB\-\-capabilities\fP
 .RS 4
 Print the algorithm capability report as JSON.
+.RE
+.sp
+\fB\-\-explain\-policy\fP
+.RS 4
+Explain the security policy rules in effect for an operation.
 .RE
 .sp
 \fB\-e\fP, \fB\-\-encrypt\fP
@@ -1000,6 +1025,21 @@ Skip keys/signatures which fail to parse during keyring loading.
 \fB\-\-security\-profile\fP preset
 .RS 4
 Apply a post\-quantum security preset: classical, hybrid or pq\-only.
+.RE
+.sp
+\fB\-\-policy\-file\fP file
+.RS 4
+Load additional security rules from a JSON policy file.
+.RE
+.sp
+\fB\-\-operation\fP op
+.RS 4
+Operation to explain with \-\-explain\-policy: sign, verify, encrypt, decrypt or generate\-key.
+.RE
+.sp
+\fB\-\-algorithm\fP alg
+.RS 4
+Algorithm to explain with \-\-explain\-policy.
 .RE
 .sp
 \fB\-\-allow\-old\-ciphers\fP

@@ -32,6 +32,7 @@
 #include "crypto/alg_registry.h"
 #include "rnp_tests.h"
 #include "sec_profile.hpp"
+#include "sec_policy.hpp"
 #include "support.h"
 
 static rnp::SecurityRule
@@ -460,4 +461,573 @@ TEST_F(rnp_tests, test_security_profile_policy_status)
         }
         assert_int_equal(disabled, rnp::builtin_fips_prohibited(info.name));
     }
+}
+
+TEST_F(rnp_tests, test_security_profile_origins_and_decisions)
+{
+    auto def = rnp::compile_security_profile(rnp::BuiltinProfile::Default);
+    bool found_sha1 = false;
+    for (const auto &rule : def.rules()) {
+        assert_int_equal(rule.origin, rnp::RuleOrigin::Builtin);
+        assert_string_equal(rule.source.c_str(), "default");
+        if ((rule.type == rnp::FeatureType::Hash) && (rule.feature == PGP_HASH_SHA1) &&
+            (rule.action == rnp::SecurityAction::VerifyData)) {
+            found_sha1 = true;
+        }
+    }
+    assert_true(found_sha1);
+
+    auto fips = rnp::compile_security_profile(rnp::BuiltinProfile::Fips);
+    bool found_fips_md5 = false;
+    bool found_default_sha1 = false;
+    for (const auto &rule : fips.rules()) {
+        if (rule.origin == rnp::RuleOrigin::Fips) {
+            assert_string_equal(rule.source.c_str(), "fips");
+            if ((rule.type == rnp::FeatureType::Hash) && (rule.feature == PGP_HASH_MD5)) {
+                found_fips_md5 = true;
+            }
+        } else {
+            assert_int_equal(rule.origin, rnp::RuleOrigin::Builtin);
+            assert_string_equal(rule.source.c_str(), "default");
+            if ((rule.type == rnp::FeatureType::Hash) && (rule.feature == PGP_HASH_SHA1) &&
+                (rule.action == rnp::SecurityAction::VerifyData)) {
+                found_default_sha1 = true;
+            }
+        }
+    }
+    assert_true(found_fips_md5);
+    assert_true(found_default_sha1);
+
+    /* level() records the decision with the firing rule's origin; evaluate()
+     * does not. */
+    rnp::SecurityProfile profile;
+    profile.add_rule(make_security_rule(
+      rnp::FeatureType::Hash, PGP_HASH_MD5, rnp::SecurityLevel::Insecure, 1325376000));
+    assert_int_equal(profile.decisions().size(), 0);
+    auto eval = profile.evaluate(
+      rnp::FeatureType::Hash, PGP_HASH_MD5, 1800000000, rnp::SecurityAction::SignData);
+    assert_true(eval.matched);
+    assert_int_equal(eval.level, rnp::SecurityLevel::Insecure);
+    assert_int_equal(eval.origin, rnp::RuleOrigin::Builtin);
+    assert_int_equal(profile.decisions().size(), 0);
+    assert_int_equal(
+      profile.level(
+        rnp::FeatureType::Hash, PGP_HASH_MD5, 1800000000, rnp::SecurityAction::SignData),
+      rnp::SecurityLevel::Insecure);
+    assert_int_equal(profile.decisions().size(), 1);
+    const auto &decision = profile.decisions().back();
+    assert_true(decision.matched);
+    assert_int_equal(decision.action, rnp::SecurityAction::SignData);
+    assert_int_equal(decision.rule_action, rnp::SecurityAction::Any);
+    assert_int_equal(decision.level, rnp::SecurityLevel::Insecure);
+    assert_int_equal(decision.rule_from, 1325376000u);
+    profile.clear_decisions();
+    assert_int_equal(profile.decisions().size(), 0);
+
+    /* Preset rules carry the requested origin and source. */
+    rnp::SecurityProfile preset;
+    assert_true(preset.set_preset(
+      rnp::SecurityPreset::Classical, rnp::RuleOrigin::Environment, "test-preset"));
+    assert_greater_than((int) preset.rules().size(), 0);
+    for (const auto &rule : preset.rules()) {
+        assert_int_equal(rule.origin, rnp::RuleOrigin::Environment);
+        assert_string_equal(rule.source.c_str(), "test-preset");
+    }
+}
+
+TEST_F(rnp_tests, test_security_policy_parse_and_errors)
+{
+    const char *valid =
+      "{\"version\":1,\"rules\":["
+      "{\"type\":\"cipher\",\"algorithm\":\"CAST5\",\"action\":\"encrypt\","
+      "\"level\":\"prohibited\",\"from\":1727730000},"
+      "{\"algorithm\":\"MD5\",\"action\":\"sign-data\",\"level\":\"default\","
+      "\"override\":true},"
+      "{\"algorithm\":\"RSA\",\"action\":\"generate-key\",\"level\":\"insecure\"}]}";
+    std::vector<rnp::SecurityRule> rules;
+    std::string                    error;
+    assert_rnp_success(rnp::parse_security_policy_json(
+      valid, rnp::RuleOrigin::PolicyFile, "test.json", rules, error));
+    assert_true(error.empty());
+    assert_int_equal(rules.size(), 3);
+    assert_int_equal(rules[0].type, rnp::FeatureType::Cipher);
+    assert_int_equal(rules[0].feature, PGP_SA_CAST5);
+    assert_int_equal(rules[0].action, rnp::SecurityAction::Encrypt);
+    assert_int_equal(rules[0].level, rnp::SecurityLevel::Disabled);
+    assert_int_equal(rules[0].from, 1727730000u);
+    assert_int_equal(rules[0].origin, rnp::RuleOrigin::PolicyFile);
+    assert_string_equal(rules[0].source.c_str(), "test.json");
+    assert_int_equal(rules[1].type, rnp::FeatureType::Hash);
+    assert_int_equal(rules[1].feature, PGP_HASH_MD5);
+    assert_true(rules[1].override);
+    assert_int_equal(rules[1].level, rnp::SecurityLevel::Default);
+    assert_int_equal(rules[2].type, rnp::FeatureType::PublicKey);
+    assert_int_equal(rules[2].feature, PGP_PKA_RSA);
+    assert_int_equal(rules[2].action, rnp::SecurityAction::GenerateKey);
+    assert_int_equal(rules[2].level, rnp::SecurityLevel::Insecure);
+
+    struct BadCase {
+        const char *json;
+        const char *expected;
+    } bad[] = {
+      {"{\"rules\":[{\"algorithm\":\"BOGUS\",\"level\":\"insecure\"}]}", "unknown algorithm"},
+      {"{\"rules\":[{\"algorithm\":\"MD5\",\"level\":\"bogus\"}]}", "unknown level"},
+      {"{\"rules\":[{\"algorithm\":\"MD5\",\"level\":\"insecure\",\"action\":\"bogus\"}]}",
+       "unknown action"},
+      {"{\"rules\":[{\"algorithm\":\"MD5\",\"level\":\"insecure\",\"bogus\":1}]}",
+       "unknown field"},
+      {"{\"rules\":[{\"algorithm\":\"MD5\",\"level\":\"insecure\",\"type\":\"cipher\"}]}",
+       "does not match"},
+      {"{\"rules\":[{\"algorithm\":\"MD5\",\"level\":\"insecure\",\"type\":\"bogus\"}]}",
+       "unknown type"},
+      {"{\"version\":2,\"rules\":[]}", "unsupported policy version"},
+      {"{\"rules\":{}}", "must be an array"},
+      {"{\"rules\":[]", "invalid JSON"},
+      {"{\"bogus\":1,\"rules\":[]}", "unknown top-level field"},
+      {"{\"rules\":[\"x\"]}", "must be a JSON object"},
+      {"{\"rules\":[{\"algorithm\":\"MD5\",\"level\":\"insecure\",\"from\":-1}]}",
+       "'from' must be"},
+      {"{\"rules\":[{\"algorithm\":\"MD5\",\"level\":\"insecure\",\"override\":\"yes\"}]}",
+       "'override' must be"},
+      {"{\"rules\":[{\"algorithm\":\"MD5\"}]}", "missing or invalid 'level'"},
+      {"{\"rules\":[{\"level\":\"insecure\"}]}", "missing or invalid 'algorithm'"},
+      {"[]", "must be a JSON object"},
+    };
+    for (const auto &entry : bad) {
+        std::vector<rnp::SecurityRule> parsed;
+        std::string                    err;
+        assert_rnp_failure(rnp::parse_security_policy_json(
+          entry.json, rnp::RuleOrigin::PolicyFile, "bad.json", parsed, err));
+        EXPECT_NE(err.find(entry.expected), std::string::npos) << entry.json << " -> " << err;
+        EXPECT_TRUE(parsed.empty()) << entry.json;
+    }
+
+    std::string                    path = rnp::path::append(m_dir, "missing-policy.json");
+    std::vector<rnp::SecurityRule> loaded;
+    assert_rnp_failure(
+      rnp::load_security_policy_file(path, rnp::RuleOrigin::PolicyFile, loaded, error));
+    EXPECT_NE(error.find("cannot open policy file"), std::string::npos);
+}
+
+TEST_F(rnp_tests, test_ffi_security_policy_file)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    char *policy_err = NULL;
+    assert_rnp_success(rnp_get_last_security_policy_error(&policy_err));
+    assert_non_null(policy_err);
+    assert_string_equal(policy_err, "");
+    rnp_buffer_destroy(policy_err);
+    assert_rnp_failure(rnp_get_last_security_policy_error(NULL));
+    size_t initial = 0;
+    assert_rnp_success(rnp_get_security_rule_count(ffi, &initial));
+
+    const char *policy =
+      "{\"version\":1,\"rules\":["
+      "{\"algorithm\":\"CAST5\",\"action\":\"encrypt\",\"level\":\"prohibited\"},"
+      "{\"type\":\"hash\",\"algorithm\":\"MD5\",\"action\":\"sign-data\","
+      "\"level\":\"default\",\"override\":true},"
+      "{\"algorithm\":\"RSA\",\"action\":\"generate-key\",\"level\":\"prohibited\"},"
+      "{\"algorithm\":\"MD5\",\"action\":\"encrypt\",\"level\":\"default\","
+      "\"override\":true},"
+      "{\"algorithm\":\"AES128\",\"action\":\"encrypt\",\"level\":\"prohibited\"}]}";
+    std::string path = rnp::path::append(m_dir, "policy.json");
+    str_to_file(path, policy);
+    char *error = NULL;
+    assert_rnp_success(rnp_load_security_policy_file(ffi, path.c_str(), &error));
+    assert_null(error);
+    size_t count = 0;
+    assert_rnp_success(rnp_get_security_rule_count(ffi, &count));
+    assert_int_equal(count, initial + 5);
+
+    const uint64_t now = 1800000000;
+    uint32_t       flags = RNP_SECURITY_ENCRYPT;
+    uint32_t       level = RNP_SECURITY_DEFAULT;
+    uint64_t       from = 0;
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_SYMM_ALG, "CAST5", now, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+    flags = RNP_SECURITY_DECRYPT;
+    level = RNP_SECURITY_DEFAULT;
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_SYMM_ALG, "CAST5", now, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_DEFAULT);
+
+    flags = RNP_SECURITY_SIGN_DATA;
+    level = RNP_SECURITY_DEFAULT;
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_HASH_ALG, "MD5", now, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_DEFAULT);
+    assert_int_equal(flags & RNP_SECURITY_OVERRIDE, RNP_SECURITY_OVERRIDE);
+    flags = RNP_SECURITY_VERIFY_DATA;
+    level = RNP_SECURITY_DEFAULT;
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_HASH_ALG, "MD5", now, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_INSECURE);
+
+    flags = RNP_SECURITY_GENERATE_KEY;
+    level = RNP_SECURITY_DEFAULT;
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_PK_ALG, "RSA", now, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+
+    flags = RNP_SECURITY_ENCRYPT;
+    level = RNP_SECURITY_DEFAULT;
+    assert_rnp_success(
+      rnp_get_security_rule(ffi, RNP_FEATURE_SYMM_ALG, "AES128", now, &flags, &from, &level));
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+
+    /* Rule origins: the built-in rows stay in place and the policy rules are
+     * tagged with the policy-file origin and source path. */
+    size_t policy_rules = 0;
+    for (size_t idx = 0; idx < count; idx++) {
+        char *origin = NULL;
+        char *source = NULL;
+        assert_rnp_success(rnp_get_security_rule_origin_at(ffi, idx, &origin, &source));
+        assert_non_null(origin);
+        assert_non_null(source);
+        std::string orig(origin);
+        std::string src(source);
+        rnp_buffer_destroy(origin);
+        rnp_buffer_destroy(source);
+        if (orig == "policy-file") {
+            policy_rules++;
+            assert_string_equal(src.c_str(), path.c_str());
+        } else {
+            assert_string_equal(orig.c_str(), "built-in");
+            assert_string_equal(src.c_str(), "default");
+        }
+    }
+    assert_int_equal(policy_rules, 5);
+    assert_rnp_failure(rnp_get_security_rule_origin_at(ffi, count, NULL, NULL));
+
+    /* Invalid policy files are rejected and leave the profile unchanged. */
+    const char *bad_rules[] = {
+      "{\"rules\":[{\"algorithm\":\"BOGUS\",\"level\":\"insecure\"}]}",
+      "{\"rules\":[{\"algorithm\":\"MD5\",\"level\":\"bogus\"}]}",
+      "{\"rules\":[{\"algorithm\":\"MD5\",\"level\":\"insecure\",\"action\":\"bogus\"}]}",
+      "{\"rules\":",
+    };
+    const char *bad_expected[] = {
+      "unknown algorithm", "unknown level", "unknown action", "invalid JSON"};
+    for (size_t i = 0; i < 4; i++) {
+        std::string bad_path = rnp::path::append(m_dir, "bad-policy.json");
+        str_to_file(bad_path, bad_rules[i]);
+        char *err = NULL;
+        assert_rnp_failure(rnp_load_security_policy_file(ffi, bad_path.c_str(), &err));
+        assert_non_null(err);
+        EXPECT_NE(std::string(err).find(bad_expected[i]), std::string::npos) << err;
+        rnp_buffer_destroy(err);
+        size_t after = 0;
+        assert_rnp_success(rnp_get_security_rule_count(ffi, &after));
+        assert_int_equal(after, count);
+    }
+
+    /* Adding rules with an explicit origin and preset tagging. */
+    assert_rnp_failure(rnp_add_security_rule_with_origin(ffi,
+                                                         RNP_FEATURE_PK_ALG,
+                                                         "ECDSA",
+                                                         RNP_SECURITY_SIGN_DATA,
+                                                         0,
+                                                         RNP_SECURITY_DEFAULT,
+                                                         RNP_SECURITY_ORIGIN_BUILTIN,
+                                                         "test"));
+    assert_rnp_success(rnp_add_security_rule_with_origin(ffi,
+                                                         RNP_FEATURE_PK_ALG,
+                                                         "ECDSA",
+                                                         RNP_SECURITY_SIGN_DATA,
+                                                         0,
+                                                         RNP_SECURITY_DEFAULT,
+                                                         RNP_SECURITY_ORIGIN_ADMIN_SET,
+                                                         "admin-test"));
+    assert_rnp_success(rnp_get_security_rule_count(ffi, &count));
+    char *origin = NULL;
+    char *source = NULL;
+    assert_rnp_success(rnp_get_security_rule_origin_at(ffi, count - 1, &origin, &source));
+    assert_string_equal(origin, "admin-set");
+    assert_string_equal(source, "admin-test");
+    rnp_buffer_destroy(origin);
+    rnp_buffer_destroy(source);
+    origin = NULL;
+    source = NULL;
+
+    size_t before_preset = count;
+    assert_rnp_failure(rnp_ffi_set_security_preset_with_origin(
+      ffi, RNP_SECURITY_PRESET_CLASSICAL, RNP_SECURITY_ORIGIN_BUILTIN, "test"));
+    assert_rnp_success(rnp_ffi_set_security_preset_with_origin(ffi,
+                                                               RNP_SECURITY_PRESET_CLASSICAL,
+                                                               RNP_SECURITY_ORIGIN_ENVIRONMENT,
+                                                               "--security-profile"));
+    assert_rnp_success(rnp_get_security_rule_count(ffi, &count));
+    assert_greater_than((int) count, (int) before_preset);
+    bool found_env = false;
+    for (size_t idx = before_preset; idx < count; idx++) {
+        assert_rnp_success(rnp_get_security_rule_origin_at(ffi, idx, &origin, &source));
+        if ((std::string(origin) == "environment") &&
+            (std::string(source) == "--security-profile")) {
+            found_env = true;
+        }
+        rnp_buffer_destroy(origin);
+        rnp_buffer_destroy(source);
+        origin = NULL;
+        source = NULL;
+    }
+    assert_true(found_env);
+
+    /* The loaded policy tightens AES128 encryption and loosens MD5 for the
+     * encryption action, as observed by an actual operation check. */
+    rnp_input_t  input = NULL;
+    rnp_output_t output = NULL;
+    const char * data = "policy operation test";
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) data, strlen(data), true));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    rnp_op_encrypt_t op = NULL;
+    assert_rnp_success(rnp_op_encrypt_create(&op, ffi, input, output));
+    assert_rnp_failure(rnp_op_encrypt_add_password(op, "password", "SHA256", 0, "AES128"));
+    assert_rnp_success(rnp_op_encrypt_add_password(op, "password", "MD5", 0, "AES256"));
+    rnp_op_encrypt_destroy(op);
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, test_ffi_security_policy_explain_matrix)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(rnp_set_timestamp(ffi, 1800000000));
+
+    const char *policy =
+      "{\"version\":1,\"rules\":["
+      "{\"algorithm\":\"CAST5\",\"action\":\"decrypt\",\"level\":\"prohibited\"}]}";
+    std::string path = rnp::path::append(m_dir, "explain-policy.json");
+    str_to_file(path, policy);
+    char *error = NULL;
+    assert_rnp_success(rnp_load_security_policy_file(ffi, path.c_str(), &error));
+    assert_null(error);
+    assert_rnp_success(rnp_add_security_rule_with_origin(ffi,
+                                                         RNP_FEATURE_PK_ALG,
+                                                         "RSA",
+                                                         RNP_SECURITY_GENERATE_KEY,
+                                                         0,
+                                                         RNP_SECURITY_PROHIBITED,
+                                                         RNP_SECURITY_ORIGIN_ADMIN_SET,
+                                                         "admin-test"));
+    assert_rnp_success(
+      rnp_add_security_rule_with_origin(ffi,
+                                        RNP_FEATURE_HASH_ALG,
+                                        "SHA1",
+                                        RNP_SECURITY_OVERRIDE | RNP_SECURITY_SIGN_DATA,
+                                        1800000000,
+                                        RNP_SECURITY_DEFAULT,
+                                        RNP_SECURITY_ORIGIN_ENVIRONMENT,
+                                        "--allow-weak-hash"));
+
+    struct ExplainRow {
+        const char *operation;
+        const char *algorithm;
+        const char *decision;
+        const char *level;
+        const char *origin;
+    };
+    ExplainRow rows[] = {
+      {"sign", "MD5", "rejected", "insecure", "built-in"},
+      {"verify", "MD5", "rejected", "insecure", "built-in"},
+      {"encrypt", "CAST5", "rejected", "insecure", "built-in"},
+      {"decrypt", "CAST5", "rejected", "prohibited", "policy-file"},
+      {"generate-key", "RSA", "rejected", "prohibited", "admin-set"},
+      {"sign", "SHA1", "allowed", "default", "environment"},
+    };
+    for (const auto &row : rows) {
+        char *report = NULL;
+        char *err = NULL;
+        assert_rnp_success(
+          rnp_explain_security_policy(ffi, row.operation, row.algorithm, &report, &err));
+        assert_null(err);
+        assert_non_null(report);
+        std::string text(report);
+        rnp_buffer_destroy(report);
+        std::string label = std::string(row.operation) + "/" + row.algorithm + ": ";
+        EXPECT_NE(text.find("operation: "), std::string::npos) << label << text;
+        EXPECT_NE(text.find(std::string("algorithm: ") + row.algorithm), std::string::npos)
+          << label << text;
+        EXPECT_NE(text.find(std::string("decision: ") + row.decision), std::string::npos)
+          << label << text;
+        EXPECT_NE(text.find(std::string("level: ") + row.level), std::string::npos)
+          << label << text;
+        EXPECT_NE(text.find(std::string("origin: ") + row.origin), std::string::npos)
+          << label << text;
+        EXPECT_NE(text.find("rule: "), std::string::npos) << label << text;
+    }
+
+    char *report = NULL;
+    char *err = NULL;
+    assert_rnp_success(rnp_explain_security_policy(ffi, "encrypt", NULL, &report, &err));
+    assert_null(err);
+    assert_non_null(report);
+    std::string listed(report);
+    rnp_buffer_destroy(report);
+    EXPECT_NE(listed.find("rules in effect:"), std::string::npos);
+    EXPECT_NE(listed.find("origin=built-in"), std::string::npos);
+    EXPECT_NE(listed.find("CAST5"), std::string::npos);
+
+    assert_rnp_failure(rnp_explain_security_policy(ffi, "bogus", NULL, &report, &err));
+    assert_non_null(err);
+    EXPECT_NE(std::string(err).find("unknown operation"), std::string::npos);
+    rnp_buffer_destroy(err);
+    err = NULL;
+    assert_rnp_failure(rnp_explain_security_policy(ffi, "encrypt", "BOGUS", &report, &err));
+    assert_non_null(err);
+    EXPECT_NE(std::string(err).find("unknown algorithm"), std::string::npos);
+    rnp_buffer_destroy(err);
+    assert_rnp_failure(rnp_explain_security_policy(NULL, "encrypt", NULL, &report, &err));
+    assert_rnp_failure(rnp_explain_security_policy(ffi, NULL, NULL, &report, &err));
+    assert_rnp_failure(rnp_explain_security_policy(ffi, "encrypt", NULL, NULL, &err));
+
+    /* Decisions are recorded for actual checks, with rule origin. */
+    size_t before = 0;
+    assert_rnp_success(rnp_get_security_decision_count(ffi, &before));
+    rnp_input_t  input = NULL;
+    rnp_output_t output = NULL;
+    const char * data = "decision test";
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) data, strlen(data), true));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    rnp_op_encrypt_t op = NULL;
+    assert_rnp_success(rnp_op_encrypt_create(&op, ffi, input, output));
+    assert_rnp_failure(rnp_op_encrypt_add_password(op, "password", "SHA256", 0, "CAST5"));
+    size_t after = 0;
+    assert_rnp_success(rnp_get_security_decision_count(ffi, &after));
+    assert_greater_than((int) after, (int) before);
+    bool found_encrypt_rejection = false;
+    for (size_t idx = before; idx < after; idx++) {
+        char *       operation = NULL;
+        char *       type = NULL;
+        char *       algorithm = NULL;
+        char *       origin = NULL;
+        char *       source = NULL;
+        uint32_t     level = RNP_SECURITY_DEFAULT;
+        uint32_t     flags = 0;
+        uint64_t     from = 0;
+        rnp_result_t ret = rnp_get_security_decision_at(
+          ffi, idx, &operation, &type, &algorithm, &level, &from, &flags, &origin, &source);
+        assert_rnp_success(ret);
+        if (operation && algorithm && (std::string(operation) == "encrypt") &&
+            (std::string(algorithm) == "CAST5") && (level == RNP_SECURITY_INSECURE)) {
+            found_encrypt_rejection = true;
+            assert_string_equal(type, "symmetric");
+            assert_string_equal(origin, "built-in");
+            assert_string_equal(source, "default");
+            assert_int_equal(from, 1727730000u);
+            assert_int_equal(flags & RNP_SECURITY_ENCRYPT, RNP_SECURITY_ENCRYPT);
+        }
+        rnp_buffer_destroy(operation);
+        rnp_buffer_destroy(type);
+        rnp_buffer_destroy(algorithm);
+        rnp_buffer_destroy(origin);
+        rnp_buffer_destroy(source);
+    }
+    assert_true(found_encrypt_rejection);
+    assert_rnp_failure(rnp_get_security_decision_at(
+      ffi, after, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL));
+    assert_rnp_failure(rnp_get_security_decision_count(NULL, NULL));
+    assert_rnp_failure(rnp_get_security_decision_count(ffi, NULL));
+
+    rnp_op_encrypt_destroy(op);
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+
+    /* Key generation rejection records the admin-set rule. */
+    size_t gen_before = 0;
+    assert_rnp_success(rnp_get_security_decision_count(ffi, &gen_before));
+    rnp_op_generate_t gen = NULL;
+    assert_rnp_success(rnp_op_generate_create(&gen, ffi, "RSA"));
+    assert_int_equal(rnp_op_generate_execute(gen), RNP_ERROR_DEPRECATED_ALGORITHM);
+    size_t gen_after = 0;
+    assert_rnp_success(rnp_get_security_decision_count(ffi, &gen_after));
+    bool found_generate = false;
+    for (size_t idx = gen_before; idx < gen_after; idx++) {
+        char *       operation = NULL;
+        char *       algorithm = NULL;
+        char *       origin = NULL;
+        uint32_t     level = RNP_SECURITY_DEFAULT;
+        rnp_result_t ret = rnp_get_security_decision_at(
+          ffi, idx, &operation, NULL, &algorithm, &level, NULL, NULL, &origin, NULL);
+        assert_rnp_success(ret);
+        if (operation && algorithm && (std::string(operation) == "generate-key") &&
+            (std::string(algorithm) == "RSA") && (level == RNP_SECURITY_PROHIBITED)) {
+            found_generate = true;
+            assert_string_equal(origin, "admin-set");
+        }
+        rnp_buffer_destroy(operation);
+        rnp_buffer_destroy(algorithm);
+        rnp_buffer_destroy(origin);
+    }
+    assert_true(found_generate);
+    rnp_op_generate_destroy(gen);
+
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, test_ffi_security_policy_environment)
+{
+    const char *      old_env = getenv("RNP_SECURITY_POLICY");
+    const bool        had_env = old_env != NULL;
+    const std::string saved = had_env ? old_env : "";
+
+    const char *policy = "{\"rules\":[{\"algorithm\":\"CAST5\",\"action\":\"encrypt\","
+                         "\"level\":\"prohibited\"}]}";
+    setenv("RNP_SECURITY_POLICY", policy, 1);
+    rnp_ffi_t    ffi = NULL;
+    rnp_result_t ret = rnp_ffi_create(&ffi, "GPG", "GPG");
+    if (had_env) {
+        setenv("RNP_SECURITY_POLICY", saved.c_str(), 1);
+    } else {
+        unsetenv("RNP_SECURITY_POLICY");
+    }
+    assert_rnp_success(ret);
+    assert_non_null(ffi);
+
+    uint32_t flags = RNP_SECURITY_ENCRYPT;
+    uint32_t level = RNP_SECURITY_DEFAULT;
+    assert_rnp_success(rnp_get_security_rule(
+      ffi, RNP_FEATURE_SYMM_ALG, "CAST5", 1800000000, &flags, NULL, &level));
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+
+    size_t count = 0;
+    assert_rnp_success(rnp_get_security_rule_count(ffi, &count));
+    bool found_env = false;
+    for (size_t idx = 0; idx < count; idx++) {
+        char *origin = NULL;
+        char *source = NULL;
+        assert_rnp_success(rnp_get_security_rule_origin_at(ffi, idx, &origin, &source));
+        if ((std::string(origin) == "environment") &&
+            (std::string(source) == "RNP_SECURITY_POLICY")) {
+            found_env = true;
+        }
+        rnp_buffer_destroy(origin);
+        rnp_buffer_destroy(source);
+    }
+    assert_true(found_env);
+    rnp_ffi_destroy(ffi);
+
+    /* An invalid environment policy fails creation and reports a clear error. */
+    const char *bad_policy = "{\"rules\":[{\"algorithm\":\"BOGUS\",\"level\":\"insecure\"}]}";
+    setenv("RNP_SECURITY_POLICY", bad_policy, 1);
+    ffi = NULL;
+    ret = rnp_ffi_create(&ffi, "GPG", "GPG");
+    if (had_env) {
+        setenv("RNP_SECURITY_POLICY", saved.c_str(), 1);
+    } else {
+        unsetenv("RNP_SECURITY_POLICY");
+    }
+    assert_rnp_failure(ret);
+    assert_null(ffi);
+    char *err = NULL;
+    assert_rnp_success(rnp_get_last_security_policy_error(&err));
+    assert_non_null(err);
+    EXPECT_NE(std::string(err).find("unknown algorithm 'BOGUS'"), std::string::npos);
+    rnp_buffer_destroy(err);
 }

@@ -176,6 +176,24 @@ typedef uint32_t rnp_result_t;
 #define RNP_SECURITY_PRESET_PQ_ONLY (2U)
 
 /**
+ * Rule origins recorded alongside security rules and decisions.
+ *
+ *  - RNP_SECURITY_ORIGIN_BUILTIN: compiled-in default profile rows.
+ *  - RNP_SECURITY_ORIGIN_FIPS: compiled-in FIPS profile rows.
+ *  - RNP_SECURITY_ORIGIN_ENVIRONMENT: process environment rules, including
+ *    RNP_SECURITY_POLICY_FILE / RNP_SECURITY_POLICY and CLI compatibility
+ *    flags such as --allow-weak-hash.
+ *  - RNP_SECURITY_ORIGIN_ADMIN_SET: rules added at runtime through the FFI.
+ *  - RNP_SECURITY_ORIGIN_POLICY_FILE: rules loaded from a declarative
+ *    policy file.
+ */
+#define RNP_SECURITY_ORIGIN_BUILTIN (0U)
+#define RNP_SECURITY_ORIGIN_FIPS (1U)
+#define RNP_SECURITY_ORIGIN_ENVIRONMENT (2U)
+#define RNP_SECURITY_ORIGIN_ADMIN_SET (3U)
+#define RNP_SECURITY_ORIGIN_POLICY_FILE (4U)
+
+/**
  * Encryption flags
  */
 #define RNP_ENCRYPT_NOWRAP (1U << 0)
@@ -1006,6 +1024,172 @@ RNP_API rnp_result_t rnp_get_security_rule_at(rnp_ffi_t ffi,
                                               uint32_t *flags);
 
 /**
+ * @brief Add a security rule and tag its origin.
+ *
+ * Behaves like rnp_add_security_rule(), but records the supplied origin and
+ * human-readable source (for example "--allow-old-ciphers" or a policy file
+ * path) on the rule. The origin values are RNP_SECURITY_ORIGIN_*; the
+ * built-in and FIPS origins are reserved for compiled-in profiles.
+ *
+ * @param ffi initialized FFI object.
+ * @param type feature type (RNP_FEATURE_HASH_ALG, RNP_FEATURE_SYMM_ALG or
+ *             RNP_FEATURE_PK_ALG).
+ * @param name feature name, e.g. "SHA1".
+ * @param flags rule flags, as for rnp_add_security_rule().
+ * @param from timestamp from which the rule is active.
+ * @param level security level (RNP_SECURITY_PROHIBITED, RNP_SECURITY_INSECURE
+ *              or RNP_SECURITY_DEFAULT).
+ * @param origin one of the RNP_SECURITY_ORIGIN_* values.
+ * @param source optional human-readable source description; may be NULL.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi, type or name
+ *         is NULL, or RNP_ERROR_BAD_PARAMETERS if the feature, level, flags or
+ *         origin is invalid.
+ */
+RNP_API rnp_result_t rnp_add_security_rule_with_origin(rnp_ffi_t   ffi,
+                                                       const char *type,
+                                                       const char *name,
+                                                       uint32_t    flags,
+                                                       uint64_t    from,
+                                                       uint32_t    level,
+                                                       uint32_t    origin,
+                                                       const char *source);
+
+/**
+ * @brief Get the origin of a security rule by index.
+ *
+ * Use with rnp_get_security_rule_count()/rnp_get_security_rule_at() to
+ * enumerate the rule table together with rule provenance. Both output
+ * strings are owned by the caller and must be freed with
+ * rnp_buffer_destroy().
+ *
+ * @param ffi initialized FFI object.
+ * @param idx rule index (0-based).
+ * @param origin on success, one of "built-in", "fips", "environment",
+ *               "admin-set" or "policy-file". May be NULL.
+ * @param source on success, the rule source (profile name, option, environment
+ *               variable, policy file path or API name); empty when unset.
+ *               May be NULL.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi is NULL, or
+ *         RNP_ERROR_BAD_PARAMETERS if idx is out of range.
+ */
+RNP_API rnp_result_t rnp_get_security_rule_origin_at(rnp_ffi_t ffi,
+                                                     size_t    idx,
+                                                     char **   origin,
+                                                     char **   source);
+
+/**
+ * @brief Load security rules from a declarative JSON policy file.
+ *
+ * The policy is parsed and validated completely before any rule is added, so
+ * a failed load leaves the active profile unchanged. Rules are added on top
+ * of the built-in profile rules and are tagged with the "policy-file" origin.
+ * The file format is documented in docs/security.adoc.
+ *
+ * @param ffi initialized FFI object, cannot be NULL.
+ * @param path path to the policy file, cannot be NULL.
+ * @param error optional; on failure receives a newly allocated diagnostic
+ *              message that must be freed with rnp_buffer_destroy().
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi or path is
+ *         NULL, RNP_ERROR_READ if the file cannot be read,
+ *         RNP_ERROR_BAD_FORMAT for invalid JSON, or
+ *         RNP_ERROR_BAD_PARAMETERS for an unknown or invalid rule.
+ */
+RNP_API rnp_result_t rnp_load_security_policy_file(rnp_ffi_t   ffi,
+                                                   const char *path,
+                                                   char **     error);
+
+/**
+ * @brief Get the last environment policy load error.
+ *
+ * When a security context cannot be created because RNP_SECURITY_POLICY_FILE
+ * or RNP_SECURITY_POLICY contains an invalid policy, the diagnostic message
+ * is available here after the failed call (for example after
+ * rnp_ffi_create() returns an error). The error is per thread and cleared on
+ * the next successful environment policy load.
+ *
+ * @param error on success receives the error message (empty when none);
+ *              free with rnp_buffer_destroy().
+ * @return RNP_SUCCESS on success, or RNP_ERROR_NULL_POINTER if error is NULL.
+ */
+RNP_API rnp_result_t rnp_get_last_security_policy_error(char **error);
+
+/**
+ * @brief Explain the security policy in effect for an operation.
+ *
+ * With a NULL or empty algorithm, the report lists the rules in effect for
+ * the operation with their origin. With an algorithm, the report gives the
+ * decision for that operation and algorithm and names the firing rule and its
+ * origin.
+ *
+ * @param ffi initialized FFI object, cannot be NULL.
+ * @param operation one of "sign", "verify", "encrypt", "decrypt",
+ *                  "generate-key", or the specific "sign-data", "sign-key",
+ *                  "verify-data" and "verify-key" actions.
+ * @param algorithm optional algorithm name; NULL or empty lists all rules.
+ * @param report on success receives the report text; free with
+ *               rnp_buffer_destroy().
+ * @param error optional; on failure receives a newly allocated diagnostic
+ *              message; free with rnp_buffer_destroy().
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi, operation or
+ *         report is NULL, or RNP_ERROR_BAD_PARAMETERS for an unknown operation
+ *         or algorithm.
+ */
+RNP_API rnp_result_t rnp_explain_security_policy(
+  rnp_ffi_t ffi, const char *operation, const char *algorithm, char **report, char **error);
+
+/**
+ * @brief Get the number of security decisions recorded by this FFI.
+ *
+ * Every decision taken through the active security profile (sign, verify,
+ * encrypt, decrypt and key generation checks) records the feature, action,
+ * effective level, and the matching rule and origin. The log is bounded and
+ * keeps the most recent decisions.
+ *
+ * @param ffi initialized FFI object, cannot be NULL.
+ * @param count on success, number of recorded decisions.
+ * @return RNP_SUCCESS on success.
+ */
+RNP_API rnp_result_t rnp_get_security_decision_count(rnp_ffi_t ffi, size_t *count);
+
+/**
+ * @brief Get a recorded security decision by index.
+ *
+ * Use with rnp_get_security_decision_count() to enumerate decisions in
+ * chronological order. String outputs are owned by the caller and must be
+ * freed with rnp_buffer_destroy().
+ *
+ * @param ffi initialized FFI object, cannot be NULL.
+ * @param idx decision index (0-based).
+ * @param operation on success, the queried action ("sign-data", "encrypt",
+ *                  etc.). May be NULL.
+ * @param type on success, feature type ("hash", "symmetric", "public-key").
+ *             May be NULL.
+ * @param algorithm on success, feature name. May be NULL.
+ * @param level on success, effective security level (RNP_SECURITY_PROHIBITED,
+ *              RNP_SECURITY_INSECURE or RNP_SECURITY_DEFAULT). May be NULL.
+ * @param from on success, the firing rule's start timestamp, or 0 when no
+ *             rule matched. May be NULL.
+ * @param flags on success, the firing rule's flags (RNP_SECURITY_OVERRIDE
+ *              and action flags), or 0 when no rule matched. May be NULL.
+ * @param origin on success, the firing rule's origin name, or "none" when no
+ *               rule matched. May be NULL.
+ * @param source on success, the firing rule's source, or empty when none.
+ *               May be NULL.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi is NULL, or
+ *         RNP_ERROR_BAD_PARAMETERS if idx is out of range.
+ */
+RNP_API rnp_result_t rnp_get_security_decision_at(rnp_ffi_t ffi,
+                                                  size_t    idx,
+                                                  char **   operation,
+                                                  char **   type,
+                                                  char **   algorithm,
+                                                  uint32_t *level,
+                                                  uint64_t *from,
+                                                  uint32_t *flags,
+                                                  char **   origin,
+                                                  char **   source);
+
+/**
  * @brief Apply a named post-quantum security preset to the active security profile.
  *
  * The preset disables public-key algorithms of one class by adding security
@@ -1029,6 +1213,24 @@ RNP_API rnp_result_t rnp_get_security_rule_at(rnp_ffi_t ffi,
  *         RNP_ERROR_BAD_PARAMETERS if the preset is not known.
  */
 RNP_API rnp_result_t rnp_ffi_set_security_preset(rnp_ffi_t ffi, uint32_t preset);
+
+/**
+ * @brief Apply a named security preset and tag the added rules with an origin.
+ *
+ * Same as rnp_ffi_set_security_preset(), but the rules created by the preset
+ * are recorded with the supplied origin (RNP_SECURITY_ORIGIN_*) and source.
+ *
+ * @param ffi initialized FFI object, cannot be NULL.
+ * @param preset one of RNP_SECURITY_PRESET_CLASSICAL, HYBRID or PQ_ONLY.
+ * @param origin one of the RNP_SECURITY_ORIGIN_* values.
+ * @param source optional source description; may be NULL.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi is NULL, or
+ *         RNP_ERROR_BAD_PARAMETERS if the preset or origin is not known.
+ */
+RNP_API rnp_result_t rnp_ffi_set_security_preset_with_origin(rnp_ffi_t   ffi,
+                                                             uint32_t    preset,
+                                                             uint32_t    origin,
+                                                             const char *source);
 
 /**
  * @brief Query whether the library was built with FIPS-compliant defaults.
