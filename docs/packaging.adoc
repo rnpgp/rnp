@@ -324,9 +324,15 @@ The build is driven by two scripts:
   OpenSSL), builds them as static libraries into a temporary prefix,
   builds librnp against that prefix, and stages the resulting headers
   and archives into the tarball layout shown above.
-* `ci/build_prebuilt.ps1` — Windows MSVC. Uses vcpkg's
-  `x64-windows-static` triplet to install the dependency stack, then
-  builds librnp against it via CMake.
+* `ci/build_prebuilt.ps1` — Windows MSVC. Uses vcpkg's static
+  triplets (`x64-windows-static`, `arm64-windows-static`) with the
+  vcpkg baseline pinned in `ci/prebuilt-versions.env`
+  (`VCPKG_COMMIT`) to install the dependency stack, then builds
+  librnp against it via CMake, in a per-target Visual Studio developer
+  environment set up by the launcher. The defaults produce the x64
+  Release bundle the release publishes; `-Arch arm64` (or `all`) and
+  `-Configuration Debug` (or `all`) produce the other bundles, whose
+  names use `aarch64-pc-windows-msvc` and a `-debug` suffix.
 
 The matrix itself lives in `.github/workflows/prebuilt.yml`, a
 reusable workflow with three triggers:
