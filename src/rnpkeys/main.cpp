@@ -97,6 +97,8 @@ handle_keys_option(cli::RnpkeysOptions &opts, const cli::ParsedOption &parsed)
         return set_keys_command(opts, cli::RnpkeysCommand::ShowPhoto);
     case cli::RNPKEYS_CMD_AUDIT:
         return set_keys_command(opts, cli::RnpkeysCommand::Audit);
+    case cli::RNPKEYS_CMD_SPLIT_PASSPHRASE:
+        return set_keys_command(opts, cli::RnpkeysCommand::SplitPassphrase);
 
     case cli::RNPKEYS_OPT_COREDUMPS:
 #ifdef _WIN32
@@ -151,6 +153,15 @@ handle_keys_option(cli::RnpkeysOptions &opts, const cli::ParsedOption &parsed)
         return 0;
     case cli::RNPKEYS_OPT_PASSWORD:
         opts.password.literal = parsed.value;
+        return 0;
+    case cli::RNPKEYS_OPT_SHARES:
+        opts.shares.push_back(parsed.value);
+        return 0;
+    case cli::RNPKEYS_OPT_THRESHOLD:
+        opts.threshold = parsed.int_value;
+        return 0;
+    case cli::RNPKEYS_OPT_SHARE_PASSPHRASE:
+        opts.share_passphrases.push_back(parsed.value);
         return 0;
     case cli::RNPKEYS_OPT_RESULTS:
         opts.results = parsed.value;
@@ -277,6 +288,22 @@ rnpkeys_options_to_cfg(const cli::RnpkeysOptions &opts, rnp_cfg &cfg)
     }
     if (opts.password.fd.present()) {
         cfg.set_int(CFG_PASSFD, opts.password.fd.value());
+    }
+    if (opts.command == cli::RnpkeysCommand::SplitPassphrase) {
+        int count = 0;
+        if (!opts.shares.empty() && rnp::str_to_int(opts.shares[0], count)) {
+            cfg.set_int(CFG_SPLIT_SHARES, count);
+        }
+        if (opts.threshold.present()) {
+            cfg.set_int(CFG_SPLIT_THRESHOLD, opts.threshold.value());
+        }
+    } else {
+        for (const auto &share : opts.shares) {
+            cfg.add_str(CFG_SHARES, share);
+        }
+    }
+    for (const auto &passphrase : opts.share_passphrases) {
+        cfg.add_str(CFG_SHARE_PASSWORDS, passphrase);
     }
     for (const auto &uid : opts.userids.items) {
         cfg.add_str(CFG_USERID, uid);
@@ -410,6 +437,8 @@ keys_command_to_optdefs(cli::RnpkeysCommand cmd)
         return CMD_SHOW_PHOTO;
     case cli::RnpkeysCommand::Audit:
         return CMD_AUDIT;
+    case cli::RnpkeysCommand::SplitPassphrase:
+        return CMD_SPLIT_PASSPHRASE;
     case cli::RnpkeysCommand::Version:
         return CMD_VERSION;
     case cli::RnpkeysCommand::Help:
@@ -521,6 +550,52 @@ rnpkeys_main(int argc, char **argv)
     if (options.command == cli::RnpkeysCommand::Help) {
         print_usage();
         return EXIT_SUCCESS;
+    }
+
+    if (options.command == cli::RnpkeysCommand::SplitPassphrase) {
+        if (options.shares.size() != 1) {
+            ERR_MSG("--split-passphrase requires --shares <count>.");
+            return EXIT_FAILURE;
+        }
+        int count = 0;
+        if (!rnp::str_to_int(options.shares[0], count) || (count < 2) || (count > 255)) {
+            ERR_MSG("Invalid number of shares: %s", options.shares[0].c_str());
+            return EXIT_FAILURE;
+        }
+        if (!options.threshold.present()) {
+            ERR_MSG("--split-passphrase requires --threshold <num>.");
+            return EXIT_FAILURE;
+        }
+        int threshold = options.threshold.value();
+        if ((threshold < 2) || (threshold > count)) {
+            ERR_MSG("Invalid threshold %d: must be between 2 and the number of shares (%d).",
+                    threshold,
+                    count);
+            return EXIT_FAILURE;
+        }
+        if (!options.share_passphrases.empty() && (options.share_passphrases.size() != 1) &&
+            (options.share_passphrases.size() != static_cast<size_t>(count))) {
+            ERR_MSG("--share-passphrase must be given once per share (%d), or once for all "
+                    "shares.",
+                    count);
+            return EXIT_FAILURE;
+        }
+    } else {
+        if (options.threshold.present()) {
+            ERR_MSG("--threshold can only be used with --split-passphrase.");
+            return EXIT_FAILURE;
+        }
+        if (!options.shares.empty()) {
+            std::vector<std::string> remaining;
+            for (const auto &positional : parsed.positionals) {
+                if (cli_rnp_is_share_file(positional)) {
+                    options.shares.push_back(positional);
+                } else {
+                    remaining.push_back(positional);
+                }
+            }
+            parsed.positionals = std::move(remaining);
+        }
     }
 
     cli_rnp_t rnp = {};

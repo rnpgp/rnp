@@ -1,0 +1,241 @@
+= M-of-N passphrase splitting
+:toc:
+
+== Overview
+
+M-of-N passphrase splitting adds shared custody and recovery quorums to
+standard OpenPGP key protection. A secret key is protected by a randomly
+generated unlock secret, and that secret is Shamir-split over GF(256) into N
+share files with threshold M. Any M shares reconstruct the unlock secret and
+unlock the key; any M-1 shares reveal no information about it.
+
+The key itself keeps its standard OpenPGP secret-key protection (S2K with
+CFB or AEAD encryption). Once the unlock secret has been reconstructed, the
+protected key can be read by GnuPG and previous versions of rnp as well as by
+the current tools.
+
+This feature is intended for escrow and key ceremonies: after
+`rnpkeys --split-passphrase` completes, the previous single passphrase is
+replaced by the random unlock secret, so no single custodian can unlock the
+key on their own.
+
+== Ceremony
+
+=== Splitting
+
+The secret key must already exist in the keyring and be protected by a
+passphrase (or be unprotected). `rnpkeys` asks for its current passphrase
+through the normal password sources: `--password`, `--pass-fd`, or an
+interactive prompt.
+
+[source,console]
+----
+rnpkeys --homedir /path/to/keyring \
+        --split-passphrase \
+        --shares 5 --threshold 3 \
+        --userid alice@example.com \
+        --output /path/to/share
+----
+
+This command:
+
+. generates a fresh random 256-bit unlock secret;
+. re-protects the primary key and every secret subkey with that secret,
+  keeping the standard OpenPGP key protection;
+. splits the unlock secret into 5 shares with threshold 3;
+. writes `share-1.share` through `share-5.share` (the `--output` value is a
+  path prefix; if it names an existing directory, the files are written inside
+  it as `share-1.share` through `share-N.share`; the default prefix is
+  `share` in the current directory);
+. saves the keyrings.
+
+The previous passphrase no longer unlocks the key after this operation.
+If no key is specified through a positional argument, `--userid`, or the
+default key, the default secret key is used.
+
+Each share may optionally be protected by its own passphrase. Give
+`--share-passphrase` once per share in index order, or once to protect all
+shares with the same passphrase:
+
+[source,console]
+----
+rnpkeys --homedir /path/to/keyring \
+        --split-passphrase \
+        --shares 5 --threshold 3 \
+        --share-passphrase "custodian 1 passphrase" \
+        --share-passphrase "custodian 2 passphrase" \
+        --share-passphrase "custodian 3 passphrase" \
+        --share-passphrase "custodian 4 passphrase" \
+        --share-passphrase "custodian 5 passphrase" \
+        --userid alice@example.com
+----
+
+Share files are created with mode 0600. An existing share file is not
+overwritten unless `--overwrite` is given.
+
+=== Unlocking
+
+Supply the shares in place of `--password` to `rnp` or `rnpkeys`. Shares may
+be listed after a single `--shares` option, or with repeated `--shares`
+options:
+
+[source,console]
+----
+rnp --homedir /path/to/keyring \
+    --shares a.share c.share e.share \
+    --sign message.txt --output message.sig
+
+rnp --homedir /path/to/keyring \
+    --shares a.share --shares c.share --shares e.share \
+    --decrypt message.gpg --output message.txt
+----
+
+When the shares were protected with share passphrases, supply them with
+`--share-passphrase` in the same order as the shares, with `--password` when
+one passphrase was used for all shares, with `--pass-fd` (one line per
+protected share), or let the tool prompt for each share:
+
+[source,console]
+----
+rnp --homedir /path/to/keyring \
+    --shares a.share c.share e.share \
+    --share-passphrase "custodian 1 passphrase" \
+    --share-passphrase "custodian 3 passphrase" \
+    --share-passphrase "custodian 5 passphrase" \
+    --sign message.txt
+----
+
+The unlock secret is reconstructed in memory and passed directly to the key
+unlocking code. It is never written to the environment or placed on a
+command line, and the combined secret is wiped from memory after use.
+Invalid combinations fail with an explicit error: fewer than the threshold
+number of shares ("Not enough passphrase shares"), duplicate share indices,
+shares from different split sets, malformed shares, and a wrong share
+passphrase or corrupted checksum.
+
+=== Library API
+
+The same functionality is available through the FFI; see `include/rnp/rnp.h`
+for the full contract:
+
+[source,c]
+----
+static const char *share_passphrases[5] = { pw1, pw2, pw3, pw4, pw5 };
+
+char **shares = NULL;
+size_t share_count = 0;
+rnp_passphrase_split(passphrase,
+                     5,
+                     3,
+                     share_passphrases, /* NULL for unprotected shares */
+                     &shares,
+                     &share_count);
+
+const char *selected[3] = { shares[0], shares[2], shares[4] };
+const char *selected_pw[3] = { pw1, pw3, pw5 };
+char *reconstructed = NULL;
+rnp_passphrase_reconstruct(selected, selected_pw, 3, &reconstructed);
+
+rnp_passphrase_shares_destroy(shares, share_count);
+rnp_buffer_clear(reconstructed, strlen(reconstructed) + 1);
+rnp_buffer_destroy(reconstructed);
+----
+
+`rnp_passphrase_split()` accepts a passphrase of 1 to 255 bytes, produces 2
+to 255 share documents, and requires a threshold from 2 up to the number of
+shares. `rnp_passphrase_reconstruct()` returns `RNP_ERROR_NOT_ENOUGH_DATA`
+when fewer than the threshold number of shares are supplied,
+`RNP_ERROR_BAD_PARAMETERS` for duplicate or mixed-set shares,
+`RNP_ERROR_BAD_PASSWORD` for a missing or wrong share passphrase, and
+`RNP_ERROR_BAD_FORMAT` for a malformed or corrupted share. Callers must
+clear the returned passphrase with `rnp_buffer_clear()` before releasing it.
+
+== Share file format
+
+Share files are ASCII text with LF line endings:
+
+----
+-----BEGIN RNP PASSPHRASE SHARE-----
+Version: 1
+Identifier: <32 lowercase hex characters>
+Threshold: <2..255>
+Shares: <2..255>
+Index: <1..Shares>
+Encryption: none | AES256-CFB
+[Encryption-specific fields, present only for AES256-CFB:]
+S2K-Hash: SHA256
+S2K-Iterations: <decimal iteration count>
+S2K-Salt: <16 lowercase hex characters>
+IV: <32 lowercase hex characters>
+Share: <512 lowercase hex characters>
+Checksum: <64 lowercase hex characters>
+-----END RNP PASSPHRASE SHARE-----
+----
+
+Field meanings:
+
+- **Version**: format version, currently 1.
+- **Identifier**: a random 16-byte identifier generated for each splitting
+  operation. It identifies the share set, not the key or passphrase, and is
+  used to reject shares from mixed sets.
+- **Threshold**: number of shares M required to reconstruct.
+- **Shares**: total number of shares N generated.
+- **Index**: the share evaluation point, 1 through N. Duplicate indices are
+  rejected during reconstruction.
+- **Encryption**: `none` for an unprotected share, or `AES256-CFB`, in which
+  case the share payload is encrypted with a key derived from the share
+  passphrase. The S2K fields carry the salt and iteration count; the S2K
+  hash is SHA-256.
+- **Share**: the decoded 256-byte share payload, or its AES-256-CFB
+  ciphertext of the same length.
+- **Checksum**: lowercase hex SHA-256 over the bytes `RNP PASSPHRASE SHARE`,
+  a newline, the canonical header lines (Version through IV, in the order
+  shown above), and the 256-byte plaintext share payload.
+
+The share payload is fixed at 256 bytes regardless of passphrase length: one
+length octet for the split secret, the secret bytes, and random padding. The
+padding hides the length of the unlock secret. Each share byte is the value
+of a random degree-(M-1) polynomial over GF(256) at the share index, with the
+secret bytes as constant terms, so fewer than M shares are statistically
+independent of the secret.
+
+== Limits and security notes
+
+- Up to 255 shares and a threshold up to 255 are supported, because share
+  indices are nonzero GF(256) elements. The threshold must be at least 2 and
+  at most the number of shares. Further shares cannot be created after the
+  fact: changing the threshold requires splitting again with the unlock
+  secret, which itself requires M existing shares.
+- Split passphrases are limited to 255 bytes; longer passphrases are
+  rejected with `RNP_ERROR_BAD_PARAMETERS`.
+- Splitting re-protects the primary key and every secret subkey, so all
+  secret subkeys must currently use the same passphrase as the primary key
+  or be unprotected; otherwise the operation fails and the keyring is left
+  unchanged.
+- Share files never contain the passphrase, the key, the key fingerprint, the
+  key ID, or the user ID. The Identifier field is random and the Share field
+  is a share value; neither reveals information about the key or the split
+  secret. Operators must keep track of which key a share set belongs to
+  outside the share files.
+- Reconstruction runs in constant time with respect to the secret and share
+  values, using branchless GF(256) multiplication and fixed loops. Internal
+  buffers holding the secret or the combined secret are kept in secure
+  memory and wiped after use.
+- The checksum is unkeyed: it detects corruption of a share file and
+  catches a wrong share passphrase, but it does not prove that a share set
+  was produced by a legitimate custodian. A tampered share with a recomputed
+  checksum will reconstruct a different (almost certainly invalid) secret
+  or fail; it cannot be forged to recover the real secret.
+- Losing more than N-M shares makes the key unrecoverable; there is no
+  recovery secret in the share files or in the keyring.
+- Share passphrases protect a share file at rest. Passing them with
+  `--share-passphrase` places them in the process argument list, so for
+  production ceremonies prefer `--pass-fd` or an interactive prompt.
+- Combining shares on the command line reconstructs the unlock secret
+  internally. The combined secret is not passed to child processes, written
+  to the environment, or included in diagnostic output.
+- The key protection itself is unchanged standard OpenPGP secret-key
+  protection. After splitting, the key is protected by a random unlock
+  secret rather than the user's previous passphrase; use the shares (or the
+  reconstructed passphrase returned by `rnp_passphrase_reconstruct()`) to
+  unlock it with rnp or another OpenPGP implementation.

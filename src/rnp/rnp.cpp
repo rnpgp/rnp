@@ -329,6 +329,12 @@ handle_rnp_option(cli::RnpOptions &opts, const cli::ParsedOption &parsed)
     case cli::RNP_OPT_PASSWORD:
         opts.password.literal = parsed.value;
         return 0;
+    case cli::RNP_OPT_SHARES:
+        opts.shares.push_back(parsed.value);
+        return 0;
+    case cli::RNP_OPT_SHARE_PASSPHRASE:
+        opts.share_passphrases.push_back(parsed.value);
+        return 0;
     case cli::RNP_OPT_PASSWORDS:
         opts.password.count = parsed.int_value;
         opts.encrypt_sk = true;
@@ -544,6 +550,12 @@ rnp_options_to_cfg(const cli::RnpOptions &opts, rnp_cfg &cfg)
     }
     if (opts.password.fd.present()) {
         cfg.set_int(CFG_PASSFD, opts.password.fd.value());
+    }
+    for (const auto &share : opts.shares) {
+        cfg.add_str(CFG_SHARES, share);
+    }
+    for (const auto &passphrase : opts.share_passphrases) {
+        cfg.add_str(CFG_SHARE_PASSWORDS, passphrase);
     }
     if (opts.password.count.present()) {
         cfg.set_int(CFG_PASSWORDC, opts.password.count.value());
@@ -786,6 +798,18 @@ rnp_main(int argc, char **argv)
         printf("%s\n", rnp::registry::dump_json().c_str());
         return EXIT_SUCCESS;
     default:;
+    }
+
+    if (!options.shares.empty()) {
+        std::vector<std::string> remaining;
+        for (const auto &positional : parsed.positionals) {
+            if (cli_rnp_is_share_file(positional)) {
+                options.shares.push_back(positional);
+            } else {
+                remaining.push_back(positional);
+            }
+        }
+        parsed.positionals = std::move(remaining);
     }
 
     cli_rnp_t rnp = {};

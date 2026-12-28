@@ -205,6 +205,9 @@ struct RnpOptions {
     RecipientList  recipients;
     SignerList     signers;
 
+    std::vector<std::string> shares;
+    std::vector<std::string> share_passphrases;
+
     bool armor = false;
     bool detach = false;
     bool text = false;
@@ -327,6 +330,7 @@ enum class RnpkeysCommand {
     EditKey,
     ShowPhoto,
     Audit,
+    SplitPassphrase,
     Help,
     Version,
 };
@@ -339,6 +343,9 @@ struct RnpkeysOptions {
     KeystoreConfig keystore;
     PasswordSource password;
     UserIDList     userids;
+
+    std::vector<std::string> shares;
+    std::vector<std::string> share_passphrases;
 
     bool expert = false;
     bool with_sigs = false;
@@ -358,6 +365,7 @@ struct RnpkeysOptions {
     bool coredumps = false;
 
     Optional<int>         numbits;
+    Optional<int>         threshold;
     Optional<std::string> alg;
     Optional<std::string> sub_alg;
     Optional<std::string> hash;

@@ -3,6 +3,7 @@ items:
 - { title: Installation, path: installation/ }
 - { title: Command-line usage, path: cli-usage/ }
 - { title: "Keyring hygiene audit", path: keyring-audit/ }
+- { title: "M-of-N passphrase splitting", path: passphrase-splitting/ }
 - { title: C API usage, path: c-usage/ }
 - { title: "Hardware tokens", path: hardware-tokens/ }
 - { title: "HSM and PKCS#11 keys", path: hsm/ }

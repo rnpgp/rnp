@@ -67,6 +67,7 @@
 #include "str-utils.h"
 #include "json-utils.h"
 #include "packet_metadata.hpp"
+#include "passphrase_split.hpp"
 #include "version.h"
 #include "ffi-priv-types.h"
 #include "file-utils.h"
@@ -9330,6 +9331,137 @@ try {
     return RNP_SUCCESS;
 }
 FFI_GUARD
+
+rnp_result_t
+rnp_passphrase_split(const char *       passphrase,
+                     size_t             shares,
+                     size_t             threshold,
+                     const char *const *share_passphrases,
+                     char ***           out_shares,
+                     size_t *           out_count)
+try {
+    if (!passphrase || !out_shares || !out_count) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    *out_shares = NULL;
+    *out_count = 0;
+    if ((shares < rnp::passphrase_split::MIN_SHARES) ||
+        (shares > rnp::passphrase_split::MAX_SHARES) ||
+        (threshold < rnp::passphrase_split::MIN_THRESHOLD) || (threshold > shares)) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    if (!*passphrase) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+
+    std::vector<std::string> share_pw;
+    if (share_passphrases) {
+        share_pw.reserve(shares);
+        for (size_t i = 0; i < shares; i++) {
+            share_pw.emplace_back(share_passphrases[i] ? share_passphrases[i] : "");
+        }
+    }
+
+    std::vector<std::string> docs;
+    std::string              secret(passphrase);
+    rnp_result_t ret = rnp::passphrase_split::split(secret, shares, threshold, share_pw, docs);
+    rnp_buffer_clear(&secret[0], secret.size());
+    for (auto &pw : share_pw) {
+        if (!pw.empty()) {
+            rnp_buffer_clear(&pw[0], pw.size());
+        }
+    }
+    if (ret != RNP_SUCCESS) {
+        return ret;
+    }
+    if (docs.size() != shares) {
+        return RNP_ERROR_GENERIC;
+    }
+
+    char **list = (char **) calloc(shares, sizeof(char *));
+    if (!list) {
+        return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+    }
+    for (size_t i = 0; i < docs.size(); i++) {
+        list[i] = strdup(docs[i].c_str());
+        if (!list[i]) {
+            rnp_passphrase_shares_destroy(list, shares); // LCOV_EXCL_LINE
+            return RNP_ERROR_OUT_OF_MEMORY;              // LCOV_EXCL_LINE
+        }
+    }
+    *out_shares = list;
+    *out_count = docs.size();
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_passphrase_reconstruct(const char *const *shares,
+                           const char *const *share_passphrases,
+                           size_t             count,
+                           char **            passphrase)
+try {
+    if (!shares || !passphrase) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    *passphrase = NULL;
+    if (!count) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+
+    std::vector<std::string> docs;
+    docs.reserve(count);
+    for (size_t i = 0; i < count; i++) {
+        if (!shares[i]) {
+            return RNP_ERROR_NULL_POINTER;
+        }
+        docs.emplace_back(shares[i]);
+    }
+
+    std::vector<std::string> share_pw;
+    if (share_passphrases) {
+        share_pw.reserve(count);
+        for (size_t i = 0; i < count; i++) {
+            share_pw.emplace_back(share_passphrases[i] ? share_passphrases[i] : "");
+        }
+    }
+
+    rnp::SecureBytes secret;
+    rnp_result_t     ret = rnp::passphrase_split::reconstruct(docs, share_pw, secret);
+    for (auto &pw : share_pw) {
+        if (!pw.empty()) {
+            rnp_buffer_clear(&pw[0], pw.size());
+        }
+    }
+    if (ret != RNP_SUCCESS) {
+        return ret;
+    }
+
+    char *out = (char *) malloc(secret.size() + 1);
+    if (!out) {
+        return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+    }
+    memcpy(out, secret.data(), secret.size());
+    out[secret.size()] = '\0';
+    *passphrase = out;
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+void
+rnp_passphrase_shares_destroy(char **shares, size_t count)
+{
+    if (!shares) {
+        return;
+    }
+    for (size_t i = 0; i < count; i++) {
+        if (shares[i]) {
+            rnp_buffer_clear(shares[i], strlen(shares[i]) + 1);
+            free(shares[i]);
+        }
+    }
+    free(shares);
+}
 
 rnp_result_t
 rnp_key_is_primary(rnp_key_handle_t handle, bool *result)

@@ -54,11 +54,15 @@
 #define CFG_V3_PKESK_ONLY "v3-pkesk-only"     /* disable v6 PKESK */
 #define CFG_ENABLE_V6_SKESK "enable-v6-skesk" /* disable v6 SKESK */
 #endif
-#define CFG_SIGNERS "signers"       /* list of signers */
-#define CFG_HOMEDIR "homedir"       /* home directory - folder with keyrings and so on */
-#define CFG_KEYFILE "keyfile"       /* path to the file with key(s), used instead of keyring */
-#define CFG_PASSFD "pass-fd"        /* password file descriptor */
-#define CFG_PASSWD "password"       /* password as command-line constant */
+#define CFG_SIGNERS "signers" /* list of signers */
+#define CFG_HOMEDIR "homedir" /* home directory - folder with keyrings and so on */
+#define CFG_KEYFILE "keyfile" /* path to the file with key(s), used instead of keyring */
+#define CFG_PASSFD "pass-fd"  /* password file descriptor */
+#define CFG_PASSWD "password" /* password as command-line constant */
+#define CFG_SHARES "shares"   /* list of passphrase share files */
+#define CFG_SHARE_PASSWORDS "share-passwords" /* list of share passphrases */
+#define CFG_SPLIT_SHARES "split-shares"       /* number of shares to generate */
+#define CFG_SPLIT_THRESHOLD "split-threshold" /* shares needed to reconstruct */
 #define CFG_PASSWORDC "passwordc"   /* number of passwords for symmetric encryption */
 #define CFG_NUMTRIES "numtries"     /* number of password request tries, or 'unlimited' */
 #define CFG_EXPIRATION "expiration" /* signature expiration time */

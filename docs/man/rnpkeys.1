@@ -145,7 +145,9 @@ This behavior may be overridden with the \fI\-\-homedir\fP option.
 .sp
 If \fICOMMAND\fP needs a password, the command will prompt the caller
 via \fIstdin\fP or \fItty\fP, unless the \fB\-\-password\fP or \fB\-\-pass\-fd\fP
-options were also used.
+options were also used. Protected keys can also be unlocked with
+M\-of\-N passphrase shares supplied via \fB\-\-shares\fP (see
+\fB\-\-split\-passphrase\fP and the \fB\-\-shares\fP option).
 .SS "SPECIFYING KEYS"
 .sp
 Most \fBrnpkeys\fP commands require a key locator or a filter,
@@ -617,6 +619,30 @@ Extract the photo ID (image from a User Attribute packet) of the specified key.
 The image is written to \fIstdout\fP by default, or to the file specified with \fB\-\-output\fP.
 If the key has no photo ID, the command fails.
 .RE
+.SS "PASSPHRASE SPLITTING"
+.sp
+\fB\-\-split\-passphrase\fP \fI[KEY]\fP
+.RS 4
+Replace the secret key\(cqs passphrase with a fresh random unlock secret and
+split that unlock secret into M\-of\-N passphrase shares using Shamir secret
+sharing over GF(256). The key keeps its standard OpenPGP passphrase
+protection; the previous passphrase no longer unlocks it. Any M shares
+reconstruct the unlock secret and unlock the key.
+.br
+.sp
+Requires \fB\-\-shares\fP \fIN\fP and \fB\-\-threshold\fP \fIM\fP, with 2 \(lA M \(lA N \(lA 255. The
+share files are written as \fIPREFIX\-1.share\fP through \fIPREFIX\-N.share\fP, where
+\fIPREFIX\fP is the argument of \fB\-\-output\fP (if it names an existing directory,
+the files are written inside it with the prefix \fIshare\fP; the default prefix
+is \fIshare\fP in the current directory). \f(CR\-\-share\-passphrase\fP may be given once per share to protect each
+share with its own passphrase, or once to protect all shares with the same
+passphrase.
+.br
+.sp
+Unlock operations of \fBrnpkeys\fP and \fBrnp\fP accept \fB\-\-shares\fP \fIFILE\fP .\|.\|. in
+place of \fB\-\-password\fP. See the \fB\-\-shares\fP option below. The share file
+format, ceremony and limits are documented in the RNP documentation.
+.RE
 .SS "OPTIONS"
 .sp
 \fB\-\-homedir\fP \fIDIR\fP
@@ -824,6 +850,29 @@ Not recommended for production use due to potential security issues.
 Use \fB\-\-pass\-fd\fP for batch operations instead.
 .sp .5v
 .RE
+.RE
+.sp
+\fB\-\-shares\fP \fIFILE\fP .\|.\|.
+.RS 4
+Use passphrase shares to unlock protected keys in place of \fB\-\-password\fP.
+Multiple share files may follow a single \fB\-\-shares\fP option or be given with
+repeated \fB\-\-shares\fP options. With \fB\-\-split\-passphrase\fP, this option takes the
+number of shares \fIN\fP to generate instead of share file names.
+.RE
+.sp
+\fB\-\-threshold\fP \fIM\fP
+.RS 4
+With \fB\-\-split\-passphrase\fP, set the number of shares required to reconstruct
+the unlock secret. Must be between 2 and the number of shares.
+.RE
+.sp
+\fB\-\-share\-passphrase\fP \fIPASSPHRASE\fP
+.RS 4
+Protect a generated share with a passphrase (with \fB\-\-split\-passphrase\fP,
+given once per share or once for all shares), or supply the passphrase for a
+protected share when unlocking. The alias \fB\-\-share\-password\fP is accepted.
+Passing passphrases on the command line exposes them to the process table;
+prefer \fB\-\-pass\-fd\fP or an interactive prompt for production use.
 .RE
 .sp
 \fB\-\-with\-sigs\fP
@@ -1146,6 +1195,11 @@ Extract the photo ID of the key.
 Audit keys against the security profile.
 .RE
 .sp
+\fB\-\-split\-passphrase\fP
+.RS 4
+Split a key\(cqs unlock secret into M\-of\-N passphrase shares.
+.RE
+.sp
 \fB\-\-homedir\fP, \fB\-\-home\fP dir
 .RS 4
 Override home directory (default is ~/.rnp/).
@@ -1159,6 +1213,21 @@ Password, which should be used during operation.
 \fB\-\-pass\-fd\fP num
 .RS 4
 Read password(s) from the file descriptor.
+.RE
+.sp
+\fB\-\-shares\fP file|num
+.RS 4
+Share file(s) to unlock with, or share count with \-\-split\-passphrase.
+.RE
+.sp
+\fB\-\-threshold\fP num
+.RS 4
+Number of shares required to reconstruct (with \-\-split\-passphrase).
+.RE
+.sp
+\fB\-\-share\-passphrase\fP, \fB\-\-share\-password\fP passphrase
+.RS 4
+Passphrase protecting a passphrase share.
 .RE
 .sp
 \fB\-\-force\fP
