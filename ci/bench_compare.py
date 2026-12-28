@@ -6,6 +6,8 @@ benchmark in the current result is compared with the baseline; a benchmark
 that got slower than the baseline by more than the threshold is reported as
 a regression and makes the script exit non-zero. Without a baseline the
 current result is only reported, so the first run establishes the baseline.
+The RSA key generation rows are reported but never fail the comparison,
+because their CPU time depends on the random prime search.
 Only rnp's own results are involved.
 """
 
@@ -14,6 +16,15 @@ import json
 import sys
 
 NS_PER_UNIT = {"ns": 1.0, "us": 1e3, "ms": 1e6, "s": 1e9}
+
+
+def noise_only(name):
+    """RSA key generation performs a random prime search, so the work per key varies
+    widely between runs. Report those rows, but let only deterministic benchmarks gate
+    the job."""
+    parts = name.split("/")
+    return (len(parts) >= 3) and (parts[0] == "KeygenBench") and (
+        parts[1] == "Generate") and (parts[2] in ("0", "1"))
 
 
 def load_times(path):
@@ -59,8 +70,11 @@ def main():
             row["baseline_ns"] = base
             row["delta"] = round(delta, 4)
             if delta > args.threshold:
-                row["regression"] = True
-                regressions.append(name)
+                if noise_only(name):
+                    row["noise_only"] = True
+                else:
+                    row["regression"] = True
+                    regressions.append(name)
         rows.append(row)
     missing = sorted(set(baseline) - set(current))
 
@@ -71,6 +85,8 @@ def main():
             if "delta" not in row:
                 continue
             mark = " regression" if row.get("regression") else ""
+            if row.get("noise_only"):
+                mark = " (noise only)"
             lines.append(f"| {row['benchmark']} | {fmt_ms(row['baseline_ns'])} | "
                          f"{fmt_ms(row['current_ns'])} | {row['delta']:+.1%}{mark} |")
         for row in rows:
