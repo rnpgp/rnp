@@ -102,3 +102,9 @@ Do not add newly available capabilities.
 
 *--merge-certs* CERTS:::
 Merge certificates from CERTS.
+
+*--receipt* FILE:::
+Write an operation receipt to FILE.
+
+*--receipt-key* KEYS:::
+Sign the receipt with the secret keys in KEYS.

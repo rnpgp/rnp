@@ -123,6 +123,7 @@ set(RNP_TEST_SOURCES
   ffi-external-decrypt.cpp
   ffi-sign.cpp
   ffi-uid.cpp
+  receipts.cpp
   ffi-key-sig.cpp
   ffi-key-prop.cpp
   ffi-key.cpp

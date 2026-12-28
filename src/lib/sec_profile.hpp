@@ -113,6 +113,9 @@ class SecurityProfile {
 
     void record_decision(const SecurityDecision &decision) const;
 
+    SecurityPreset preset_{SecurityPreset::Hybrid};
+    bool           preset_set_{false};
+
   public:
     SecurityProfile() = default;
     SecurityProfile(const SecurityProfile &other);
@@ -127,9 +130,13 @@ class SecurityProfile {
     bool          set_preset(SecurityPreset preset,
                              RuleOrigin     origin = RuleOrigin::AdminSet,
                              const char *   source = nullptr);
-    void          clear_rules(FeatureType type, int feature);
-    void          clear_rules(FeatureType type);
-    void          clear_rules();
+    /** Name of the last preset applied through set_preset(), or nullptr when no
+     *  preset call has been made on this profile. */
+    const char *preset_name() const noexcept;
+    bool        has_preset() const noexcept;
+    void        clear_rules(FeatureType type, int feature);
+    void        clear_rules(FeatureType type);
+    void        clear_rules();
 
     bool                has_rule(FeatureType    type,
                                  int            value,

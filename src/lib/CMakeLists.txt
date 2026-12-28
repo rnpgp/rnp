@@ -678,6 +678,7 @@ add_library(librnp-obj OBJECT
   passphrase_split.cpp
   smartcard.cpp
   pkcs11.cpp
+  operation_receipt.cpp
   ffi-operations.cpp
   rnp.cpp
 )

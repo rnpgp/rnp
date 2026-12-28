@@ -1479,6 +1479,114 @@ check_output_target(const std::string &arg)
     return SOP_OK;
 }
 
+/* ---------- operation receipt helpers ---------- */
+
+/*
+ * Write the canonical JSON operation receipt to path and, when key arguments
+ * are supplied, a detached binary signature over the exact JSON bytes to
+ * path + ".sig". Returns one of sop_err.
+ */
+static int
+write_receipt(rnp_ffi_t                       ffi,
+              const std::string &             path,
+              const std::string &             receipt,
+              const std::vector<std::string> &key_args,
+              const std::vector<std::string> &key_passwords)
+{
+    if (receipt.empty()) {
+        warn_msg("failed to obtain operation receipt");
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    if (path.empty() || (path[0] == '@')) {
+        warn_msg("invalid --receipt target '%s'", path.c_str());
+        return SOP_UNSUPPORTED_OPTION;
+    }
+    int err = check_output_target(path);
+    if (err != SOP_OK) {
+        return err;
+    }
+    std::vector<uint8_t> sigdata;
+    if (!key_args.empty()) {
+        err = check_output_target(path + ".sig");
+        if (err != SOP_OK) {
+            return err;
+        }
+        RnpInput             rin;
+        RnpOutput            rout;
+        static const uint8_t empty = 0;
+        const uint8_t *data = receipt.empty() ? &empty : (const uint8_t *) receipt.data();
+        if (rnp_input_from_memory(&rin.in, data, receipt.size(), true) ||
+            rnp_output_to_memory(&rout.out, 0)) {
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+        rnp_op_sign_t op = NULL;
+        if (rnp_op_sign_detached_create(&op, ffi, rin.in, rout.out) ||
+            rnp_op_sign_set_hash(op, "SHA256")) {
+            warn_msg("failed to initialize receipt signing");
+            rnp_op_sign_destroy(op);
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+        err = add_signatures_from_keys(op, ffi, key_args, key_passwords);
+        if (err != SOP_OK) {
+            rnp_op_sign_destroy(op);
+            return err;
+        }
+        if (rnp_op_sign_execute(op)) {
+            warn_msg("failed to sign the operation receipt");
+            rnp_op_sign_destroy(op);
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+        rnp_op_sign_destroy(op);
+        if (!output_get_bytes(rout.out, sigdata)) {
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+    }
+    if (!key_args.empty()) {
+        std::string sigstr((const char *) sigdata.data(), sigdata.size());
+        err = write_output(path + ".sig", sigstr);
+        if (err != SOP_OK) {
+            return err;
+        }
+    }
+    return write_output(path, receipt);
+}
+
+static int
+get_sign_receipt(rnp_op_sign_t op, std::string &receipt)
+{
+    char *       rcpt = NULL;
+    rnp_result_t ret = rnp_op_sign_get_receipt(op, &rcpt);
+    if (!ret && rcpt) {
+        receipt = rcpt;
+    }
+    rnp_buffer_destroy(rcpt);
+    return ret ? SOP_UNSPECIFIED_FAILURE : SOP_OK;
+}
+
+static int
+get_encrypt_receipt(rnp_op_encrypt_t op, std::string &receipt)
+{
+    char *       rcpt = NULL;
+    rnp_result_t ret = rnp_op_encrypt_get_receipt(op, &rcpt);
+    if (!ret && rcpt) {
+        receipt = rcpt;
+    }
+    rnp_buffer_destroy(rcpt);
+    return ret ? SOP_UNSPECIFIED_FAILURE : SOP_OK;
+}
+
+static int
+get_verify_receipt(rnp_op_verify_t op, std::string &receipt)
+{
+    char *       rcpt = NULL;
+    rnp_result_t ret = rnp_op_verify_get_receipt(op, &rcpt);
+    if (!ret && rcpt) {
+        receipt = rcpt;
+    }
+    rnp_buffer_destroy(rcpt);
+    return ret ? SOP_UNSPECIFIED_FAILURE : SOP_OK;
+}
+
 /* ---------- encryption and decryption helpers ---------- */
 
 /* OpenPGP symmetric algorithm identifiers (RFC 9580, section 9.3) are
@@ -2375,6 +2483,13 @@ handle_sop_option(cli::SopOptions &opts, uint64_t subcommand, const cli::ParsedO
     case cli::SOP_OPT_MERGE_CERTS:
         opts.merge_certs.push_back(parsed.value);
         return SOP_OK;
+    case cli::SOP_OPT_RECEIPT:
+        opts.receipt = parsed.value;
+        opts.has_receipt = true;
+        return SOP_OK;
+    case cli::SOP_OPT_RECEIPT_KEY:
+        opts.receipt_key_args.push_back(parsed.value);
+        return SOP_OK;
     default:
         warn_msg("unsupported option '--%s'", spec.long_name.c_str());
         return SOP_UNSUPPORTED_OPTION;
@@ -2993,9 +3108,16 @@ cmd_sign(int argc, char **argv)
     std::string &             as = opts.as;
     std::vector<std::string> &key_args = positionals;
     std::vector<std::string> &passwords = opts.key_passwords;
+    std::vector<std::string> &receipt_key_args = opts.receipt_key_args;
     if (key_args.empty()) {
         warn_msg("sign requires at least one KEYS argument");
         return SOP_MISSING_ARG;
+    }
+    if (opts.has_receipt) {
+        int err = check_output_target(opts.receipt);
+        if (err != SOP_OK) {
+            return err;
+        }
     }
     if (has_micalg) {
         int err = check_output_target(micalg_out);
@@ -3045,6 +3167,12 @@ cmd_sign(int argc, char **argv)
         return err;
     }
     rnp_result_t ret = rnp_op_sign_execute(op);
+    std::string  receipt;
+    if (opts.has_receipt && !ret) {
+        err = get_sign_receipt(op, receipt);
+    } else {
+        err = SOP_OK;
+    }
     rnp_op_sign_destroy(op);
     if (ret) {
         debug_msg("signing failed: %s", rnp_result_to_string(ret));
@@ -3056,11 +3184,21 @@ cmd_sign(int argc, char **argv)
         }
         return SOP_UNSPECIFIED_FAILURE;
     }
+    if (err != SOP_OK) {
+        return err;
+    }
     if (rnp_output_finish(out.out)) {
         return SOP_UNSPECIFIED_FAILURE;
     }
     if (has_micalg) {
         err = write_output(micalg_out, "pgp-sha256");
+        if (err != SOP_OK) {
+            return err;
+        }
+    }
+    if (opts.has_receipt) {
+        const auto &rkeys = receipt_key_args.empty() ? key_args : receipt_key_args;
+        err = write_receipt(ffi.get(), opts.receipt, receipt, rkeys, passwords);
         if (err != SOP_OK) {
             return err;
         }
@@ -3082,9 +3220,16 @@ cmd_inline_sign(int argc, char **argv)
     std::string &             as = opts.as;
     std::vector<std::string> &key_args = positionals;
     std::vector<std::string> &passwords = opts.key_passwords;
+    std::vector<std::string> &receipt_key_args = opts.receipt_key_args;
     if (key_args.empty()) {
         warn_msg("inline-sign requires at least one KEYS argument");
         return SOP_MISSING_ARG;
+    }
+    if (opts.has_receipt) {
+        int err = check_output_target(opts.receipt);
+        if (err != SOP_OK) {
+            return err;
+        }
     }
     if (!armor && (as == "clearsigned")) {
         warn_msg("--no-armor cannot be used with --as=clearsigned");
@@ -3138,6 +3283,12 @@ cmd_inline_sign(int argc, char **argv)
         return err;
     }
     rnp_result_t ret = rnp_op_sign_execute(op);
+    std::string  receipt;
+    if (opts.has_receipt && !ret) {
+        err = get_sign_receipt(op, receipt);
+    } else {
+        err = SOP_OK;
+    }
     rnp_op_sign_destroy(op);
     if (ret) {
         debug_msg("signing failed: %s", rnp_result_to_string(ret));
@@ -3149,8 +3300,18 @@ cmd_inline_sign(int argc, char **argv)
         }
         return SOP_UNSPECIFIED_FAILURE;
     }
+    if (err != SOP_OK) {
+        return err;
+    }
     if (rnp_output_finish(out.out)) {
         return SOP_UNSPECIFIED_FAILURE;
+    }
+    if (opts.has_receipt) {
+        const auto &rkeys = receipt_key_args.empty() ? key_args : receipt_key_args;
+        err = write_receipt(ffi.get(), opts.receipt, receipt, rkeys, passwords);
+        if (err != SOP_OK) {
+            return err;
+        }
     }
     return SOP_OK;
 }
@@ -3176,6 +3337,7 @@ cmd_encrypt(int argc, char **argv)
     std::string &                  session_key_out = opts.session_key_out;
     std::vector<std::string> &     skesk_passwords = opts.skesk_passwords;
     std::vector<std::string> &     key_passwords = opts.key_passwords;
+    std::vector<std::string> &     receipt_key_args = opts.receipt_key_args;
     std::vector<std::string> &     sign_args = opts.sign_args;
     std::vector<std::string> &     cert_args = positionals;
     const rnp::BuiltinProfileSpec *encrypt_profile = NULL;
@@ -3199,6 +3361,16 @@ cmd_encrypt(int argc, char **argv)
     if (cert_args.empty() && !has_password) {
         warn_msg("encrypt requires CERTS or --with-password");
         return SOP_MISSING_ARG;
+    }
+    if (opts.has_receipt) {
+        if (sign_args.empty() && receipt_key_args.empty()) {
+            warn_msg("encrypt receipt requires --sign-with or --receipt-key");
+            return SOP_MISSING_ARG;
+        }
+        int err = check_output_target(opts.receipt);
+        if (err != SOP_OK) {
+            return err;
+        }
     }
 
     std::vector<uint8_t> data;
@@ -3340,6 +3512,15 @@ cmd_encrypt(int argc, char **argv)
         return SOP_UNSPECIFIED_FAILURE;
     }
 
+    std::string receipt;
+    if (opts.has_receipt) {
+        err = get_encrypt_receipt(op, receipt);
+        if (err != SOP_OK) {
+            rnp_op_encrypt_destroy(op);
+            return err;
+        }
+    }
+
     std::vector<uint8_t> ciphertext;
     if (!output_get_bytes(out.out, ciphertext)) {
         rnp_op_encrypt_destroy(op);
@@ -3375,6 +3556,13 @@ cmd_encrypt(int argc, char **argv)
             return err;
         }
     }
+    if (opts.has_receipt) {
+        const auto &rkeys = receipt_key_args.empty() ? sign_args : receipt_key_args;
+        err = write_receipt(ffi.get(), opts.receipt, receipt, rkeys, key_passwords);
+        if (err != SOP_OK) {
+            return err;
+        }
+    }
     return write_stdout(ciphertext);
 }
 
@@ -3402,6 +3590,7 @@ cmd_decrypt(int argc, char **argv)
     std::vector<std::string> &skesk_passwords = opts.skesk_passwords;
     std::vector<std::string> &key_passwords = opts.key_passwords;
     std::vector<std::string> &verify_args = opts.verify_args;
+    std::vector<std::string> &receipt_key_args = opts.receipt_key_args;
     std::vector<std::string> &key_args = positionals;
 
     bool want_verify = has_verifications_out || !verify_args.empty() ||
@@ -3410,6 +3599,16 @@ cmd_decrypt(int argc, char **argv)
         warn_msg("signature verification requires both --verifications-out and "
                  "--verify-with");
         return SOP_INCOMPLETE_VERIFICATION;
+    }
+    if (opts.has_receipt) {
+        if (receipt_key_args.empty()) {
+            warn_msg("decrypt receipt requires --receipt-key");
+            return SOP_MISSING_ARG;
+        }
+        int err = check_output_target(opts.receipt);
+        if (err != SOP_OK) {
+            return err;
+        }
     }
     if (has_verifications_out) {
         int err = check_output_target(verifications_out);
@@ -3518,6 +3717,7 @@ cmd_decrypt(int argc, char **argv)
     std::vector<uint8_t>      plaintext;
     std::vector<Verification> verifications;
     std::string               session_key_text;
+    std::string               receipt;
     rnp_result_t              last_res = RNP_SUCCESS;
     bool                      decrypted = false;
     size_t                    skey_index = 0;
@@ -3548,6 +3748,10 @@ cmd_decrypt(int argc, char **argv)
             rnp_op_verify_destroy(op);
             return SOP_UNSPECIFIED_FAILURE;
         }
+        if (opts.has_receipt && rnp_op_verify_set_receipt_operation(op, "decrypt")) {
+            rnp_op_verify_destroy(op);
+            return SOP_UNSPECIFIED_FAILURE;
+        }
         bool used_session_key = false;
         if (skey_index < session_keys.size()) {
             const auto &sk = session_keys[skey_index];
@@ -3568,6 +3772,13 @@ cmd_decrypt(int argc, char **argv)
             return SOP_RESOURCE_LIMIT_EXCEEDED;
         }
         if (last_res == RNP_SUCCESS) {
+            if (opts.has_receipt) {
+                err = get_verify_receipt(op, receipt);
+                if (err != SOP_OK) {
+                    rnp_op_verify_destroy(op);
+                    return err;
+                }
+            }
             char *mode = NULL;
             char *cipher = NULL;
             bool  valid = false;
@@ -3728,6 +3939,12 @@ cmd_decrypt(int argc, char **argv)
     }
     if (has_session_key_out) {
         err = write_output(session_key_out, session_key_text);
+        if (err != SOP_OK) {
+            return err;
+        }
+    }
+    if (opts.has_receipt) {
+        err = write_receipt(ffi.get(), opts.receipt, receipt, receipt_key_args, key_passwords);
         if (err != SOP_OK) {
             return err;
         }
@@ -4579,6 +4796,7 @@ cmd_verify(int argc, char **argv)
     bool &                    has_not_before = opts.has_not_before;
     bool &                    has_not_after = opts.has_not_after;
     bool &                    given_not_after = opts.given_not_after;
+    std::vector<std::string> &receipt_key_args = opts.receipt_key_args;
     std::vector<std::string> &positional = positionals;
     /* SIGNATURES CERTS [CERTS...] */
     if (positional.empty()) {
@@ -4588,6 +4806,16 @@ cmd_verify(int argc, char **argv)
     if (positional.size() < 2) {
         warn_msg("verify requires at least one CERTS argument");
         return SOP_MISSING_ARG;
+    }
+    if (opts.has_receipt) {
+        if (receipt_key_args.empty()) {
+            warn_msg("verify receipt requires --receipt-key");
+            return SOP_MISSING_ARG;
+        }
+        int err = check_output_target(opts.receipt);
+        if (err != SOP_OK) {
+            return err;
+        }
     }
     /* --not-after defaults to the current time */
     if (!given_not_after) {
@@ -4633,24 +4861,46 @@ cmd_verify(int argc, char **argv)
         rnp_op_verify_destroy(op);
         return SOP_UNSPECIFIED_FAILURE;
     }
+    if (opts.has_receipt && rnp_op_verify_set_receipt_operation(op, "verify")) {
+        rnp_op_verify_destroy(op);
+        return SOP_UNSPECIFIED_FAILURE;
+    }
     int ret = rnp_op_verify_execute(op);
     if (ret == RNP_ERROR_RESOURCE_LIMIT) {
         rnp_op_verify_destroy(op);
         warn_msg("verification resource limit exceeded");
         return SOP_RESOURCE_LIMIT_EXCEEDED;
     }
+    std::string receipt;
+    if (opts.has_receipt) {
+        err = get_verify_receipt(op, receipt);
+    }
     std::vector<Verification> verifications;
     collect_verifications(
       op, not_before, has_not_before, not_after, has_not_after, verifications);
     rnp_op_verify_destroy(op);
+    if (opts.has_receipt && (err != SOP_OK)) {
+        return err;
+    }
+    int receipt_err = SOP_OK;
+    if (opts.has_receipt) {
+        receipt_err = write_receipt(
+          ffi.get(), opts.receipt, receipt, receipt_key_args, opts.key_passwords);
+    }
     if (verifications.empty()) {
         report_no_signature();
         debug_msg("verification result: %s", rnp_result_to_string(ret));
+        if (receipt_err != SOP_OK) {
+            return receipt_err;
+        }
         if ((ret != RNP_SUCCESS) && (ret != RNP_ERROR_SIGNATURE_INVALID)) {
             /* the input was not a verifiable signed message at all */
             return SOP_BAD_DATA;
         }
         return SOP_NO_SIGNATURE;
+    }
+    if (receipt_err != SOP_OK) {
+        return receipt_err;
     }
     emit_verifications(verifications, cert_args, cert_ffis);
     return SOP_OK;
@@ -4673,6 +4923,7 @@ cmd_inline_verify(int argc, char **argv)
     bool &                    given_not_after = opts.given_not_after;
     std::string &             verifications_out = opts.verifications_out;
     bool &                    has_verifications_out = opts.has_verifications_out;
+    std::vector<std::string> &receipt_key_args = opts.receipt_key_args;
     std::vector<std::string> &positional = positionals;
     if (positional.empty()) {
         warn_msg("inline-verify requires at least one CERTS argument");
@@ -4680,6 +4931,16 @@ cmd_inline_verify(int argc, char **argv)
     }
     if (has_verifications_out) {
         int err = check_output_target(verifications_out);
+        if (err != SOP_OK) {
+            return err;
+        }
+    }
+    if (opts.has_receipt) {
+        if (receipt_key_args.empty()) {
+            warn_msg("inline-verify receipt requires --receipt-key");
+            return SOP_MISSING_ARG;
+        }
+        int err = check_output_target(opts.receipt);
         if (err != SOP_OK) {
             return err;
         }
@@ -4720,24 +4981,46 @@ cmd_inline_verify(int argc, char **argv)
         rnp_op_verify_destroy(op);
         return SOP_UNSPECIFIED_FAILURE;
     }
+    if (opts.has_receipt && rnp_op_verify_set_receipt_operation(op, "verify")) {
+        rnp_op_verify_destroy(op);
+        return SOP_UNSPECIFIED_FAILURE;
+    }
     int ret = rnp_op_verify_execute(op);
     if (ret == RNP_ERROR_RESOURCE_LIMIT) {
         rnp_op_verify_destroy(op);
         warn_msg("verification resource limit exceeded");
         return SOP_RESOURCE_LIMIT_EXCEEDED;
     }
+    std::string receipt;
+    if (opts.has_receipt) {
+        err = get_verify_receipt(op, receipt);
+    }
     std::vector<Verification> verifications;
     collect_verifications(
       op, not_before, has_not_before, not_after, has_not_after, verifications);
     rnp_op_verify_destroy(op);
+    if (opts.has_receipt && (err != SOP_OK)) {
+        return err;
+    }
+    int receipt_err = SOP_OK;
+    if (opts.has_receipt) {
+        receipt_err = write_receipt(
+          ffi.get(), opts.receipt, receipt, receipt_key_args, opts.key_passwords);
+    }
     if (verifications.empty()) {
         report_no_signature();
         debug_msg("verification result: %s", rnp_result_to_string(ret));
+        if (receipt_err != SOP_OK) {
+            return receipt_err;
+        }
         if ((ret != RNP_SUCCESS) && (ret != RNP_ERROR_SIGNATURE_INVALID)) {
             /* the input was not a verifiable inline-signed message at all */
             return SOP_BAD_DATA;
         }
         return SOP_NO_SIGNATURE;
+    }
+    if (receipt_err != SOP_OK) {
+        return receipt_err;
     }
     if (has_verifications_out) {
         std::string text;

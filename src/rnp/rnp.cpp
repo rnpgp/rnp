@@ -75,6 +75,16 @@ print_usage()
     fputs(help.c_str(), stdout);
 }
 
+static bool
+rnp_has_detached_sig_extension(const std::string &path)
+{
+    auto ends_with = [&](const char *ext) {
+        size_t len = strlen(ext);
+        return (path.size() >= len) && rnp::str_case_eq(path.c_str() + path.size() - len, ext);
+    };
+    return ends_with(".sig") || ends_with(".asc");
+}
+
 /* do a command once for a specified config */
 static bool
 rnp_cmd(cli_rnp_t *rnp)
@@ -354,6 +364,12 @@ handle_rnp_option(cli::RnpOptions &opts, const cli::ParsedOption &parsed)
         return 0;
     case cli::RNP_OPT_RESULTS:
         opts.results = parsed.value;
+        return 0;
+    case cli::RNP_OPT_RECEIPT:
+        opts.receipt = parsed.value;
+        return 0;
+    case cli::RNP_OPT_RECEIPT_KEY:
+        opts.receipt_key = parsed.value;
         return 0;
     case cli::RNP_OPT_EXPIRATION:
         opts.expiration = parsed.value;
@@ -695,6 +711,33 @@ rnp_options_to_cfg(const cli::RnpOptions &opts, rnp_cfg &cfg)
     if (opts.results.present()) {
         cfg.set_str(CFG_IO_RESS, opts.results.value());
     }
+    if (opts.receipt.present()) {
+        cfg.set_str(CFG_RECEIPT, opts.receipt.value());
+    }
+    if (opts.receipt_key.present()) {
+        cfg.set_str(CFG_RECEIPT_KEY, opts.receipt_key.value());
+        /* signing the receipt requires a secret key */
+        cfg.set_bool(CFG_NEEDSSECKEY, true);
+    }
+    switch (opts.user_command) {
+    case cli::RnpUserCommand::Encrypt:
+    case cli::RnpUserCommand::Symmetric:
+        cfg.set_str(CFG_RECEIPT_OPERATION, "encrypt");
+        break;
+    case cli::RnpUserCommand::Decrypt:
+        cfg.set_str(CFG_RECEIPT_OPERATION, "decrypt");
+        break;
+    case cli::RnpUserCommand::Sign:
+    case cli::RnpUserCommand::Clearsign:
+        cfg.set_str(CFG_RECEIPT_OPERATION, "sign");
+        break;
+    case cli::RnpUserCommand::Verify:
+    case cli::RnpUserCommand::VerifyCat:
+        cfg.set_str(CFG_RECEIPT_OPERATION, "verify");
+        break;
+    default:
+        break;
+    }
     if (opts.creation.present()) {
         cfg.set_str(CFG_CREATION, opts.creation.value());
     }
@@ -849,6 +892,11 @@ rnp_main(int argc, char **argv)
 
     cli_rnp_t rnp = {};
     rnp_cfg   cfg;
+    if (options.receipt.present() && options.receipt_key.present() &&
+        !options.keystore.keyfile.present()) {
+        /* the receipt signing key comes from the keyring */
+        options.keystore.disabled = false;
+    }
     rnp_options_to_cfg(options, cfg);
 
     if (!cli_cfg_set_keystore_info(cfg)) {
@@ -897,6 +945,16 @@ rnp_main(int argc, char **argv)
 
     /* now do the required action for each of the command line args */
     if (parsed.positionals.empty()) {
+        return cli_rnp_t::ret_code(rnp_cmd(&rnp));
+    }
+    /* `rnp --verify SIG FILE` accepts the detached signature and its signed
+     * source as two positional arguments, matching common OpenPGP CLI usage. */
+    if (((options.user_command == cli::RnpUserCommand::Verify) ||
+         (options.user_command == cli::RnpUserCommand::VerifyCat)) &&
+        (parsed.positionals.size() == 2) && !options.source.present() &&
+        rnp_has_detached_sig_extension(parsed.positionals[0])) {
+        rnp.cfg().set_str(CFG_INFILE, parsed.positionals[0]);
+        rnp.cfg().set_str(CFG_SOURCE, parsed.positionals[1]);
         return cli_rnp_t::ret_code(rnp_cmd(&rnp));
     }
     bool success = true;

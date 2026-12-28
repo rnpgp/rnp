@@ -718,6 +718,26 @@ build_rnp_options()
                             options,
                             2,
                             "Write operation results to the specified file."));
+    t.push_back(make_option(App::Rnp,
+                            RNP_OPT_RECEIPT,
+                            "receipt",
+                            '\0',
+                            Arity::Required,
+                            ValueKind::String,
+                            "file",
+                            options,
+                            2,
+                            "Write a signed operation receipt (JSON plus .sig) to file."));
+    t.push_back(make_option(App::Rnp,
+                            RNP_OPT_RECEIPT_KEY,
+                            "receipt-key",
+                            '\0',
+                            Arity::Required,
+                            ValueKind::String,
+                            "key",
+                            options,
+                            2,
+                            "Sign the operation receipt with the specified key."));
     t.push_back(
       with_default(with_error(make_option(App::Rnp,
                                           RNP_OPT_NUMTRIES,
@@ -1900,7 +1920,9 @@ build_rnpsop_options()
                             2,
                             "Read a key password from PASSWORD.",
                             OPTION_REPEATABLE));
-    t.back().subcommands = sop_bits({SOP_CMD_SIGN,
+    t.back().subcommands = sop_bits({SOP_CMD_VERIFY,
+                                     SOP_CMD_INLINE_VERIFY,
+                                     SOP_CMD_SIGN,
                                      SOP_CMD_INLINE_SIGN,
                                      SOP_CMD_ENCRYPT,
                                      SOP_CMD_DECRYPT,
@@ -2127,6 +2149,39 @@ build_rnpsop_options()
                             "Merge certificates from CERTS.",
                             OPTION_REPEATABLE));
     t.back().subcommands = sop_bits({SOP_CMD_UPDATE_KEY});
+    t.push_back(make_option(App::Rnpsop,
+                            SOP_OPT_RECEIPT,
+                            "receipt",
+                            '\0',
+                            Arity::Required,
+                            ValueKind::String,
+                            "FILE",
+                            sop,
+                            2,
+                            "Write an operation receipt to FILE."));
+    t.back().subcommands = sop_bits({SOP_CMD_VERIFY,
+                                     SOP_CMD_INLINE_VERIFY,
+                                     SOP_CMD_SIGN,
+                                     SOP_CMD_INLINE_SIGN,
+                                     SOP_CMD_ENCRYPT,
+                                     SOP_CMD_DECRYPT});
+    t.push_back(make_option(App::Rnpsop,
+                            SOP_OPT_RECEIPT_KEY,
+                            "receipt-key",
+                            '\0',
+                            Arity::Required,
+                            ValueKind::String,
+                            "KEYS",
+                            sop,
+                            2,
+                            "Sign the receipt with the secret keys in KEYS.",
+                            OPTION_REPEATABLE));
+    t.back().subcommands = sop_bits({SOP_CMD_VERIFY,
+                                     SOP_CMD_INLINE_VERIFY,
+                                     SOP_CMD_SIGN,
+                                     SOP_CMD_INLINE_SIGN,
+                                     SOP_CMD_ENCRYPT,
+                                     SOP_CMD_DECRYPT});
 
     return t;
 }

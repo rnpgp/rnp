@@ -155,6 +155,8 @@ enum OptionId : int {
     RNP_OPT_SHARE_PASSPHRASE,
     RNP_OPT_OUTPUT,
     RNP_OPT_RESULTS,
+    RNP_OPT_RECEIPT,
+    RNP_OPT_RECEIPT_KEY,
     RNP_OPT_CREATION,
     RNP_OPT_EXPIRATION,
     RNP_OPT_CIPHER,
@@ -291,6 +293,8 @@ enum OptionId : int {
     SOP_OPT_MERGE_CERTS,
     SOP_OPT_AUTHENTICATED_OUTPUT,
     SOP_OPT_RESOURCE_LIMIT,
+    SOP_OPT_RECEIPT,
+    SOP_OPT_RECEIPT_KEY,
 };
 
 /* rnpsop subcommand bits, used in OptionSpec::subcommands. */

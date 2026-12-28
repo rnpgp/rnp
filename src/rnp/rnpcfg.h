@@ -76,8 +76,11 @@
 #define CFG_ENCRYPT_PK "encrypt_pk" /* public key should be used during encryption */
 #define CFG_ENCRYPT_SK "encrypt_sk" /* password encryption should be used */
 #define CFG_IO_RESS "ress"          /* results stream (see --results) */
-#define CFG_NUMBITS "numbits"       /* number of bits in generated key */
-#define CFG_EXPERT "expert"         /* expert key generation mode */
+#define CFG_RECEIPT "receipt"       /* path of the signed operation receipt */
+#define CFG_RECEIPT_KEY "receipt-key"             /* key used to sign the operation receipt */
+#define CFG_RECEIPT_OPERATION "receipt-operation" /* receipt operation label */
+#define CFG_NUMBITS "numbits"                     /* number of bits in generated key */
+#define CFG_EXPERT "expert"                       /* expert key generation mode */
 #define CFG_ZLEVEL "zlevel"         /* compression level: 0..9 (0 for no compression) */
 #define CFG_ZALG "zalg"             /* compression algorithm: zip, zlib or bzip2 */
 #define CFG_AEAD "aead"             /* if nonzero then AEAD encryption mode, int */
