@@ -333,6 +333,7 @@ enum class RnpkeysCommand {
     RevokeKey,
     RemoveKey,
     EditKey,
+    MigratePqc,
     ShowPhoto,
     Audit,
     SplitPassphrase,
@@ -362,6 +363,8 @@ struct RnpkeysOptions {
     bool fix_cv25519_bits = false;
     bool chk_cv25519_bits = false;
     bool add_subkey = false;
+    bool dry_run = false;
+    bool batch = false;
     bool allow_old_ciphers = false;
     bool allow_weak_hash = false;
     bool allow_sha1_key_sigs = false;

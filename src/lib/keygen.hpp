@@ -64,6 +64,10 @@ class KeygenParams {
         hash_ = value;
     }
 
+    /* Replace the key algorithm, resetting the key parameters and the
+     * algorithm-dependent default key version. */
+    void set_alg(pgp_pubkey_alg_t value);
+
     void check_defaults() noexcept;
 
     bool validate() const noexcept;

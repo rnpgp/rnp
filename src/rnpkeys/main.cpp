@@ -93,6 +93,8 @@ handle_keys_option(cli::RnpkeysOptions &opts, const cli::ParsedOption &parsed)
         return set_keys_command(opts, cli::RnpkeysCommand::RemoveKey);
     case cli::RNPKEYS_CMD_EDIT_KEY:
         return set_keys_command(opts, cli::RnpkeysCommand::EditKey);
+    case cli::RNPKEYS_CMD_MIGRATE_PQC:
+        return set_keys_command(opts, cli::RnpkeysCommand::MigratePqc);
     case cli::RNPKEYS_CMD_SHOW_PHOTO:
         return set_keys_command(opts, cli::RnpkeysCommand::ShowPhoto);
     case cli::RNPKEYS_CMD_AUDIT:
@@ -237,6 +239,12 @@ handle_keys_option(cli::RnpkeysOptions &opts, const cli::ParsedOption &parsed)
     case cli::RNPKEYS_OPT_SET_EXPIRE:
         opts.set_expire = parsed.value;
         return 0;
+    case cli::RNPKEYS_OPT_DRY_RUN:
+        opts.dry_run = true;
+        return 0;
+    case cli::RNPKEYS_OPT_BATCH:
+        opts.batch = true;
+        return 0;
     case cli::RNPKEYS_OPT_KEYFILE:
         opts.keystore.keyfile = parsed.value;
         opts.keystore.disabled = true;
@@ -356,6 +364,12 @@ rnpkeys_options_to_cfg(const cli::RnpkeysOptions &opts, rnp_cfg &cfg)
     if (opts.coredumps) {
         cfg.set_bool(CFG_COREDUMPS, true);
     }
+    if (opts.dry_run) {
+        cfg.set_bool(CFG_MIGRATE_DRY_RUN, true);
+    }
+    if (opts.batch) {
+        cfg.set_bool(CFG_MIGRATE_BATCH, true);
+    }
     if (opts.numbits.present()) {
         cfg.set_int(CFG_NUMBITS, opts.numbits.value());
     }
@@ -433,6 +447,8 @@ keys_command_to_optdefs(cli::RnpkeysCommand cmd)
         return CMD_REMOVE_KEY;
     case cli::RnpkeysCommand::EditKey:
         return CMD_EDIT_KEY;
+    case cli::RnpkeysCommand::MigratePqc:
+        return CMD_MIGRATE_PQC;
     case cli::RnpkeysCommand::ShowPhoto:
         return CMD_SHOW_PHOTO;
     case cli::RnpkeysCommand::Audit:

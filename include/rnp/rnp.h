@@ -1891,6 +1891,36 @@ RNP_API rnp_result_t rnp_op_generate_clear_pref_ciphers(rnp_op_generate_t op);
 RNP_API rnp_result_t rnp_op_generate_set_pref_keyserver(rnp_op_generate_t op,
                                                         const char *      keyserver);
 
+/** Select a named key generation profile for the key or subkey operation.
+ *
+ *  The built-in key generation profiles select the algorithm and certificate
+ *  version of generated keys:
+ *
+ *  - "rfc4880" (aliases "default", "compatibility"): RSA 4096, version 4;
+ *  - "rfc9580" (alias "performance"): ED448 primary and X448 subkey,
+ *    version 6;
+ *  - "rfc9980" (alias "security"): ML-DSA-65+Ed25519 primary and
+ *    ML-KEM-768+X25519 subkey, version 6 (the RFC 9980 post-quantum
+ *    profile).
+ *
+ *  For a primary key operation the profile selects the profile's primary
+ *  algorithm; for a subkey operation it selects the profile's subkey
+ *  algorithm, and the operation keeps the version of its primary key. A
+ *  version 6 profile cannot be selected for a subkey of a version 4
+ *  certificate. When the operation still has the default key usage flags of
+ *  its previous algorithm they are updated to the new algorithm's defaults;
+ *  explicitly configured usages and other parameters are kept.
+ *
+ *  @param op pointer to opaque key generation context.
+ *  @param profile profile name or alias.
+ *  @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if op or profile is
+ *          NULL, RNP_ERROR_BAD_PARAMETERS if the profile is unknown, is not a
+ *          key generation profile, or cannot be used for the operation, or
+ *          RNP_ERROR_NOT_SUPPORTED if a profile algorithm is not available in
+ *          this build.
+ */
+RNP_API rnp_result_t rnp_op_generate_set_profile(rnp_op_generate_t op, const char *profile);
+
 #if defined(RNP_CRYPTO_REFRESH)
 /** Set the generated key version to v6.
  *

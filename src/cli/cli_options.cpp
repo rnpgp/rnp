@@ -1372,6 +1372,38 @@ build_rnpkeys_options()
                             2,
                             "Split a key's unlock secret into M-of-N passphrase shares.",
                             OPTION_COMMAND));
+    t.push_back(make_option(App::Rnpkeys,
+                            RNPKEYS_CMD_MIGRATE_PQC,
+                            "migrate-pqc",
+                            '\0',
+                            Arity::None,
+                            ValueKind::Flag,
+                            nullptr,
+                            commands,
+                            2,
+                            "Migrate keys to post-quantum (version 6) keys.",
+                            OPTION_COMMAND));
+    t.push_back(make_option(App::Rnpkeys,
+                            RNPKEYS_OPT_DRY_RUN,
+                            "dry-run",
+                            '\0',
+                            Arity::None,
+                            ValueKind::Flag,
+                            nullptr,
+                            commands,
+                            4,
+                            "Report what --migrate-pqc would do without changing the "
+                            "keyrings."));
+    t.push_back(make_option(App::Rnpkeys,
+                            RNPKEYS_OPT_BATCH,
+                            "batch",
+                            '\0',
+                            Arity::None,
+                            ValueKind::Flag,
+                            nullptr,
+                            commands,
+                            4,
+                            "Run without prompts."));
 
     t.push_back(with_alias(make_option(App::Rnpkeys,
                                        RNPKEYS_OPT_HOMEDIR,

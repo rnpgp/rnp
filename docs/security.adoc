@@ -291,8 +291,9 @@ hardware key with post-quantum keys in the same certificate:
 
 * keep the classical primary key on the card or token and add an
   ML-DSA-65+Ed25519 signing subkey and an ML-KEM-768+X25519 encryption
-  subkey (the `rfc9980`/`security` `rnpsop` profiles generate this key
-  shape);
+  subkey (`rnpkeys --migrate-pqc` adds both to an existing version 6
+  certificate, and the `rfc9980`/`security` `rnpsop` profiles generate
+  this key shape);
 * sign with both signing keys (multiple signatures in one message) and
   encrypt to both encryption keys (multiple recipients), so the message
   stays protected as long as either algorithm stands;
@@ -303,6 +304,73 @@ hardware key with post-quantum keys in the same certificate:
   tokens]);
 * the `hybrid` preset accepts such a deployment, `classical` disables its
   post-quantum half, and `pq-only` disables the classical half.
+
+== Post-quantum migration
+
+OpenPGP post-quantum keys are version 6 certificates. The composite
+ML-DSA and ML-KEM algorithms cannot be added to a version 4 primary key,
+so moving an existing key to post-quantum is a several-step operation.
+`rnpkeys --migrate-pqc` performs it for every primary key in the keyrings
+(or only for the keys matching a key locator given as a positional
+argument). The command requires a build with post-quantum and
+crypto-refresh support (`ENABLE_PQC` and `ENABLE_CRYPTO_REFRESH`):
+
+* A version 6 primary key receives the missing ML-DSA-65+Ed25519 signing
+  subkey and ML-KEM-768+X25519 encryption subkey. A subkey that already
+  uses the corresponding algorithm is kept, existing subkeys are never
+  removed, and a key that already has both capabilities (including a
+  primary key that is itself ML-DSA-65+Ed25519 and can sign) is reported
+  and skipped.
+* A version 4 primary key cannot carry the version 6-only post-quantum
+  algorithms, so the command generates a successor version 6 key with the
+  RFC 9980 profile (an ML-DSA-65+Ed25519 primary key and an
+  ML-KEM-768+X25519 encryption subkey) carrying the same user IDs. The
+  old key signs the new key and the new key signs the old key
+  (cross-certification), and the command prints the commands to publish
+  the new key. The old key is kept.
+
+Use `--dry-run` to print what would be done without changing the keyrings.
+A dry run needs no password and leaves both keyrings unchanged.
+
+Existing key protection is respected: when the original secret key is
+protected, the password is requested through the usual prompt (or taken
+from `--password` / `--pass-fd`), and generated subkeys and successor keys
+are protected with the same password. With `--batch` no prompts are
+issued: passwords must come from `--password` or `--pass-fd`, and a
+protected key without a password source is reported and skipped.
+
+Every processed key is reported with what was done or why it was skipped.
+Revoked keys, keys without a secret key (including secret key stubs with
+unavailable material) and keys with unsupported versions are reported and
+skipped.
+
+=== Cross-certification workflow
+
+For a version 4 key the migration produces two related certificates:
+
+. the successor version 6 certificate, carrying the same user IDs and the
+  post-quantum primary key and encryption subkey;
+. the old version 4 certificate, now carrying a certification signature
+  from the successor key.
+
+The successor carries a certification signature from the old key at the
+same time. Publish both certificates, as the commands printed by the
+migration do:
+
+----
+rnpkeys --export-key <successor fingerprint>
+rnpkeys --export-key <old fingerprint>
+----
+
+Recipients who import the successor see a valid version 6 certificate
+certified by the old key; recipients who import the updated old
+certificate see the certification from the successor. The successor is a
+normal version 6 certificate and passes `rnpkeys --list-keys` validation
+with its signing and encryption subkeys. Keep the old key available while
+correspondents move to the successor, sign with both keys during the
+transition when interacting with implementations that do not yet support
+RFC 9980, and retire or revoke the old key with `rnpkeys --revoke-key`
+after the transition (`--rev-type 1` marks it as superseded).
 
 == FIPS-compliant mode
 

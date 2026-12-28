@@ -66,6 +66,13 @@
   `rnp_get_security_decision_at()`, `rnp_add_security_rule_with_origin()` and
   `rnp_ffi_set_security_preset_with_origin()` expose the same provenance and
   diagnostics. (#2844)
+* Add `rnpkeys --migrate-pqc` to migrate keys to post-quantum version 6
+  certificates: version 6 primary keys gain the missing ML-DSA-65+Ed25519
+  signing and ML-KEM-768+X25519 encryption subkeys, and version 4 primary keys
+  get a cross-certified version 6 successor carrying the same user IDs, with
+  `--dry-run` and `--batch` modes. Add the `rnp_op_generate_set_profile()` FFI
+  function to select a named key generation profile, including the RFC 9980
+  post-quantum profile, on a key generation operation. (#2842)
 * Make the security profile action-aware: add `RNP_SECURITY_SIGN_KEY`,
   `RNP_SECURITY_SIGN_DATA`, `RNP_SECURITY_ENCRYPT`, `RNP_SECURITY_DECRYPT` and
   `RNP_SECURITY_GENERATE_KEY` flags (and matching `SecurityAction` values) so
