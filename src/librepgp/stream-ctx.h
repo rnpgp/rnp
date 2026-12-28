@@ -135,6 +135,10 @@ typedef struct rnp_ctx_t {
                                      * so it must not be derived from the recipients */
     uint64_t max_decompressed{MAXIMUM_DECOMPRESSED_SIZE}; /* decompressed data limit per
                                                                message, 0 = unlimited */
+    bool authenticated_output{}; /* hold decrypted plaintext until the encryption layer's
+                                   authentication is verified */
+    uint64_t max_auth_output{MAXIMUM_AUTHENTICATED_OUTPUT_SIZE}; /* held plaintext limit,
+                                                                    0 = unlimited */
     size_t s2k_tries{}; /* S2K derivations spent on the symmetric session keys of the
                          * operation so far, see MAX_S2K_TRIES */
 #if defined(ENABLE_CRYPTO_REFRESH)

@@ -177,6 +177,7 @@ enum OptionId : int {
     RNP_OPT_SET_FILENAME,
     RNP_OPT_ALLOW_HIDDEN,
     RNP_OPT_ALLOW_UNPROTECTED,
+    RNP_OPT_AUTHENTICATED_OUTPUT,
     RNP_OPT_S2K_ITER,
     RNP_OPT_S2K_MSEC,
     RNP_OPT_ALLOW_WEAK_HASH,
@@ -273,6 +274,7 @@ enum OptionId : int {
     SOP_OPT_REVOKE_DEPRECATED_KEYS,
     SOP_OPT_NO_ADDED_CAPABILITIES,
     SOP_OPT_MERGE_CERTS,
+    SOP_OPT_AUTHENTICATED_OUTPUT,
 };
 
 /* rnpsop subcommand bits, used in OptionSpec::subcommands. */

@@ -112,7 +112,14 @@ enum {
     /* Key state errors */
     /* The key's secret material is stored on a smartcard or other hardware token
      * (for example a GnuPG smartcard stub key), so it is not available to rnp. */
-    RNP_ERROR_KEY_ON_TOKEN = 0x16000000
+    RNP_ERROR_KEY_ON_TOKEN = 0x16000000,
+
+    /* Data processing errors */
+    /* The authentication (SEIPD v1 MDC or SEIPD v2 summary tag) of the encryption
+     * layer failed in the authenticated-output mode; no plaintext was released. */
+    RNP_ERROR_AUTHENTICATION_FAILED = 0x17000000,
+    /* The decrypted plaintext exceeded the authenticated-output buffer limit. */
+    RNP_ERROR_OUTPUT_LIMIT_EXCEEDED
 };
 
 #endif

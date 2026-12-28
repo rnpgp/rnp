@@ -4257,6 +4257,183 @@ TEST_F(rnp_tests, test_ffi_decrypt_v2_seipd_multi_chunk)
 
     rnp_ffi_destroy(ffi);
 }
+
+static void
+encrypt_password_cfb(rnp_ffi_t                   ffi,
+                     const std::vector<uint8_t> &data,
+                     std::vector<uint8_t> &      msg)
+{
+    rnp_input_t      input = NULL;
+    rnp_output_t     output = NULL;
+    rnp_op_encrypt_t op = NULL;
+    assert_rnp_success(rnp_input_from_memory(&input, data.data(), data.size(), false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_op_encrypt_create(&op, ffi, input, output));
+    assert_rnp_success(rnp_op_encrypt_add_password(op, "password", NULL, 0, "AES256"));
+    assert_rnp_success(rnp_op_encrypt_set_cipher(op, "AES256"));
+    assert_rnp_success(rnp_op_encrypt_set_aead(op, "None"));
+    assert_rnp_success(rnp_op_encrypt_set_compression(op, "Uncompressed", 0));
+    assert_rnp_success(rnp_op_encrypt_execute(op));
+    uint8_t *buf = NULL;
+    size_t   len = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+    msg.assign(buf, buf + len);
+    rnp_op_encrypt_destroy(op);
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+}
+
+static rnp_result_t
+verify_authenticated_output(rnp_ffi_t                   ffi,
+                            const std::vector<uint8_t> &msg,
+                            uint32_t                    flags,
+                            int64_t                     auth_limit,
+                            std::vector<uint8_t> &      out)
+{
+    out.clear();
+    rnp_input_t     input = NULL;
+    rnp_output_t    output = NULL;
+    rnp_op_verify_t verify = NULL;
+    rnp_result_t    ret = rnp_input_from_memory(&input, msg.data(), msg.size(), false);
+    if (!ret) {
+        ret = rnp_output_to_memory(&output, 0);
+    }
+    if (!ret) {
+        ret = rnp_op_verify_create(&verify, ffi, input, output);
+    }
+    if (!ret) {
+        ret = rnp_op_verify_set_flags(verify, flags);
+    }
+    if (!ret && auth_limit >= 0) {
+        ret = rnp_op_verify_set_authenticated_output_limit(verify, (uint64_t) auth_limit);
+    }
+    if (!ret) {
+        ret = rnp_op_verify_execute(verify);
+    }
+    uint8_t *buf = NULL;
+    size_t   len = 0;
+    if (output && !rnp_output_memory_get_buf(output, &buf, &len, false) && len) {
+        out.assign(buf, buf + len);
+    }
+    if (verify) {
+        rnp_op_verify_destroy(verify);
+    }
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+    return ret;
+}
+
+TEST_F(rnp_tests, test_ffi_decrypt_authenticated_output)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password"));
+
+    std::vector<uint8_t> data(4096);
+    for (size_t i = 0; i < data.size(); i++) {
+        data[i] = (uint8_t)(i * 13 + 7);
+    }
+    std::vector<uint8_t> out;
+
+    assert_int_equal(rnp_op_verify_set_authenticated_output_limit(NULL, 0),
+                     RNP_ERROR_NULL_POINTER);
+
+    /* SEIPD v1 (CFB + MDC) */
+    std::vector<uint8_t> v1msg;
+    encrypt_password_cfb(ffi, data, v1msg);
+
+    /* the default streaming mode is unchanged */
+    assert_rnp_success(decrypt_to_vector(ffi, v1msg, out));
+    assert_true(out == data);
+
+    /* the whole plaintext is released once the MDC verifies */
+    assert_rnp_success(
+      verify_authenticated_output(ffi, v1msg, RNP_VERIFY_AUTHENTICATED_OUTPUT, -1, out));
+    assert_true(out == data);
+
+    /* forged MDC: the last byte of the message belongs to the MDC */
+    std::vector<uint8_t> bad = v1msg;
+    bad[bad.size() - 1] ^= 0x01;
+    assert_int_equal(
+      verify_authenticated_output(ffi, bad, RNP_VERIFY_AUTHENTICATED_OUTPUT, -1, out),
+      RNP_ERROR_AUTHENTICATION_FAILED);
+    assert_true(out.empty());
+
+    /* tampered ciphertext body: the MDC check fails only at the end */
+    bad = v1msg;
+    bad[bad.size() - 100] ^= 0x01;
+    assert_int_equal(
+      verify_authenticated_output(ffi, bad, RNP_VERIFY_AUTHENTICATED_OUTPUT, -1, out),
+      RNP_ERROR_AUTHENTICATION_FAILED);
+    assert_true(out.empty());
+
+    /* truncated MDC */
+    bad = v1msg;
+    bad.resize(bad.size() - 8);
+    assert_int_equal(
+      verify_authenticated_output(ffi, bad, RNP_VERIFY_AUTHENTICATED_OUTPUT, -1, out),
+      RNP_ERROR_AUTHENTICATION_FAILED);
+    assert_true(out.empty());
+
+    /* the limit bounds the held plaintext */
+    assert_int_equal(
+      verify_authenticated_output(ffi, v1msg, RNP_VERIFY_AUTHENTICATED_OUTPUT, 1024, out),
+      RNP_ERROR_OUTPUT_LIMIT_EXCEEDED);
+    assert_true(out.empty());
+    assert_rnp_success(
+      verify_authenticated_output(ffi, v1msg, RNP_VERIFY_AUTHENTICATED_OUTPUT, 0, out));
+    assert_true(out == data);
+
+    /* AEAD: SEIPD v1 AEAD and SEIPD v2 (RFC 9580) */
+    const char *aead = aead_ocb_enabled() ? "OCB" : (aead_gcm_enabled() ? "GCM" : NULL);
+    if (aead) {
+        std::vector<bool> seipdv2s = {false};
+#if defined(ENABLE_CRYPTO_REFRESH)
+        seipdv2s.push_back(true);
+#endif
+        for (bool seipdv2 : seipdv2s) {
+            std::vector<uint8_t> msg;
+            encrypt_aead_password(ffi, data, seipdv2, 6, aead, msg);
+            assert_rnp_success(
+              verify_authenticated_output(ffi, msg, RNP_VERIFY_AUTHENTICATED_OUTPUT, -1, out));
+            assert_true(out == data);
+
+            /* tampered ciphertext byte in a chunk */
+            std::vector<uint8_t> tmsg = msg;
+            tmsg[tmsg.size() - 100] ^= 0x01;
+            assert_int_equal(
+              verify_authenticated_output(ffi, tmsg, RNP_VERIFY_AUTHENTICATED_OUTPUT, -1, out),
+              RNP_ERROR_AUTHENTICATION_FAILED);
+            assert_true(out.empty());
+
+            /* tampered final tag */
+            tmsg = msg;
+            tmsg[tmsg.size() - 1] ^= 0x01;
+            assert_int_equal(
+              verify_authenticated_output(ffi, tmsg, RNP_VERIFY_AUTHENTICATED_OUTPUT, -1, out),
+              RNP_ERROR_AUTHENTICATION_FAILED);
+            assert_true(out.empty());
+
+            /* truncated final tag */
+            tmsg = msg;
+            tmsg.resize(tmsg.size() - 4);
+            assert_int_equal(
+              verify_authenticated_output(ffi, tmsg, RNP_VERIFY_AUTHENTICATED_OUTPUT, -1, out),
+              RNP_ERROR_AUTHENTICATION_FAILED);
+            assert_true(out.empty());
+
+            /* the limit bounds the held plaintext */
+            assert_int_equal(
+              verify_authenticated_output(ffi, msg, RNP_VERIFY_AUTHENTICATED_OUTPUT, 512, out),
+              RNP_ERROR_OUTPUT_LIMIT_EXCEEDED);
+            assert_true(out.empty());
+        }
+    }
+
+    rnp_ffi_destroy(ffi);
+}
+
 TEST_F(rnp_tests, test_ffi_entropy_encoding_roundtrip)
 {
     rnp_ffi_t ffi = NULL;

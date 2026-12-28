@@ -168,6 +168,22 @@ rnp --decrypt --homedir=${keyringdir} ${filename}.gpg
 Creates `${filename}`, the decrypted form of the `${filename}.gpg`
 encrypted OpenPGP message.
 
+By default the decrypted data is written out while the message is processed and
+the integrity check (the MDC of SEIPD v1 packets, or the AEAD tags of SEIPD v2
+packets) is confirmed at the end. The `--authenticated-output` flag holds the
+plaintext in memory until that check has passed:
+
+[source,console]
+----
+rnp --decrypt --authenticated-output --homedir=${keyringdir} ${filename}.gpg
+----
+
+With the flag a truncated or tampered message produces no output and fails with
+`RNP_ERROR_AUTHENTICATION_FAILED`. The mode trades memory for the guarantee: the
+held plaintext is limited to 4 MiB by default, and a larger message fails with
+`RNP_ERROR_OUTPUT_LIMIT_EXCEEDED` without output. Library users can change the
+limit with `rnp_op_verify_set_authenticated_output_limit()`.
+
 
 == Verify
 

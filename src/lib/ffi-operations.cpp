@@ -260,6 +260,8 @@ VerifyRequest::set_flags(rnp_ffi_t ffi, uint32_t flags)
     allow_hidden = extract_flag(flags, RNP_VERIFY_ALLOW_HIDDEN_RECIPIENT);
     /* Allow obsolete SED packets without integrity protection */
     allow_unprotected = extract_flag(flags, RNP_VERIFY_ALLOW_UNPROTECTED);
+    /* Hold decrypted plaintext until the authentication of the encryption layer */
+    authenticated_output = extract_flag(flags, RNP_VERIFY_AUTHENTICATED_OUTPUT);
 
     if (flags) {
         FFI_LOG(ffi, "Unknown operation flags: %x", flags);
@@ -273,7 +275,9 @@ VerifyRequest::apply(rnp_ctx_t &ctx) const
 {
     ctx.detached = detached;
     ctx.allow_unprotected = allow_unprotected;
+    ctx.authenticated_output = authenticated_output;
     ctx.max_decompressed = max_decompressed;
+    ctx.max_auth_output = max_auth_output;
     ctx.decrypt_session_keys = session_keys;
 }
 

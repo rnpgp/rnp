@@ -3610,6 +3610,10 @@ cli_rnp_process_file(cli_rnp_t *rnp)
                 /* Allow obsolete SED packets without integrity protection */
                 flags = flags | RNP_VERIFY_ALLOW_UNPROTECTED;
             }
+            if (rnp->cfg().get_bool(CFG_AUTHENTICATED_OUTPUT)) {
+                /* Hold decrypted output until the integrity is verified */
+                flags = flags | RNP_VERIFY_AUTHENTICATED_OUTPUT;
+            }
             ret = rnp_op_verify_set_flags(verify, flags);
         }
     }

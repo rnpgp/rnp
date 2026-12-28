@@ -439,6 +439,9 @@ handle_rnp_option(cli::RnpOptions &opts, const cli::ParsedOption &parsed)
     case cli::RNP_OPT_ALLOW_UNPROTECTED:
         opts.allow_unprotected = true;
         return 0;
+    case cli::RNP_OPT_AUTHENTICATED_OUTPUT:
+        opts.authenticated_output = true;
+        return 0;
     case cli::RNP_OPT_SECURITY_PROFILE:
         opts.security_profile = parsed.value;
         return 0;
@@ -611,6 +614,9 @@ rnp_options_to_cfg(const cli::RnpOptions &opts, rnp_cfg &cfg)
     }
     if (opts.allow_unprotected) {
         cfg.set_bool(CFG_ALLOW_UNPROTECTED, true);
+    }
+    if (opts.authenticated_output) {
+        cfg.set_bool(CFG_AUTHENTICATED_OUTPUT, true);
     }
     if (opts.security_profile.present()) {
         cfg.set_str(CFG_SECURITY_PROFILE, opts.security_profile.value());

@@ -187,6 +187,7 @@ typedef uint32_t rnp_result_t;
 #define RNP_VERIFY_REQUIRE_ALL_SIGS (1U << 1)
 #define RNP_VERIFY_ALLOW_HIDDEN_RECIPIENT (1U << 2)
 #define RNP_VERIFY_ALLOW_UNPROTECTED (1U << 3)
+#define RNP_VERIFY_AUTHENTICATED_OUTPUT (1U << 4)
 
 /**
  * Revocation key flags.
@@ -4404,6 +4405,16 @@ RNP_API rnp_result_t rnp_op_verify_detached_create(rnp_op_verify_t *op,
  *                "unknown", and valid == false. If decryption is allowed, that call reports
  *                mode "cfb", the cipher that was used, and valid == false, and the caller
  *                MUST warn the user.
+ *              RNP_VERIFY_AUTHENTICATED_OUTPUT - hold decrypted plaintext in memory until
+ *                the authentication of the encryption layer has been verified (the SEIPD v1
+ *                MDC or the SEIPD v2 summary tag), and write nothing to the output before
+ *                that. A message whose authentication fails, or that is truncated, produces
+ *                no output and rnp_op_verify_execute() fails with
+ *                RNP_ERROR_AUTHENTICATION_FAILED. The held plaintext is bounded (4 MiB by
+ *                default, see rnp_op_verify_set_authenticated_output_limit()); a message
+ *                whose plaintext exceeds the bound fails with
+ *                RNP_ERROR_OUTPUT_LIMIT_EXCEEDED and produces no output. A message without
+ *                integrity protection is refused with RNP_ERROR_DECRYPT_FAILED.
  *
  *              Note: all flags are set at once, if some flag is not present in the subsequent
  *              call then it will be unset.
@@ -4439,6 +4450,23 @@ RNP_API rnp_result_t rnp_op_verify_execute(rnp_op_verify_t op);
  *  @return RNP_SUCCESS if call succeeded.
  */
 RNP_API rnp_result_t rnp_op_verify_set_output_limit(rnp_op_verify_t op, uint64_t limit);
+
+/** @brief Set the limit for plaintext held by the authenticated-output mode.
+ *
+ *  When RNP_VERIFY_AUTHENTICATED_OUTPUT is set, the decrypted plaintext is held in
+ *  memory until the authentication of the encryption layer has been verified and is
+ *  not written to the output before that. This call bounds the amount of plaintext
+ *  that may be held: a message whose plaintext exceeds the limit fails with
+ *  RNP_ERROR_OUTPUT_LIMIT_EXCEEDED and produces no output. The mode trades memory for
+ *  the guarantee that no unauthenticated plaintext is released.
+ *
+ *  @param op opaque verification context.
+ *  @param limit maximum number of decrypted bytes held in memory. Default is 4 MiB.
+ *         Pass 0 to disable the limit.
+ *  @return RNP_SUCCESS if call succeeded.
+ */
+RNP_API rnp_result_t rnp_op_verify_set_authenticated_output_limit(rnp_op_verify_t op,
+                                                                  uint64_t        limit);
 
 /** @brief Add an explicit symmetric session key to try when decrypting the input.
  *

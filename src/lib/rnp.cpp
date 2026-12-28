@@ -885,6 +885,10 @@ rnp_result_to_string(rnp_result_t result)
         return "Algorithm is deprecated by the security profile";
     case RNP_ERROR_KEY_ON_TOKEN:
         return "Key is stored on a hardware token";
+    case RNP_ERROR_AUTHENTICATION_FAILED:
+        return "Authentication of the encrypted data failed";
+    case RNP_ERROR_OUTPUT_LIMIT_EXCEEDED:
+        return "Decrypted output exceeds the configured limit";
     }
 
     return "Unsupported error code";
@@ -3863,6 +3867,17 @@ try {
         return RNP_ERROR_NULL_POINTER;
     }
     op->request().max_decompressed = limit;
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_op_verify_set_authenticated_output_limit(rnp_op_verify_t op, uint64_t limit)
+try {
+    if (!op) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    op->request().max_auth_output = limit;
     return RNP_SUCCESS;
 }
 FFI_GUARD

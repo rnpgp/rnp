@@ -2162,6 +2162,9 @@ handle_sop_option(cli::SopOptions &opts, uint64_t subcommand, const cli::ParsedO
     case cli::SOP_OPT_ADDR_SPEC_ONLY:
         opts.addr_spec_only = true;
         return SOP_OK;
+    case cli::SOP_OPT_AUTHENTICATED_OUTPUT:
+        opts.authenticated_output = true;
+        return SOP_OK;
     case cli::SOP_OPT_VALIDATE_AT:
         if (!parse_sop_date(parsed.value, opts.validate_at_none, opts.validate_at)) {
             warn_msg("invalid --validate-at value '%s'", parsed.value.c_str());
@@ -3406,7 +3409,10 @@ cmd_decrypt(int argc, char **argv)
         if (rnp_op_verify_create(&op, ffi.get(), in.in, out.out)) {
             return SOP_UNSPECIFIED_FAILURE;
         }
-        if (rnp_op_verify_set_flags(op, RNP_VERIFY_IGNORE_SIGS_ON_DECRYPT)) {
+        if (rnp_op_verify_set_flags(
+              op,
+              RNP_VERIFY_IGNORE_SIGS_ON_DECRYPT |
+                (opts.authenticated_output ? RNP_VERIFY_AUTHENTICATED_OUTPUT : 0))) {
             rnp_op_verify_destroy(op);
             return SOP_UNSPECIFIED_FAILURE;
         }
