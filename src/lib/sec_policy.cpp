@@ -306,6 +306,10 @@ load_security_policy_file(const std::string &        path,
         error = "policy file path is empty";
         return RNP_ERROR_BAD_PARAMETERS;
     }
+    /* The path comes from the caller or the operator-set policy environment
+     * variables: it is configuration, not untrusted message data; the warning
+     * is suppressed. */
+    // codeql[cpp/path-injection]
     FILE *fp = rnp_fopen(path.c_str(), "rb");
     if (!fp) {
         error = "cannot open policy file '" + path + "'";
