@@ -2555,8 +2555,16 @@ Key::validate_desig_revokes(KeyStore &keyring)
 {
     if (!validated()) {
         /* Keys restored from the keyring cache carry unvalidated signatures, and the
-         * designated revokers are collected from validated direct-key self-signatures. */
-        validate_self_signatures(keyring.secctx);
+         * designated revokers are collected from validated direct-key self-signatures.
+         * Only direct-key self-signatures with a revocation key subpacket can contribute
+         * a revoker, so avoid validating unrelated signatures here. */
+        for (auto &sigid : sigs_) {
+            auto &sig = get_sig(sigid);
+            if (sig.validity.validated() || !is_direct_self(sig) || !sig.sig.has_revoker()) {
+                continue;
+            }
+            validate_sig(*this, sig, keyring.secctx);
+        }
     }
     refresh_revokers();
     if (proj_.revokers.empty()) {
