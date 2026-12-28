@@ -16,6 +16,14 @@
   `RNP_ERROR_DECRYPT_FAILED`. Available on the CLI as
   `rnp --authenticated-output` and `rnpsop decrypt --authenticated-output`.
   (#2840)
+* Add a configurable resource profile for verification and decryption:
+  `rnp_resource_profile_init()` and `rnp_op_verify_set_resource_profile()`
+  bound the input size, decompressed data, packet count, nesting depth,
+  signature count, keys per certificate and the verification time. When a
+  limit is hit, processing fails with the new `RNP_ERROR_RESOURCE_LIMIT` and
+  no verification result is produced. `rnpsop` exposes the limits through the
+  repeatable `--resource-limit NAME=VALUE` option and the `RNPSOP_MAX_*`
+  environment variables. (#2847)
 * Make the security profile action-aware: add `RNP_SECURITY_SIGN_KEY`,
   `RNP_SECURITY_SIGN_DATA`, `RNP_SECURITY_ENCRYPT`, `RNP_SECURITY_DECRYPT` and
   `RNP_SECURITY_GENERATE_KEY` flags (and matching `SecurityAction` values) so

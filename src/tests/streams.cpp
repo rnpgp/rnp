@@ -402,6 +402,88 @@ TEST_F(rnp_tests, test_stream_decompression_limit)
     rnp_ffi_destroy(ffi);
 }
 
+TEST_F(rnp_tests, test_stream_resource_limits)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(rnp_ffi_set_key_provider(ffi, unused_getkeycb, NULL));
+    assert_rnp_success(rnp_ffi_set_pass_provider(ffi, unused_getpasscb, NULL));
+
+    /* 2 MiB message in an uncompressed packet inside a compressed packet */
+    std::vector<uint8_t> payload(2 * 1024 * 1024, 'x');
+    auto                 msg = compressed_literal_packet(payload);
+
+    auto verify_with_profile = [&](const std::vector<uint8_t> &input,
+                                   rnp_resource_profile_t *    profile,
+                                   rnp_result_t &              res,
+                                   size_t &                    outlen) {
+        rnp_input_t     in = NULL;
+        rnp_output_t    out = NULL;
+        rnp_op_verify_t op = NULL;
+        assert_rnp_success(rnp_input_from_memory(&in, input.data(), input.size(), false));
+        assert_rnp_success(rnp_output_to_memory(&out, 0));
+        assert_rnp_success(rnp_op_verify_create(&op, ffi, in, out));
+        assert_rnp_success(rnp_op_verify_set_resource_profile(op, profile));
+        res = rnp_op_verify_execute(op);
+        rnp_op_verify_destroy(op);
+        rnp_input_destroy(in);
+        uint8_t *buf = NULL;
+        outlen = 0;
+        assert_rnp_success(rnp_output_memory_get_buf(out, &buf, &outlen, false));
+        rnp_output_destroy(out);
+    };
+
+    rnp_resource_profile_t profile;
+    rnp_resource_profile_init(&profile);
+    /* the defaults allow the message */
+    size_t       outlen = 0;
+    rnp_result_t res = RNP_SUCCESS;
+    verify_with_profile(msg, &profile, res, outlen);
+    assert_rnp_success(res);
+    assert_int_equal(outlen, payload.size());
+
+    /* input size limit; no output is produced */
+    rnp_resource_profile_init(&profile);
+    profile.max_input_bytes = msg.size() - 1;
+    verify_with_profile(msg, &profile, res, outlen);
+    assert_int_equal(res, RNP_ERROR_RESOURCE_LIMIT);
+    assert_int_equal(outlen, 0);
+
+    /* decompressed data limit (the literal data expands to 2 MiB) */
+    rnp_resource_profile_init(&profile);
+    profile.max_decompressed_bytes = 1024 * 1024;
+    verify_with_profile(msg, &profile, res, outlen);
+    assert_int_equal(res, RNP_ERROR_RESOURCE_LIMIT);
+    assert_true(outlen < payload.size());
+
+    /* nesting depth limit: compressed packet plus literal data packet */
+    rnp_resource_profile_init(&profile);
+    profile.max_nesting_depth = 1;
+    verify_with_profile(msg, &profile, res, outlen);
+    assert_int_equal(res, RNP_ERROR_RESOURCE_LIMIT);
+    assert_int_equal(outlen, 0);
+
+    /* packet count limit */
+    rnp_resource_profile_init(&profile);
+    profile.max_packets = 1;
+    verify_with_profile(msg, &profile, res, outlen);
+    assert_int_equal(res, RNP_ERROR_RESOURCE_LIMIT);
+    assert_int_equal(outlen, 0);
+
+    /* 0 disables the limits */
+    rnp_resource_profile_init(&profile);
+    profile.max_input_bytes = 0;
+    profile.max_decompressed_bytes = 0;
+    profile.max_packets = 0;
+    profile.max_nesting_depth = 0;
+    profile.max_signatures = 0;
+    verify_with_profile(msg, &profile, res, outlen);
+    assert_rnp_success(res);
+    assert_int_equal(outlen, payload.size());
+
+    rnp_ffi_destroy(ffi);
+}
+
 TEST_F(rnp_tests, test_stream_signatures)
 {
     pgp::pkt::Signature sig;
@@ -2416,7 +2498,7 @@ TEST_F(rnp_tests, test_stream_partial_init_failure_cleanup)
         if (idx == 0) {
             assert_rnp_failure(init_literal_src(&src, &readsrc));
         } else {
-            assert_rnp_failure(init_compressed_src(&src, &readsrc, nullptr));
+            assert_rnp_failure(init_compressed_src(&src, &readsrc, nullptr, nullptr));
         }
         /* Closing an already-closed handle is a no-op and must not double free. */
         src.close();

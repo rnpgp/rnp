@@ -35,6 +35,7 @@
 #include <time.h>
 #include <cinttypes>
 #include <cassert>
+#include <chrono>
 #include <rnp/rnp_def.h>
 #include "stream-ctx.h"
 #include "stream-def.h"
@@ -82,6 +83,25 @@ typedef struct pgp_processing_ctx_t {
 
     ~pgp_processing_ctx_t();
 } pgp_processing_ctx_t;
+
+/* Resource limits of the verification/decryption operation (issue #2847). When a limit is
+ * hit, the outcome is recorded in the operation context so it is reported as
+ * RNP_ERROR_RESOURCE_LIMIT instead of a generic or malformed-data error. */
+static bool
+resource_time_exceeded(rnp_ctx_t *rctx)
+{
+    if (!rctx || !rctx->res_has_deadline) {
+        return false;
+    }
+    if (std::chrono::steady_clock::now() <= rctx->res_deadline) {
+        return false;
+    }
+    if (!rctx->resource_error) {
+        RNP_LOG("the verification time budget is exhausted");
+        rctx->resource_error = RNP_ERROR_RESOURCE_LIMIT;
+    }
+    return true;
+}
 
 struct PartialSourceDeleter {
     void
@@ -281,7 +301,8 @@ typedef struct pgp_source_signed_param_t {
 typedef struct pgp_source_compressed_param_t {
     pgp_source_packet_param_t pkt{}; /* underlying packet-related params */
     pgp_compression_type_t    alg{};
-    uint64_t *decomp_left{}; /* shared decompressed-data budget of the message */
+    uint64_t * decomp_left{}; /* shared decompressed-data budget of the message */
+    rnp_ctx_t *rctx{};        /* operation context for resource limit reporting */
     union {
         z_stream z;
 #ifdef HAVE_BZLIB_H
@@ -462,6 +483,9 @@ compressed_budget_consume(pgp_source_compressed_param_t *param, size_t produced)
     }
     if (produced > *param->decomp_left) {
         RNP_LOG("decompressed data exceeds the allowed limit");
+        if (param->rctx && !param->rctx->resource_error) {
+            param->rctx->resource_error = RNP_ERROR_RESOURCE_LIMIT;
+        }
         return false;
     }
     *param->decomp_left -= produced;
@@ -1463,9 +1487,17 @@ signed_read_single_signature(pgp_source_signed_param_t *param,
         return RNP_ERROR_BAD_FORMAT;
     }
 
-    if (param->siginfos.size() >= MAX_SIGNATURES) {
+    rnp_ctx_t *rctx = (param->handler) ? param->handler->ctx : nullptr;
+    uint64_t   max_sigs = rctx ? rctx->max_signatures : MAX_SIGNATURES;
+    if (max_sigs && (param->siginfos.size() >= max_sigs)) {
         RNP_LOG("Too many signatures in the stream.");
-        return RNP_ERROR_BAD_FORMAT;
+        if (rctx) {
+            rctx->resource_error = RNP_ERROR_RESOURCE_LIMIT;
+        }
+        return RNP_ERROR_RESOURCE_LIMIT;
+    }
+    if (resource_time_exceeded(rctx)) {
+        return RNP_ERROR_RESOURCE_LIMIT;
     }
 
     try {
@@ -2652,7 +2684,10 @@ get_literal_src_hdr(pgp_source_t &src)
 }
 
 rnp_result_t
-init_compressed_src(pgp_source_t *src, pgp_source_t *readsrc, uint64_t *decomp_left)
+init_compressed_src(pgp_source_t *src,
+                    pgp_source_t *readsrc,
+                    uint64_t *    decomp_left,
+                    rnp_ctx_t *   rctx)
 {
     rnp_result_t                   errcode = RNP_ERROR_GENERIC;
     pgp_source_compressed_param_t *param;
@@ -2671,6 +2706,7 @@ init_compressed_src(pgp_source_t *src, pgp_source_t *readsrc, uint64_t *decomp_l
 
     param->pkt.readsrc = readsrc;
     param->decomp_left = decomp_left;
+    param->rctx = rctx;
     src->raw_read = compressed_src_read;
     src->raw_close = compressed_src_close;
     src->type = PGP_STREAM_COMPRESSED;
@@ -3405,9 +3441,18 @@ init_signed_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *r
         ptype = get_packet_type(ptag);
 
         if (ptype == PGP_PKT_ONE_PASS_SIG) {
-            if (param->onepasses.size() >= MAX_SIGNATURES) {
+            rnp_ctx_t *rctx = (param->handler) ? param->handler->ctx : nullptr;
+            uint64_t   max_sigs = rctx ? rctx->max_signatures : MAX_SIGNATURES;
+            if (max_sigs && (param->onepasses.size() >= max_sigs)) {
                 RNP_LOG("Too many one-pass signatures.");
-                errcode = RNP_ERROR_BAD_FORMAT;
+                if (rctx) {
+                    rctx->resource_error = RNP_ERROR_RESOURCE_LIMIT;
+                }
+                errcode = RNP_ERROR_RESOURCE_LIMIT;
+                goto finish;
+            }
+            if (resource_time_exceeded(rctx)) {
+                errcode = RNP_ERROR_RESOURCE_LIMIT;
                 goto finish;
             }
             pgp_one_pass_sig_t onepass;
@@ -3615,9 +3660,26 @@ init_packet_sequence(pgp_processing_ctx_t &ctx, pgp_source_t &src)
             return RNP_ERROR_BAD_FORMAT;
         }
 
-        if (ctx.sources.size() - srcnum == MAXIMUM_NESTING_LEVEL) {
+        uint64_t max_nesting =
+          ctx.handler.ctx ? ctx.handler.ctx->max_nesting : MAXIMUM_NESTING_LEVEL;
+        if (max_nesting && (ctx.sources.size() - srcnum >= max_nesting)) {
             RNP_LOG("Too many nested OpenPGP packets");
-            return RNP_ERROR_BAD_FORMAT;
+            if (ctx.handler.ctx) {
+                ctx.handler.ctx->resource_error = RNP_ERROR_RESOURCE_LIMIT;
+            }
+            return RNP_ERROR_RESOURCE_LIMIT;
+        }
+        if (ctx.handler.ctx) {
+            rnp_ctx_t *rctx = ctx.handler.ctx;
+            if (resource_time_exceeded(rctx)) {
+                return RNP_ERROR_RESOURCE_LIMIT;
+            }
+            rctx->res_packets++;
+            if (rctx->max_packets && (rctx->res_packets > rctx->max_packets)) {
+                RNP_LOG("the packet count exceeds the resource limit");
+                rctx->resource_error = RNP_ERROR_RESOURCE_LIMIT;
+                return RNP_ERROR_RESOURCE_LIMIT;
+            }
         }
 
         std::unique_ptr<rnp::Source> node(new (std::nothrow) rnp::Source());
@@ -3635,7 +3697,7 @@ init_packet_sequence(pgp_processing_ctx_t &ctx, pgp_source_t &src)
             ret = init_signed_src(&ctx.handler, psrc, lsrc);
             break;
         case pgp::PacketStreamAction::Compressed:
-            ret = init_compressed_src(psrc, lsrc, &ctx.decomp_left);
+            ret = init_compressed_src(psrc, lsrc, &ctx.decomp_left, ctx.handler.ctx);
             break;
         case pgp::PacketStreamAction::Literal:
             if ((lsrc != &src) && (lsrc->type != PGP_STREAM_ENCRYPTED) &&
@@ -3772,6 +3834,17 @@ process_pgp_source(pgp_parse_handler_t *handler, pgp_source_t &src)
     ctx.decomp_left = (handler->ctx && handler->ctx->max_decompressed) ?
                         handler->ctx->max_decompressed :
                         UINT64_MAX;
+    if (handler->ctx && handler->ctx->max_time_ms) {
+        handler->ctx->res_deadline = std::chrono::steady_clock::now() +
+                                     std::chrono::milliseconds(handler->ctx->max_time_ms);
+        handler->ctx->res_has_deadline = true;
+    }
+    if (handler->ctx && handler->ctx->max_input && src.knownsize &&
+        (src.size > handler->ctx->max_input)) {
+        RNP_LOG("the input size exceeds the resource limit");
+        handler->ctx->resource_error = RNP_ERROR_RESOURCE_LIMIT;
+        return RNP_ERROR_RESOURCE_LIMIT;
+    }
     /* Building readers sequence. Checking whether it is binary data */
     if (is_pgp_source(src)) {
         res = init_packet_sequence(ctx, src);
@@ -3818,8 +3891,24 @@ process_pgp_source(pgp_parse_handler_t *handler, pgp_source_t &src)
         while (!datasrc.eof_) {
             size_t read = 0;
             if (!datasrc.read(readbuf, PGP_INPUT_CACHE_SIZE, &read)) {
-                res = RNP_ERROR_GENERIC;
+                res = (handler->ctx && handler->ctx->resource_error) ?
+                        handler->ctx->resource_error :
+                        RNP_ERROR_GENERIC;
                 break;
+            }
+            if (handler->ctx) {
+                if (resource_time_exceeded(handler->ctx)) {
+                    res = RNP_ERROR_RESOURCE_LIMIT;
+                    break;
+                }
+                handler->ctx->res_input += read;
+                if (handler->ctx->max_input &&
+                    (handler->ctx->res_input > handler->ctx->max_input)) {
+                    RNP_LOG("the input size exceeds the resource limit");
+                    handler->ctx->resource_error = RNP_ERROR_RESOURCE_LIMIT;
+                    res = RNP_ERROR_RESOURCE_LIMIT;
+                    break;
+                }
             }
             if (read > 0) {
                 signed_src_update(ctx.signed_src, readbuf, read);
@@ -3855,11 +3944,27 @@ process_pgp_source(pgp_parse_handler_t *handler, pgp_source_t &src)
         while (!decsrc->eof_) {
             size_t read = 0;
             if (!decsrc->read(readbuf, PGP_INPUT_CACHE_SIZE, &read)) {
-                res = RNP_ERROR_GENERIC;
+                res = (handler->ctx && handler->ctx->resource_error) ?
+                        handler->ctx->resource_error :
+                        RNP_ERROR_GENERIC;
                 break;
             }
             if (!read) {
                 continue;
+            }
+            if (handler->ctx) {
+                if (resource_time_exceeded(handler->ctx)) {
+                    res = RNP_ERROR_RESOURCE_LIMIT;
+                    break;
+                }
+                handler->ctx->res_input += read;
+                if (handler->ctx->max_input &&
+                    (handler->ctx->res_input > handler->ctx->max_input)) {
+                    RNP_LOG("the input size exceeds the resource limit");
+                    handler->ctx->resource_error = RNP_ERROR_RESOURCE_LIMIT;
+                    res = RNP_ERROR_RESOURCE_LIMIT;
+                    break;
+                }
             }
             if (ctx.signed_src) {
                 signed_src_update(ctx.signed_src, readbuf, read);

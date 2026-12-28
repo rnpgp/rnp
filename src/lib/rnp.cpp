@@ -889,6 +889,8 @@ rnp_result_to_string(rnp_result_t result)
         return "Authentication of the encrypted data failed";
     case RNP_ERROR_OUTPUT_LIMIT_EXCEEDED:
         return "Decrypted output exceeds the configured limit";
+    case RNP_ERROR_RESOURCE_LIMIT:
+        return "Resource limit exceeded";
     }
 
     return "Unsupported error code";
@@ -3867,6 +3869,38 @@ try {
         return RNP_ERROR_NULL_POINTER;
     }
     op->request().max_decompressed = limit;
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+void
+rnp_resource_profile_init(rnp_resource_profile_t *profile)
+{
+    if (!profile) {
+        return;
+    }
+    profile->max_input_bytes = MAXIMUM_INPUT_SIZE;
+    profile->max_decompressed_bytes = MAXIMUM_DECOMPRESSED_SIZE;
+    profile->max_packets = MAXIMUM_PACKET_COUNT;
+    profile->max_nesting_depth = MAXIMUM_NESTING_LEVEL;
+    profile->max_signatures = MAXIMUM_SIGNATURE_COUNT;
+    profile->max_keys = MAXIMUM_KEY_COUNT;
+    profile->max_time_ms = 0;
+}
+
+rnp_result_t
+rnp_op_verify_set_resource_profile(rnp_op_verify_t op, const rnp_resource_profile_t *profile)
+try {
+    if (!op || !profile) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    op->request().max_input = profile->max_input_bytes;
+    op->request().max_decompressed = profile->max_decompressed_bytes;
+    op->request().max_packets = profile->max_packets;
+    op->request().max_nesting = profile->max_nesting_depth;
+    op->request().max_signatures = profile->max_signatures;
+    op->request().max_keys = profile->max_keys;
+    op->request().max_time_ms = profile->max_time_ms;
     return RNP_SUCCESS;
 }
 FFI_GUARD

@@ -143,12 +143,101 @@ enum sop_err : int {
     SOP_CERT_USERID_NO_MATCH = 107,
     SOP_KEY_CANNOT_CERTIFY = 109,
     SOP_PRIMARY_KEY_BAD = 103,
+    SOP_RESOURCE_LIMIT_EXCEEDED = 113,
 };
 
 static const char *PROGRAM_NAME = "rnpsop";
 /* highest version of the sopv interface which is covered completely */
 static const char *SOPV_VERSION = "1.2";
 static const char *SOP_SPEC = "~draft-dkg-openpgp-stateless-cli-16";
+
+/* Resource limits for verification and decryption of untrusted messages (issue #2847).
+ * Defaults come from rnp_resource_profile_init(); the RNPSOP_MAX_* environment variables
+ * and the repeatable --resource-limit NAME=VALUE option override them for this process. */
+static void                   warn_msg(const char *fmt, ...);
+static rnp_resource_profile_t g_resource_profile{};
+static bool                   g_resource_profile_ready = false;
+
+static bool
+parse_resource_u64(const std::string &value, uint64_t &out)
+{
+    if (value.empty() || (value[0] == '-')) {
+        return false;
+    }
+    errno = 0;
+    char *             end = NULL;
+    unsigned long long v = strtoull(value.c_str(), &end, 10);
+    if (errno || !end || *end) {
+        return false;
+    }
+    out = v;
+    return true;
+}
+
+static bool
+set_resource_limit(const std::string &name, uint64_t value)
+{
+    if (name == "max-input-bytes") {
+        g_resource_profile.max_input_bytes = value;
+    } else if (name == "max-decompressed-bytes") {
+        g_resource_profile.max_decompressed_bytes = value;
+    } else if (name == "max-packets") {
+        g_resource_profile.max_packets = value;
+    } else if (name == "max-nesting-depth") {
+        g_resource_profile.max_nesting_depth = value;
+    } else if (name == "max-signatures") {
+        g_resource_profile.max_signatures = value;
+    } else if (name == "max-keys") {
+        g_resource_profile.max_keys = value;
+    } else if (name == "max-time-ms") {
+        g_resource_profile.max_time_ms = value;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+static void
+ensure_resource_profile()
+{
+    if (g_resource_profile_ready) {
+        return;
+    }
+    g_resource_profile_ready = true;
+    rnp_resource_profile_init(&g_resource_profile);
+    static const char *const vars[][2] = {
+      {"RNPSOP_MAX_INPUT_BYTES", "max-input-bytes"},
+      {"RNPSOP_MAX_DECOMPRESSED_BYTES", "max-decompressed-bytes"},
+      {"RNPSOP_MAX_PACKETS", "max-packets"},
+      {"RNPSOP_MAX_NESTING_DEPTH", "max-nesting-depth"},
+      {"RNPSOP_MAX_SIGNATURES", "max-signatures"},
+      {"RNPSOP_MAX_KEYS", "max-keys"},
+      {"RNPSOP_MAX_TIME_MS", "max-time-ms"},
+    };
+    for (const auto &v : vars) {
+        const char *env = getenv(v[0]);
+        if (!env || !*env) {
+            continue;
+        }
+        uint64_t value = 0;
+        if (!parse_resource_u64(env, value)) {
+            warn_msg("invalid %s value '%s', using the default", v[0], env);
+            continue;
+        }
+        set_resource_limit(v[1], value);
+    }
+}
+
+static int
+apply_resource_profile(rnp_op_verify_t op)
+{
+    ensure_resource_profile();
+    if (rnp_op_verify_set_resource_profile(op, &g_resource_profile)) {
+        warn_msg("failed to apply the resource limits");
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    return SOP_OK;
+}
 
 static bool g_debug = false;
 
@@ -2165,6 +2254,23 @@ handle_sop_option(cli::SopOptions &opts, uint64_t subcommand, const cli::ParsedO
     case cli::SOP_OPT_AUTHENTICATED_OUTPUT:
         opts.authenticated_output = true;
         return SOP_OK;
+    case cli::SOP_OPT_RESOURCE_LIMIT: {
+        ensure_resource_profile();
+        size_t eq = parsed.value.find('=');
+        if (eq == std::string::npos) {
+            warn_msg("invalid --resource-limit value '%s' (expected NAME=VALUE)",
+                     parsed.value.c_str());
+            return SOP_BAD_DATA;
+        }
+        uint64_t    value = 0;
+        std::string name = parsed.value.substr(0, eq);
+        if (!parse_resource_u64(parsed.value.substr(eq + 1), value) ||
+            !set_resource_limit(name, value)) {
+            warn_msg("invalid --resource-limit value '%s'", parsed.value.c_str());
+            return SOP_BAD_DATA;
+        }
+        return SOP_OK;
+    }
     case cli::SOP_OPT_VALIDATE_AT:
         if (!parse_sop_date(parsed.value, opts.validate_at_none, opts.validate_at)) {
             warn_msg("invalid --validate-at value '%s'", parsed.value.c_str());
@@ -2591,6 +2697,19 @@ setup_cert_ffi(const std::vector<std::string> &      cert_args,
         if (err != SOP_OK) {
             return err;
         }
+        ensure_resource_profile();
+        if (g_resource_profile.max_keys) {
+            size_t keycount = 0;
+            if (rnp_get_public_key_count(cert_ffis[i]->get(), &keycount)) {
+                return SOP_UNSPECIFIED_FAILURE;
+            }
+            if (keycount > g_resource_profile.max_keys) {
+                warn_msg("certificate contains %zu keys, exceeding the resource limit of %llu",
+                         keycount,
+                         (unsigned long long) g_resource_profile.max_keys);
+                return SOP_RESOURCE_LIMIT_EXCEEDED;
+            }
+        }
     }
     return SOP_OK;
 }
@@ -2783,7 +2902,16 @@ cmd_inline_detach(int argc, char **argv)
         warn_msg("input is not an inline-signed message");
         return SOP_BAD_DATA;
     }
-    int    ret = rnp_op_verify_execute(op);
+    if (apply_resource_profile(op)) {
+        rnp_op_verify_destroy(op);
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    int ret = rnp_op_verify_execute(op);
+    if (ret == RNP_ERROR_RESOURCE_LIMIT) {
+        rnp_op_verify_destroy(op);
+        warn_msg("verification resource limit exceeded");
+        return SOP_RESOURCE_LIMIT_EXCEEDED;
+    }
     size_t sigcount = 0;
     if (rnp_op_verify_get_signature_count(op, &sigcount)) {
         sigcount = 0;
@@ -3416,6 +3544,10 @@ cmd_decrypt(int argc, char **argv)
             rnp_op_verify_destroy(op);
             return SOP_UNSPECIFIED_FAILURE;
         }
+        if (apply_resource_profile(op)) {
+            rnp_op_verify_destroy(op);
+            return SOP_UNSPECIFIED_FAILURE;
+        }
         bool used_session_key = false;
         if (skey_index < session_keys.size()) {
             const auto &sk = session_keys[skey_index];
@@ -3430,6 +3562,11 @@ cmd_decrypt(int argc, char **argv)
 
         size_t before_index = pwdprov.index;
         last_res = rnp_op_verify_execute(op);
+        if (last_res == RNP_ERROR_RESOURCE_LIMIT) {
+            rnp_op_verify_destroy(op);
+            warn_msg("verification resource limit exceeded");
+            return SOP_RESOURCE_LIMIT_EXCEEDED;
+        }
         if (last_res == RNP_SUCCESS) {
             char *mode = NULL;
             char *cipher = NULL;
@@ -4492,7 +4629,16 @@ cmd_verify(int argc, char **argv)
         warn_msg("failed to initialize the verification operation");
         return SOP_BAD_DATA;
     }
-    int                       ret = rnp_op_verify_execute(op);
+    if (apply_resource_profile(op)) {
+        rnp_op_verify_destroy(op);
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    int ret = rnp_op_verify_execute(op);
+    if (ret == RNP_ERROR_RESOURCE_LIMIT) {
+        rnp_op_verify_destroy(op);
+        warn_msg("verification resource limit exceeded");
+        return SOP_RESOURCE_LIMIT_EXCEEDED;
+    }
     std::vector<Verification> verifications;
     collect_verifications(
       op, not_before, has_not_before, not_after, has_not_after, verifications);
@@ -4570,7 +4716,16 @@ cmd_inline_verify(int argc, char **argv)
         warn_msg("failed to initialize the verification operation");
         return SOP_BAD_DATA;
     }
-    int                       ret = rnp_op_verify_execute(op);
+    if (apply_resource_profile(op)) {
+        rnp_op_verify_destroy(op);
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    int ret = rnp_op_verify_execute(op);
+    if (ret == RNP_ERROR_RESOURCE_LIMIT) {
+        rnp_op_verify_destroy(op);
+        warn_msg("verification resource limit exceeded");
+        return SOP_RESOURCE_LIMIT_EXCEEDED;
+    }
     std::vector<Verification> verifications;
     collect_verifications(
       op, not_before, has_not_before, not_after, has_not_after, verifications);

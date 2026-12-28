@@ -34,6 +34,9 @@ Ignore signatures created before DATE.
 *--verify-not-after* DATE:::
 Ignore signatures created after DATE.
 
+*--resource-limit* NAME=VALUE:::
+Set a verification resource limit (repeatable).
+
 *--addr-spec-only*:::
 Compare only the addr-spec part of the user ID.
 

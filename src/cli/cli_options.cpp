@@ -1631,6 +1631,18 @@ build_rnpsop_options()
                             "Ignore signatures created after DATE."));
     t.back().subcommands = sop_bits({SOP_CMD_DECRYPT});
     t.push_back(make_option(App::Rnpsop,
+                            SOP_OPT_RESOURCE_LIMIT,
+                            "resource-limit",
+                            '\0',
+                            Arity::Required,
+                            ValueKind::String,
+                            "NAME=VALUE",
+                            sop,
+                            2,
+                            "Set a verification resource limit (repeatable).",
+                            OPTION_REPEATABLE));
+    t.back().subcommands = sop_bits({SOP_CMD_VERIFY, SOP_CMD_INLINE_VERIFY, SOP_CMD_DECRYPT});
+    t.push_back(make_option(App::Rnpsop,
                             SOP_OPT_ADDR_SPEC_ONLY,
                             "addr-spec-only",
                             '\0',

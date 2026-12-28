@@ -275,6 +275,7 @@ enum OptionId : int {
     SOP_OPT_NO_ADDED_CAPABILITIES,
     SOP_OPT_MERGE_CERTS,
     SOP_OPT_AUTHENTICATED_OUTPUT,
+    SOP_OPT_RESOURCE_LIMIT,
 };
 
 /* rnpsop subcommand bits, used in OptionSpec::subcommands. */

@@ -430,6 +430,12 @@ struct VerifyRequest {
     bool                           authenticated_output{false};
     uint64_t                       max_decompressed{MAXIMUM_DECOMPRESSED_SIZE};
     uint64_t                       max_auth_output{MAXIMUM_AUTHENTICATED_OUTPUT_SIZE};
+    uint64_t                       max_input{MAXIMUM_INPUT_SIZE};
+    uint64_t                       max_packets{MAXIMUM_PACKET_COUNT};
+    uint64_t                       max_nesting{MAXIMUM_NESTING_LEVEL};
+    uint64_t                       max_signatures{MAXIMUM_SIGNATURE_COUNT};
+    uint64_t                       max_keys{MAXIMUM_KEY_COUNT};
+    uint64_t                       max_time_ms{0};
     std::vector<rnp_session_key_t> session_keys;
 
     /** Decode and validate rnp_op_verify_set_flags() bits. */

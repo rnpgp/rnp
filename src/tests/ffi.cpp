@@ -8253,7 +8253,8 @@ TEST_F(rnp_tests, test_result_to_string)
       {RNP_ERROR_SIG_WRONG_SIGNER, "Signature is issued by another key"},
       {RNP_ERROR_DEPRECATED_ALGORITHM, "Algorithm is deprecated by the security profile"},
       {RNP_ERROR_AUTHENTICATION_FAILED, "Authentication of the encrypted data failed"},
-      {RNP_ERROR_OUTPUT_LIMIT_EXCEEDED, "Decrypted output exceeds the configured limit"}};
+      {RNP_ERROR_OUTPUT_LIMIT_EXCEEDED, "Decrypted output exceeds the configured limit"},
+      {RNP_ERROR_RESOURCE_LIMIT, "Resource limit exceeded"}};
 
     for (auto &pair : code_strings) {
         assert_string_equal(rnp_result_to_string(pair.first), pair.second);
