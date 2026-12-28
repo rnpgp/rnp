@@ -179,6 +179,12 @@
 
 #### Changed
 
+* Verifying a composite post-quantum signature (ML-DSA with EdDSA or ECDSA)
+  checks the ML-DSA component on a worker thread while the EdDSA/ECDSA
+  component is checked on the calling thread, so the verification costs the
+  slower component instead of the sum of both. Every component must still
+  verify; where threads are unavailable the components are checked serially as
+  before. (#2836)
 * Encrypting to four or more recipients prepares the public-key encrypted
   session key packets of the recipients concurrently on worker threads, keeping
   the recipient order in the output, so a message to a large group no longer
