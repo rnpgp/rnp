@@ -2754,10 +2754,11 @@ stream_pipeline_fail_writer(void *app_ctx, const void *buf, size_t len)
 static void
 stream_pipeline_write_file(const char *path, const std::vector<uint8_t> &data)
 {
-    FILE *fp = fopen(path, "wb");
-    assert_non_null(fp);
-    assert_int_equal(fwrite(data.data(), 1, data.size(), fp), data.size());
-    fclose(fp);
+    pgp_dest_t dst = {};
+    assert_rnp_success(init_file_dest(&dst, path, true));
+    dst_write(&dst, data.data(), data.size());
+    assert_rnp_success(dst_finish(&dst));
+    dst_close(&dst, false);
 }
 
 TEST_F(rnp_tests, test_multithread_stream_pipeline_adapters)
