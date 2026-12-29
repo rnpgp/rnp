@@ -2916,10 +2916,10 @@ TEST_F(rnp_tests, test_multithread_stream_pipeline_adapters)
         assert_rnp_success(init_mem_src(&stopsrc, big.data(), big.size(), false));
         auto psrc_stop = rnp::PipelineSource::create(stopsrc);
         assert_non_null(psrc_stop.get());
-        uint8_t small[32];
+        uint8_t buf[32];
         size_t  got = 0;
-        assert_true(psrc_stop->src().read(small, sizeof(small), &got));
-        assert_int_equal(got, sizeof(small));
+        assert_true(psrc_stop->src().read(buf, sizeof(buf), &got));
+        assert_int_equal(got, sizeof(buf));
         psrc_stop->stop();
         psrc_stop->close();
         stopsrc.close();
