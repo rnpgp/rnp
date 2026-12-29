@@ -56,6 +56,23 @@ rnp_result_t x25519_native_decrypt(rnp::RNG *                    rng,
                                    uint8_t *                     decbuf,
                                    size_t *                      decbuf_len);
 
+/*
+ * Decrypt a session key as in x25519_native_decrypt() but with the X25519
+ * shared secret already computed (for example by a PKCS#11 token or a
+ * smartcard). Only the recipient's public key is needed.
+ *
+ * @param out [out] decrypted session key
+ * @param recipient_pubkey recipient X25519 public key (32 bytes, RFC 7748)
+ * @param encrypted PKESK material
+ * @param shared_secret raw X25519 shared secret (32 bytes, RFC 7748)
+ * @param shared_secret_len length of shared_secret
+ */
+rnp_result_t x25519_decrypt_with_secret(rnp::secure_bytes &           out,
+                                        const std::vector<uint8_t> &  recipient_pubkey,
+                                        const pgp_x25519_encrypted_t &encrypted,
+                                        const uint8_t *               shared_secret,
+                                        size_t                        shared_secret_len);
+
 rnp_result_t x25519_validate_key_native(rnp::RNG *              rng,
                                         const pgp_x25519_key_t *key,
                                         bool                    secret);
@@ -76,6 +93,23 @@ rnp_result_t x448_native_decrypt(rnp::RNG *                  rng,
                                  const pgp_x448_encrypted_t *encrypted,
                                  uint8_t *                   decbuf,
                                  size_t *                    decbuf_len);
+
+/*
+ * Decrypt a session key as in x448_native_decrypt() but with the X448 shared
+ * secret already computed (for example by a PKCS#11 token or a smartcard).
+ * Only the recipient's public key is needed.
+ *
+ * @param out [out] decrypted session key
+ * @param recipient_pubkey recipient X448 public key (56 bytes, RFC 7748)
+ * @param encrypted PKESK material
+ * @param shared_secret raw X448 shared secret (56 bytes, RFC 7748)
+ * @param shared_secret_len length of shared_secret
+ */
+rnp_result_t x448_decrypt_with_secret(rnp::secure_bytes &         out,
+                                      const std::vector<uint8_t> &recipient_pubkey,
+                                      const pgp_x448_encrypted_t &encrypted,
+                                      const uint8_t *             shared_secret,
+                                      size_t                      shared_secret_len);
 
 rnp_result_t x448_validate_key_native(rnp::RNG *rng, const pgp_x448_key_t *key, bool secret);
 #endif

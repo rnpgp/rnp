@@ -268,6 +268,46 @@ if (CRYPTO_BACKEND_LOWERCASE STREQUAL "openssl")
   target_link_libraries(rnp_tests PRIVATE OpenSSL::Crypto)
 endif()
 
+# In-tree PKCS#11 test module for the PKCS#11 tests: it implements the
+# Cryptoki entry points for the post-quantum mechanisms (CKM_ML_DSA,
+# CKM_ML_KEM, C_DecapsulateKey) and for the curve key types (CKK_EC_MONTGOMERY,
+# CKK_EC_EDWARDS, CKK_EC), where SoftHSM2 2.7 has no Montgomery-curve key
+# objects. The post-quantum operations delegate the cryptography to callbacks
+# in the test process (see pkcs11_test_module.h); the curve operations use the
+# crypto backend directly. The test binary loads the module with dlopen() by
+# its full path, so it is built as a shared object (MODULE) with default
+# symbol visibility.
+if (NOT WIN32)
+  add_library(pkcs11-test-module MODULE pkcs11_test_module.cpp)
+  target_include_directories(pkcs11-test-module
+    PRIVATE
+      "${PROJECT_SOURCE_DIR}/include"
+  )
+  target_compile_definitions(pkcs11-test-module
+    PRIVATE
+      $<$<BOOL:${ENABLE_CRYPTO_REFRESH}>:ENABLE_CRYPTO_REFRESH>
+  )
+  if (CRYPTO_BACKEND_BOTAN)
+    target_compile_definitions(pkcs11-test-module PRIVATE CRYPTO_BACKEND_BOTAN)
+    target_link_libraries(pkcs11-test-module PRIVATE Botan::Botan)
+  else()
+    target_compile_definitions(pkcs11-test-module PRIVATE CRYPTO_BACKEND_OPENSSL)
+    target_link_libraries(pkcs11-test-module PRIVATE OpenSSL::Crypto)
+  endif()
+  set_target_properties(pkcs11-test-module PROPERTIES
+    PREFIX ""
+    CXX_VISIBILITY_PRESET default
+    CXX_STANDARD 14
+    CXX_STANDARD_REQUIRED ON
+  )
+  add_dependencies(rnp_tests pkcs11-test-module)
+  target_compile_definitions(rnp_tests
+    PRIVATE
+      RNP_PKCS11_TEST_MODULE="$<TARGET_FILE:pkcs11-test-module>"
+      RNP_TEST_PKCS11_MODULE_PATH="$<TARGET_FILE:pkcs11-test-module>"
+  )
+endif()
+
 file(TO_CMAKE_PATH "${PROJECT_SOURCE_DIR}" RNP_TEST_SOURCE_DIR)
 
 target_compile_definitions(rnp_tests
@@ -282,20 +322,6 @@ target_compile_definitions(rnp_tests
     $<$<BOOL:${ENABLE_AEAD_GCM}>:ENABLE_AEAD_GCM>
     $<$<BOOL:${ENABLE_TPM}>:ENABLE_TPM>
 )
-
-# In-tree PKCS#11 test module for the post-quantum composite key tests. It
-# implements the Cryptoki PQC mechanisms and delegates the cryptography to
-# callbacks in the test process (see pkcs11_test_module.h).
-if(NOT WIN32)
-  add_library(rnp_test_pkcs11 MODULE pkcs11_test_module.cpp)
-  set_target_properties(rnp_test_pkcs11 PROPERTIES
-    PREFIX ""
-    CXX_VISIBILITY_PRESET default)
-  add_dependencies(rnp_tests rnp_test_pkcs11)
-  target_compile_definitions(rnp_tests
-    PRIVATE
-      RNP_TEST_PKCS11_MODULE_PATH="$<TARGET_FILE:rnp_test_pkcs11>")
-endif()
 
 # Centos 7 with CLang 7.0.1 reports strange memory leak in GoogleTest, maybe there is a better solution
 if (NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR CMAKE_CXX_COMPILER_VERSION VERSION_GREATER 7.0.1)

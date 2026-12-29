@@ -46,6 +46,17 @@
   same engine. Also encode `--allow-unprotected` as an override rule, keep the
   evaluation default at the current operation time, and document the model,
   strength table and schema in `docs/security.adoc`. (#2878)
+* Extend PKCS#11-backed keys to X25519, X448 and Ed448. Ed448 signs through
+  `CKM_EDDSA` with `CK_EDDSA_PARAMS` (`phFlag` false), and PKESK decryption
+  covers legacy ECDH over Curve25519/Curve448 and RFC 9580 X25519/X448 via
+  `CKM_ECDH1_DERIVE` on `CKK_EC_MONTGOMERY` key objects with the RFC 6637 or
+  RFC 9580 KDF and AES key unwrap performed in rnp. X25519 and X448 key
+  validation now checks the public key and no longer requires the secret
+  scalar when only the public material is present. The in-tree PKCS#11
+  test module (built on non-Windows builds) covers Montgomery and Ed448 keys
+  alongside the composite post-quantum objects where SoftHSM2 2.7 has no
+  `CKK_EC_MONTGOMERY` objects, and an opt-in live test covers hardware
+  modules. (#2814)
 * Add optional TPM 2.0-backed secret keys (`ENABLE_TPM`, off by default):
   `rnp_generate_key_tpm()` creates an RSA key pair inside the TPM with the
   fixedTPM, fixedParent and sensitiveDataOrigin attributes under a persistent
