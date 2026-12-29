@@ -2603,11 +2603,6 @@ option_name_matches(const std::string &token, const std::string &candidate, bool
            (candidate.compare(0, token.size(), token) == 0);
 }
 
-struct LongOptionMatch {
-    const OptionSpec *spec = nullptr;
-    bool              ambiguous = false;
-};
-
 LongOptionMatch
 find_long_option(const std::vector<OptionSpec> &table,
                  App                            app,

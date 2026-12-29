@@ -344,6 +344,23 @@ bool                            option_available(const OptionSpec &spec);
 std::string render_help(App app);
 std::string render_man_options(App app);
 
+/* Option lookup helpers shared by the parser and the option-table tests. */
+struct LongOptionMatch {
+    const OptionSpec *spec = nullptr;
+    bool              ambiguous = false;
+};
+
+bool option_name_matches(const std::string &token, const std::string &candidate, bool *exact);
+LongOptionMatch   find_long_option(const std::vector<OptionSpec> &table,
+                                   App                            app,
+                                   uint64_t                       subcommands,
+                                   const std::string &            name,
+                                   bool                           allow_abbreviations);
+const OptionSpec *find_short_option(const std::vector<OptionSpec> &table,
+                                    App                            app,
+                                    uint64_t                       subcommands,
+                                    char                           name);
+
 /* An option occurrence as produced by the shared parser. */
 struct ParsedOption {
     const OptionSpec *spec = nullptr;
