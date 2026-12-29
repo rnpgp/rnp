@@ -210,6 +210,10 @@ if(ENABLE_G10)
     issues/oss-fuzz-25489.cpp
     fuzz_keyring_g10.cpp)
 endif()
+if(ENABLE_TPM)
+  list(APPEND RNP_TEST_SOURCES
+    tpm.cpp)
+endif()
 
 add_executable(rnp_tests ${RNP_TEST_SOURCES})
 
@@ -275,6 +279,7 @@ target_compile_definitions(rnp_tests
     $<$<BOOL:${ENABLE_PQC}>:ENABLE_PQC>
     $<$<BOOL:${ENABLE_PERSISTENT_SYMMETRIC_KEYS}>:ENABLE_PERSISTENT_SYMMETRIC_KEYS>
     $<$<BOOL:${ENABLE_AEAD_GCM}>:ENABLE_AEAD_GCM>
+    $<$<BOOL:${ENABLE_TPM}>:ENABLE_TPM>
 )
 
 # Centos 7 with CLang 7.0.1 reports strange memory leak in GoogleTest, maybe there is a better solution
