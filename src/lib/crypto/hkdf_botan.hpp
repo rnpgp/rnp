@@ -32,7 +32,6 @@
 #if defined(ENABLE_CRYPTO_REFRESH) || defined(ENABLE_PQC)
 
 #include "hkdf.hpp"
-#include "botan/kdf.h"
 
 namespace rnp {
 
@@ -41,8 +40,6 @@ class Hkdf_Botan : public Hkdf {
     std::string alg() const;
 
   public:
-    // std::unique_ptr<Botan::HkdfFunction> fn_;
-
     Hkdf_Botan(pgp_hash_alg_t alg);
     Hkdf_Botan(const Hkdf_Botan &src);
 

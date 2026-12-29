@@ -302,9 +302,12 @@ Key::verify_pkcs1(const Signature &        sig,
         return RNP_ERROR_OUT_OF_MEMORY;
     }
 
+    /* Canonical Botan name for PKCS#1 v1.5 signatures over an externally
+     * computed hash. The EMSA-PKCS1-v1_5 alias used before is deprecated in
+     * Botan 3 and expected to be removed in Botan 4; PKCS1v15 has been
+     * accepted since Botan 2.14. */
     char pad[64] = {0};
-    snprintf(
-      pad, sizeof(pad), "EMSA-PKCS1-v1_5(Raw,%s)", rnp::Hash_Botan::name_backend(hash_alg));
+    snprintf(pad, sizeof(pad), "PKCS1v15(Raw,%s)", rnp::Hash_Botan::name_backend(hash_alg));
 
     rnp::botan::op::Verify verify_op;
     if (botan_pk_op_verify_create(&verify_op.get(), rsa_key.get(), pad, 0) ||
@@ -344,9 +347,9 @@ Key::sign_pkcs1(rnp::RNG &               rng,
         return RNP_ERROR_OUT_OF_MEMORY;
     }
 
+    /* See verify_pkcs1(): PKCS1v15 is the non-deprecated spelling. */
     char pad[64] = {0};
-    snprintf(
-      pad, sizeof(pad), "EMSA-PKCS1-v1_5(Raw,%s)", rnp::Hash_Botan::name_backend(hash_alg));
+    snprintf(pad, sizeof(pad), "PKCS1v15(Raw,%s)", rnp::Hash_Botan::name_backend(hash_alg));
 
     sig.s.resize(n.size());
     size_t               slen = sig.s.size();

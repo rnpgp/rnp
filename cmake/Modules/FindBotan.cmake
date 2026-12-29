@@ -26,7 +26,7 @@
 # FindBotan
 # -----------
 #
-# Find the botan-2 or botan-3 library.
+# Find the botan-2, botan-3 or botan-4 library.
 #
 # IMPORTED Targets
 # ^^^^^^^^^^^^^^^^
@@ -34,7 +34,7 @@
 # This module defines :prop_tgt:`IMPORTED` targets:
 #
 # ``Botan::Botan``
-#   The botan-2 or botan-3 library, if found.
+#   The botan-2, botan-3 or botan-4 library, if found.
 #
 # Result variables
 # ^^^^^^^^^^^^^^^^
@@ -67,19 +67,25 @@ if(NOT BOTAN_USE_PKGCONFIG AND NOT CMAKE_CROSSCOMPILING)
   find_package(PkgConfig QUIET)
 endif()
 
-# Search for the version 2 first unless version 3 requested
+# Botan installs its library, headers and pkg-config file under the current
+# major version (botan-2, botan-3, botan-4, ...).
+# Search for the version 2 first unless version 3 or newer requested.
 if(NOT "${Botan_FIND_VERSION_MAJOR}" EQUAL "3")
-  if(PKG_CONFIG_FOUND)
-    pkg_check_modules(PC_BOTAN QUIET botan-2)
-  endif()
-  set(_suffixes "botan-2" "botan-3")
-  set(_names "botan-2" "libbotan-2" "botan-3" "libbotan-3")
+  set(_pc_names "botan-2" "botan-3" "botan-4")
+  set(_suffixes "botan-2" "botan-3" "botan-4")
+  set(_names "botan-2" "libbotan-2" "botan-3" "libbotan-3" "botan-4" "libbotan-4")
 else()
-  set(_suffixes "botan-3")
-  set(_names "botan-3" "libbotan-3")
+  set(_pc_names "botan-3" "botan-4")
+  set(_suffixes "botan-3" "botan-4")
+  set(_names "botan-3" "libbotan-3" "botan-4" "libbotan-4")
 endif()
-if(PKG_CONFIG_FOUND AND NOT PC_BOTAN_FOUND)
-  pkg_check_modules(PC_BOTAN QUIET botan-3)
+if(PKG_CONFIG_FOUND)
+  foreach(_pc_name ${_pc_names})
+    pkg_check_modules(PC_BOTAN QUIET ${_pc_name})
+    if(PC_BOTAN_FOUND)
+      break()
+    endif()
+  endforeach()
 endif()
 
 if(DEFINED BOTAN_ROOT_DIR)
