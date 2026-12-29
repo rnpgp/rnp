@@ -81,3 +81,8 @@ ML-DSA/ML-KEM rows therefore run rather than being skipped. The Markdown
 table is written to the job summary and the JSON document is uploaded as
 an artifact. A pull request that changes the harness or the workflow runs
 it as well.
+
+The latest matrix is published on rnpgp.org:
+https://www.rnpgp.org/performance/[Performance and interoperability].
+Only the scenario statuses are published; the per-operation times stay in the
+JSON result and in local `--timings` runs.

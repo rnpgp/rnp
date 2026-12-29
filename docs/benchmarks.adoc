@@ -122,3 +122,7 @@ merges.
 Only rnp's own numbers are tracked this way; they are not a comparison with
 other implementations. To compare two runs by hand, pass them to
 `ci/bench_compare.py --baseline <old.json> --current <new.json>`.
+
+The latest figures, the run history and the machine they were measured on are
+published on rnpgp.org:
+https://www.rnpgp.org/performance/[Performance and interoperability].
