@@ -4,6 +4,18 @@
 
 #### Added
 
+* Add optional TPM 2.0-backed secret keys (`ENABLE_TPM`, off by default):
+  `rnp_generate_key_tpm()` creates an RSA key pair inside the TPM with the
+  fixedTPM, fixedParent and sensitiveDataOrigin attributes under a persistent
+  storage parent, and stores the persistent handles plus the public material
+  in the OpenPGP secret key stub. `rnp_ffi_set_tpm_tcti()`,
+  `rnp_key_is_tpm()` and `rnp_key_get_tpm_info()` configure and query the
+  binding; signing and PKESK decryption go through the tss2 ESAPI/TCTI stack
+  with the object auth value from the password provider. A missing TPM fails
+  with `RNP_ERROR_KEY_ON_TOKEN`, a wrong auth value with
+  `RNP_ERROR_BAD_PASSWORD`, and the public key still exports and verifies
+  without the TPM. The build without `ENABLE_TPM` is unchanged. Includes
+  swtpm-backed gtest coverage and a Linux CI job. (#2845)
 * Add an authenticated-output-only decryption mode: with the
   `RNP_VERIFY_AUTHENTICATED_OUTPUT` flag and
   `rnp_op_verify_set_authenticated_output_limit()`, the decrypted plaintext is
