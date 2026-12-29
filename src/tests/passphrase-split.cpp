@@ -185,22 +185,22 @@ TEST_F(rnp_tests, test_passphrase_split_ffi)
 
     /* 2-of-3 splitting and reconstruction. */
     {
-        char **small = nullptr;
-        size_t small_count = 0;
+        char **subset = nullptr;
+        size_t subset_count = 0;
         assert_rnp_success(
-          rnp_passphrase_split("two of three", 3, 2, nullptr, &small, &small_count));
-        assert_int_equal(small_count, 3);
-        const char *pair[2] = {small[0], small[2]};
+          rnp_passphrase_split("two of three", 3, 2, nullptr, &subset, &subset_count));
+        assert_int_equal(subset_count, 3);
+        const char *pair[2] = {subset[0], subset[2]};
         char *      reconstructed = nullptr;
         assert_rnp_success(rnp_passphrase_reconstruct(pair, nullptr, 2, &reconstructed));
         assert_string_equal(reconstructed, "two of three");
         rnp_buffer_clear(reconstructed, strlen(reconstructed) + 1);
         rnp_buffer_destroy(reconstructed);
-        const char *single[1] = {small[1]};
+        const char *single[1] = {subset[1]};
         assert_int_equal(RNP_ERROR_NOT_ENOUGH_DATA,
                          rnp_passphrase_reconstruct(single, nullptr, 1, &reconstructed));
         assert_null(reconstructed);
-        rnp_passphrase_shares_destroy(small, small_count);
+        rnp_passphrase_shares_destroy(subset, subset_count);
     }
 
     /* M-1 shares fail with a clear error code. */
