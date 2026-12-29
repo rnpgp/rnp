@@ -482,7 +482,7 @@ configure_file(config.h.in config.h)
 # generate a version.h
 configure_file(version.h.in version.h)
 # append enabled features defines
-set(HAS_FEATURES BRAINPOOL IDEA BLOWFISH CAST5 RIPEMD160 AEAD AEAD_EAX AEAD_GCM AEAD_OCB SM2 TWOFISH G10)
+set(HAS_FEATURES BRAINPOOL IDEA BLOWFISH CAST5 RIPEMD160 AEAD AEAD_EAX AEAD_GCM AEAD_OCB SM2 TWOFISH G10 TPM)
 list(SORT HAS_FEATURES)
 set(HAS_FEATURES_MACROS "")
 foreach(FEATURE ${HAS_FEATURES})
@@ -632,6 +632,13 @@ else()
   set(LIBREKEY_G10_SOURCES ../librekey/key_store_g10_disabled.cpp)
 endif()
 
+# The TPM 2.0 key source is compiled only for ENABLE_TPM builds; the tss2
+# dependency is otherwise not needed at all.
+set(TPM_SOURCES)
+if(ENABLE_TPM)
+  set(TPM_SOURCES tpm.cpp)
+endif()
+
 add_library(librnp-obj OBJECT
   # librepgp
   ../librepgp/stream-armor.cpp
@@ -679,6 +686,7 @@ add_library(librnp-obj OBJECT
   passphrase_split.cpp
   smartcard.cpp
   pkcs11.cpp
+  ${TPM_SOURCES}
   operation_receipt.cpp
   ffi-operations.cpp
   rnp.cpp
@@ -723,6 +731,11 @@ endif()
 # sexpp is needed for the G10 key store only
 if(ENABLE_G10)
   target_link_libraries(librnp-obj PRIVATE ${SEXPP_TARGET})
+endif()
+
+# tpm2-tss ESAPI and TCTI loader, found by pkg-config for ENABLE_TPM builds
+if(ENABLE_TPM)
+  target_link_libraries(librnp-obj PRIVATE PkgConfig::TSS2)
 endif()
 
 set_target_properties(librnp-obj PROPERTIES CXX_VISIBILITY_PRESET hidden)
@@ -796,6 +809,9 @@ foreach (prop LINK_LIBRARIES INTERFACE_LINK_LIBRARIES INCLUDE_DIRECTORIES INTERF
       set_property(TARGET librnp-static PROPERTY ${prop} ${val})
       if(ENABLE_G10)
         list(REMOVE_ITEM val "$<LINK_ONLY:${SEXPP_TARGET}>")
+      endif()
+      if(ENABLE_TPM)
+        list(REMOVE_ITEM val "$<LINK_ONLY:PkgConfig::TSS2>")
       endif()
       set_property(TARGET librnp PROPERTY ${prop} ${val})
     else()
@@ -981,6 +997,18 @@ else ()
       "# sexpp is linked into the shared library or exported as rnp::sexpp")
 endif ()
 
+# A TPM-enabled build links the tpm2-tss libraries. A shared librnp has them
+# linked in (their link interface is stripped above); a static librnp exports
+# the PkgConfig::TSS2 target, so consumers need to resolve it.
+if (NOT ENABLE_TPM)
+  set(RNP_CONFIG_TPM_DEPENDENCY "# TPM support is disabled in this build")
+elseif (NOT BUILD_SHARED_LIBS)
+  set(RNP_CONFIG_TPM_DEPENDENCY "find_dependency(PkgConfig)\npkg_check_modules(TSS2 REQUIRED IMPORTED_TARGET tss2-esys tss2-mu tss2-tctildr)")
+else ()
+  set(RNP_CONFIG_TPM_DEPENDENCY
+      "# tpm2-tss is linked into the shared library")
+endif ()
+
 include(CMakePackageConfigHelpers)
 configure_package_config_file(
   "${PROJECT_SOURCE_DIR}/cmake/rnp-config.cmake.in"
@@ -1045,6 +1073,13 @@ endforeach()
 # Where the platform has a separate thread library, static consumers need it too.
 if (CMAKE_THREAD_LIBS_INIT)
   string(APPEND LIBRNP_PRIVATE_LIBS " ${CMAKE_THREAD_LIBS_INIT}")
+endif ()
+# pkg-config imported targets (PkgConfig::TSS2) are interface libraries, so the
+# loop above skips them; name their libraries explicitly for static consumers.
+if (ENABLE_TPM)
+  foreach (_tss2_lib ${TSS2_LIBRARIES})
+    string(APPEND LIBRNP_PRIVATE_LIBS " -l${_tss2_lib}")
+  endforeach ()
 endif ()
 string(STRIP "${LIBRNP_PRIVATE_LIBS}" LIBRNP_PRIVATE_LIBS)
 

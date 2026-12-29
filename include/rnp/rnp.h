@@ -4163,6 +4163,87 @@ RNP_API rnp_result_t rnp_key_is_on_pkcs11(rnp_key_handle_t key, bool *result);
 RNP_API rnp_result_t rnp_key_get_pkcs11_info(rnp_key_handle_t key, char **result);
 
 /**
+ * @brief Configure the TPM 2.0 TCTI used for TPM-backed keys.
+ *
+ * TPM support is an optional build feature (ENABLE_TPM, off by default). The
+ * TCTI string selects the transport to the TPM: for example
+ * "device:/dev/tpmrm0" for a Linux TPM device, "swtpm:host=127.0.0.1,port=2321"
+ * for a software TPM, or NULL/empty to let the TCTI loader select the default
+ * device. The setting is process-wide. TPM-backed keys are created with
+ * rnp_generate_key_tpm(); private-key operations for those keys are performed
+ * by the TPM after authorizing with the auth value obtained from the password
+ * provider registered with rnp_ffi_set_pass_provider().
+ *
+ * @param ffi initialized FFI object, cannot be NULL.
+ * @param tcti TCTI configuration string, or NULL (or an empty string) for the
+ *        default TCTI.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi is NULL,
+ *         RNP_ERROR_NOT_SUPPORTED if the library was built without ENABLE_TPM,
+ *         or RNP_ERROR_KEY_ON_TOKEN if the TPM cannot be reached with the
+ *         configuration.
+ */
+RNP_API rnp_result_t rnp_ffi_set_tpm_tcti(rnp_ffi_t ffi, const char *tcti);
+
+/**
+ * @brief Generate a TPM-backed OpenPGP primary key (RSA).
+ *
+ * The key pair is generated inside the TPM with the fixedTPM, fixedParent and
+ * sensitiveDataOrigin attributes (a non-migratable key where the TPM supports
+ * it). The storage parent and the key object are made persistent; the OpenPGP
+ * secret key stored in the keyring is a stub holding the persistent TPM handles
+ * and the public key material, so the public key exports and verifies normally
+ * and the keyring can be saved and reloaded. Signing and PKESK decryption are
+ * performed by the TPM with the auth value requested from the password provider
+ * (operation "sign" or "decrypt"). The generated primary key can sign, certify
+ * and encrypt.
+ *
+ * A missing or unreachable TPM fails with RNP_ERROR_KEY_ON_TOKEN; a wrong auth
+ * value fails with RNP_ERROR_BAD_PASSWORD.
+ *
+ * @param ffi initialized FFI object, cannot be NULL.
+ * @param userid user ID to certify, cannot be NULL.
+ * @param bits RSA key size in bits: 2048, 3072 or 4096; 0 selects 2048.
+ * @param auth TPM object auth value, or NULL/empty for an object with an empty
+ *        auth value.
+ * @param key on success the generated key handle is stored here; the caller
+ *        must destroy it with rnp_key_handle_destroy().
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi, userid or key
+ *         is NULL, RNP_ERROR_BAD_PARAMETERS for invalid arguments,
+ *         RNP_ERROR_NOT_SUPPORTED if the library was built without ENABLE_TPM,
+ *         RNP_ERROR_KEY_ON_TOKEN if the TPM is missing or unreachable, or
+ *         another error code on failure.
+ */
+RNP_API rnp_result_t rnp_generate_key_tpm(
+  rnp_ffi_t ffi, const char *userid, uint32_t bits, const char *auth, rnp_key_handle_t *key);
+
+/**
+ * @brief Check whether a key is backed by a TPM 2.0 key object.
+ *
+ * @param key key handle, cannot be NULL.
+ * @param result true if the key's secret key packet is a TPM stub created by
+ *        rnp_generate_key_tpm(), false otherwise.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key or result is
+ *         NULL, or RNP_ERROR_NO_SUITABLE_KEY if the handle does not reference a
+ *         key.
+ */
+RNP_API rnp_result_t rnp_key_is_tpm(rnp_key_handle_t key, bool *result);
+
+/**
+ * @brief Return the TPM binding of a key as JSON.
+ *
+ * The JSON object has the fields "protection" ("TPM"), "handle" (the persistent
+ * TPM handle of the key object as lowercase hex) and "parent" (the persistent
+ * handle of its storage parent as lowercase hex).
+ *
+ * @param key key handle, cannot be NULL.
+ * @param result pointer to the allocated JSON string; the caller must free it
+ *        with rnp_buffer_destroy().
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key or result is
+ *         NULL, or RNP_ERROR_NO_SUITABLE_KEY if the key is not TPM-backed.
+ */
+RNP_API rnp_result_t rnp_key_get_tpm_info(rnp_key_handle_t key, char **result);
+
+/**
  * @brief Check whether the key's secret material is stored on a smartcard or other
  *        hardware token.
  *

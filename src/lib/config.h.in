@@ -100,6 +100,11 @@
 #ifndef ENABLE_G10
 #cmakedefine ENABLE_G10
 #endif
+/* Whether TPM 2.0-backed secret keys are built in, see the ENABLE_TPM CMake
+ * option and issue #2845. */
+#ifndef ENABLE_TPM
+#cmakedefine ENABLE_TPM
+#endif
 #ifndef ENABLE_BLOWFISH
 #cmakedefine ENABLE_BLOWFISH
 #endif

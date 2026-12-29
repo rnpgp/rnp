@@ -263,6 +263,10 @@ class Key {
     const std::string &pkcs11_uri() const noexcept;
     /** @brief Bind the key to a PKCS#11 token object (an empty string clears it). */
     void set_pkcs11_uri(const std::string &uri) noexcept;
+    /** @brief Check whether the key's secret material is backed by a TPM 2.0 key
+     *  object (the secret key packet is a TPM stub carrying the persistent TPM
+     *  handle and the public material). */
+    bool has_tpm() const noexcept;
 #if defined(ENABLE_PQC)
     bool        is_pqc() const noexcept;
     static bool is_pqc_alg(pgp_pubkey_alg_t alg);

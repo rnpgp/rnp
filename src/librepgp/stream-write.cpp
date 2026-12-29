@@ -55,6 +55,9 @@
 #include "key.hpp"
 #include "smartcard.hpp"
 #include "pkcs11.hpp"
+#if defined(ENABLE_TPM)
+#include "tpm.hpp"
+#endif
 #include "fingerprint.hpp"
 #include "types.h"
 #include "crypto/signatures.h"
@@ -1661,6 +1664,23 @@ signed_fill_signature(pgp_dest_signed_param_t &param,
                                      hdr);
         return;
     }
+#if defined(ENABLE_TPM)
+    if (signer.key->has_tpm()) {
+        /* the private-key operation is delegated to the TPM */
+        rnp::tpm::SignerContext tpm_ctx{signer.key, param.password_provider};
+        rnp_external_signer_t   tpm_signer;
+        tpm_signer.cb = rnp::tpm::signer_cb;
+        tpm_signer.app_ctx = &tpm_ctx;
+        signature_calculate_external(sig,
+                                     signer.key->fp(),
+                                     *signer.key->material(),
+                                     tpm_signer,
+                                     *listh->clone(),
+                                     param.ctx->sec_ctx,
+                                     hdr);
+        return;
+    }
+#endif
     /* decrypt the secret key if needed */
     rnp::KeyLocker keylock(*signer.key);
     if (signer.key->encrypted() &&
@@ -1887,8 +1907,8 @@ signed_add_signer(pgp_dest_signed_param_t &param,
 {
     pgp_dest_signer_info_t sinfo = {};
 
-    if (!signer.key->material() ||
-        (!signer.key->is_secret() && !signer.key->external() && !signer.key->has_pkcs11())) {
+    if (!signer.key->material() || (!signer.key->is_secret() && !signer.key->external() &&
+                                    !signer.key->has_pkcs11() && !signer.key->has_tpm())) {
         RNP_LOG("secret key required for signing");
         return RNP_ERROR_BAD_PARAMETERS;
     }
