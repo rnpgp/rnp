@@ -88,13 +88,21 @@ jobs:
     env:
       # SDK version supported by openharmony-rs/setup-ohos-sdk; must match a
       # release tag of the openharmony-rs/ohos-sdk GitHub mirror.
-      OHOS_SDK_VERSION: "6.1"
-      # The OHOS NDK ships clang 15, whose bundled libc++ lacks the C++20
-      # ranges *algorithms* (std::ranges::equal et al.). Botan 3.10+ uses
-      # them unguarded, so 3.9.0 is the newest release that cross-compiles
-      # with this SDK (still >= 3.7 for legacy_ec_point, and unlike 3.6.x
-      # it has no arm64 legacy-EC crash, see #2456).
-      BOTAN_VERSION: "3.9.0"
+      OHOS_SDK_VERSION: "7.0"
+      # The SDK-bundled clang 15 ships a libc++ that lacks the C++20 ranges
+      # algorithms (std::ranges::equal et al.). The openharmony-rs
+      # ohos-llvm-toolchains mirror provides a source build of OpenHarmony's
+      # LLVM 21.1.8 toolchain (libc++ 21 has the ranges algorithms) and, unlike
+      # the 19.1.4 preview, its lld needs no libxml2 (missing on Ubuntu 26.04
+      # runners). The archive and the release SHA256SUMS are pinned by sha256.
+      OHOS_LLVM_TAG: "toolchain-21.1.8-7fda98"
+      OHOS_LLVM_ASSET: "clang_linux-x86_64-7fda98-20260917.tar.gz"
+      OHOS_LLVM_SHA256: "e7f8f1f799286234b377d5cb06f97fd115f9d497e326f63060311cf2c30d0fbf"
+      OHOS_LLVM_SHA256SUMS_SHA256: "1c69a1fbbd07737977b4f46f7a32de0dcd38a66461cddc3a63972e54cddccad1"
+      # Newest Botan release; libc++ 21 provides the C++20 ranges algorithms
+      # that Botan 3.10+ uses, so no source workaround is needed.
+      BOTAN_VERSION: "3.14.1"
+      BOTAN_SHA256: "5b85cba0f014d344eb8e9919aee0a3bdc31e16acb05816410025be9bee1e0930"
     steps:
       - name: Checkout rnp
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -130,31 +138,50 @@ jobs:
           echo "TOOLCHAIN=$TOOLCHAIN" >> "$GITHUB_ENV"
           echo "SYSROOT=$SYSROOT" >> "$GITHUB_ENV"
 
+      - name: Install OHOS LLVM 21.1.8 toolchain
+        run: |
+          mkdir -p ~/ohos-deps/llvm && cd ~/ohos-deps/llvm
+          base="https://github.com/openharmony-rs/ohos-llvm-toolchains/releases/download/${OHOS_LLVM_TAG}"
+          curl -fsSL --retry 3 -o SHA256SUMS "$base/SHA256SUMS"
+          echo "${OHOS_LLVM_SHA256SUMS_SHA256}  SHA256SUMS" | sha256sum --check --status
+          curl -fsSL --retry 3 -o "${OHOS_LLVM_ASSET}" "$base/${OHOS_LLVM_ASSET}"
+          grep -qxF "${OHOS_LLVM_SHA256}  ${OHOS_LLVM_ASSET}" SHA256SUMS
+          echo "${OHOS_LLVM_SHA256}  ${OHOS_LLVM_ASSET}" | sha256sum --check --status
+          tar -xf "${OHOS_LLVM_ASSET}" --strip-components=1
+          rm -f "${OHOS_LLVM_ASSET}" SHA256SUMS
+          test -x bin/clang++ && test -x bin/ld.lld && test -x bin/llvm-ar
+          # ohos.toolchain.cmake resolves CMAKE_C/CXX_COMPILER and
+          # CMAKE_AR/RANLIB from ${OHOS_SDK_NATIVE}/llvm: point that at the
+          # new toolchain and keep the SDK's native/sysroot.
+          rm -rf "${OHOS_NDK_HOME}/native/llvm"
+          ln -s "$PWD" "${OHOS_NDK_HOME}/native/llvm"
+          echo "OHOS_LLVM_HOME=$PWD" >> "$GITHUB_ENV"
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+          "$PWD/bin/clang++" --version | head -1
+
       - name: Cache cross-built Botan
         id: cache-botan
         # zizmor: ignore[cache-poisoning] only write-access triggers can write these caches
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/ohos-deps/botan
-          key: ohos-botan-${{ env.BOTAN_VERSION }}-${{ env.OHOS_SDK_VERSION }}
+          key: ohos-botan-${{ env.BOTAN_VERSION }}-${{ env.OHOS_SDK_VERSION }}-${{ env.OHOS_LLVM_TAG }}
 
       - name: Cross-build Botan 3 for aarch64-linux-ohos
         if: steps.cache-botan.outputs.cache-hit != 'true'
         run: |
           mkdir -p ~/ohos-deps && cd ~/ohos-deps
-          curl -L --retry 3 -o botan.tgz \
+          curl -fSL --retry 3 -o botan.tar.xz \
             "https://botan.randombit.net/releases/Botan-${BOTAN_VERSION}.tar.xz"
-          tar xf botan.tgz
+          echo "${BOTAN_SHA256}  botan.tar.xz" | sha256sum --check --status
+          tar xJf botan.tar.xz
           cd "Botan-${BOTAN_VERSION}"
-          # 3.9.0 has a single ranges-algorithm call; the member function is
-          # the exact equivalent for its std::array argument.
-          sed -i 's/std::ranges::fill(m_value, 0)/m_value.fill(0)/' \
-            src/lib/math/pcurves/pcurves.h
           python3 ./configure.py \
             --cc=clang \
             --cpu=aarch64 \
             --cc-abi-flags="--target=aarch64-linux-ohos --sysroot=${SYSROOT}" \
-            --cc-bin="${OHOS_NDK_HOME}/native/llvm/bin/clang++ --target=aarch64-linux-ohos --sysroot=${SYSROOT}" \
+            --cc-bin="${OHOS_LLVM_HOME}/bin/clang++ --target=aarch64-linux-ohos --sysroot=${SYSROOT}" \
+            --ar-command="${OHOS_LLVM_HOME}/bin/llvm-ar" \
             --build-targets=static \
             --without-documentation \
             --disable-shared-library \
