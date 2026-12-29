@@ -316,6 +316,40 @@ TEST_F(rnp_tests, test_passphrase_split_ffi)
     rnp_passphrase_shares_destroy(shares, count);
 }
 
+TEST_F(rnp_tests, test_passphrase_share_payload_leading_zero)
+{
+    static const char *passphrase = "correct horse battery staple";
+    bool               found = false;
+
+    /* A share's first payload octet is a random endpoint value, not the secret
+     * length, so zero is a valid value there. */
+    for (int attempt = 0; (attempt < 2000) && !found; attempt++) {
+        char **shares = nullptr;
+        size_t count = 0;
+        assert_rnp_success(rnp_passphrase_split(passphrase, 5, 3, nullptr, &shares, &count));
+        for (size_t i = 0; (i < count) && !found; i++) {
+            std::string doc(shares[i]);
+            size_t      pos = doc.find("\nShare: ");
+            assert_true(pos != std::string::npos);
+            pos += strlen("\nShare: ");
+            if (doc.compare(pos, 2, "00") != 0) {
+                continue;
+            }
+            const char *selected[3] = {
+              shares[i], shares[(i + 1) % count], shares[(i + 2) % count]};
+            char *reconstructed = nullptr;
+            assert_rnp_success(
+              rnp_passphrase_reconstruct(selected, nullptr, 3, &reconstructed));
+            assert_string_equal(reconstructed, passphrase);
+            rnp_buffer_clear(reconstructed, strlen(reconstructed) + 1);
+            rnp_buffer_destroy(reconstructed);
+            found = true;
+        }
+        rnp_passphrase_shares_destroy(shares, count);
+    }
+    assert_true(found);
+}
+
 TEST_F(rnp_tests, test_passphrase_split_cli)
 {
     static const char *password = "password";
