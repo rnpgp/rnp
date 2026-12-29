@@ -4,6 +4,16 @@
 
 #### Added
 
+* Add an optional hardware-in-the-loop CI lane for the OpenPGP card live
+  tests (`.github/workflows/smartcard-hitl.yml`): it runs on a self-hosted
+  runner with a PC/SC reader and a dedicated OpenPGP card, is opt-in via
+  `workflow_dispatch`, provisions the card with GnuPG (Ed25519 primary key
+  and Curve25519 encryption subkey) through `ci/smartcard_provision.sh`,
+  exports the smartcard stub key and reprovisions the card between runs.
+  The destructive erase and keys tests stay behind the `destructive`
+  dispatch input and their `RNP_TEST_SMARTCARD_ERASE=1` /
+  `RNP_TEST_SMARTCARD_WRITE=1` acknowledgements, and a skipped live test
+  fails the lane. Hosted CI remains hardware-free. (#2816)
 * Add optional TPM 2.0-backed secret keys (`ENABLE_TPM`, off by default):
   `rnp_generate_key_tpm()` creates an RSA key pair inside the TPM with the
   fixedTPM, fixedParent and sensitiveDataOrigin attributes under a persistent

@@ -14,6 +14,8 @@ src/rnp/rnp
 src/rnpkeys/rnpkeys
 src/tests/rnp_tests*
 src/tests/googletest-*
+# Stub key exported by GnuPG for the live smartcard tests
+src/tests/smartcard-stub.pgp
 
 # CMake
 CPackConfig.cmake
