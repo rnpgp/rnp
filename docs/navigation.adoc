@@ -8,6 +8,7 @@ items:
 - { title: "Operation receipts", path: receipts/ }
 - { title: "Hardware tokens", path: hardware-tokens/ }
 - { title: "HSM and PKCS#11 keys", path: hsm/ }
+- { title: "TPM 2.0-backed keys", path: tpm/ }
 - { title: "Consuming librnp", path: packaging/ }
 - { title: "Keyring cache", path: keyring-cache/ }
 - { title: Benchmarks, path: benchmarks/ }

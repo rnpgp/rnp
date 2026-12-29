@@ -1,0 +1,220 @@
+= TPM 2.0-backed keys
+:toc:
+
+== Overview
+
+rnp can optionally back an OpenPGP secret key with a TPM 2.0 key object.
+The key pair is generated inside the TPM and never leaves it; the OpenPGP
+secret key stored in the keyring is a stub that holds the persistent TPM
+handles and the public key material. Signing and PKESK decryption are
+performed by the TPM through the tss2 ESAPI and TCTI stack. The public key
+exports and verifies normally without the TPM.
+
+TPM support is an optional build feature, off by default. Builds without
+`ENABLE_TPM` are unchanged: a TPM stub key loaded into such a build is kept
+as an opaque experimental secret key packet, has no usable secret material,
+and still round-trips through export and import.
+
+== Building with ENABLE_TPM
+
+`ENABLE_TPM` is an off-by-default CMake option. When enabled, configure
+locates the tpm2-tss libraries with pkg-config and fails with an error if
+they are missing:
+
+[source,sh]
+----
+cmake -B build -DENABLE_TPM=ON -DCRYPTO_BACKEND=openssl
+cmake --build build --parallel
+----
+
+The required pkg-config modules are `tss2-esys`, `tss2-mu` and
+`tss2-tctildr`. On Debian and Ubuntu install `libtss2-dev`; on Fedora install
+`tpm2-tss-devel`. The TPM sources (`src/lib/tpm.cpp`) are compiled only in
+`ENABLE_TPM` builds. The build reports `RNP_HAS_TPM` in the generated
+`version.h` like the other optional features, and prints the tpm2-tss version
+at configure time.
+
+The enabled build is reported by configure as:
+
+----
+TPM 2.0 support is enabled (tpm2-tss 4.x.y)
+----
+
+== Runtime requirements and TCTI configuration
+
+At runtime the TPM is reached through a TCTI. Configure the TCTI
+configuration string process-wide with `rnp_ffi_set_tpm_tcti()`:
+
+[source,c]
+----
+rnp_ffi_t ffi;
+rnp_ffi_create(&ffi, "GPG", "GPG");
+rnp_ffi_set_tpm_tcti(ffi, "device:/dev/tpmrm0");
+----
+
+The string is passed to `Tss2_TctiLdr_Initialize()`, for example
+`device:/dev/tpmrm0` for a Linux TPM resource-manager device or
+`swtpm:host=127.0.0.1,port=2321` for a software TPM. Passing `NULL` or an
+empty string lets the TCTI loader select the default device. The setter
+checks that the TPM can be reached and returns `RNP_ERROR_KEY_ON_TOKEN` if
+it cannot. On builds without `ENABLE_TPM` it returns
+`RNP_ERROR_NOT_SUPPORTED`.
+
+The TPM must be enabled and owned with an empty owner hierarchy auth value
+because the persistent storage parent is created under the owner hierarchy.
+
+== Creating a TPM-backed key
+
+`rnp_generate_key_tpm()` generates an RSA key pair inside the TPM and adds
+the resulting OpenPGP primary key to both the public and secret keyrings:
+
+[source,c]
+----
+rnp_key_handle_t key;
+rnp_generate_key_tpm(ffi,
+                     "TPM user <tpm@example.org>", /* user ID */
+                     2048,                        /* RSA bits: 2048, 3072 or 4096 */
+                     "1234",                      /* TPM object auth value */
+                     &key);
+----
+
+The key object is created under a persistent ECC P-256 storage primary with
+the `fixedTPM`, `fixedParent`, `sensitiveDataOrigin` (non-migratable where
+the TPM supports it), `userWithAuth`, `sign` and `decrypt` attributes. The
+key also has the `noDA` attribute: the auth value is a user-supplied
+passphrase requested through the password provider, and a wrong auth value
+returns an authorization error without consuming the TPM's global
+dictionary-attack counter (and thus without locking the rest of the TPM
+platform). Both the storage parent and the key object are made persistent;
+their handles are stored in the OpenPGP secret key stub. The generated
+primary key can sign, certify and encrypt, so it can be used for both
+signatures and encryption without a separate subkey.
+
+The auth value may be empty (`NULL` or `""`). It is stored in the TPM key
+object; rnp does not store the auth value in the keyring. A wrong or
+cancelled auth value fails with `RNP_ERROR_BAD_PASSWORD`.
+
+The bits argument selects the RSA size: 2048, 3072 or 4096; 0 selects 2048.
+
+== Operations
+
+Signing (RSA PKCS#1 v1.5, with the DigestInfo constructed by the TPM) and
+PKESK decryption (RSA PKCS#1 v1.5) are performed by the TPM. Common
+operations need no TPM-specific code: a TPM-backed key is used by the normal
+FFI, `rnp`, `rnpkeys` and `rnpsop` code paths through the key provider, just
+like a smartcard or PKCS#11-backed key.
+
+The TPM object's auth value is requested from the password provider
+registered with `rnp_ffi_set_pass_provider()` with operation `"sign"` or
+`"decrypt"`, the same way a token PIN is requested for PKCS#11 keys. The
+password provider must be able to supply the auth value, including an empty
+string for a key created with an empty auth value. The signature operation
+uses the digest hash algorithm (SHA-1, SHA-256, SHA-384 or SHA-512; TPM 2.0
+has no SHA-224 or RIPEMD-160 support).
+
+The public key material is kept in the secret key packet, so encryption and
+verification use the normal software paths and never touch the TPM.
+
+== Key representation and storage
+
+The OpenPGP secret key packet is a stub in the same style as GnuPG's
+smartcard stub: S2K usage 255 (encrypted), specifier 101 (experimental), and
+an experimental payload starting with the `RNPTPM` magic, a format version,
+the persistent storage parent handle and the persistent key object handle
+(both 32-bit). The public key material, key ID, fingerprint and key grip are
+unchanged. The secret MPI fields are empty and the packet's public S2K
+material is kept.
+
+Because the metadata is part of the key packet, saving and reloading the
+keyring preserves the TPM binding. Exporting the public key works without
+the TPM and verifies normally; exporting the secret key exports the stub
+(not secret material).
+
+The following FFI functions query the binding:
+
+* `rnp_key_is_tpm(key, &result)` — true when the key is TPM-backed.
+* `rnp_key_get_tpm_info(key, &json)` — returns the handle and parent handle:
+
+[source,json]
+----
+{
+  "protection": "TPM",
+  "handle": "81000001",
+  "parent": "81000000"
+}
+----
+
+* `rnp_key_get_protection_type()` reports `TPM` for a TPM-backed secret key.
+
+The stub is not an OpenPGP-standardised encoding; other OpenPGP
+implementations will treat the secret key as having no usable secret
+material. Builds without `ENABLE_TPM` also treat the secret key packet as an
+unknown experimental S2K packet without secret material.
+
+== Errors
+
+* A missing, unreachable or misconfigured TPM, or a missing key object
+  handle on the TPM, fails with `RNP_ERROR_KEY_ON_TOKEN`. The public key can
+  still be exported and used for verification and encryption.
+* A wrong, cancelled or too long auth value fails with
+  `RNP_ERROR_BAD_PASSWORD`.
+* An unsupported key algorithm or hash algorithm fails with
+  `RNP_ERROR_NOT_SUPPORTED`; an unsupported RSA size fails with
+  `RNP_ERROR_BAD_PARAMETERS`.
+* Operations that would modify or re-protect the secret key material
+  (`rnp_key_unlock()`, `rnp_key_protect()`, `rnp_key_protect_ex()` and
+  `rnp_key_unprotect()`) fail with `RNP_ERROR_KEY_ON_TOKEN` on a TPM-backed
+  key because the secret material is held by the TPM.
+
+== Limitations
+
+* Only RSA keys are supported for TPM-backed keys. ECDSA, ECDH, EdDSA and
+  post-quantum composite keys cannot be generated in or bound to a TPM key
+  object yet.
+* Keys are created with a user auth value (`userWithAuth`); TPM policy
+  sessions and policy authorization values are not implemented.
+* The auth value is limited by the TPM `TPM2B_AUTH` size (64 octets).
+* Persistent objects are used, so the TPM must have free persistent object
+  slots, the owner hierarchy auth must be empty, and the handles must not
+  collide with other users of the TPM persistent range.
+* TPM 2.0 does not sign with RIPEMD-160 or SHA-224 in this implementation.
+* A TPM object cannot be moved to another TPM by design (fixedTPM and
+  fixedParent, non-migratable).
+
+== Testing with swtpm
+
+The gtest coverage is built when `ENABLE_TPM` is ON
+(`test_ffi_tpm_missing_tpm` and `test_ffi_tpm_sign_decrypt` in
+`src/tests/tpm.cpp`). The signing/decryption test runs against a software
+TPM when one is reachable and is skipped cleanly when it is not, unless an
+explicit TCTI is configured.
+
+The TPM CI job (`.github/workflows/tpm.yml`) builds with `ENABLE_TPM=ON`
+against `libtss2-dev`, starts `swtpm` with the TCTI
+`swtpm:host=127.0.0.1,port=2321`, and runs the TPM tests:
+
+[source,sh]
+----
+mkdir -p /tmp/swtpm-state
+swtpm socket --tpm2 --tpmstate dir=/tmp/swtpm-state \
+  --server type=tcp,port=2321,bindaddr=127.0.0.1 \
+  --ctrl type=tcp,port=2322,bindaddr=127.0.0.1 \
+  --flags not-need-init --daemon
+export RNP_TEST_TPM_TCTI="swtpm:host=127.0.0.1,port=2321"
+cmake -B build -DENABLE_TPM=ON -DCRYPTO_BACKEND=openssl
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure -R tpm
+----
+
+Set `RNP_TEST_TPM_TCTI` to point the tests at a real TPM (for example
+`device:/dev/tpmrm0`) or at swtpm. Using the same ESAPI/TCTI code path is
+the CI proof that the feature works against a TPM 2.0; a real device only
+changes the TCTI string.
+
+== See also
+
+* `include/rnp/rnp.h` — FFI function reference (`rnp_ffi_set_tpm_tcti()`,
+  `rnp_generate_key_tpm()`, `rnp_key_is_tpm()`, `rnp_key_get_tpm_info()`).
+* link:hsm.adoc[HSM and PKCS#11 keys] — PKCS#11-backed keys.
+* link:hardware-tokens.adoc[Hardware tokens and smartcard keys] — smartcard
+  stub keys and external signer/decryptor callbacks.
