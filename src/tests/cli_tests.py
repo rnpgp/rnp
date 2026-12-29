@@ -4834,6 +4834,29 @@ class Misc(unittest.TestCase):
         self.assertIn('Good signature made', err)
         self.assertEqual(read_file_bytes(outenc_cr), b'a\r\r\na')
 
+    def test_verify_embedded_signature_extension_notice(self):
+        # issue #1204: verifying a .sig file that carries embedded signed data
+        # must say that the signature is not detached
+        src, sig, inline = reg_workfiles('sigext', '.txt', '.txt.sig', '.txt.embedded')
+        pubkey = data_path(KEY_ALICE_SUB_PUB)
+        seckey = data_path(KEY_ALICE_SUB_SEC)
+        with open(src, 'wb') as f:
+            f.write(b'embedded signature test\n')
+        ret, _, err = run_proc(
+            RNP, ['--homedir', RNPDIR, '--keyfile', seckey, '--password', PASSWORD,
+                  '--sign', src, '--output', sig])
+        self.assertEqual(ret, 0, err)
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--keyfile', pubkey, '-v', sig])
+        self.assertEqual(ret, 0, err)
+        self.assertIn('Good signature made', err)
+        self.assertIn('contains embedded signed data; the signature is not detached', err)
+        # a file without the .sig extension gets no notice
+        os.rename(sig, inline)
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--keyfile', pubkey, '-v', inline])
+        self.assertEqual(ret, 0, err)
+        self.assertIn('Good signature made', err)
+        self.assertNotIn('not detached', err)
+
     def test_clearsign_stray_cr(self):
         # Stray carriage returns in the line endings of the header region
         # (data round-tripped through windows text mode) must not break the

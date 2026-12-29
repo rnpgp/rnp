@@ -4525,12 +4525,14 @@ cli_rnp_process_file(cli_rnp_t *rnp)
     rnp_op_verify_t                        verify = NULL;
     rnp_result_t                           ret = RNP_ERROR_GENERIC;
     bool                                   res = false;
+    bool                                   detached = false;
     std::string                            receipt;
     std::vector<rnp_op_verify_signature_t> sigs;
     size_t                                 scount = 0;
 
     if (rnp::str_case_eq(contents, "signature")) {
         /* detached signature */
+        detached = true;
         std::string in = rnp->cfg().get_str(CFG_INFILE);
         std::string src = rnp->cfg().get_str(CFG_SOURCE);
         if (is_stdinout_spec(in) && is_stdinout_spec(src)) {
@@ -4636,6 +4638,10 @@ cli_rnp_process_file(cli_rnp_t *rnp)
             res = false;
             goto done;
         }
+    }
+    if (!detached && has_extension(rnp->cfg().get_str(CFG_INFILE), EXT_SIG)) {
+        ERR_MSG("Note: '%s' contains embedded signed data; the signature is not detached.",
+                rnp->cfg().get_str(CFG_INFILE).c_str());
     }
     cli_rnp_print_signatures(rnp, sigs);
 done:
