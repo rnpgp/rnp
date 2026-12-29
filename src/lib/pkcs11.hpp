@@ -68,9 +68,42 @@ struct Uri {
  * Returns false if the URI scheme is not pkcs11:. */
 bool parse_uri(const std::string &uri, Uri &out);
 
+/* A key binding as stored by Key::pkcs11_uri().
+ *
+ * A classical key binds to a single PKCS#11 URI. An OpenPGP composite
+ * post-quantum key binds to two components separated by whitespace, the
+ * classical half first and the post-quantum half second:
+ *
+ *   pkcs11:<classical-uri> pkcs11:<post-quantum-uri>
+ *
+ * Either component may be the literal "software" to perform that half of the
+ * operation with the key's local secret material; at least one component must
+ * be a PKCS#11 URI. */
+struct Binding {
+    bool        composite{};
+    bool        classical_software{};
+    bool        pq_software{};
+    Uri         classical;
+    Uri         pq;
+    std::string classical_uri; /* raw component URI, empty when software */
+    std::string pq_uri;        /* raw component URI, empty when software */
+};
+
+/* Whether an OpenPGP public key algorithm is a composite post-quantum
+ * algorithm (ML-DSA/EdDSA, ML-DSA/ECDSA or ML-KEM/ECDH). */
+bool is_composite_alg(pgp_pubkey_alg_t alg);
+
+/* Parse a key binding for the given algorithm. For non-composite algorithms
+ * this is the single PKCS#11 URI accepted by parse_uri(); for composite
+ * algorithms it is the two-component binding described above. */
+bool parse_binding(const std::string &uri, pgp_pubkey_alg_t alg, Binding &out);
+
 /* Sign an OpenPGP digest with the PKCS#11-backed key (see rnp_external_signer_cb
  * for the raw signature format). The key's PKCS#11 URI (Key::pkcs11_uri())
- * selects the module object and the password provider supplies the token PIN. */
+ * selects the module object and the password provider supplies the token PIN.
+ * For composite post-quantum keys the signature combines the classical and
+ * ML-DSA components; each half is performed on its token object or with the
+ * local secret material when bound as "software". */
 rnp_result_t sign(const rnp::Key &               key,
                   pgp_hash_alg_t                 halg,
                   const std::vector<uint8_t> &   digest,
@@ -78,7 +111,10 @@ rnp_result_t sign(const rnp::Key &               key,
                   std::vector<uint8_t> &         raw_sig);
 
 /* Decrypt the session-key material from a PKESK with the PKCS#11-backed key.
- * On success out holds the decrypted session-key block. */
+ * On success out holds the decrypted session-key block. For composite
+ * post-quantum keys the ECDH half uses CKM_ECDH1_DERIVE and the ML-KEM half
+ * uses C_DecapsulateKey with CKM_ML_KEM on the configured token objects; the
+ * key shares are combined and the session key unwrapped as for a local key. */
 rnp_result_t decrypt_session_key(const rnp::Key &               key,
                                  const pgp_pk_sesskey_t &       sesskey,
                                  const pgp::EncMaterial &       encmaterial,

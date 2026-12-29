@@ -193,6 +193,17 @@
   `rnp_uid_get_photo()` to extract the image and detected format from a photo
   User Attribute. Add `rnpkeys --edit-key --add-photo FILE` to add a photo ID and
   `rnpkeys --showphoto KEY` to extract the photo ID to stdout or `--output`.
+* Support OpenPGP composite post-quantum keys on PKCS#11 tokens: ML-DSA
+  composites sign on `CKK_ML_DSA` objects with `CKM_ML_DSA` and ML-KEM
+  composites decapsulate on `CKK_ML_KEM` objects with `C_DecapsulateKey` and
+  `CKM_ML_KEM`, alongside the classical half (or with one half kept in local
+  software secret material). Composite keys use a documented two-component
+  `rnp_key_set_pkcs11()` binding (classical URI or `software`, then
+  post-quantum URI or `software`); the token object's `CKA_KEY_TYPE` and
+  `CKA_PARAMETER_SET` are validated, PIN and mechanism errors are mapped to rnp
+  errors, and `rnp_key_get_pkcs11_info()` describes the composite binding.
+  Covered by an in-tree PKCS#11 3.2 test module and
+  `test_ffi_pkcs11_pqc_composite` in CI. (#2813)
 
 #### General
 

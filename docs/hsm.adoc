@@ -40,6 +40,64 @@ Passing `NULL` or an empty string removes the binding.
 `rnp_key_get_pkcs11_info()` returns the binding as JSON (the `protection`,
 `uri`, `token`, `object` and `id` fields).
 
+OpenPGP post-quantum keys are composite keys with a classical half and a
+post-quantum half held in two PKCS#11 key objects (or one object and local
+secret material). Their binding is a pair of components separated by
+whitespace, the classical half first and the post-quantum half second:
+
+[source,c]
+----
+/* ML-DSA-65+Ed25519: Ed25519 object first, CKK_ML_DSA object second */
+rnp_key_set_pkcs11(
+  key,
+  "pkcs11:token=my-token;object=ml-dsa-ed25519;id=%01 "
+  "pkcs11:token=my-token;object=ml-dsa-65;id=%02");
+----
+
+Each component is either a PKCS#11 URI (with at least `object` or `id`)
+or the literal `software`, which performs that half of the operation with
+the key's local secret material. At least one half must be on the token;
+for example `"software pkcs11:token=t;object=ml-dsa-65;id=%02"` keeps the
+classical half in software and signs the ML-DSA half on the token. A
+single URI is rejected for a composite key.
+
+The token objects must use the standard PKCS#11 post-quantum key types
+and attributes: `CKK_ML_DSA` with `CKA_PARAMETER_SET` `CKP_ML_DSA_65` or
+`CKP_ML_DSA_87` for ML-DSA, and `CKK_ML_KEM` with `CKA_PARAMETER_SET`
+`CKP_ML_KEM_768` or `CKP_ML_KEM_1024` for ML-KEM. The classical half is a
+standard Ed25519/Ed448 (`CKK_EC_EDWARDS`), ECDSA (`CKK_EC`) or X25519/X448
+(`CKK_EC_MONTGOMERY`) key object. A mismatch between the algorithm of the
+bound key and the token object's `CKA_KEY_TYPE` or `CKA_PARAMETER_SET`
+fails with `RNP_ERROR_NO_SUITABLE_KEY`.
+
+For a composite key, `rnp_key_get_pkcs11_info()` returns:
+
+[source,json]
+----
+{
+  "protection": "PKCS#11",
+  "uri": "pkcs11:token=my-token;object=ml-dsa-ed25519;id=%01 pkcs11:token=my-token;object=ml-dsa-65;id=%02",
+  "composite": true,
+  "classical": {
+    "software": false,
+    "uri": "pkcs11:token=my-token;object=ml-dsa-ed25519;id=%01",
+    "token": "my-token",
+    "object": "ml-dsa-ed25519",
+    "id": "01"
+  },
+  "post-quantum": {
+    "software": false,
+    "uri": "pkcs11:token=my-token;object=ml-dsa-65;id=%02",
+    "token": "my-token",
+    "object": "ml-dsa-65",
+    "id": "02"
+  }
+}
+----
+
+A software component has `"software": true`, an empty `"uri"`, and empty
+`token`/`object`/`id` fields.
+
 == Operations
 
 Signing (RSA PKCS#1 v1.5, ECDSA and EdDSA through `CKM_EDDSA`) and PKESK
@@ -49,24 +107,50 @@ are performed on the token. The token PIN is requested through the password
 provider registered with `rnp_ffi_set_pass_provider()` with operation
 `"sign"` or `"decrypt"`. A wrong or cancelled PIN fails with
 `RNP_ERROR_BAD_PASSWORD`; a missing token or key object fails with
-`RNP_ERROR_KEY_ON_TOKEN` or `RNP_ERROR_NO_SUITABLE_KEY`.
+`RNP_ERROR_KEY_ON_TOKEN` or `RNP_ERROR_NO_SUITABLE_KEY`; a mechanism the
+module does not support fails with `RNP_ERROR_NOT_SUPPORTED`.
+
+For composite post-quantum keys the two halves are performed as follows:
+
+* ML-DSA composites (ML-DSA-65+Ed25519, ML-DSA-87+Ed448 and the ECDSA
+  variants): the classical half is signed on its token object (or locally
+  when bound as `software`), and the ML-DSA half is signed on the
+  `CKK_ML_DSA` object with `CKM_ML_DSA` (`C_SignInit`/`C_Sign` over the
+  OpenPGP hash). The composite signature is the classical component
+  signature followed by the ML-DSA component signature, as required by
+  RFC 9980 and the draft ML-DSA composite specification.
+* ML-KEM composites (ML-KEM-768+X25519, ML-KEM-1024+X448 and the ECDH
+  variants): the ECDH half derives its shared secret on the token with
+  `CKM_ECDH1_DERIVE` and the ML-KEM ciphertext is decapsulated on the
+  `CKK_ML_KEM` object with `CKM_ML_KEM` through `C_DecapsulateKey`. The
+  decapsulated shared secret is read from the resulting secret key object
+  (`CKA_VALUE`; the template requests a non-sensitive, extractable session
+  object) and combined with the ECDH shared secret with the OpenPGP KEM
+  combiner before AES key unwrap. A module used for ML-KEM decoding must
+  therefore support `C_DecapsulateKey` (PKCS#11 3.2 or later) and allow
+  reading the session secret key's value.
 
 The binding is kept in memory only: it is not stored in the key packets, is
 not exported, and is lost when the keyring is unloaded or the ffi object is
-destroyed. rnp does not generate keys on the token; use the token's own
-management tools (for example `softhsm2-util` or `pkcs11-tool`) or the
-vendor's software.
+destroyed. rnp does not generate keys on the token; create the classical
+and post-quantum key objects with the token's own management tools (for
+example `softhsm2-util`, `pkcs11-tool` or a module supporting
+`CKM_ML_DSA_KEY_PAIR_GEN` and `CKM_ML_KEM_KEY_PAIR_GEN`) or the vendor's
+software.
 
 == Post-quantum keys
 
 OpenPGP post-quantum keys are composite keys (for example ML-DSA-65+Ed25519
 and ML-KEM-768+X25519) whose private material contains both a classical and
-a post-quantum key. Binding a composite key to PKCS#11 token objects is not
-yet implemented; modules exposing ML-DSA (`CKM_ML_DSA`) or ML-KEM
-(`CKM_ML_KEM`) objects are not used for rnp's composite keys yet. The
-external signer and decryptor callbacks support the RFC 9980 composites and
-remain the way to delegate those operations to a PQC device or key service
-(see link:hardware-tokens.adoc[Hardware tokens and smartcard keys]).
+a post-quantum key. Both halves can be bound to PKCS#11 token objects with
+the two-component binding described above, or one half can stay in local
+software secret material. Modules exposing ML-DSA (`CKM_ML_DSA`) or ML-KEM
+(`CKM_ML_KEM`) objects are used for the post-quantum half; the module must
+implement PKCS#11 3.2 for `C_DecapsulateKey` and the ML-DSA/ML-KEM
+mechanisms. The external signer and decryptor callbacks remain available as
+an alternative for delegating these operations to a PQC device or key
+service without PKCS#11 (see link:hardware-tokens.adoc[Hardware tokens and
+smartcard keys]).
 
 == Testing with SoftHSM2
 
@@ -76,6 +160,20 @@ locations, it initialises a token in a temporary directory, imports P-256,
 Ed25519 and Ed448 keys and verifies detached signatures made on the token,
 and imports an ECDH key to encrypt and decrypt a message through the token.
 The test is skipped when the tools are not available.
+
+SoftHSM2 does not implement ML-DSA, ML-KEM or Montgomery-curve mechanisms,
+so the composite post-quantum path is covered by
+`test_ffi_pkcs11_pqc_composite` using an in-tree test PKCS#11 module
+(`src/tests/pkcs11_test_module.cpp`). The module implements the Cryptoki
+entry points and PKCS#11 3.2 PQ mechanisms (`CKM_ML_DSA`, `CKM_ML_KEM`,
+`C_DecapsulateKey`, `CKK_ML_DSA`, `CKK_ML_KEM`, `CKA_PARAMETER_SET`) and
+calls back into rnp's crypto implementation for the actual operations, so
+the test runs deterministically in CI without hardware. It covers both
+halves on the token, each half in software, wrong-PIN and mechanism error
+mapping, composite binding queries and composite PKESK decryption.
+Validation against PQC-capable hardware is deferred until such tokens are
+available; live tests using a hardware PQC module would follow the same
+pattern as the SoftHSM2 test and skip when the module or device is absent.
 
 == See also
 

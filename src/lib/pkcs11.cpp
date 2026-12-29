@@ -53,6 +53,14 @@
 #include "crypto/ecdh.h"
 #include "crypto/mem.h"
 #include "logging.h"
+#if defined(ENABLE_PQC)
+#include "crypto/kyber_common.h"
+#include "crypto/kyber_ecdh_composite.h"
+#endif
+#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
+#include "crypto/dilithium_common.h"
+#include "crypto/dilithium_exdsa_composite.h"
+#endif
 
 namespace rnp {
 namespace pkcs11 {
@@ -119,15 +127,24 @@ struct ck_token_info {
     char       utc_time[16];
 };
 
-/* PKCS#11 v2.40 CK_FUNCTION_LIST: the version fields are followed by 68
- * function pointers. Only the slots listed in fn_index are dereferenced. */
+/* PKCS#11 function list. The v2.40 CK_FUNCTION_LIST ends after 68 function
+ * pointers; v3.0 extends it to 92 and v3.2 to 104. Modules report their
+ * structure version in `version`, so only slots present in the returned
+ * version are dereferenced (see g_fn_count). */
 struct ck_function_list {
     ck_version  version;
-    ck_void_ptr fn[68];
+    ck_void_ptr fn[104];
+};
+
+struct ck_interface {
+    const char *p_interface_name;
+    ck_void_ptr p_function_list;
+    ck_flags    flags;
 };
 
 enum fn_index : size_t {
     FN_INITIALIZE = 0,
+    FN_FINALIZE = 1,
     FN_GET_SLOT_LIST = 4,
     FN_GET_TOKEN_INFO = 6,
     FN_OPEN_SESSION = 12,
@@ -144,15 +161,24 @@ enum fn_index : size_t {
     FN_SIGN_INIT = 42,
     FN_SIGN = 43,
     FN_DERIVE_KEY = 62,
+    FN_DECAPSULATE_KEY = 93,
 };
 
 constexpr ck_rv CKR_OK = 0x00000000UL;
+constexpr ck_rv CKR_FUNCTION_NOT_SUPPORTED = 0x00000054UL;
+constexpr ck_rv CKR_KEY_HANDLE_INVALID = 0x00000060UL;
+constexpr ck_rv CKR_KEY_TYPE_INCONSISTENT = 0x00000063UL;
+constexpr ck_rv CKR_KEY_FUNCTION_NOT_PERMITTED = 0x00000068UL;
+constexpr ck_rv CKR_MECHANISM_INVALID = 0x00000070UL;
+constexpr ck_rv CKR_MECHANISM_PARAM_INVALID = 0x00000071UL;
+constexpr ck_rv CKR_OBJECT_HANDLE_INVALID = 0x00000082UL;
 constexpr ck_rv CKR_PIN_INCORRECT = 0x000000A0UL;
 constexpr ck_rv CKR_PIN_INVALID = 0x000000A1UL;
 constexpr ck_rv CKR_PIN_LEN_RANGE = 0x000000A2UL;
 constexpr ck_rv CKR_PIN_EXPIRED = 0x000000A3UL;
 constexpr ck_rv CKR_PIN_LOCKED = 0x000000A4UL;
 constexpr ck_rv CKR_USER_ALREADY_LOGGED_IN = 0x00000100UL;
+constexpr ck_rv CKR_USER_NOT_LOGGED_IN = 0x00000101UL;
 constexpr ck_rv CKR_CRYPTOKI_ALREADY_INITIALIZED = 0x00000191UL;
 
 constexpr ck_flags CKF_RW_SESSION = 0x00000002UL;
@@ -162,6 +188,17 @@ constexpr ck_ulong CKO_PUBLIC_KEY = 2UL;
 constexpr ck_ulong CKO_PRIVATE_KEY = 3UL;
 constexpr ck_ulong CKO_SECRET_KEY = 4UL;
 constexpr ck_ulong CKK_GENERIC_SECRET = 0x00000010UL;
+#if defined(ENABLE_PQC)
+constexpr ck_ulong CKK_ML_KEM = 0x00000049UL;
+constexpr ck_ulong CKP_ML_KEM_768 = 0x00000002UL;
+constexpr ck_ulong CKP_ML_KEM_1024 = 0x00000003UL;
+constexpr size_t   ML_KEM_SHARED_SECRET_SIZE = 32;
+#endif
+#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
+constexpr ck_ulong CKK_ML_DSA = 0x0000004AUL;
+constexpr ck_ulong CKP_ML_DSA_65 = 0x00000002UL;
+constexpr ck_ulong CKP_ML_DSA_87 = 0x00000003UL;
+#endif
 
 constexpr ck_attribute_type CKA_CLASS = 0x00000000UL;
 constexpr ck_attribute_type CKA_TOKEN = 0x00000001UL;
@@ -173,12 +210,21 @@ constexpr ck_attribute_type CKA_SENSITIVE = 0x00000103UL;
 constexpr ck_attribute_type CKA_DERIVE = 0x0000010CUL;
 constexpr ck_attribute_type CKA_VALUE_LEN = 0x00000161UL;
 constexpr ck_attribute_type CKA_EXTRACTABLE = 0x00000162UL;
+#if defined(ENABLE_PQC)
+constexpr ck_attribute_type CKA_PARAMETER_SET = 0x0000061DUL;
+#endif
 
 constexpr ck_byte  CK_FALSE = 0;
 constexpr ck_byte  CK_TRUE = 1;
 constexpr ck_ulong CKD_NULL = 0x00000001UL;
 
 constexpr ck_mechanism_type CKM_RSA_PKCS = 0x00000001UL;
+#if defined(ENABLE_PQC)
+constexpr ck_mechanism_type CKM_ML_KEM = 0x00000017UL;
+#endif
+#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
+constexpr ck_mechanism_type CKM_ML_DSA = 0x0000001DUL;
+#endif
 constexpr ck_mechanism_type CKM_ECDSA = 0x00001041UL;
 constexpr ck_mechanism_type CKM_ECDH1_DERIVE = 0x00001050UL;
 constexpr ck_mechanism_type CKM_EDDSA = 0x00001057UL;
@@ -186,7 +232,9 @@ constexpr ck_mechanism_type CKM_EDDSA = 0x00001057UL;
 constexpr ck_user_type CKU_USER = 1UL;
 
 typedef ck_rv (*ck_get_function_list_fn)(ck_function_list **);
+typedef ck_rv (*ck_get_interface_fn)(const char *, ck_version *, ck_interface **, ck_flags);
 typedef ck_rv (*ck_initialize_fn)(ck_void_ptr);
+typedef ck_rv (*ck_finalize_fn)(ck_void_ptr);
 typedef ck_rv (*ck_get_slot_list_fn)(ck_byte, ck_slot_id *, ck_ulong *);
 typedef ck_rv (*ck_get_token_info_fn)(ck_slot_id, ck_token_info *);
 typedef ck_rv (*ck_open_session_fn)(
@@ -218,18 +266,66 @@ typedef ck_rv (*ck_derive_key_fn)(ck_session_handle,
                                   ck_attribute *,
                                   ck_ulong,
                                   ck_object_handle *);
-
-template <typename Fn>
-Fn
-fn_at(const ck_function_list &list, fn_index index)
-{
-    return reinterpret_cast<Fn>(list.fn[static_cast<size_t>(index)]);
-}
+typedef ck_rv (*ck_decapsulate_key_fn)(ck_session_handle,
+                                       ck_mechanism *,
+                                       ck_object_handle,
+                                       ck_attribute *,
+                                       ck_ulong,
+                                       ck_byte *,
+                                       ck_ulong,
+                                       ck_object_handle *);
 
 std::string       g_module_path;
 void *            g_lib = nullptr;
 ck_function_list *g_fl = nullptr;
 bool              g_initialized = false;
+ck_version        g_fl_version{};
+size_t            g_fn_count = 0;
+
+template <typename Fn>
+Fn
+fn_at(const ck_function_list &list, fn_index index)
+{
+    if (static_cast<size_t>(index) >= g_fn_count) {
+        return nullptr;
+    }
+    return reinterpret_cast<Fn>(list.fn[static_cast<size_t>(index)]);
+}
+
+size_t
+function_list_size(ck_version version)
+{
+    if ((version.major > 3) || ((version.major == 3) && (version.minor >= 2))) {
+        return 104;
+    }
+    if (version.major == 3) {
+        return 92;
+    }
+    return 68;
+}
+
+void
+unload_module()
+{
+    if (g_fl && g_initialized) {
+        auto finalize = fn_at<ck_finalize_fn>(*g_fl, FN_FINALIZE);
+        if (finalize) {
+            finalize(nullptr);
+        }
+    }
+    g_initialized = false;
+    g_fl = nullptr;
+    g_fl_version = {};
+    g_fn_count = 0;
+    if (g_lib) {
+#if defined(_WIN32)
+        FreeLibrary(static_cast<HMODULE>(g_lib));
+#else
+        dlclose(g_lib);
+#endif
+        g_lib = nullptr;
+    }
+}
 
 bool
 ensure_loaded()
@@ -239,34 +335,60 @@ ensure_loaded()
             return false;
         }
 #if defined(_WIN32)
-        HMODULE lib = LoadLibraryA(g_module_path.c_str());
-        if (!lib) {
+        HMODULE handle = LoadLibraryA(g_module_path.c_str());
+        if (!handle) {
             return false;
         }
-        auto getlist =
-          reinterpret_cast<ck_get_function_list_fn>(GetProcAddress(lib, "C_GetFunctionList"));
+        void *lib = static_cast<void *>(handle);
+        void *getif = reinterpret_cast<void *>(GetProcAddress(handle, "C_GetInterface"));
+        void *getlist = reinterpret_cast<void *>(GetProcAddress(handle, "C_GetFunctionList"));
 #else
         void *lib = dlopen(g_module_path.c_str(), RTLD_LAZY | RTLD_LOCAL);
         if (!lib) {
             return false;
         }
-        auto getlist =
-          reinterpret_cast<ck_get_function_list_fn>(dlsym(lib, "C_GetFunctionList"));
+        void *getif = dlsym(lib, "C_GetInterface");
+        void *getlist = dlsym(lib, "C_GetFunctionList");
 #endif
         ck_function_list *fl = nullptr;
-        if (!getlist || (getlist(&fl) != CKR_OK) || !fl) {
-            return false;
+        if (getif) {
+            auto          get_interface = reinterpret_cast<ck_get_interface_fn>(getif);
+            ck_interface *iface = nullptr;
+            ck_version    version{3, 2};
+            ck_rv         rv = get_interface("PKCS 11", &version, &iface, 0);
+            if ((rv != CKR_OK) || !iface || !iface->p_function_list) {
+                iface = nullptr;
+                rv = get_interface("PKCS 11", nullptr, &iface, 0);
+            }
+            if ((rv == CKR_OK) && iface && iface->p_function_list) {
+                fl = static_cast<ck_function_list *>(iface->p_function_list);
+            }
+        }
+        if (!fl) {
+            auto get_function_list = reinterpret_cast<ck_get_function_list_fn>(getlist);
+            if (!get_function_list || (get_function_list(&fl) != CKR_OK) || !fl) {
+#if defined(_WIN32)
+                FreeLibrary(handle);
+#else
+                dlclose(lib);
+#endif
+                return false;
+            }
         }
         g_lib = lib;
         g_fl = fl;
+        g_fl_version = fl->version;
+        g_fn_count = function_list_size(g_fl_version);
     }
     if (!g_initialized) {
         auto init = fn_at<ck_initialize_fn>(*g_fl, FN_INITIALIZE);
         if (!init) {
+            unload_module();
             return false;
         }
         ck_rv rv = init(nullptr);
         if ((rv != CKR_OK) && (rv != CKR_CRYPTOKI_ALREADY_INITIALIZED)) {
+            unload_module();
             return false;
         }
         g_initialized = true;
@@ -371,22 +493,78 @@ pin_error(ck_rv rv)
            (rv == CKR_PIN_EXPIRED) || (rv == CKR_PIN_LOCKED);
 }
 
-/* Open a session on the token holding the key object selected by the key's
- * PKCS#11 URI, log in with the PIN from the password provider, and return the
- * session and the private key object handle. */
+/* Map PKCS#11 return values to rnp errors: PIN and user-login failures become
+ * RNP_ERROR_BAD_PASSWORD, unsupported mechanisms RNP_ERROR_NOT_SUPPORTED and
+ * missing/mismatched key objects RNP_ERROR_NO_SUITABLE_KEY. */
 rnp_result_t
-open_key_session(const rnp::Key &               key,
+result_for_rv(ck_rv rv, rnp_result_t fallback)
+{
+    if (pin_error(rv) || (rv == CKR_USER_NOT_LOGGED_IN)) {
+        return RNP_ERROR_BAD_PASSWORD;
+    }
+    switch (rv) {
+    case CKR_MECHANISM_INVALID:
+    case CKR_MECHANISM_PARAM_INVALID:
+    case CKR_FUNCTION_NOT_SUPPORTED:
+    case CKR_KEY_FUNCTION_NOT_PERMITTED:
+        return RNP_ERROR_NOT_SUPPORTED;
+    case CKR_KEY_HANDLE_INVALID:
+    case CKR_OBJECT_HANDLE_INVALID:
+    case CKR_KEY_TYPE_INCONSISTENT:
+        return RNP_ERROR_NO_SUITABLE_KEY;
+    default:
+        return fallback;
+    }
+}
+
+/* The PIN is requested once per operation and reused for the sessions opened
+ * for the components of a composite key. */
+struct PinCache {
+    std::string value;
+    bool        loaded{false};
+
+    ~PinCache()
+    {
+        clear();
+    }
+
+    void
+    clear()
+    {
+        if (!value.empty()) {
+            secure_clear(&value[0], value.size());
+        }
+        value.clear();
+        loaded = false;
+    }
+
+    bool
+    get(const rnp::Key &key, pgp_op_t op, const pgp_password_provider_t &provider)
+    {
+        if (!loaded) {
+            if (!get_pin(key, op, provider, value)) {
+                return false;
+            }
+            loaded = true;
+        }
+        return true;
+    }
+};
+
+/* Open a session on the token holding the key object selected by one PKCS#11
+ * URI, log in with the PIN from the password provider, and return the session
+ * and the private key object handle. */
+rnp_result_t
+open_uri_session(const rnp::Key &               key,
+                 const Uri &                    uri,
                  pgp_op_t                       op,
                  const pgp_password_provider_t &provider,
+                 PinCache &                     pin,
                  Session &                      session,
                  ck_object_handle &             priv)
 {
     if (!ensure_loaded()) {
         return RNP_ERROR_NOT_SUPPORTED;
-    }
-    Uri uri;
-    if (!parse_uri(key.pkcs11_uri(), uri)) {
-        return RNP_ERROR_BAD_PARAMETERS;
     }
     auto get_slot_list = fn_at<ck_get_slot_list_fn>(*g_fl, FN_GET_SLOT_LIST);
     auto open_session = fn_at<ck_open_session_fn>(*g_fl, FN_OPEN_SESSION);
@@ -433,16 +611,15 @@ open_key_session(const rnp::Key &               key,
             }
             continue;
         }
-        std::string pin;
-        if (!get_pin(key, op, provider, pin)) {
+        if (!pin.get(key, op, provider)) {
             auto close = fn_at<ck_close_session_fn>(*g_fl, FN_CLOSE_SESSION);
             if (close) {
                 close(sh);
             }
             return RNP_ERROR_BAD_PASSWORD;
         }
-        ck_rv rv = login(sh, CKU_USER, reinterpret_cast<ck_byte *>(&pin[0]), pin.size());
-        secure_clear(&pin[0], pin.size());
+        ck_rv rv =
+          login(sh, CKU_USER, reinterpret_cast<ck_byte *>(&pin.value[0]), pin.value.size());
         if (rv == CKR_USER_ALREADY_LOGGED_IN) {
             rv = CKR_OK;
         }
@@ -471,6 +648,21 @@ open_key_session(const rnp::Key &               key,
         return RNP_SUCCESS;
     }
     return RNP_ERROR_KEY_ON_TOKEN;
+}
+
+rnp_result_t
+open_key_session(const rnp::Key &               key,
+                 pgp_op_t                       op,
+                 const pgp_password_provider_t &provider,
+                 Session &                      session,
+                 ck_object_handle &             priv)
+{
+    Uri uri;
+    if (!parse_uri(key.pkcs11_uri(), uri)) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    PinCache pin;
+    return open_uri_session(key, uri, op, provider, pin, session, priv);
 }
 
 std::vector<uint8_t>
@@ -537,7 +729,12 @@ percent_decode(const std::string &in, std::vector<uint8_t> &out)
 bool
 set_module(const char *module_path)
 {
-    g_module_path = module_path ? module_path : "";
+    std::string path = module_path ? module_path : "";
+    if (path == g_module_path) {
+        return path.empty() ? true : ensure_loaded();
+    }
+    unload_module();
+    g_module_path = path;
     if (g_module_path.empty()) {
         return true;
     }
@@ -596,6 +793,378 @@ parse_uri(const std::string &uri, Uri &out)
     return out.has_id || out.has_object;
 }
 
+bool
+is_composite_alg(pgp_pubkey_alg_t alg)
+{
+#if defined(ENABLE_PQC)
+    switch (alg) {
+    case PGP_PKA_KYBER768_X25519:
+#if defined(ENABLE_CRYPTO_REFRESH)
+    case PGP_PKA_KYBER1024_X448:
+    case PGP_PKA_KYBER768_P384:
+    case PGP_PKA_KYBER1024_P521:
+    case PGP_PKA_KYBER768_BP384:
+    case PGP_PKA_KYBER1024_BP512:
+#endif
+        return true;
+    default:
+        break;
+    }
+#endif
+#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
+    switch (alg) {
+    case PGP_PKA_DILITHIUM3_ED25519:
+    case PGP_PKA_DILITHIUM5_ED448:
+    case PGP_PKA_DILITHIUM3_P384:
+    case PGP_PKA_DILITHIUM5_P521:
+    case PGP_PKA_DILITHIUM3_BP384:
+    case PGP_PKA_DILITHIUM5_BP512:
+        return true;
+    default:
+        break;
+    }
+#endif
+    return false;
+}
+
+bool
+parse_binding(const std::string &uri, pgp_pubkey_alg_t alg, Binding &out)
+{
+    out = Binding{};
+    if (!is_composite_alg(alg)) {
+        if (std::any_of(uri.begin(), uri.end(), [](char c) {
+                return std::isspace(static_cast<unsigned char>(c)) != 0;
+            })) {
+            return false;
+        }
+        if (!parse_uri(uri, out.classical)) {
+            return false;
+        }
+        out.classical_uri = uri;
+        return true;
+    }
+    out.composite = true;
+    std::vector<std::string> parts;
+    size_t                   pos = 0;
+    while (pos < uri.size()) {
+        while ((pos < uri.size()) && std::isspace(static_cast<unsigned char>(uri[pos]))) {
+            pos++;
+        }
+        if (pos >= uri.size()) {
+            break;
+        }
+        size_t end = pos;
+        while ((end < uri.size()) && !std::isspace(static_cast<unsigned char>(uri[end]))) {
+            end++;
+        }
+        parts.push_back(uri.substr(pos, end - pos));
+        pos = end;
+    }
+    if (parts.size() != 2) {
+        return false;
+    }
+    auto parse_component =
+      [](const std::string &part, bool &software, Uri &parsed, std::string &raw) {
+          if (part == "software") {
+              software = true;
+              raw.clear();
+              return true;
+          }
+          if (!parse_uri(part, parsed)) {
+              return false;
+          }
+          software = false;
+          raw = part;
+          return true;
+      };
+    if (!parse_component(parts[0], out.classical_software, out.classical, out.classical_uri) ||
+        !parse_component(parts[1], out.pq_software, out.pq, out.pq_uri)) {
+        return false;
+    }
+    /* at least one half must be backed by a token object */
+    return !(out.classical_software && out.pq_software);
+}
+
+namespace {
+
+#if defined(ENABLE_PQC)
+bool
+get_attribute_bytes(ck_session_handle     session,
+                    ck_object_handle      obj,
+                    ck_attribute_type     type,
+                    std::vector<uint8_t> &value)
+{
+    auto get_attr = fn_at<ck_get_attribute_value_fn>(*g_fl, FN_GET_ATTRIBUTE_VALUE);
+    if (!get_attr) {
+        return false;
+    }
+    ck_attribute attr{};
+    attr.type = type;
+    if (get_attr(session, obj, &attr, 1) != CKR_OK) {
+        return false;
+    }
+    value.resize(attr.ulValueLen);
+    if (!attr.ulValueLen) {
+        return true;
+    }
+    attr.pValue = value.data();
+    if (get_attr(session, obj, &attr, 1) != CKR_OK) {
+        value.clear();
+        return false;
+    }
+    value.resize(attr.ulValueLen);
+    return true;
+}
+
+bool
+get_attribute_ulong(ck_session_handle session,
+                    ck_object_handle  obj,
+                    ck_attribute_type type,
+                    ck_ulong &        value)
+{
+    auto get_attr = fn_at<ck_get_attribute_value_fn>(*g_fl, FN_GET_ATTRIBUTE_VALUE);
+    if (!get_attr) {
+        return false;
+    }
+    ck_attribute attr{};
+    attr.type = type;
+    attr.pValue = &value;
+    attr.ulValueLen = sizeof(value);
+    return (get_attr(session, obj, &attr, 1) == CKR_OK) && (attr.ulValueLen == sizeof(value));
+}
+
+/* Verify that the token object is an ML-DSA or ML-KEM key of the expected
+ * parameter set. */
+rnp_result_t
+check_key_object(ck_session_handle session,
+                 ck_object_handle  obj,
+                 ck_ulong          expected_type,
+                 ck_ulong          expected_param_set)
+{
+    ck_ulong key_type = 0;
+    if (!get_attribute_ulong(session, obj, CKA_KEY_TYPE, key_type)) {
+        RNP_LOG("PKCS#11 token object does not expose a usable CKA_KEY_TYPE");
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
+    if (key_type != expected_type) {
+        RNP_LOG("PKCS#11 token object key type %lu does not match expected %lu",
+                (unsigned long) key_type,
+                (unsigned long) expected_type);
+        return RNP_ERROR_NO_SUITABLE_KEY;
+    }
+    ck_ulong param_set = 0;
+    if (!get_attribute_ulong(session, obj, CKA_PARAMETER_SET, param_set)) {
+        RNP_LOG("PKCS#11 token object does not expose a usable CKA_PARAMETER_SET");
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
+    if (param_set != expected_param_set) {
+        RNP_LOG("PKCS#11 token object parameter set %lu does not match expected %lu",
+                (unsigned long) param_set,
+                (unsigned long) expected_param_set);
+        return RNP_ERROR_NO_SUITABLE_KEY;
+    }
+    return RNP_SUCCESS;
+}
+#endif
+
+#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
+rnp_result_t
+sign_classical_on_token(ck_session_handle           session,
+                        ck_object_handle            priv,
+                        pgp_curve_t                 curve,
+                        const std::vector<uint8_t> &digest,
+                        std::vector<uint8_t> &      sig)
+{
+    auto sign_init = fn_at<ck_sign_init_fn>(*g_fl, FN_SIGN_INIT);
+    auto sign_fn = fn_at<ck_sign_fn>(*g_fl, FN_SIGN);
+    if (!sign_init || !sign_fn) {
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
+    ck_mechanism mech{};
+    if ((curve == PGP_CURVE_ED25519)
+#if defined(ENABLE_CRYPTO_REFRESH)
+        || (curve == PGP_CURVE_ED448)
+#endif
+    ) {
+        mech.mechanism = CKM_EDDSA;
+    } else {
+        mech.mechanism = CKM_ECDSA;
+    }
+    const size_t expected =
+      pgp_dilithium_exdsa_composite_key_t::exdsa_curve_signature_size(curve);
+    if (!expected) {
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
+    ck_rv rv = sign_init(session, &mech, priv);
+    if (rv != CKR_OK) {
+        RNP_LOG("PKCS#11 C_SignInit failed for the classical composite half: 0x%lx",
+                (unsigned long) rv);
+        return result_for_rv(rv, RNP_ERROR_SIGNING_FAILED);
+    }
+    sig.resize(expected);
+    ck_ulong siglen = sig.size();
+    rv = sign_fn(
+      session, const_cast<uint8_t *>(digest.data()), digest.size(), sig.data(), &siglen);
+    if (rv != CKR_OK) {
+        sig.clear();
+        RNP_LOG("PKCS#11 C_Sign failed for the classical composite half: 0x%lx",
+                (unsigned long) rv);
+        return result_for_rv(rv, RNP_ERROR_SIGNING_FAILED);
+    }
+    if (siglen != expected) {
+        RNP_LOG("PKCS#11 classical composite signature has unexpected size %lu (expected %zu)",
+                (unsigned long) siglen,
+                expected);
+        sig.clear();
+        return RNP_ERROR_SIGNING_FAILED;
+    }
+    sig.resize(siglen);
+    return RNP_SUCCESS;
+}
+
+rnp_result_t
+sign_ml_dsa_on_token(ck_session_handle           session,
+                     ck_object_handle            priv,
+                     dilithium_parameter_e       param,
+                     const std::vector<uint8_t> &digest,
+                     std::vector<uint8_t> &      sig)
+{
+    auto sign_init = fn_at<ck_sign_init_fn>(*g_fl, FN_SIGN_INIT);
+    auto sign_fn = fn_at<ck_sign_fn>(*g_fl, FN_SIGN);
+    if (!sign_init || !sign_fn) {
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
+    ck_ulong expected_param = (param == dilithium_L3) ? CKP_ML_DSA_65 : CKP_ML_DSA_87;
+    auto     ret = check_key_object(session, priv, CKK_ML_DSA, expected_param);
+    if (ret) {
+        return ret;
+    }
+    ck_mechanism mech{};
+    mech.mechanism = CKM_ML_DSA;
+    ck_rv rv = sign_init(session, &mech, priv);
+    if (rv != CKR_OK) {
+        RNP_LOG("PKCS#11 C_SignInit failed for CKM_ML_DSA: 0x%lx", (unsigned long) rv);
+        return result_for_rv(rv, RNP_ERROR_SIGNING_FAILED);
+    }
+    const size_t expected = dilithium_signature_size(param);
+    sig.resize(expected);
+    ck_ulong siglen = sig.size();
+    rv = sign_fn(
+      session, const_cast<uint8_t *>(digest.data()), digest.size(), sig.data(), &siglen);
+    if (rv != CKR_OK) {
+        sig.clear();
+        RNP_LOG("PKCS#11 C_Sign failed for CKM_ML_DSA: 0x%lx", (unsigned long) rv);
+        return result_for_rv(rv, RNP_ERROR_SIGNING_FAILED);
+    }
+    if (siglen != expected) {
+        RNP_LOG("PKCS#11 ML-DSA signature has unexpected size %lu (expected %zu)",
+                (unsigned long) siglen,
+                expected);
+        sig.clear();
+        return RNP_ERROR_SIGNING_FAILED;
+    }
+    sig.resize(siglen);
+    return RNP_SUCCESS;
+}
+
+rnp_result_t
+sign_composite(const rnp::Key &               key,
+               pgp_hash_alg_t                 halg,
+               const std::vector<uint8_t> &   digest,
+               const pgp_password_provider_t &password_provider,
+               std::vector<uint8_t> &         raw_sig)
+{
+    Binding binding;
+    if (!parse_binding(key.pkcs11_uri(), key.alg(), binding) || !binding.composite) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    auto *mat = dynamic_cast<const pgp::DilithiumEccKeyMaterial *>(key.material());
+    if (!mat) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    const pgp_curve_t curve =
+      pgp_dilithium_exdsa_composite_key_t::pk_alg_to_curve_id(key.alg());
+    const dilithium_parameter_e dparam =
+      pgp_dilithium_exdsa_composite_key_t::pk_alg_to_dilithium_id(key.alg());
+    const size_t classical_size =
+      pgp_dilithium_exdsa_composite_key_t::exdsa_curve_signature_size(curve);
+    const size_t ml_dsa_size = dilithium_signature_size(dparam);
+
+    std::vector<uint8_t> classical_sig;
+    std::vector<uint8_t> ml_dsa_sig;
+    PinCache             pin;
+
+    if (!binding.classical_software) {
+        Session          session;
+        ck_object_handle priv = 0;
+        auto             ret = open_uri_session(
+          key, binding.classical, PGP_OP_SIGN, password_provider, pin, session, priv);
+        if (ret) {
+            return ret;
+        }
+        ret = sign_classical_on_token(session.h, priv, curve, digest, classical_sig);
+        if (ret) {
+            return ret;
+        }
+    } else {
+        if (!mat->priv().is_initialized()) {
+            RNP_LOG("Composite signing key has no local classical secret material");
+            return RNP_ERROR_NO_SUITABLE_KEY;
+        }
+        rnp::RNG rng;
+        auto     ret =
+          mat->priv().sign_exdsa(&rng, classical_sig, halg, digest.data(), digest.size());
+        if (ret) {
+            return ret;
+        }
+    }
+    if (classical_sig.size() != classical_size) {
+        RNP_LOG("Composite classical signature size mismatch");
+        return RNP_ERROR_SIGNING_FAILED;
+    }
+
+    if (!binding.pq_software) {
+        Session          session;
+        ck_object_handle priv = 0;
+        auto             ret = open_uri_session(
+          key, binding.pq, PGP_OP_SIGN, password_provider, pin, session, priv);
+        if (ret) {
+            return ret;
+        }
+        ret = sign_ml_dsa_on_token(session.h, priv, dparam, digest, ml_dsa_sig);
+        if (ret) {
+            return ret;
+        }
+    } else {
+        if (!mat->priv().is_initialized()) {
+            RNP_LOG("Composite signing key has no local ML-DSA secret material");
+            return RNP_ERROR_NO_SUITABLE_KEY;
+        }
+        rnp::RNG rng;
+        auto     ret = mat->priv().sign_ml_dsa(&rng, ml_dsa_sig, digest.data(), digest.size());
+        if (ret) {
+            return ret;
+        }
+    }
+    if (ml_dsa_sig.size() != ml_dsa_size) {
+        RNP_LOG("Composite ML-DSA signature size mismatch");
+        return RNP_ERROR_SIGNING_FAILED;
+    }
+    raw_sig.clear();
+    raw_sig.reserve(classical_sig.size() + ml_dsa_sig.size());
+    raw_sig.insert(raw_sig.end(), classical_sig.begin(), classical_sig.end());
+    raw_sig.insert(raw_sig.end(), ml_dsa_sig.begin(), ml_dsa_sig.end());
+    if (raw_sig.size() !=
+        pgp_dilithium_exdsa_signature_t::composite_signature_size(key.alg())) {
+        raw_sig.clear();
+        return RNP_ERROR_SIGNING_FAILED;
+    }
+    return RNP_SUCCESS;
+}
+#endif
+
+} // namespace
+
 rnp_result_t
 sign(const rnp::Key &               key,
      pgp_hash_alg_t                 halg,
@@ -604,6 +1173,24 @@ sign(const rnp::Key &               key,
      std::vector<uint8_t> &         raw_sig)
 {
     raw_sig.clear();
+#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
+    switch (key.alg()) {
+    case PGP_PKA_DILITHIUM3_ED25519:
+    case PGP_PKA_DILITHIUM5_ED448:
+    case PGP_PKA_DILITHIUM3_P384:
+    case PGP_PKA_DILITHIUM5_P521:
+    case PGP_PKA_DILITHIUM3_BP384:
+    case PGP_PKA_DILITHIUM5_BP512: {
+        auto ret = sign_composite(key, halg, digest, password_provider, raw_sig);
+        if (ret) {
+            raw_sig.clear();
+        }
+        return ret;
+    }
+    default:
+        break;
+    }
+#endif
     Session          session;
     ck_object_handle priv = 0;
     rnp_result_t ret = open_key_session(key, PGP_OP_SIGN, password_provider, session, priv);
@@ -761,6 +1348,244 @@ derive_ecdh_secret(ck_session_handle           session,
     return true;
 }
 
+#if defined(ENABLE_PQC)
+namespace {
+
+void
+wipe_vector(std::vector<uint8_t> &vec)
+{
+    if (!vec.empty()) {
+        secure_clear(vec.data(), vec.size());
+        vec.clear();
+    }
+}
+
+bool
+prepare_ecdh_point(pgp_curve_t                 curve,
+                   const std::vector<uint8_t> &ciphertext,
+                   std::vector<uint8_t> &      point,
+                   size_t &                    field)
+{
+    auto curve_desc = pgp::ec::Curve::get(curve);
+    if (!curve_desc || !curve_desc->bytes()) {
+        return false;
+    }
+    field = curve_desc->bytes();
+    point = ciphertext;
+    bool montgomery = curve == PGP_CURVE_25519;
+#if defined(ENABLE_CRYPTO_REFRESH)
+    montgomery = montgomery || (curve == PGP_CURVE_448);
+#endif
+    if (montgomery) {
+        if ((point.size() == field + 1) && (point[0] == 0x40)) {
+            point.erase(point.begin());
+        }
+        if (point.size() < field) {
+            point.insert(point.begin(), field - point.size(), 0x00);
+        }
+        return point.size() == field;
+    }
+    return (point.size() == field * 2 + 1) && (point[0] == 0x04);
+}
+
+rnp_result_t
+decapsulate_ml_kem_on_token(ck_session_handle           session,
+                            ck_object_handle            priv,
+                            kyber_parameter_e           param,
+                            const std::vector<uint8_t> &ciphertext,
+                            std::vector<uint8_t> &      keyshare)
+{
+    auto decapsulate = fn_at<ck_decapsulate_key_fn>(*g_fl, FN_DECAPSULATE_KEY);
+    if (!decapsulate) {
+        RNP_LOG("PKCS#11 module does not provide C_DecapsulateKey");
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
+    ck_ulong expected_param = (param == kyber_768) ? CKP_ML_KEM_768 : CKP_ML_KEM_1024;
+    auto     ret = check_key_object(session, priv, CKK_ML_KEM, expected_param);
+    if (ret) {
+        return ret;
+    }
+    ck_mechanism mech{};
+    mech.mechanism = CKM_ML_KEM;
+
+    ck_ulong     class_value = CKO_SECRET_KEY;
+    ck_ulong     key_type = CKK_GENERIC_SECRET;
+    ck_ulong     value_len = ML_KEM_SHARED_SECRET_SIZE;
+    ck_byte      sensitive = CK_FALSE;
+    ck_byte      extractable = CK_TRUE;
+    ck_byte      token_flag = CK_FALSE;
+    ck_attribute attrs[6];
+    size_t       n = 0;
+    attrs[n].type = CKA_CLASS;
+    attrs[n].pValue = &class_value;
+    attrs[n].ulValueLen = sizeof(class_value);
+    n++;
+    attrs[n].type = CKA_KEY_TYPE;
+    attrs[n].pValue = &key_type;
+    attrs[n].ulValueLen = sizeof(key_type);
+    n++;
+    attrs[n].type = CKA_VALUE_LEN;
+    attrs[n].pValue = &value_len;
+    attrs[n].ulValueLen = sizeof(value_len);
+    n++;
+    attrs[n].type = CKA_SENSITIVE;
+    attrs[n].pValue = &sensitive;
+    attrs[n].ulValueLen = sizeof(sensitive);
+    n++;
+    attrs[n].type = CKA_EXTRACTABLE;
+    attrs[n].pValue = &extractable;
+    attrs[n].ulValueLen = sizeof(extractable);
+    n++;
+    attrs[n].type = CKA_TOKEN;
+    attrs[n].pValue = &token_flag;
+    attrs[n].ulValueLen = sizeof(token_flag);
+    n++;
+
+    ck_object_handle derived = 0;
+    ck_rv            rv = decapsulate(session,
+                           &mech,
+                           priv,
+                           attrs,
+                           n,
+                           const_cast<ck_byte *>(ciphertext.data()),
+                           ciphertext.size(),
+                           &derived);
+    if ((rv != CKR_OK) || !derived) {
+        RNP_LOG("PKCS#11 C_DecapsulateKey failed: 0x%lx", (unsigned long) rv);
+        return result_for_rv(rv, RNP_ERROR_DECRYPT_FAILED);
+    }
+    std::vector<uint8_t> value;
+    bool                 ok = get_attribute_bytes(session, derived, CKA_VALUE, value);
+    auto                 destroy = fn_at<ck_destroy_object_fn>(*g_fl, FN_DESTROY_OBJECT);
+    if (destroy) {
+        destroy(session, derived);
+    }
+    if (!ok || (value.size() != ML_KEM_SHARED_SECRET_SIZE)) {
+        wipe_vector(value);
+        RNP_LOG("PKCS#11 C_DecapsulateKey did not expose the ML-KEM shared secret");
+        return RNP_ERROR_DECRYPT_FAILED;
+    }
+    keyshare.assign(value.begin(), value.end());
+    wipe_vector(value);
+    return RNP_SUCCESS;
+}
+
+rnp_result_t
+decrypt_composite(const rnp::Key &               key,
+                  const pgp_pk_sesskey_t &       sesskey,
+                  const pgp::EncMaterial &       encmaterial,
+                  const pgp_password_provider_t &password_provider,
+                  rnp::secure_bytes &            out)
+{
+    auto *mat = dynamic_cast<const pgp::MlkemEcdhEncMaterial *>(&encmaterial);
+    auto *km = dynamic_cast<const pgp::MlkemEcdhKeyMaterial *>(key.material());
+    if (!mat || !km) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    const pgp_pubkey_alg_t alg = sesskey.alg;
+    if (key.alg() != alg) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    Binding binding;
+    if (!parse_binding(key.pkcs11_uri(), alg, binding) || !binding.composite) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    const pgp_curve_t       curve = pgp_kyber_ecdh_composite_key_t::pk_alg_to_curve_id(alg);
+    const kyber_parameter_e kparam = pgp_kyber_ecdh_composite_key_t::pk_alg_to_kyber_id(alg);
+    const size_t ecc_ct_len = pgp_kyber_ecdh_composite_key_t::ecdh_curve_ephemeral_size(curve);
+    const size_t mlkem_ct_len = kyber_ciphertext_size(kparam);
+    if (mat->enc.composite_ciphertext.size() != ecc_ct_len + mlkem_ct_len) {
+        RNP_LOG("invalid ML-KEM composite ciphertext length");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    const std::vector<uint8_t> ecdh_ct(mat->enc.composite_ciphertext.begin(),
+                                       mat->enc.composite_ciphertext.begin() + ecc_ct_len);
+    const std::vector<uint8_t> mlkem_ct(mat->enc.composite_ciphertext.begin() + ecc_ct_len,
+                                        mat->enc.composite_ciphertext.end());
+
+    PinCache             pin;
+    std::vector<uint8_t> ecc_keyshare;
+    std::vector<uint8_t> mlkem_keyshare;
+
+    if (!binding.classical_software) {
+        Session          session;
+        ck_object_handle priv = 0;
+        auto             ret = open_uri_session(
+          key, binding.classical, PGP_OP_DECRYPT, password_provider, pin, session, priv);
+        if (ret) {
+            return ret;
+        }
+        std::vector<uint8_t> point;
+        size_t               field = 0;
+        if (!prepare_ecdh_point(curve, ecdh_ct, point, field)) {
+            RNP_LOG("invalid ECDH ciphertext in composite PKESK");
+            return RNP_ERROR_DECRYPT_FAILED;
+        }
+        rnp::secure_bytes secret;
+        if (!derive_ecdh_secret(session.h, priv, point, field, secret)) {
+            RNP_LOG("PKCS#11 ECDH derivation failed for composite key");
+            return RNP_ERROR_DECRYPT_FAILED;
+        }
+        if (secret.size() > field) {
+            secure_clear(secret.data(), secret.size());
+            return RNP_ERROR_DECRYPT_FAILED;
+        }
+        if (secret.size() < field) {
+            secret.insert(secret.begin(), field - secret.size(), 0x00);
+        }
+        ecc_keyshare.assign(secret.begin(), secret.end());
+        secure_clear(secret.data(), secret.size());
+    } else {
+        if (!km->priv().is_initialized()) {
+            RNP_LOG("Composite decryption key has no local ECDH secret material");
+            return RNP_ERROR_NO_SUITABLE_KEY;
+        }
+        rnp::RNG rng;
+        auto     ret = km->priv().decapsulate_ecdh(&rng, ecdh_ct, ecc_keyshare);
+        if (ret) {
+            return ret;
+        }
+    }
+
+    if (!binding.pq_software) {
+        Session          session;
+        ck_object_handle priv = 0;
+        auto             ret = open_uri_session(
+          key, binding.pq, PGP_OP_DECRYPT, password_provider, pin, session, priv);
+        if (ret) {
+            wipe_vector(ecc_keyshare);
+            return ret;
+        }
+        ret = decapsulate_ml_kem_on_token(session.h, priv, kparam, mlkem_ct, mlkem_keyshare);
+        if (ret) {
+            wipe_vector(ecc_keyshare);
+            return ret;
+        }
+    } else {
+        if (!km->priv().is_initialized()) {
+            wipe_vector(ecc_keyshare);
+            RNP_LOG("Composite decryption key has no local ML-KEM secret material");
+            return RNP_ERROR_NO_SUITABLE_KEY;
+        }
+        rnp::RNG rng;
+        auto     ret = km->priv().decapsulate_ml_kem(
+          &rng, mlkem_ct.data(), mlkem_ct.size(), mlkem_keyshare);
+        if (ret) {
+            wipe_vector(ecc_keyshare);
+            return ret;
+        }
+    }
+
+    auto ret = pgp_kyber_ecdh_composite_private_key_t::combine_and_unwrap(
+      mat->enc, km->pub().get_ecdh_encoded(), alg, mlkem_keyshare, ecc_keyshare, out);
+    wipe_vector(ecc_keyshare);
+    wipe_vector(mlkem_keyshare);
+    return ret;
+}
+
+} // namespace
+#endif
+
 rnp_result_t
 decrypt_session_key(const rnp::Key &               key,
                     const pgp_pk_sesskey_t &       sesskey,
@@ -768,6 +1593,21 @@ decrypt_session_key(const rnp::Key &               key,
                     const pgp_password_provider_t &password_provider,
                     rnp::secure_bytes &            out)
 {
+#if defined(ENABLE_PQC)
+    switch (sesskey.alg) {
+    case PGP_PKA_KYBER768_X25519:
+#if defined(ENABLE_CRYPTO_REFRESH)
+    case PGP_PKA_KYBER1024_X448:
+    case PGP_PKA_KYBER768_P384:
+    case PGP_PKA_KYBER1024_P521:
+    case PGP_PKA_KYBER768_BP384:
+    case PGP_PKA_KYBER1024_BP512:
+#endif
+        return decrypt_composite(key, sesskey, encmaterial, password_provider, out);
+    default:
+        break;
+    }
+#endif
     if (sesskey.alg == PGP_PKA_ECDH) {
         auto ecdh_mat = dynamic_cast<const pgp::ECDHEncMaterial *>(&encmaterial);
         auto km = dynamic_cast<const pgp::ECDHKeyMaterial *>(key.material());

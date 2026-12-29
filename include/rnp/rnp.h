@@ -4121,21 +4121,49 @@ RNP_API rnp_result_t rnp_ffi_set_pkcs11_module(rnp_ffi_t ffi, const char *module
  * delegated to the token. The PIN is requested through the password provider
  * with operation "sign" or "decrypt".
  *
+ * OpenPGP composite post-quantum keys (ML-DSA+EdDSA/ECDSA and
+ * ML-KEM+X25519/X448/ECDH) are bound with a two-component binding: two
+ * components separated by whitespace, the classical half first and the
+ * post-quantum half second. Each component is either a PKCS#11 URI or the
+ * literal "software", which performs that half of the operation with the key's
+ * local secret material; at least one component must be a PKCS#11 URI. For
+ * example:
+ *
+ *   "pkcs11:token=t;object=ml-dsa-classical;id=%01
+ *    pkcs11:token=t;object=ml-dsa-65;id=%02"
+ *
+ * signs the classical half with the first object and the ML-DSA half with the
+ * second, while "software pkcs11:token=t;object=ml-dsa-65;id=%02" keeps the
+ * classical half in software. A composite key requires this two-component
+ * form; a single URI is rejected for composite keys. The ML-DSA half is signed
+ * on a CKK_ML_DSA object with CKM_ML_DSA, and the ML-KEM half is decapsulated
+ * on a CKK_ML_KEM object with CKM_ML_KEM via C_DecapsulateKey; the token
+ * object's CKA_KEY_TYPE and CKA_PARAMETER_SET must match the key algorithm.
+ * The classical half uses the usual Ed25519/Ed448, ECDSA or ECDH token
+ * operations. The PIN is requested once per operation and reused for both
+ * component sessions.
+ *
  * The binding is kept only in memory in this ffi keyring; it is not stored in
  * the key packets, is not exported, and is lost when the keyring is unloaded or
  * the ffi object is destroyed.
  *
  * @param key key handle, cannot be NULL.
- * @param pkcs11_uri PKCS#11 URI ("pkcs11:..."), or NULL (or an empty string) to
- *        remove the binding.
+ * @param pkcs11_uri PKCS#11 URI ("pkcs11:...") for a classical key, a
+ *        two-component composite binding for a post-quantum key, or NULL (or an
+ *        empty string) to remove the binding.
  * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key is NULL,
  *         RNP_ERROR_NO_SUITABLE_KEY if the handle does not reference a key, or
- *         RNP_ERROR_BAD_PARAMETERS if the URI is not a valid PKCS#11 key URI.
+ *         RNP_ERROR_BAD_PARAMETERS if the URI or binding is not valid for the
+ *         key algorithm.
  */
 RNP_API rnp_result_t rnp_key_set_pkcs11(rnp_key_handle_t key, const char *pkcs11_uri);
 
 /**
  * @brief Check whether a key is bound to a PKCS#11 token object.
+ *
+ * For a composite post-quantum key the result is true when the key has a
+ * composite PKCS#11 binding (at least one half is on a token; the other half
+ * may be bound as "software").
  *
  * @param key key handle, cannot be NULL.
  * @param result true if the key is bound with rnp_key_set_pkcs11(), false
@@ -4152,6 +4180,12 @@ RNP_API rnp_result_t rnp_key_is_on_pkcs11(rnp_key_handle_t key, bool *result);
  * The JSON object has the fields "protection" ("PKCS#11"), "uri" (the bound
  * PKCS#11 URI), "token", "object" and "id" (the URI path attributes; empty
  * strings when the URI does not set them; "id" is lowercase hex).
+ *
+ * For a composite post-quantum key the JSON object has "protection", "uri"
+ * (the full two-component binding), "composite" (true), and the nested
+ * objects "classical" and "post-quantum". Each nested object has "software"
+ * (true when that half uses local secret material), "uri" (the component URI,
+ * empty when software), "token", "object" and "id".
  *
  * @param key key handle, cannot be NULL.
  * @param result pointer to the allocated JSON string; the caller must free it

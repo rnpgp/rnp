@@ -314,27 +314,62 @@ pgp_dilithium_exdsa_composite_private_key_t::get_encoded() const
 };
 
 rnp_result_t
+pgp_dilithium_exdsa_composite_private_key_t::sign_exdsa(rnp::RNG *            rng,
+                                                        std::vector<uint8_t> &sig_out,
+                                                        pgp_hash_alg_t        hash_alg,
+                                                        const uint8_t *       msg,
+                                                        size_t                msg_len) const
+{
+    initialized_or_throw();
+    try {
+        auto ret = exdsa_key_->sign(rng, sig_out, msg, msg_len, hash_alg);
+        if (ret != RNP_SUCCESS) {
+            RNP_LOG("exdsa sign failed");
+            return RNP_ERROR_SIGNING_FAILED;
+        }
+        return RNP_SUCCESS;
+    } catch (const std::exception &e) {
+        RNP_LOG("%s", e.what());
+        return RNP_ERROR_SIGNING_FAILED;
+    }
+}
+
+rnp_result_t
+pgp_dilithium_exdsa_composite_private_key_t::sign_ml_dsa(rnp::RNG *            rng,
+                                                         std::vector<uint8_t> &sig_out,
+                                                         const uint8_t *       msg,
+                                                         size_t                msg_len) const
+{
+    initialized_or_throw();
+    try {
+        sig_out = dilithium_key_->sign(rng, msg, msg_len);
+    } catch (const std::exception &e) {
+        RNP_LOG("%s", e.what());
+        return RNP_ERROR_SIGNING_FAILED;
+    }
+    if (sig_out.empty()) {
+        RNP_LOG("ML-DSA signing failed");
+        return RNP_ERROR_SIGNING_FAILED;
+    }
+    return RNP_SUCCESS;
+}
+
+rnp_result_t
 pgp_dilithium_exdsa_composite_private_key_t::sign(rnp::RNG *                       rng,
                                                   pgp_dilithium_exdsa_signature_t *sig,
                                                   pgp_hash_alg_t                   hash_alg,
                                                   const uint8_t *                  msg,
                                                   size_t msg_len) const
 {
-    initialized_or_throw();
     std::vector<uint8_t> dilithium_sig;
     std::vector<uint8_t> exdsa_sig;
-    rnp_result_t         ret;
-
-    try {
-        dilithium_sig = dilithium_key_->sign(rng, msg, msg_len);
-    } catch (const std::exception &e) {
-        RNP_LOG("%s", e.what());
-        return RNP_ERROR_SIGNING_FAILED;
-    }
-    ret = exdsa_key_->sign(rng, exdsa_sig, msg, msg_len, hash_alg);
+    auto                 ret = sign_ml_dsa(rng, dilithium_sig, msg, msg_len);
     if (ret != RNP_SUCCESS) {
-        RNP_LOG("exdsa sign failed");
-        return RNP_ERROR_SIGNING_FAILED;
+        return ret;
+    }
+    ret = sign_exdsa(rng, exdsa_sig, hash_alg, msg, msg_len);
+    if (ret != RNP_SUCCESS) {
+        return ret;
     }
 
     sig->sig.assign(exdsa_sig.data(), exdsa_sig.data() + exdsa_sig.size());

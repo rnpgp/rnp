@@ -42,9 +42,20 @@
 #include <nlohmann/json.hpp>
 
 #ifndef _WIN32
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#if defined(ENABLE_PQC)
+#include "pkcs11_test_module.h"
+#include "crypto/dilithium.h"
+#include "crypto/dilithium_common.h"
+#include "crypto/exdsa_ecdhkem.h"
+#include "crypto/kyber.h"
+#include "crypto/kyber_common.h"
+#include "crypto/mem.h"
+#include "crypto/rng.h"
+#endif
 
 namespace {
 
@@ -312,6 +323,61 @@ TEST_F(rnp_tests, test_pkcs11_uri_parse)
     assert_true(uri.id == std::vector<uint8_t>({'a', 'b', 'c'}));
     assert_false(uri.has_object);
     assert_true(uri.token.empty());
+
+    /* key bindings: classical keys use a single PKCS#11 URI */
+    rnp::pkcs11::Binding binding;
+    assert_false(
+      rnp::pkcs11::parse_binding("pkcs11:token=only-token", PGP_PKA_ECDSA, binding));
+    assert_true(rnp::pkcs11::parse_binding(
+      "pkcs11:token=My%20Token;object=my-key;id=%01", PGP_PKA_ECDSA, binding));
+    assert_false(binding.composite);
+    assert_true(binding.classical.token == "My Token");
+    assert_false(binding.classical_software);
+    assert_false(binding.pq_software);
+    assert_true(binding.classical_uri == "pkcs11:token=My%20Token;object=my-key;id=%01");
+    /* classical bindings do not accept the two-component syntax */
+    assert_false(rnp::pkcs11::parse_binding(
+      "pkcs11:token=t;id=%01 pkcs11:token=t;id=%02", PGP_PKA_ECDSA, binding));
+    assert_false(
+      rnp::pkcs11::parse_binding("software pkcs11:token=t;id=%02", PGP_PKA_ECDSA, binding));
+#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
+    /* composite post-quantum keys use <classical> <post-quantum> */
+    assert_false(rnp::pkcs11::parse_binding(
+      "pkcs11:token=t;id=%01", PGP_PKA_DILITHIUM3_ED25519, binding));
+    assert_false(
+      rnp::pkcs11::parse_binding("pkcs11:token=t;id=%01 pkcs11:token=t;id=%02 software",
+                                 PGP_PKA_DILITHIUM3_ED25519,
+                                 binding));
+    assert_false(
+      rnp::pkcs11::parse_binding("software software", PGP_PKA_DILITHIUM3_ED25519, binding));
+    assert_false(rnp::pkcs11::parse_binding(
+      "pkcs11:token=t;id=%01 software extra", PGP_PKA_DILITHIUM3_ED25519, binding));
+    assert_true(rnp::pkcs11::parse_binding(
+      "pkcs11:token=t;object=classical;id=%01 pkcs11:token=t;object=pq;id=%02",
+      PGP_PKA_DILITHIUM3_ED25519,
+      binding));
+    assert_true(binding.composite);
+    assert_false(binding.classical_software);
+    assert_false(binding.pq_software);
+    assert_true(binding.classical.object == "classical");
+    assert_true(binding.classical.id == std::vector<uint8_t>({0x01}));
+    assert_true(binding.pq.object == "pq");
+    assert_true(binding.pq.id == std::vector<uint8_t>({0x02}));
+    assert_true(binding.classical_uri == "pkcs11:token=t;object=classical;id=%01");
+    assert_true(binding.pq_uri == "pkcs11:token=t;object=pq;id=%02");
+    assert_true(rnp::pkcs11::parse_binding(
+      "software pkcs11:token=t;id=%02", PGP_PKA_DILITHIUM3_ED25519, binding));
+    assert_true(binding.composite);
+    assert_true(binding.classical_software);
+    assert_false(binding.pq_software);
+    assert_true(binding.classical_uri.empty());
+    assert_true(binding.pq.id == std::vector<uint8_t>({0x02}));
+    assert_true(rnp::pkcs11::parse_binding(
+      "pkcs11:token=t;id=%01 software", PGP_PKA_DILITHIUM3_ED25519, binding));
+    assert_false(binding.classical_software);
+    assert_true(binding.pq_software);
+    assert_true(binding.pq_uri.empty());
+#endif
 }
 
 #ifndef _WIN32
@@ -548,5 +614,633 @@ TEST_F(rnp_tests, test_ffi_pkcs11_sign_soft_hsm)
 
     rnp_key_handle_destroy(key);
     rnp_ffi_destroy(ffi);
+}
+#endif
+
+#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH) && \
+  defined(RNP_TEST_PKCS11_MODULE_PATH) && !defined(_WIN32)
+namespace {
+
+struct test_p11_module {
+    void *handle = nullptr;
+    void (*set_ops)(const rnp_test_p11_ops *, void *) = nullptr;
+    void (*set_pin)(const char *) = nullptr;
+    void (*reset)(void) = nullptr;
+    int (*add_object)(unsigned long,
+                      unsigned long,
+                      unsigned long,
+                      const unsigned char *,
+                      size_t,
+                      const char *,
+                      const unsigned char *,
+                      size_t) = nullptr;
+
+    bool
+    open(const char *path)
+    {
+        handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+        if (!handle) {
+            return false;
+        }
+        set_ops = reinterpret_cast<decltype(set_ops)>(dlsym(handle, "rnp_test_p11_set_ops"));
+        set_pin = reinterpret_cast<decltype(set_pin)>(dlsym(handle, "rnp_test_p11_set_pin"));
+        reset = reinterpret_cast<decltype(reset)>(dlsym(handle, "rnp_test_p11_reset"));
+        add_object =
+          reinterpret_cast<decltype(add_object)>(dlsym(handle, "rnp_test_p11_add_object"));
+        return set_ops && set_pin && reset && add_object;
+    }
+
+    ~test_p11_module()
+    {
+        if (handle) {
+            dlclose(handle);
+        }
+    }
+};
+
+pgp_hash_alg_t
+p11_ecdsa_hash(pgp_curve_t curve)
+{
+    switch (curve) {
+    case PGP_CURVE_NIST_P_384:
+    case PGP_CURVE_BP384:
+        return PGP_HASH_SHA384;
+    case PGP_CURVE_NIST_P_521:
+    case PGP_CURVE_BP512:
+        return PGP_HASH_SHA512;
+    default:
+        return PGP_HASH_SHA256;
+    }
+}
+
+int
+test_p11_sign(void *               ctx,
+              unsigned long        key_type,
+              unsigned long        param_set,
+              const unsigned char *key,
+              size_t               key_len,
+              unsigned long        mechanism,
+              const unsigned char *data,
+              size_t               data_len,
+              unsigned char *      sig,
+              size_t *             sig_len)
+{
+    (void) ctx;
+    try {
+        rnp::RNG             rng;
+        std::vector<uint8_t> out;
+        if (mechanism == RNP_TEST_P11_CKM_ML_DSA) {
+            if (key_type != RNP_TEST_P11_CKK_ML_DSA) {
+                return 1;
+            }
+            auto param =
+              (param_set == RNP_TEST_P11_CKP_ML_DSA_65) ? dilithium_L3 : dilithium_L5;
+            pgp_dilithium_private_key_t priv(key, key_len, param);
+            out = priv.sign(&rng, data, data_len);
+        } else if (mechanism == RNP_TEST_P11_CKM_EDDSA) {
+            if (key_type != RNP_TEST_P11_CKK_EC_EDWARDS) {
+                return 1;
+            }
+#if defined(ENABLE_CRYPTO_REFRESH)
+            pgp_curve_t curve = (key_len == 57) ? PGP_CURVE_ED448 : PGP_CURVE_ED25519;
+#else
+            pgp_curve_t curve = PGP_CURVE_ED25519;
+#endif
+            std::vector<uint8_t> k(key, key + key_len);
+            exdsa_private_key_t  priv(k, curve);
+            if (priv.sign(&rng, out, data, data_len, PGP_HASH_SHA256)) {
+                return 1;
+            }
+        } else if (mechanism == RNP_TEST_P11_CKM_ECDSA) {
+            if (key_type != RNP_TEST_P11_CKK_EC) {
+                return 1;
+            }
+            auto                 curve = static_cast<pgp_curve_t>(param_set);
+            std::vector<uint8_t> k(key, key + key_len);
+            exdsa_private_key_t  priv(k, curve);
+            if (priv.sign(&rng, out, data, data_len, p11_ecdsa_hash(curve))) {
+                return 1;
+            }
+        } else {
+            return 1;
+        }
+        if (out.empty() || (out.size() > *sig_len)) {
+            *sig_len = out.size();
+            return 1;
+        }
+        memcpy(sig, out.data(), out.size());
+        *sig_len = out.size();
+        return 0;
+    } catch (...) {
+        return 1;
+    }
+}
+
+int
+test_p11_derive(void *               ctx,
+                unsigned long        key_type,
+                unsigned long        param_set,
+                const unsigned char *key,
+                size_t               key_len,
+                const unsigned char *peer,
+                size_t               peer_len,
+                unsigned char *      secret_out,
+                size_t *             secret_len)
+{
+    (void) ctx;
+    (void) key_type;
+    try {
+        rnp::RNG               rng;
+        auto                   curve = static_cast<pgp_curve_t>(param_set);
+        std::vector<uint8_t>   k(key, key + key_len);
+        std::vector<uint8_t>   peer_data(peer, peer + peer_len);
+        ecdh_kem_private_key_t priv(k, curve);
+        std::vector<uint8_t>   secret;
+        if (priv.decapsulate(&rng, peer_data, secret)) {
+            return 1;
+        }
+        if (secret.size() > *secret_len) {
+            *secret_len = secret.size();
+            return 1;
+        }
+        memcpy(secret_out, secret.data(), secret.size());
+        *secret_len = secret.size();
+        return 0;
+    } catch (...) {
+        return 1;
+    }
+}
+
+int
+test_p11_decapsulate(void *               ctx,
+                     unsigned long        key_type,
+                     unsigned long        param_set,
+                     const unsigned char *key,
+                     size_t               key_len,
+                     const unsigned char *ciphertext,
+                     size_t               ciphertext_len,
+                     unsigned char *      secret_out,
+                     size_t *             secret_len)
+{
+    (void) ctx;
+    (void) key_type;
+    try {
+        rnp::RNG          rng;
+        kyber_parameter_e param =
+          (param_set == RNP_TEST_P11_CKP_ML_KEM_768) ? kyber_768 : kyber_1024;
+        std::vector<uint8_t>    k(key, key + key_len);
+        pgp_kyber_private_key_t priv(k, param);
+        auto                    shared = priv.decapsulate(&rng, ciphertext, ciphertext_len);
+        if (shared.size() > *secret_len) {
+            *secret_len = shared.size();
+            return 1;
+        }
+        memcpy(secret_out, shared.data(), shared.size());
+        *secret_len = shared.size();
+        return 0;
+    } catch (...) {
+        return 1;
+    }
+}
+
+rnp_result_t
+sign_detached_result(rnp_ffi_t ffi, rnp_key_handle_t key, const std::string &msg)
+{
+    rnp_input_t   input = NULL;
+    rnp_output_t  output = NULL;
+    rnp_op_sign_t sop = NULL;
+    if (rnp_input_from_memory(&input, (const uint8_t *) msg.data(), msg.size(), false)) {
+        return RNP_ERROR_GENERIC;
+    }
+    if (rnp_output_to_memory(&output, 0)) {
+        rnp_input_destroy(input);
+        return RNP_ERROR_GENERIC;
+    }
+    if (rnp_op_sign_detached_create(&sop, ffi, input, output)) {
+        rnp_input_destroy(input);
+        rnp_output_destroy(output);
+        return RNP_ERROR_GENERIC;
+    }
+    if (rnp_op_sign_add_signature(sop, key, NULL)) {
+        rnp_op_sign_destroy(sop);
+        rnp_input_destroy(input);
+        rnp_output_destroy(output);
+        return RNP_ERROR_GENERIC;
+    }
+    auto ret = rnp_op_sign_execute(sop);
+    rnp_op_sign_destroy(sop);
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+    return ret;
+}
+
+rnp_result_t
+encrypt_message(rnp_ffi_t             ffi,
+                rnp_key_handle_t      recipient,
+                const std::string &   msg,
+                std::vector<uint8_t> &out)
+{
+    rnp_input_t input = NULL;
+    if (rnp_input_from_memory(&input, (const uint8_t *) msg.data(), msg.size(), false)) {
+        return RNP_ERROR_GENERIC;
+    }
+    rnp_output_t output = NULL;
+    if (rnp_output_to_memory(&output, 0)) {
+        rnp_input_destroy(input);
+        return RNP_ERROR_GENERIC;
+    }
+    rnp_op_encrypt_t eop = NULL;
+    auto             ret = rnp_op_encrypt_create(&eop, ffi, input, output);
+    if (!ret) {
+        ret = rnp_op_encrypt_add_recipient(eop, recipient);
+    }
+    if (!ret) {
+        ret = rnp_op_encrypt_execute(eop);
+    }
+    if (eop) {
+        rnp_op_encrypt_destroy(eop);
+    }
+    rnp_input_destroy(input);
+    if (!ret) {
+        uint8_t *buf = NULL;
+        size_t   len = 0;
+        ret = rnp_output_memory_get_buf(output, &buf, &len, false);
+        if (!ret) {
+            out.assign(buf, buf + len);
+        }
+    }
+    rnp_output_destroy(output);
+    return ret;
+}
+
+rnp_result_t
+decrypt_message(rnp_ffi_t ffi, const std::vector<uint8_t> &enc, std::string &plain)
+{
+    rnp_input_t input = NULL;
+    if (rnp_input_from_memory(&input, enc.data(), enc.size(), false)) {
+        return RNP_ERROR_GENERIC;
+    }
+    rnp_output_t output = NULL;
+    if (rnp_output_to_memory(&output, 0)) {
+        rnp_input_destroy(input);
+        return RNP_ERROR_GENERIC;
+    }
+    auto ret = rnp_decrypt(ffi, input, output);
+    rnp_input_destroy(input);
+    if (!ret) {
+        uint8_t *buf = NULL;
+        size_t   len = 0;
+        ret = rnp_output_memory_get_buf(output, &buf, &len, false);
+        if (!ret) {
+            plain.assign(buf, buf + len);
+        }
+    }
+    rnp_output_destroy(output);
+    return ret;
+}
+
+} // namespace
+
+TEST_F(rnp_tests, test_ffi_pkcs11_pqc_composite)
+{
+    test_p11_module mod;
+    if (!mod.open(RNP_TEST_PKCS11_MODULE_PATH)) {
+        GTEST_SKIP() << "in-tree PKCS#11 test module could not be loaded";
+    }
+    mod.reset();
+    rnp_test_p11_ops ops{};
+    ops.sign = test_p11_sign;
+    ops.derive = test_p11_derive;
+    ops.decapsulate = test_p11_decapsulate;
+    mod.set_ops(&ops, nullptr);
+    mod.set_pin("1234");
+
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(rnp_ffi_set_pkcs11_module(ffi, RNP_TEST_PKCS11_MODULE_PATH));
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "1234"));
+
+    /* v6 ML-DSA-65+Ed25519 signing key with an ML-KEM-768+X25519 encryption subkey */
+    rnp_op_generate_t op = NULL;
+    assert_rnp_success(rnp_op_generate_create(&op, ffi, "ML-DSA-65+ED25519"));
+    assert_rnp_success(rnp_op_generate_set_userid(op, "pkcs11-pqc <pkcs11-pqc@rnp>"));
+    assert_rnp_success(rnp_op_generate_execute(op));
+    rnp_key_handle_t sign_key = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(op, &sign_key));
+    rnp_op_generate_destroy(op);
+    op = NULL;
+
+    assert_rnp_success(rnp_op_generate_subkey_create(&op, ffi, sign_key, "ML-KEM-768+X25519"));
+    assert_rnp_success(rnp_op_generate_execute(op));
+    rnp_op_generate_destroy(op);
+    op = NULL;
+    rnp_key_handle_t enc_key = NULL;
+    assert_rnp_success(rnp_key_get_subkey_at(sign_key, 0, &enc_key));
+
+    /* import the two halves of each composite key into the test module */
+    auto *dmat = dynamic_cast<pgp::DilithiumEccKeyMaterial *>(sign_key->sec->material());
+    assert_non_null(dmat);
+    assert_true(dmat->priv().is_initialized());
+    const rnp::SecureBytes sign_encoded = dmat->priv().get_encoded();
+    assert_int_equal(sign_encoded.size(), 64);
+    std::vector<uint8_t> ed25519_priv(sign_encoded.data(), sign_encoded.data() + 32);
+    std::vector<uint8_t> mldsa_seed(sign_encoded.data() + 32,
+                                    sign_encoded.data() + sign_encoded.size());
+
+    auto *kmat = dynamic_cast<pgp::MlkemEcdhKeyMaterial *>(enc_key->sec->material());
+    assert_non_null(kmat);
+    assert_true(kmat->priv().is_initialized());
+    const rnp::SecureBytes enc_encoded = kmat->priv().get_encoded();
+    assert_int_equal(enc_encoded.size(), 96);
+    std::vector<uint8_t> x25519_priv(enc_encoded.data(), enc_encoded.data() + 32);
+    std::vector<uint8_t> mlkem_seed(enc_encoded.data() + 32,
+                                    enc_encoded.data() + enc_encoded.size());
+
+    const std::vector<uint8_t> id_ed{0x11};
+    const std::vector<uint8_t> id_mldsa{0x12};
+    const std::vector<uint8_t> id_x25519{0x21};
+    const std::vector<uint8_t> id_mlkem{0x22};
+    assert_int_not_equal(mod.add_object(RNP_TEST_P11_CKO_PRIVATE_KEY,
+                                        RNP_TEST_P11_CKK_EC_EDWARDS,
+                                        0,
+                                        id_ed.data(),
+                                        id_ed.size(),
+                                        "ml-dsa-classical",
+                                        ed25519_priv.data(),
+                                        ed25519_priv.size()),
+                         0);
+    assert_int_not_equal(mod.add_object(RNP_TEST_P11_CKO_PRIVATE_KEY,
+                                        RNP_TEST_P11_CKK_ML_DSA,
+                                        RNP_TEST_P11_CKP_ML_DSA_65,
+                                        id_mldsa.data(),
+                                        id_mldsa.size(),
+                                        "ml-dsa-65",
+                                        mldsa_seed.data(),
+                                        mldsa_seed.size()),
+                         0);
+    assert_int_not_equal(mod.add_object(RNP_TEST_P11_CKO_PRIVATE_KEY,
+                                        RNP_TEST_P11_CKK_EC_MONTGOMERY,
+                                        (unsigned long) PGP_CURVE_25519,
+                                        id_x25519.data(),
+                                        id_x25519.size(),
+                                        "ml-kem-classical",
+                                        x25519_priv.data(),
+                                        x25519_priv.size()),
+                         0);
+    assert_int_not_equal(mod.add_object(RNP_TEST_P11_CKO_PRIVATE_KEY,
+                                        RNP_TEST_P11_CKK_ML_KEM,
+                                        RNP_TEST_P11_CKP_ML_KEM_768,
+                                        id_mlkem.data(),
+                                        id_mlkem.size(),
+                                        "ml-kem-768",
+                                        mlkem_seed.data(),
+                                        mlkem_seed.size()),
+                         0);
+
+    /* composite keys require the two-component binding */
+    assert_int_equal(rnp_key_set_pkcs11(sign_key, "pkcs11:token=rnp-test-pqc;id=%12"),
+                     RNP_ERROR_BAD_PARAMETERS);
+    assert_int_equal(rnp_key_set_pkcs11(sign_key, "software software"),
+                     RNP_ERROR_BAD_PARAMETERS);
+    const std::string sign_both = "pkcs11:token=rnp-test-pqc;object=ml-dsa-classical;id=%11 "
+                                  "pkcs11:token=rnp-test-pqc;object=ml-dsa-65;id=%12";
+    const std::string sign_classical_sw =
+      "software pkcs11:token=rnp-test-pqc;object=ml-dsa-65;id=%12";
+    const std::string sign_pq_sw =
+      "pkcs11:token=rnp-test-pqc;object=ml-dsa-classical;id=%11 software";
+    assert_rnp_success(rnp_key_set_pkcs11(sign_key, sign_both.c_str()));
+
+    bool on_pkcs11 = false;
+    assert_rnp_success(rnp_key_is_on_pkcs11(sign_key, &on_pkcs11));
+    assert_true(on_pkcs11);
+    char *pinfo = NULL;
+    assert_rnp_success(rnp_key_get_pkcs11_info(sign_key, &pinfo));
+    assert_non_null(pinfo);
+    {
+        auto jso = nlohmann::ordered_json::parse(pinfo);
+        assert_string_equal(jso.at("protection").get<std::string>().c_str(), "PKCS#11");
+        assert_string_equal(jso.at("uri").get<std::string>().c_str(), sign_both.c_str());
+        assert_true(jso.at("composite").get<bool>());
+        assert_false(jso.at("classical").at("software").get<bool>());
+        assert_string_equal(jso.at("classical").at("object").get<std::string>().c_str(),
+                            "ml-dsa-classical");
+        assert_string_equal(jso.at("classical").at("id").get<std::string>().c_str(), "11");
+        assert_false(jso.at("post-quantum").at("software").get<bool>());
+        assert_string_equal(jso.at("post-quantum").at("object").get<std::string>().c_str(),
+                            "ml-dsa-65");
+        assert_string_equal(jso.at("post-quantum").at("id").get<std::string>().c_str(), "12");
+    }
+    rnp_buffer_destroy(pinfo);
+
+    /* signing with both halves on the token */
+    sign_verify_detached(ffi, sign_key, "pkcs11 composite mldsa message");
+
+    /* a mechanism failure on the token half is reported as not supported */
+    rnp_test_p11_ops no_sign_ops = ops;
+    no_sign_ops.sign = nullptr;
+    mod.set_ops(&no_sign_ops, nullptr);
+    assert_rnp_success(rnp_key_set_pkcs11(sign_key, sign_classical_sw.c_str()));
+    assert_int_equal(sign_detached_result(ffi, sign_key, "pkcs11 mechanism error"),
+                     RNP_ERROR_NOT_SUPPORTED);
+    mod.set_ops(&ops, nullptr);
+
+    /* binding the ML-DSA component to a classical token object is rejected */
+    const std::string sign_wrong_object =
+      "pkcs11:token=rnp-test-pqc;object=ml-dsa-classical;id=%11 "
+      "pkcs11:token=rnp-test-pqc;object=ml-dsa-classical;id=%11";
+    assert_rnp_success(rnp_key_set_pkcs11(sign_key, sign_wrong_object.c_str()));
+    assert_int_equal(sign_detached_result(ffi, sign_key, "pkcs11 wrong key type"),
+                     RNP_ERROR_NO_SUITABLE_KEY);
+    assert_rnp_success(rnp_key_set_pkcs11(sign_key, sign_both.c_str()));
+
+    /* one half on the token and one half in software */
+    assert_rnp_success(rnp_key_set_pkcs11(sign_key, sign_classical_sw.c_str()));
+    assert_rnp_success(rnp_key_get_pkcs11_info(sign_key, &pinfo));
+    {
+        auto jso = nlohmann::ordered_json::parse(pinfo);
+        assert_true(jso.at("classical").at("software").get<bool>());
+        assert_true(jso.at("classical").at("uri").get<std::string>().empty());
+        assert_false(jso.at("post-quantum").at("software").get<bool>());
+        assert_string_equal(jso.at("post-quantum").at("object").get<std::string>().c_str(),
+                            "ml-dsa-65");
+    }
+    rnp_buffer_destroy(pinfo);
+    sign_verify_detached(ffi, sign_key, "pkcs11 composite classical software message");
+
+    assert_rnp_success(rnp_key_set_pkcs11(sign_key, sign_pq_sw.c_str()));
+    sign_verify_detached(ffi, sign_key, "pkcs11 composite pq software message");
+
+    /* wrong PIN maps to RNP_ERROR_BAD_PASSWORD */
+    assert_rnp_success(rnp_key_set_pkcs11(sign_key, sign_both.c_str()));
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "9999"));
+    assert_int_equal(sign_detached_result(ffi, sign_key, "pkcs11 wrong pin"),
+                     RNP_ERROR_BAD_PASSWORD);
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "1234"));
+
+    /* composite PKESK decryption through the token */
+    const std::string enc_both = "pkcs11:token=rnp-test-pqc;object=ml-kem-classical;id=%21 "
+                                 "pkcs11:token=rnp-test-pqc;object=ml-kem-768;id=%22";
+    assert_rnp_success(rnp_key_set_pkcs11(enc_key, enc_both.c_str()));
+    assert_rnp_success(rnp_key_is_on_pkcs11(enc_key, &on_pkcs11));
+    assert_true(on_pkcs11);
+    const std::string    msg = "pkcs11 composite mlkem message";
+    std::vector<uint8_t> enc;
+    assert_rnp_success(encrypt_message(ffi, enc_key, msg, enc));
+    assert_false(enc.empty());
+    std::string plain;
+    assert_rnp_success(decrypt_message(ffi, enc, plain));
+    assert_true(plain == msg);
+
+    /* wrong PIN maps to RNP_ERROR_BAD_PASSWORD for decryption too */
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "9999"));
+    plain.clear();
+    assert_int_equal(decrypt_message(ffi, enc, plain), RNP_ERROR_BAD_PASSWORD);
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "1234"));
+
+    /* one half on the token and one half in software for decryption */
+    assert_rnp_success(rnp_key_set_pkcs11(
+      enc_key, "software pkcs11:token=rnp-test-pqc;object=ml-kem-768;id=%22"));
+    plain.clear();
+    assert_rnp_success(decrypt_message(ffi, enc, plain));
+    assert_true(plain == msg);
+
+    assert_rnp_success(rnp_key_set_pkcs11(
+      enc_key, "pkcs11:token=rnp-test-pqc;object=ml-kem-classical;id=%21 software"));
+    plain.clear();
+    assert_rnp_success(decrypt_message(ffi, enc, plain));
+    assert_true(plain == msg);
+
+    /* binding the ML-KEM component to a classical object fails cleanly */
+    assert_rnp_success(
+      rnp_key_set_pkcs11(enc_key,
+                         "pkcs11:token=rnp-test-pqc;object=ml-kem-classical;id=%21 "
+                         "pkcs11:token=rnp-test-pqc;object=ml-kem-classical;id=%21"));
+    plain.clear();
+    assert_int_not_equal(decrypt_message(ffi, enc, plain), RNP_SUCCESS);
+
+    rnp_key_handle_destroy(enc_key);
+    rnp_key_handle_destroy(sign_key);
+    rnp_ffi_destroy(ffi);
+    mod.reset();
+}
+
+TEST_F(rnp_tests, test_ffi_pkcs11_pqc_composite_ed448_x448)
+{
+    test_p11_module mod;
+    if (!mod.open(RNP_TEST_PKCS11_MODULE_PATH)) {
+        GTEST_SKIP() << "in-tree PKCS#11 test module could not be loaded";
+    }
+    mod.reset();
+    rnp_test_p11_ops ops{};
+    ops.sign = test_p11_sign;
+    ops.derive = test_p11_derive;
+    ops.decapsulate = test_p11_decapsulate;
+    mod.set_ops(&ops, nullptr);
+    mod.set_pin("1234");
+
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(rnp_ffi_set_pkcs11_module(ffi, RNP_TEST_PKCS11_MODULE_PATH));
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "1234"));
+
+    rnp_op_generate_t op = NULL;
+    assert_rnp_success(rnp_op_generate_create(&op, ffi, "ML-DSA-87+ED448"));
+    assert_rnp_success(rnp_op_generate_set_userid(op, "pkcs11-pqc-448 <p448@rnp>"));
+    assert_rnp_success(rnp_op_generate_execute(op));
+    rnp_key_handle_t sign_key = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(op, &sign_key));
+    rnp_op_generate_destroy(op);
+    op = NULL;
+    assert_rnp_success(rnp_op_generate_subkey_create(&op, ffi, sign_key, "ML-KEM-1024+X448"));
+    assert_rnp_success(rnp_op_generate_execute(op));
+    rnp_op_generate_destroy(op);
+    op = NULL;
+    rnp_key_handle_t enc_key = NULL;
+    assert_rnp_success(rnp_key_get_subkey_at(sign_key, 0, &enc_key));
+
+    auto *dmat = dynamic_cast<pgp::DilithiumEccKeyMaterial *>(sign_key->sec->material());
+    assert_non_null(dmat);
+    const rnp::SecureBytes sign_encoded = dmat->priv().get_encoded();
+    assert_int_equal(sign_encoded.size(), 89);
+    std::vector<uint8_t> ed448_priv(sign_encoded.data(), sign_encoded.data() + 57);
+    std::vector<uint8_t> mldsa_seed(sign_encoded.data() + 57,
+                                    sign_encoded.data() + sign_encoded.size());
+
+    auto *kmat = dynamic_cast<pgp::MlkemEcdhKeyMaterial *>(enc_key->sec->material());
+    assert_non_null(kmat);
+    const rnp::SecureBytes enc_encoded = kmat->priv().get_encoded();
+    assert_int_equal(enc_encoded.size(), 120);
+    std::vector<uint8_t> x448_priv(enc_encoded.data(), enc_encoded.data() + 56);
+    std::vector<uint8_t> mlkem_seed(enc_encoded.data() + 56,
+                                    enc_encoded.data() + enc_encoded.size());
+
+    const std::vector<uint8_t> id_ed{0x13};
+    const std::vector<uint8_t> id_mldsa{0x14};
+    const std::vector<uint8_t> id_x448{0x23};
+    const std::vector<uint8_t> id_mlkem{0x24};
+    assert_int_not_equal(mod.add_object(RNP_TEST_P11_CKO_PRIVATE_KEY,
+                                        RNP_TEST_P11_CKK_EC_EDWARDS,
+                                        0,
+                                        id_ed.data(),
+                                        id_ed.size(),
+                                        "ml-dsa-ed448-classical",
+                                        ed448_priv.data(),
+                                        ed448_priv.size()),
+                         0);
+    assert_int_not_equal(mod.add_object(RNP_TEST_P11_CKO_PRIVATE_KEY,
+                                        RNP_TEST_P11_CKK_ML_DSA,
+                                        RNP_TEST_P11_CKP_ML_DSA_87,
+                                        id_mldsa.data(),
+                                        id_mldsa.size(),
+                                        "ml-dsa-87",
+                                        mldsa_seed.data(),
+                                        mldsa_seed.size()),
+                         0);
+    assert_int_not_equal(mod.add_object(RNP_TEST_P11_CKO_PRIVATE_KEY,
+                                        RNP_TEST_P11_CKK_EC_MONTGOMERY,
+                                        (unsigned long) PGP_CURVE_448,
+                                        id_x448.data(),
+                                        id_x448.size(),
+                                        "ml-kem-448-classical",
+                                        x448_priv.data(),
+                                        x448_priv.size()),
+                         0);
+    assert_int_not_equal(mod.add_object(RNP_TEST_P11_CKO_PRIVATE_KEY,
+                                        RNP_TEST_P11_CKK_ML_KEM,
+                                        RNP_TEST_P11_CKP_ML_KEM_1024,
+                                        id_mlkem.data(),
+                                        id_mlkem.size(),
+                                        "ml-kem-1024",
+                                        mlkem_seed.data(),
+                                        mlkem_seed.size()),
+                         0);
+
+    assert_rnp_success(
+      rnp_key_set_pkcs11(sign_key,
+                         "pkcs11:token=rnp-test-pqc;object=ml-dsa-ed448-classical;id=%13 "
+                         "pkcs11:token=rnp-test-pqc;object=ml-dsa-87;id=%14"));
+    sign_verify_detached(ffi, sign_key, "pkcs11 composite mldsa ed448 message");
+
+    assert_rnp_success(
+      rnp_key_set_pkcs11(enc_key,
+                         "pkcs11:token=rnp-test-pqc;object=ml-kem-448-classical;id=%23 "
+                         "pkcs11:token=rnp-test-pqc;object=ml-kem-1024;id=%24"));
+    const std::string    msg = "pkcs11 composite mlkem x448 message";
+    std::vector<uint8_t> enc;
+    assert_rnp_success(encrypt_message(ffi, enc_key, msg, enc));
+    std::string plain;
+    assert_rnp_success(decrypt_message(ffi, enc, plain));
+    assert_true(plain == msg);
+
+    rnp_key_handle_destroy(enc_key);
+    rnp_key_handle_destroy(sign_key);
+    rnp_ffi_destroy(ffi);
+    mod.reset();
 }
 #endif

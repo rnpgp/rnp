@@ -133,11 +133,13 @@ Post-quantum keys held by hardware can be used in two ways:
   `include/rnp/rnp.h`), so an application that drives a post-quantum token
   or key service can delegate its keys to rnp without a code change.
 * **PKCS#11** — the PKCS#11 key source delegates RSA, ECDSA, EdDSA and
-  ECDH operations to HSMs (`docs/hsm.adoc`). ML-DSA key generation and
-  signing and ML-KEM encapsulation and decapsulation are standard
-  `CK_MECHANISM` values (`CKM_ML_DSA`, `CKM_ML_KEM`), but OpenPGP
-  post-quantum keys are composites whose binding to PKCS#11 token objects
-  is not yet implemented; use the external callbacks above in the meantime.
+  ECDH operations to HSMs (`docs/hsm.adoc`). OpenPGP composite post-quantum
+  keys are bound to two token objects (one for the classical half and one
+  for the post-quantum half, or one half in local software) with a
+  two-component `rnp_key_set_pkcs11()` binding. ML-DSA signing uses
+  `CKM_ML_DSA` and `CKK_ML_DSA`, and ML-KEM decapsulation uses
+  `C_DecapsulateKey` with `CKM_ML_KEM` and `CKK_ML_KEM`; the composite
+  signature and PKESK are assembled by rnp as for local keys.
   A new OpenPGP card algorithm can be added with a handler in the card
   driver for its APDU format (see Card algorithm handlers below).
 

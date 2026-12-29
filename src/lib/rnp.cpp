@@ -10513,8 +10513,8 @@ try {
     }
     std::string uri;
     if (pkcs11_uri && *pkcs11_uri) {
-        rnp::pkcs11::Uri parsed;
-        if (!rnp::pkcs11::parse_uri(pkcs11_uri, parsed)) {
+        rnp::pkcs11::Binding binding;
+        if (!rnp::pkcs11::parse_binding(pkcs11_uri, key->alg(), binding)) {
             return RNP_ERROR_BAD_PARAMETERS;
         }
         uri = pkcs11_uri;
@@ -10551,6 +10551,24 @@ try {
 }
 FFI_GUARD
 
+static bool
+add_pkcs11_component_json(nlohmann::ordered_json &jso,
+                          const char *            name,
+                          bool                    software,
+                          const rnp::pkcs11::Uri &uri,
+                          const std::string &     raw_uri)
+{
+    nlohmann::ordered_json comp = nlohmann::ordered_json::object();
+    if (!rnp::json::add(comp, "software", software) || !rnp::json::add(comp, "uri", raw_uri) ||
+        !rnp::json::add(comp, "token", uri.token) ||
+        !rnp::json::add(comp, "object", uri.object) ||
+        !rnp::json::add_hex(comp, "id", uri.id)) {
+        return false;
+    }
+    jso[name] = std::move(comp);
+    return true;
+}
+
 rnp_result_t
 rnp_key_get_pkcs11_info(rnp_key_handle_t handle, char **result)
 try {
@@ -10561,15 +10579,29 @@ try {
     if (!key || !key->has_pkcs11()) {
         return RNP_ERROR_NO_SUITABLE_KEY;
     }
-    rnp::pkcs11::Uri uri;
-    if (!rnp::pkcs11::parse_uri(key->pkcs11_uri(), uri)) {
+    rnp::pkcs11::Binding binding;
+    if (!rnp::pkcs11::parse_binding(key->pkcs11_uri(), key->alg(), binding)) {
         return RNP_ERROR_GENERIC; // LCOV_EXCL_LINE
     }
     nlohmann::ordered_json jso = nlohmann::ordered_json::object();
-    if (!rnp::json::add(jso, "protection", "PKCS#11") ||
-        !rnp::json::add(jso, "uri", key->pkcs11_uri()) ||
-        !rnp::json::add(jso, "token", uri.token) ||
-        !rnp::json::add(jso, "object", uri.object) || !rnp::json::add_hex(jso, "id", uri.id)) {
+    if (binding.composite) {
+        if (!rnp::json::add(jso, "protection", "PKCS#11") ||
+            !rnp::json::add(jso, "uri", key->pkcs11_uri()) ||
+            !rnp::json::add(jso, "composite", true) ||
+            !add_pkcs11_component_json(jso,
+                                       "classical",
+                                       binding.classical_software,
+                                       binding.classical,
+                                       binding.classical_uri) ||
+            !add_pkcs11_component_json(
+              jso, "post-quantum", binding.pq_software, binding.pq, binding.pq_uri)) {
+            return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+        }
+    } else if (!rnp::json::add(jso, "protection", "PKCS#11") ||
+               !rnp::json::add(jso, "uri", key->pkcs11_uri()) ||
+               !rnp::json::add(jso, "token", binding.classical.token) ||
+               !rnp::json::add(jso, "object", binding.classical.object) ||
+               !rnp::json::add_hex(jso, "id", binding.classical.id)) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
     return ret_str_value(rnp::json::dump_pretty(jso).c_str(), result);
