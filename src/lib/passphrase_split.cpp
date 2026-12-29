@@ -473,9 +473,6 @@ parse_share(const std::string &doc,
          * password for protected shares and as corruption for plain ones. */
         return encrypted ? RNP_ERROR_BAD_PASSWORD : RNP_ERROR_BAD_FORMAT;
     }
-    if ((out.payload[0] == 0) || (out.payload[0] > MAX_SECRET_LEN)) {
-        return RNP_ERROR_BAD_FORMAT;
-    }
     return RNP_SUCCESS;
 }
 
