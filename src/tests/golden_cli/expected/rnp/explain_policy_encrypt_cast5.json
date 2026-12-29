@@ -3,11 +3,13 @@
   "stdout": [
     "operation: encrypt",
     "time: 1800000000",
+    "subject: cipher CAST5 bits=128 strength=128",
     "algorithm: CAST5",
     "type: cipher",
     "decision: rejected",
+    "verdict: deny",
     "level: insecure",
-    "rule: cipher CAST5 action=encrypt level=insecure from=1727730000 override=no",
+    "rule: cipher CAST5 action=encrypt verdict=deny level=insecure from=1727730000 override=no",
     "origin: built-in",
     "source: default",
     ""

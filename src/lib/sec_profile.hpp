@@ -44,54 +44,117 @@ namespace rnp {
 int canonical_security_feature(FeatureType type, int feature) noexcept;
 
 struct SecurityRule {
-    FeatureType    type;
-    int            feature;
-    SecurityLevel  level;
-    uint64_t       from;
-    bool           override;
-    SecurityAction action;
-    RuleOrigin     origin;
-    std::string    source; /* profile name, option, env var, policy path or API */
+    FeatureType     type{FeatureType::Any};
+    int             feature{-1}; /* -1 = any algorithm of `type` */
+    SecurityLevel   level{SecurityLevel::Default};
+    SecurityVerdict verdict{SecurityVerdict::Allow};
+    uint64_t        from{0};
+    uint64_t        until{0}; /* 0 = no upper bound */
+    bool            override{false};
+    SecurityAction  action{SecurityAction::Any};
+    RuleOrigin      origin{RuleOrigin::Builtin};
+    std::string     source; /* profile name, option, env var, policy path or API */
+
+    /* Attribute predicates (v2 policy files). Zero/Any means no predicate. */
+    uint32_t      min_bits{0};        /* requirement: bits < min_bits matches */
+    uint32_t      max_bits{0};        /* requirement: bits > max_bits matches */
+    uint32_t      bits_lt{0};         /* literal: bits < value matches */
+    uint32_t      bits_gt{0};         /* literal: bits > value matches */
+    uint32_t      min_strength{0};    /* requirement: strength < value matches */
+    uint32_t      max_strength{0};    /* requirement: strength > value matches */
+    int           curve{0};           /* pgp_curve_t; 0 = any */
+    uint8_t       key_version{0};     /* 0 = any */
+    uint8_t       pqc_category{0xFF}; /* 0xFF = any */
+    PqcClass      pqc_class{PqcClass::Any};
+    SecurityUsage usage{SecurityUsage::Any};
+    KeyUsage      key_usage{KeyUsage::Any};
+    IntegrityMode integrity{IntegrityMode::Any};
+    uint8_t       seipd_version{0}; /* 0 = any */
+    uint8_t       s2k_type{0xFF};   /* 0xFF = any */
+    uint64_t      min_s2k_iterations{0};
+    uint64_t      max_s2k_iterations{0};
+    uint64_t      created_before{0}; /* subject.created < value */
+    uint64_t      created_after{0};  /* subject.created >= value (or unknown) */
 
     SecurityRule(FeatureType    ftype,
                  int            fval,
                  SecurityLevel  flevel,
                  uint64_t       ffrom = 0,
-                 SecurityAction faction = SecurityAction::Any)
-        : type(ftype), feature(fval), level(flevel), from(ffrom), override(false),
-          action(faction), origin(RuleOrigin::Builtin){};
+                 SecurityAction faction = SecurityAction::Any);
 
     bool operator==(const SecurityRule &src) const;
     bool operator!=(const SecurityRule &src) const;
 
+    /** Whether the rule matches the legacy (type, feature, time, action)
+     *  lookup with no subject attributes. */
     bool matches(FeatureType    ftype,
                  int            fval,
                  uint64_t       ftime,
                  SecurityAction faction) const noexcept;
+    /** Whether the rule matches the subject descriptor at `time`. */
+    bool matches(const SecuritySubject &subject, uint64_t time) const noexcept;
+
+    /** Number of matched concrete facets (specificity). */
+    int specificity(const SecuritySubject &subject) const noexcept;
+    /** Whether the rule has any attribute predicate. */
+    bool has_attribute_predicates() const noexcept;
 };
 
-/** Result of evaluating the security profile for one feature/action pair.
- *  Captures the firing rule and its origin alongside the effective level. */
+/** Result of evaluating the security profile for the given subject.
+ *  Captures the firing rule and its origin alongside the effective verdict. */
 struct SecurityDecision {
-    FeatureType    type;
-    int            feature;
-    uint64_t       time;
-    SecurityAction action;
-    SecurityLevel  level;
-    bool           matched;
-    bool           override;
-    SecurityAction rule_action;
-    uint64_t       rule_from;
-    RuleOrigin     origin;
-    std::string    source;
+    FeatureType     type;
+    int             feature;
+    uint64_t        time;
+    SecurityAction  action;
+    SecurityLevel   level; /* legacy effective level (warn maps to Default) */
+    SecurityVerdict verdict;
+    SecurityVerdict rule_verdict;
+    bool            matched;
+    bool            override;
+    SecurityAction  rule_action;
+    uint64_t        rule_from;
+    uint64_t        rule_until;
+    RuleOrigin      origin;
+    std::string     source;
 
     SecurityDecision()
         : type(FeatureType::Hash), feature(0), time(0), action(SecurityAction::Any),
-          level(SecurityLevel::Default), matched(false), override(false),
-          rule_action(SecurityAction::Any), rule_from(0), origin(RuleOrigin::Builtin)
+          level(SecurityLevel::Default), verdict(SecurityVerdict::Allow),
+          rule_verdict(SecurityVerdict::Allow), matched(false), override(false),
+          rule_action(SecurityAction::Any), rule_from(0), rule_until(0),
+          origin(RuleOrigin::Builtin)
     {
     }
 };
+
+/** One finding attached to an operation or signature result: a subject that
+ *  was evaluated with a warn or deny verdict. */
+struct SecurityFinding {
+    FeatureType     type{FeatureType::Any};
+    int             feature{-1};
+    std::string     algorithm;
+    SecurityAction  action{SecurityAction::Any};
+    SecurityUsage   usage{SecurityUsage::Any};
+    uint64_t        created{0};
+    SecurityVerdict verdict{SecurityVerdict::Warn};
+    bool            matched{false};
+    bool            override_rule{false};
+    SecurityAction  rule_action{SecurityAction::Any};
+    uint64_t        rule_from{0};
+    uint64_t        rule_until{0};
+    RuleOrigin      origin{RuleOrigin::Builtin};
+    std::string     source;
+    std::string     rule;    /* human-readable firing rule */
+    std::string     subject; /* human-readable subject descriptor */
+};
+
+/** Build a finding from an evaluated subject and its decision. */
+SecurityFinding make_security_finding(const SecuritySubject & subject,
+                                      const SecurityDecision &decision);
+
+/** Human-readable description of a rule (predicates, verdict, origin fields). */
+std::string security_rule_summary(const SecurityRule &rule);
 
 /** Named algorithm-policy presets applied through rnp_ffi_set_security_preset(). */
 enum class SecurityPreset : uint8_t {
@@ -116,6 +179,11 @@ class SecurityProfile {
     SecurityPreset preset_{SecurityPreset::Hybrid};
     bool           preset_set_{false};
 
+    SecurityVerdict        default_verdict_{SecurityVerdict::Allow};
+    SecurityEvaluationTime eval_time_{SecurityEvaluationTime::OperationTime};
+
+    SecurityDecision decide(const SecuritySubject &subject, uint64_t time) const noexcept;
+
   public:
     SecurityProfile() = default;
     SecurityProfile(const SecurityProfile &other);
@@ -130,6 +198,13 @@ class SecurityProfile {
     bool          set_preset(SecurityPreset preset,
                              RuleOrigin     origin = RuleOrigin::AdminSet,
                              const char *   source = nullptr);
+    /** Apply a composable named policy ("default", "fips", "no-pq", "pq-only",
+     *  "classical", "hybrid"; terms joined with '+', for example
+     *  "default+no-pq"). Returns false with `error` when a name is unknown. */
+    bool apply_named_policy(const std::string &names,
+                            RuleOrigin         origin,
+                            const char *       source,
+                            std::string &      error);
     /** Name of the last preset applied through set_preset(), or nullptr when no
      *  preset call has been made on this profile. */
     const char *preset_name() const noexcept;
@@ -137,6 +212,16 @@ class SecurityProfile {
     void        clear_rules(FeatureType type, int feature);
     void        clear_rules(FeatureType type);
     void        clear_rules();
+
+    /** Default verdict when no rule matches (the allowlist/first-match mode).
+     *  Allow (the default) is the open-by-default denylist mode. */
+    void            set_default_verdict(SecurityVerdict verdict) noexcept;
+    SecurityVerdict default_verdict() const noexcept;
+    /** Profile option controlling which time rule windows use. */
+    void                   set_evaluation_time(SecurityEvaluationTime mode) noexcept;
+    SecurityEvaluationTime evaluation_time_mode() const noexcept;
+    /** Effective evaluation time for a subject with `created` creation time. */
+    uint64_t evaluation_time(uint64_t operation_time, uint64_t created) const noexcept;
 
     bool                has_rule(FeatureType    type,
                                  int            value,
@@ -153,16 +238,70 @@ class SecurityProfile {
                               int            value,
                               uint64_t       time,
                               SecurityAction action = SecurityAction::Any) const noexcept;
-    /** Evaluate the profile without recording a decision. */
-    SecurityDecision                 evaluate(FeatureType    type,
-                                              int            value,
-                                              uint64_t       time,
-                                              SecurityAction action = SecurityAction::Any) const noexcept;
-    SecurityLevel                    def_level() const;
+    /** Evaluate the profile without recording a decision (legacy lookup). */
+    SecurityDecision evaluate(FeatureType    type,
+                              int            value,
+                              uint64_t       time,
+                              SecurityAction action = SecurityAction::Any) const noexcept;
+    /** Evaluate the profile for a subject descriptor without recording a
+     *  decision. Pure: the same subject and time always yield the same
+     *  result. */
+    SecurityDecision evaluate(const SecuritySubject &subject, uint64_t time) const noexcept;
+    /** Return the firing rule for a subject (or nullptr when none matches).
+     *  The pointed-to rule stays valid while the profile is not modified. */
+    const SecurityRule *find_rule(const SecuritySubject &subject,
+                                  uint64_t               time) const noexcept;
+    /** Evaluate the subject and record the decision in the decision log;
+     *  when `findings` is non-null and the verdict is not Allow, append the
+     *  corresponding finding (deduplicated). */
+    SecurityDecision check(const SecuritySubject &       subject,
+                           uint64_t                      time,
+                           std::vector<SecurityFinding> *findings = nullptr) const noexcept;
+    /** Like check(), but evaluates with operation-scoped extra rules (for
+     *  example the verify allow_unprotected override) on top of the profile
+     *  rules. */
+    SecurityDecision check_with_extra_rules(
+      const SecuritySubject &          subject,
+      uint64_t                         time,
+      const std::vector<SecurityRule> &extra,
+      std::vector<SecurityFinding> *   findings = nullptr) const noexcept;
+    SecurityVerdict verdict(const SecuritySubject &subject, uint64_t time) const noexcept;
+    SecurityLevel   def_level() const;
     const std::vector<SecurityRule> &rules() const noexcept;
     std::deque<SecurityDecision>     decisions() const noexcept;
     void                             clear_decisions() const noexcept;
 };
+
+/** Evaluate a hash subject (with its use/action and optional creation time),
+ *  recording the decision and appending a finding when the verdict is not
+ *  Allow. */
+SecurityDecision check_hash_subject(const SecurityProfile &       profile,
+                                    pgp_hash_alg_t                halg,
+                                    SecurityAction                action,
+                                    SecurityUsage                 usage,
+                                    uint64_t                      time,
+                                    uint64_t                      created = 0,
+                                    std::vector<SecurityFinding> *findings = nullptr);
+
+/** Evaluate a symmetric cipher subject. */
+SecurityDecision check_cipher_subject(const SecurityProfile &       profile,
+                                      pgp_symm_alg_t                alg,
+                                      SecurityAction                action,
+                                      uint64_t                      time,
+                                      std::vector<SecurityFinding> *findings = nullptr);
+
+/** Evaluate a public-key subject and, for a composite algorithm, both
+ *  components. Every evaluated subject is recorded and produces a finding
+ *  when its verdict is not Allow. Returns the weakest verdict (deny > warn >
+ *  allow). */
+SecurityVerdict check_public_key_subject(const SecurityProfile &       profile,
+                                         pgp_pubkey_alg_t              alg,
+                                         uint32_t                      bits,
+                                         pgp_curve_t                   curve,
+                                         uint8_t                       version,
+                                         SecurityAction                action,
+                                         uint64_t                      time,
+                                         std::vector<SecurityFinding> *findings = nullptr);
 
 /** Shipped policy status of a registry algorithm name, derived from the
  *  built-in default profile definition. */
@@ -199,7 +338,8 @@ builtin_policy_status(const char *algorithm) noexcept
     const BuiltinProfileRule *rows = builtin_profile_rules(&rule_count);
     for (size_t i = 0; i < rule_count; i++) {
         const BuiltinProfileRule &row = rows[i];
-        if (!builtin_profile_chain_contains(BuiltinProfile::Default, row.profile)) {
+        if (!builtin_profile_chain_contains(BuiltinProfile::Default, row.profile) ||
+            !row.algorithm) {
             continue;
         }
         if ((strcmp(row.algorithm, algorithm) == 0) &&
@@ -226,7 +366,8 @@ builtin_fips_prohibited(const char *algorithm) noexcept
     const BuiltinProfileRule *rows = builtin_profile_rules(&rule_count);
     for (size_t i = 0; i < rule_count; i++) {
         const BuiltinProfileRule &row = rows[i];
-        if (!builtin_profile_chain_contains(BuiltinProfile::Fips, row.profile)) {
+        if (!builtin_profile_chain_contains(BuiltinProfile::Fips, row.profile) ||
+            !row.algorithm) {
             continue;
         }
         if ((strcmp(row.algorithm, algorithm) == 0) &&

@@ -5,12 +5,18 @@
 == Overview
 
 `rnpkeys --audit [KEY...]` evaluates keys in the keyring and reports hygiene
-findings, each with a severity and a one-line remediation. The audit queries
-the active security profile with the same rule engine used for key and
-signature operations (`rnp_get_security_rule()`), so the audit and the
-profile cannot disagree. Runtime rules, security presets, `--current-time`,
-and option overrides such as `--allow-sha1-key-sigs` and `--allow-weak-hash`
-are reflected in the audit exactly as they are in library operations.
+findings, each with a severity and a one-line remediation. The audit evaluates
+key subject descriptors (key algorithm, key usage, key size, curve and
+derived security strength) with the same policy engine used for key and
+signature operations (`rnp_security_evaluate_subject()`), so the audit and
+the profile cannot disagree. The key size thresholds (2048 bits failure,
+3072 bits warning) and the recommended-curve set are built-in rules scoped to
+the audit key usage (`key_usage: audit`), so policy files and
+`rnp_add_security_rule()`/`rnp_load_security_policy_json()` overrides change
+the audit through the same evaluator. Runtime rules, security presets,
+`--current-time`, and option overrides such as `--allow-sha1-key-sigs` and
+`--allow-weak-hash` are reflected in the audit exactly as they are in library
+operations.
 
 Without arguments, every key in the keyring is audited. `KEY` arguments are
 key ids, fingerprints, user ids, or search patterns, as accepted by
@@ -45,33 +51,34 @@ JSON output is documented by the JSON Schema
 | Check | Severity | Description
 
 | `legacy_hash`
-| failure
-| A self-issued signature uses a hash algorithm that the security profile
-  marks `insecure` or `prohibited` for key verification at the signature
-  creation time (for example SHA-1 created after 2024-01-19 or MD5 created
-  after 2012-01-01 under the default profile). Historical signatures that
-  the profile accepts at the default level are not reported.
+| failure or warning
+| A self-issued signature uses a hash algorithm whose policy verdict for key
+  verification at the signature creation time is not allow (for example SHA-1
+  created after 2024-01-19 or MD5 created after 2012-01-01 under the default
+  profile). A deny verdict is a failure; a warn verdict is a warning.
+  Historical signatures that the profile accepts at the default level are not
+  reported.
 
 | `weak_algorithm`
-| failure
-| The key algorithm is marked `insecure` or `prohibited` by the security
-  profile for one of the usages declared in the key flags (certify, sign,
-  encrypt, or authenticate). Under the default profile this reports RSA and
-  ElGamal keys used for new encryption, and FIPS builds also report
-  non-approved algorithms.
+| failure or warning
+| The key algorithm has a deny (failure) or warn (warning) verdict for one of
+  the key-usage subjects (certify, sign, encrypt, or authenticate). Under the
+  default profile this reports RSA and ElGamal keys used for new encryption,
+  and FIPS builds also report non-approved algorithms.
 
 | `weak_key_size`
 | warning or failure
-| RSA, DSA, or ElGamal key sizes below 3072 bits are warnings and below 2048
-  bits are failures. Other algorithms report sizes only when the algorithm
+| RSA, DSA, or ElGamal key sizes are evaluated against the built-in audit
+  strength rules (`min_bits` 2048 -> deny/failure, `min_bits` 3072 ->
+  warn/warning). Other algorithms report sizes only when the algorithm
   exposes one.
 
 | `weak_curve`
 | warning
-| The key uses an elliptic curve outside the recommended set: NIST P-256,
-  NIST P-384, NIST P-521, brainpoolP384r1, brainpoolP512r1, Ed25519, Ed448,
-  Curve25519, and Curve448. This reports brainpoolP256r1, secp256k1, and
-  SM2 P-256.
+| The key uses an elliptic curve that the built-in audit rules mark with a
+  warn verdict: brainpoolP256r1, secp256k1, and SM2 P-256 are outside the
+  recommended set (NIST P-256, NIST P-384, NIST P-521, brainpoolP384r1,
+  brainpoolP512r1, Ed25519, Ed448, Curve25519, and Curve448).
 
 | `missing_expiration`
 | warning

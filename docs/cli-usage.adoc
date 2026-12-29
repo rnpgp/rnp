@@ -219,6 +219,33 @@ rnp --verify-cat --source=${filename} --homedir=${keyringdir} ${filename}.sig
 ----
 
 
+== Security policy
+
+The active security policy decides whether an algorithm, key, hash use,
+integrity mode, S2K parameter set or key usage is allowed, accepted with a
+finding, or refused. `rnp --explain-policy` lists the rules in effect for an
+operation or explains the decision for a full subject descriptor:
+
+[source,console]
+----
+rnp --explain-policy --operation encrypt
+rnp --explain-policy --operation encrypt --algorithm CAST5 --key-bits 64
+rnp --explain-policy --operation decrypt --integrity none
+rnp --explain-policy --operation verify --algorithm SHA1 --usage signature-key --subject-created 1500000000
+----
+
+Descriptor attributes are supplied with `--key-bits`, `--curve`,
+`--key-version`, `--strength`, `--pqc-category`, `--usage`, `--key-usage`,
+`--integrity`, `--seipd-version`, `--s2k-type`, `--subject-s2k-iterations`
+and `--subject-created`. A version 2 JSON policy file (`--policy-file`) can
+select on the same attributes, set `warn`/`allow`/`deny` verdicts, compose
+rules with `from`/`until` windows and `created_before`/`created_after`
+predicates, and set the profile-wide `default_verdict` or `evaluation_time`.
+`--security-profile` accepts the named presets `classical`, `hybrid`,
+`pq-only`, `no-pq`, `fips`, and `+` compositions such as `default+no-pq`.
+See link:security.adoc[Security and FIPS mode] for the full model, the
+strength table and the policy file schema.
+
 == Auditing keyrings
 
 `rnpkeys --audit` evaluates keys against the active security profile and

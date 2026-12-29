@@ -1,0 +1,18 @@
+{
+  "exit": 0,
+  "stdout": [
+    "operation: sign",
+    "time: 1800000000",
+    "subject: public-key ML-DSA-65+ED25519 strength=128 pqc_category=3",
+    "algorithm: ML-DSA-65+ED25519",
+    "type: public-key",
+    "decision: rejected",
+    "verdict: deny",
+    "level: prohibited",
+    "rule: public-key ML-DSA-65+ED25519 action=any verdict=deny level=prohibited from=0 override=no",
+    "origin: environment",
+    "source: --security-profile",
+    ""
+  ],
+  "stderr": []
+}

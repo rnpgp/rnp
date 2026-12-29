@@ -688,7 +688,30 @@ TEST_F(rnp_tests, test_algorithm_registry_policy_seeds)
     const uint32_t gates = rnp::registry::enabled_gates();
     const auto &   rules = global_ctx.profile.rules();
 
-    size_t expected = 0;
+    /* Default-profile rows added by the security policy v2 that are not
+     * seeded from registry rows: historical legacy-use warn rules for SHA-1
+     * (verify-data + verify-key), MD5 and RIPEMD-160; the v6 digest strength
+     * rule; the MDC-less integrity rule; the legacy S2K KDF hash rules; and
+     * the key-usage strength thresholds shared with `rnpkeys --audit`. */
+#if defined(ENABLE_CRYPTO_REFRESH)
+    const size_t ripemd_rules = 1;
+#else
+    const size_t ripemd_rules = 0;
+#endif
+    const size_t policy_v2_rules = 2 /* SHA-1 historical */ + 2 /* MD5 historical */ +
+                                   2 * ripemd_rules /* RIPEMD-160 historical */ +
+                                   1 /* v6 digest strength */ + 1 /* MDC-less integrity */ +
+                                   2 + ripemd_rules /* S2K KDF hashes */ +
+                                   13 /* key-usage strength thresholds */;
+#if defined(RNP_FIPS_MODE)
+    const size_t fips_disabled_rules = 15;  /* seeds.fips_disabled rows */
+    const size_t fips_transition_rules = 9; /* NIST transition rows */
+#else
+    const size_t fips_disabled_rules = 0;
+    const size_t fips_transition_rules = 0;
+#endif
+
+    size_t expected = policy_v2_rules + fips_transition_rules;
     for (size_t i = 0; i < count; i++) {
         const AlgInfo &info = algs[i];
         if (info.type == AlgType::Aead) {
@@ -715,21 +738,13 @@ TEST_F(rnp_tests, test_algorithm_registry_policy_seeds)
     }
     assert_int_equal(rules.size(), expected);
     /* Pin the shipped rule count independently of the seed traversal:
-     * 2 SHA-1 rules + MD5 + 4 legacy ciphers + optional RIPEMD-160, plus the
-     * 15 FIPS-mode Disabled rules when that mode is compiled in. */
-#if defined(ENABLE_CRYPTO_REFRESH)
-    const size_t ripemd_rules = 1;
-#else
-    const size_t ripemd_rules = 0;
-#endif
-#if defined(RNP_FIPS_MODE)
-    const size_t fips_rules = 15;
-#else
-    const size_t fips_rules = 0;
-#endif
+     * 2 SHA-1 verify rules + MD5 + 4 legacy ciphers + optional RIPEMD-160,
+     * the policy v2 rows, plus the FIPS-mode rows (15 Disabled rules and the
+     * 9 NIST transition rules) when that mode is compiled in. */
     assert_int_equal(rules.size(),
                      3 + 4 + ripemd_rules + 2 /* SHA1 signing */ +
-                       5 /* RSA + ELGAMAL codes */ + fips_rules);
+                       5 /* RSA + ELGAMAL codes */ + policy_v2_rules + fips_disabled_rules +
+                       fips_transition_rules);
 
     auto has_rule = [&rules](rnp::FeatureType    type,
                              int                 feature,

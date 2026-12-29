@@ -234,6 +234,41 @@ struct PolicySeeds {
     }
 };
 
+/** Strength facts of an algorithm row. The registry stores facts; the policy
+ *  engine derives per-use security strength from them at query time (NIST
+ *  SP 800-57 Part 1 Rev. 5; see src/lib/sec_strength.hpp). All fields are
+ *  zero when the generic derivation applies. */
+struct StrengthFacts {
+    /* Explicit total security strength in bits (for example 3TDEA is 112
+     * bits, not its 192-bit key length). 0 = derive. */
+    uint16_t strength;
+    /* Hash collision resistance override in bits; 0 = derive digest/2. */
+    uint16_t collision_bits;
+    /* Hash preimage resistance override in bits; 0 = derive digest bits. */
+    uint16_t preimage_bits;
+    /* MD5: collision resistance is broken (no collision strength). */
+    bool collision_broken;
+    /* Composite/hybrid algorithms: classical component strength in bits,
+     * which caps the PQC component's category strength. 0 = no classical
+     * component. */
+    uint16_t classical_cap;
+    /* PQC component NIST category when it differs from quantum_level
+     * (0 = use quantum_level). */
+    uint8_t pqc_category;
+
+    constexpr StrengthFacts(uint16_t strength_ = 0,
+                            uint16_t collision_bits_ = 0,
+                            uint16_t preimage_bits_ = 0,
+                            bool     collision_broken_ = false,
+                            uint16_t classical_cap_ = 0,
+                            uint8_t  pqc_category_ = 0) noexcept
+        : strength(strength_), collision_bits(collision_bits_), preimage_bits(preimage_bits_),
+          collision_broken(collision_broken_), classical_cap(classical_cap_),
+          pqc_category(pqc_category_)
+    {
+    }
+};
+
 struct AlgInfo {
     const char *name;    /* canonical rnp/FFI algorithm name (RNP_ALGNAME_* spelling) */
     const char *display; /* packet-dump display name; NULL = name */
@@ -252,6 +287,7 @@ struct AlgInfo {
     KeygenDefaults keygen;
     PolicySeeds    seeds;
     const char *   aliases[MAX_ALIASES]; /* CLI aliases, NULL terminated; may be empty */
+    StrengthFacts  strength;             /* explicit strength facts; zero = derive */
 };
 
 /** @return whether `type` is one of the public-key (signing or KEM) types. */

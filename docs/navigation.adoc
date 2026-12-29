@@ -3,6 +3,7 @@ items:
 - { title: Installation, path: installation/ }
 - { title: Command-line usage, path: cli-usage/ }
 - { title: "Keyring hygiene audit", path: keyring-audit/ }
+- { title: "Security and FIPS mode", path: security/ }
 - { title: "M-of-N passphrase splitting", path: passphrase-splitting/ }
 - { title: C API usage, path: c-usage/ }
 - { title: "Operation receipts", path: receipts/ }

@@ -294,9 +294,12 @@ rnp_ctx_t::derive_ealg()
         if (!pgp_is_sa_supported(alg, true)) {
             continue;
         }
-        if (sec_ctx.profile.level(
-              rnp::FeatureType::Cipher, alg, sec_ctx.time(), rnp::SecurityAction::Encrypt) !=
-            rnp::SecurityLevel::Default) {
+        rnp::SecuritySubject subject;
+        subject.type = rnp::FeatureType::Cipher;
+        subject.feature = alg;
+        subject.action = rnp::SecurityAction::Encrypt;
+        if (sec_ctx.profile.evaluate(subject, sec_ctx.time()).verdict !=
+            rnp::SecurityVerdict::Allow) {
             continue;
         }
         if (!pgp_key_size(alg)) {

@@ -202,6 +202,11 @@ typedef struct rnp_ctx_t {
     rnp::SecurityContext &         sec_ctx;            /* security context */
     rnp::KeyProvider &             key_provider;       /* Key provider */
     pgp_password_provider_t &      pass_provider;      /* Password provider */
+    /* Policy findings collected during this operation (warn/deny subjects). */
+    std::vector<rnp::SecurityFinding> security_findings;
+    /* Operation-scoped rule overrides (for example the verify allow_unprotected
+     * flag, compiled into an override rule so the same engine decides). */
+    std::vector<rnp::SecurityRule> security_extra_rules;
 
     rnp_ctx_t(rnp::SecurityContext &   sctx,
               rnp::KeyProvider &       kprov,

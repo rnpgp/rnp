@@ -1,0 +1,17 @@
+{
+  "exit": 0,
+  "stdout": [
+    "operation: decrypt",
+    "time: 1800000000",
+    "subject: integrity integrity=none",
+    "type: integrity",
+    "decision: rejected",
+    "verdict: deny",
+    "level: prohibited",
+    "rule: integrity * action=decrypt verdict=deny level=prohibited from=0 override=no integrity=none",
+    "origin: built-in",
+    "source: default",
+    ""
+  ],
+  "stderr": []
+}

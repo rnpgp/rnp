@@ -8,142 +8,269 @@ The built-in security profiles are defined from one shared rule set
 `compatibility`), `rfc9580` (alias `performance`), `rfc9980` (alias
 `security`), and `librepgp` (LibrePGP compatibility; aliases
 `librepgp-compatibility` and `v5`). Each rule names an algorithm from the
-algorithm registry and carries its feature type, action, security level,
-effective time, and override flag. The same definition compiles into the
-active `SecurityProfile`, drives the named `rnpsop` profiles, and provides
-the policy and FIPS status reported by `rnp --capabilities` and the CBOM.
+algorithm registry and carries its feature type, action, security level
+(or verdict), effective time, and override flag. The same definition compiles
+into the active `SecurityProfile`, drives the named `rnpsop` profiles, and
+provides the policy and FIPS status reported by `rnp --capabilities` and the
+CBOM.
 
-When several rules match a lookup:
+The security policy is one decision engine with an attribute-aware subject:
 
-* an explicit override rule takes precedence (an exact-action override
-  before a wildcard override, then the later `from`, then the most recently
-  added rule);
-* otherwise a `Disabled` rule takes precedence over `Insecure` and default
-  rules, regardless of the effective time;
-* otherwise the rule with the later `from` applies, and the stricter level
-  wins ties.
+----
+policy(subject, action, at) -> { verdict: allow | warn | deny, rule, origin, source }
+----
 
-Applications can still add, remove, or override rules at runtime with
-`rnp_add_security_rule()`, `rnp_remove_security_rule()`, and the related
-FFI calls. A `Disabled` rule can only be relaxed by an explicit override.
+The decision is a pure function of the subject descriptor, the operation
+action and the evaluation time: the same inputs always yield the same verdict.
 
-`rnp` applies an action-aware security profile to algorithm use. Rules can be
-scoped to individual operations: key-signature and data-signature verification
-(`RNP_SECURITY_VERIFY_KEY`, `RNP_SECURITY_VERIFY_DATA`), key and data
-signature creation (`RNP_SECURITY_SIGN_KEY`, `RNP_SECURITY_SIGN_DATA`),
-encryption and decryption (`RNP_SECURITY_ENCRYPT`, `RNP_SECURITY_DECRYPT`),
-and key generation (`RNP_SECURITY_GENERATE_KEY`). Rules without an action flag
-apply to every action. Public-key algorithm names (`RSA`, `ELGAMAL`) cover all
-OpenPGP algorithm identifiers of that family.
+=== Subject descriptors and attributes
 
-The `rnpkeys --audit` command evaluates a keyring against the same active
-profile and reports hygiene findings and exit codes; see
-link:keyring-audit.adoc[Keyring hygiene audit].
-
-Default behavior relevant to interoperability and migration:
-
-* Legacy PKCS#1 v1.5 public-key encryption (RSA and ElGamal PKESK) is
-  marked `Insecure` and rejected for new encryption. Decryption of existing
-  messages and RSA signing/verification remain available. Applications that
-  need to create legacy messages can opt in explicitly with
-  `rnp --allow-legacy-encryption`, by adding a `RNP_SECURITY_ENCRYPT`
-  override rule with `rnp_add_security_rule()`, or with
-  `rnpsop encrypt --profile=compatibility` (alias `rfc4880`). When a
-  certificate has both legacy and modern encryption subkeys, the modern
-  subkey is selected automatically.
-* Deprecated 64-bit symmetric ciphers (`CAST5`, `3DES`, `IDEA`, `BLOWFISH`)
-  are marked `Insecure` for new encryption by default but may still be used
-  for decryption. In FIPS builds the non-approved algorithms listed below
-  remain `Disabled` for decryption as well.
-* Creating new signatures with SHA-1 is rejected by default; SHA-1
-  signatures created before 2019-01-19 (data) or 2024-01-19 (key) remain
-  accepted for historical verification at the default level.
-
-Named `rnpsop` profiles select operation defaults and policy presets
-(`rfc4880`/`compatibility`, `rfc9580`/`performance`, `rfc9980`/`security`).
-Use `rnpsop list-profiles <subcommand>` to see the currently available
-profiles. Callers can query the effective policy with
-`rnp_get_security_rule()`, `rnp_get_security_rule_at()` and
-`rnp_get_security_rule_count()`.
-
-When several rules match, an `RNP_SECURITY_OVERRIDE` rule takes precedence:
-an exact-action rule beats a wildcard rule, then the later `from` applies, and
-finally the most recently added rule. Without an override, a `Disabled` rule
-wins over rules at other levels; otherwise the latest `from` applies and the
-stricter level breaks ties.
-
-=== Rule origins
-
-Every rule carries an origin and a source string describing where it came
-from. The same origin and source are recorded alongside each security rule
-decision (sign, verify, encrypt, decrypt and key generation checks), exposed
-by `rnp_get_security_rule_origin_at()`, `rnp_get_security_decision_at()`
-and the `rnp --explain-policy` output.
+A subject is a descriptor, not just a (type, algorithm) pair. Rules and the
+policy explanation commands can select on any subset of its facets:
 
 [cols="1,3",options="header"]
 |===
-| Origin | Meaning and source
-| `built-in` | Rules compiled from the built-in default profile rows. The
-  source is the built-in profile name (`default`).
-| `fips` | Rules compiled from the built-in FIPS profile rows when `rnp` is
-  built with `ENABLE_FIPS_MODE=On`. The source is `fips`.
-| `environment` | Rules supplied by the process environment: the
-  `RNP_SECURITY_POLICY_FILE` and `RNP_SECURITY_POLICY` environment variables,
-  the CLI compatibility flags (`--allow-weak-hash`, `--allow-sha1-key-sigs`,
-  `--allow-old-ciphers`, `--allow-legacy-encryption`) and the
-  `--security-profile` preset. The source is the variable name, option name
-  or policy path.
-| `admin-set` | Rules added at runtime through `rnp_add_security_rule()` or
-  `rnp_add_security_rule_with_origin()` and rules added by
-  `rnp_ffi_set_security_preset()`. The source is the API name or the source
-  supplied with the rule.
-| `policy-file` | Rules loaded from a declarative policy file with
-  `rnp --policy-file` or `rnp_load_security_policy_file()`. The source is the
-  policy file path.
+| Facet | Meaning
+| `type` | Subject kind: `hash`, `cipher` (alias `symmetric`), `public-key`,
+  `s2k`, `integrity`, `aead`, or `any`
+| `algorithm` | Algorithm registry name (for example `SHA1`, `CAST5`, `RSA`,
+  `ML-DSA-65+ED25519`) or a composite component / parameter-set name (for
+  example `ML-DSA-65`, `ML-KEM-768`, `ED25519`)
+| `bits` | Key or digest size in bits (key size is never the same as strength)
+| `curve` | Elliptic curve name (`NIST P-256`, `brainpoolP384r1`, `Ed25519`,
+  `Curve25519`, `Ed448`, `Curve448`, `secp256k1`, ...)
+| `version` | Key or packet version (4 or 6)
+| `strength` | Derived security strength in bits (see below)
+| `pqc_class` / `pqc_category` | Post-quantum classification (`classical`,
+  `post-quantum`) and NIST category (1-5)
+| `usage` | Hash use/purpose: `signature-data` (collision resistance),
+  `signature-key` (second preimage for key/self signatures and revocations),
+  `signature-v6` (preimage resistance with a digest of at least 256 bits for
+  v6/post-quantum signatures), `fingerprint`, `ecdh-kdf`, `s2k-kdf`, `hmac`,
+  `random-bit-generation`
+| `key_usage` | Per-key usage: `sign`, `certify`, `encrypt`, `authenticate`
+| `integrity` | Integrity protection of an encrypted message: `mdc`, `aead`,
+  `none`
+| `seipd_version` | SEIPD packet version (1 or 2)
+| `s2k_type` | S2K specifier: `simple`, `salted`, `iterated`, `argon2`
+| `s2k_iterations` | S2K iteration count
+| `created` | Claimed creation time of a signature subject, matched by the
+  `created_before` / `created_after` rule predicates
 |===
 
-The `--explain-policy` command and the `rnp_explain_security_policy()` FFI
-call report these origins together with the firing rule.
+Rules are partial patterns over these facets. A rule matches any subset:
+when a facet is omitted from the rule the subject may have any value for it.
+For example:
+
+[source,json]
+----
+{"type": "public-key", "algorithm": "RSA", "bits_lt": 1024, "action": "any", "verdict": "deny"}
+{"type": "public-key", "algorithm": "DSA", "bits_lt": 2048, "action": "sign", "verdict": "warn"}
+{"type": "hash", "algorithm": "SHA1", "action": "verify-data", "created_after": 1547856000, "verdict": "deny"}
+{"kind": "s2k", "type": "simple", "verdict": "warn"}
+{"kind": "integrity", "mode": "none", "action": "decrypt", "verdict": "deny"}
+{"min_strength": 112, "verdict": "deny"}
+----
+
+Bounds are expressed in two styles. Explicit predicates compare literally:
+`bits_lt`, `bits_gt`. Requirement predicates express a minimum acceptable
+value and fire when the subject falls short: `min_bits`, `max_bits`,
+`min_strength`, `max_strength`, `min_s2k_iterations`,
+`max_s2k_iterations`. A requirement predicate does not match a subject whose
+value is unknown. Strength rules use `min_strength` (for example 112, 128,
+192 or 256 bits).
+
+=== Verdicts and findings
+
+Every rule carries a verdict:
+
+[cols="1,3",options="header"]
+|===
+| Verdict | Effect
+| `allow` | Acceptable and silent: nothing is recorded.
+| `warn` | Accepted and recorded as a finding ("valid but weak").
+| `deny` | Refused.
+|===
+
+The verdicts map the NIST SP 800-131A dispositions: acceptable -> allow,
+deprecated / legacy use -> warn (legacy use is processing only), disallowed
+-> deny. The legacy levels keep working: `default` maps to allow, `insecure`
+and `prohibited` map to deny. The built-in rows keep the historical
+deny-by-default posture for weak verification; warn is used for explicitly
+legacy-accepted cases such as pre-cutoff SHA-1, MD5 and RIPEMD-160
+verification (the signature remains valid and carries a warn finding).
+
+Every subject evaluated during an operation is evaluated, and the operation
+verdict is the weakest element (NIST SP 800-57 section 5.6.2):
+
+* a signature verification checks the signature hash, the public-key
+  algorithm, the key strength (including both components of a composite
+  algorithm) and the relevant hash usage;
+* an encrypted message checks the cipher, the integrity mode (MDC, AEAD or
+  none), the SEIPD version, the AEAD mode, the PKESK public key, the ECDH KDF
+  hash, the S2K type and iteration count and the S2K KDF hash.
+
+Results carry the findings directly: a per-operation findings list and, for
+verification, a per-signature findings list, each entry holding the subject,
+action, verdict, firing rule, origin and source
+(`rnp_op_verify_get_findings_count()` / `rnp_op_verify_get_finding_at()`,
+`rnp_op_verify_signature_get_findings_count()` /
+`rnp_op_verify_signature_get_finding_at()`).
+
+Creation actions (sign, encrypt, generate) refuse `warn` and `deny` unless an
+override rule allows the subject: rnp does not emit weak output merely
+because a peer asked for it. Consumption actions (verify, decrypt) accept a
+`warn` verdict with a finding and refuse a `deny` verdict.
+
+=== Security strength (NIST SP 800-57)
+
+The algorithm registry stores facts (digest size, key size, block size, PQC
+category, explicit overrides); the policy engine derives the security
+strength of a subject per use at query time:
+
+[cols="1,3",options="header"]
+|===
+| Family | Strength model
+| Hash | Collision resistance = digest/2 (SHA-1 is below 80 bits; MD5 collision
+  resistance is broken), preimage = digest, SHAKE capped at 128/256 bits.
+  SHA-224 collision strength is 112 bits. Signature strength =
+  min(public-key strength, hash collision strength). Key establishment =
+  min(key-establishment strength, symmetric strength). KDF, S2K, HMAC and RBG
+  use the preimage strength. Key/self signatures and revocations use
+  second-preimage strength; v6/post-quantum signatures require preimage
+  strength with a digest of at least 256 bits (RFC 9980 section 9.4).
+| Symmetric | Key size in bits = strength, with explicit overrides: 3TDEA is 112
+  bits and 2TDEA is 80 bits. 64-bit block ciphers (IDEA, CAST5, Blowfish,
+  3DES) carry the ~2^32-block birthday bound per key.
+| RSA | E(L) formula of FIPS 140-3 IG D.B, rounded to the nearest multiple of
+  8, with the SP 800-57 Table 2 rows as canonical values: 2048 -> 112,
+  3072 -> 128, 4096 -> 152, 7680 -> 192, 15360 -> 256 (and 1024 -> 80).
+| FFC (DSA, DH, MQV, ElGamal) | min(E(L), N/2); the same E(L) formula applies
+  to the group size L.
+| ECC | Order length (SP 800-186 Table 1), not the field size: P-224 112;
+  P-256, Curve25519, Ed25519, X25519 128; P-384 192; P-521 256; Brainpool
+  P-256/384/512 128/192/256; Curve448, X448, Ed448 224; secp256k1 128.
+| Post-quantum | ML-KEM-512/768/1024 categories 1/3/5; ML-DSA-44/65/87
+  categories 2/3/5; SLH-DSA categories 1/3/5. Category-to-bits is approximate:
+  1,2 -> 128; 3,4 -> 192; 5 -> 256. The PQC category is kept separately from
+  the bit strength.
+| Composite/hybrid | Classical strength is the minimum of the components:
+  ML-DSA-65+Ed25519 and ML-KEM-768+X25519 -> 128; ML-DSA-87+Ed448 and
+  ML-KEM-1024+X448 -> 224. The PQC category remains the PQC component's
+  category (3 or 5).
+|===
+
+NIST transition dates are encoded from final documents only, at January 1
+boundaries:
+
+* SP 800-131A Rev. 2: keys below 112 bits are disallowed for generation;
+  3TDEA and PKCS#1 v1.5 key transport are disallowed after 2023;
+* SP 800-57 Part 1 Rev. 5 Table 4: 112 bits through 2030, 128-bit minimum
+  from 2031 (applying protection is disallowed; processing is legacy use and
+  carries a warn finding);
+* NIST IR 8547 final: quantum-vulnerable public keys are deprecated after
+  2030 (warn) and disallowed after 2035 (deny).
+
+SP 800-131A Rev. 3 is an Initial Public Draft and is intentionally not
+encoded. MD5 and RIPEMD-160 are not NIST-approved algorithms and carry no
+NIST deprecation date. The FIPS profile encodes these transition rules in
+addition to its non-approved algorithm rows.
+
+=== Rule specificity and precedence
+
+When several rules match a lookup, the deterministic order is:
+
+. an explicit override rule;
+. the most specific match (more concrete subject facets and action);
+. `deny` > `warn` > `allow`;
+. the later `from` cutoff;
+. the strictest attribute bounds (`min_strength`, `min_bits`, ...);
+. the most recently added rule.
+
+A prohibited (`Disabled`) rule takes precedence over regular allow, warn and
+insecure rules regardless of specificity or effective time, and can only be
+relaxed by an explicit override rule. The built-in FIPS rows use this so that
+non-approved algorithms remain prohibited.
+
+=== Evaluation time
+
+By default rule time windows (`from`/`until`) are evaluated at the current
+operation time. The claimed signature creation time is attacker-controlled
+and must not select the rule: an attacker could otherwise backdate a
+signature to fall under an older, weaker rule. Historical exceptions are
+expressed through the `created_before` / `created_after` subject-attribute
+predicates, so a pre-cutoff SHA-1, MD5 or RIPEMD-160 signature still verifies
+(valid with a warn finding) while a later signature is denied, even when the
+operation time is today. A signature without a creation time is treated as
+new.
+
+Callers that can vouch for the signature creation time can switch the profile
+to trusted-creation-time evaluation
+(`rnp_ffi_set_security_evaluation_time(ffi, RNP_SECURITY_EVAL_TIME_CREATION)`,
+or `"evaluation_time": "creation"` in a version 2 policy file). In that mode
+the `from`/`until` windows are evaluated at the signature creation time.
+
+=== Revocation leniency
+
+Revocation signatures are never rejected by policy: rejecting a revocation
+would leave a revoked key usable. A policy deny verdict on a revocation
+signature is downgraded to a warn finding; cryptographic validation still
+applies.
+
+=== Allowlist mode
+
+By default the profile is open-by-default: a subject without a matching rule
+is allowed. Setting the profile-level default verdict to `deny` or `warn`
+(`rnp_ffi_set_security_default_verdict()`, or `"default_verdict"` in a
+version 2 policy file) turns the profile into an allowlist where subjects
+must be explicitly allowed.
 
 === Explaining policy decisions
 
 `rnp` can print the rules in effect for an operation and the origin of each
-rule:
+rule, or explain the decision for a full subject descriptor:
 
 ----
 rnp --explain-policy --operation encrypt
 rnp --explain-policy --operation encrypt --algorithm CAST5
 rnp --explain-policy --operation sign --algorithm MD5 --current-time 1800000000
+rnp --explain-policy --operation encrypt --algorithm CAST5 --key-bits 64 --strength 64
+rnp --explain-policy --operation decrypt --integrity none
+rnp --explain-policy --operation verify --algorithm SHA1 --usage signature-key --subject-created 1500000000
 ----
 
 The `--operation` value is one of `sign`, `verify`, `encrypt`, `decrypt` or
 `generate-key`; the specific `sign-data`, `sign-key`, `verify-data` and
-`verify-key` actions are also accepted. Without `--algorithm`, the command
-lists every rule in effect for that operation (rules that apply to the
-operation or to all actions, evaluated at the effective time) with its
-feature type, algorithm, action, level, `from` time, override flag, origin
-and source.
+`verify-key` actions are also accepted. Without `--algorithm` or descriptor
+attributes, the command lists every rule in effect for that operation.
+`--key-bits`, `--curve`, `--key-version`, `--strength`, `--pqc-category`,
+`--usage`, `--key-usage`, `--integrity`, `--seipd-version`, `--s2k-type`,
+`--subject-s2k-iterations` and `--subject-created` supply descriptor
+attributes.
 
-With `--algorithm`, the command explains the decision for that algorithm:
+With an algorithm or attribute the command explains the decision for that
+subject:
 
 ----
 operation: encrypt
 time: 1800000000
+subject: cipher CAST5 bits=128 strength=128
 algorithm: CAST5
 type: cipher
 decision: rejected
+verdict: deny
 level: insecure
-rule: cipher CAST5 action=encrypt level=insecure from=1727730000 override=no
+rule: cipher CAST5 action=encrypt verdict=deny level=insecure from=1727730000 override=no
 origin: built-in
 source: default
 ----
 
-The `decision` line is `allowed` at the default level and `rejected` when a
-rule marks the algorithm `insecure` or `prohibited`. The `rule`, `origin` and
-`source` lines name the firing rule and where it came from; when no rule
-matches they are `none`. `--current-time` selects the time used to evaluate
-time-based rules, and `--policy-file` or the environment variables below add
-rules to the active profile before the report is produced.
+The `decision` line is `allowed` for allow and warn verdicts and `rejected`
+only for deny. The `verdict` line gives the effective verdict. The `rule`,
+`origin` and `source` lines name the firing rule and where it came from; when
+no rule matches they are `none`. `--current-time` selects the time used to
+evaluate time-based rules, and `--policy-file` or the environment variables
+below add rules to the active profile before the report is produced.
 
 When an operation is rejected by the security policy, the `rnp` error message
 includes a hint pointing to the explanation:
@@ -153,18 +280,24 @@ Hint: run 'rnp --explain-policy --operation sign --algorithm MD5' to see the sec
 ----
 
 Applications can produce the same report through
-`rnp_explain_security_policy()` and can enumerate the recorded decisions with
-`rnp_get_security_decision_count()` and `rnp_get_security_decision_at()`.
+`rnp_explain_security_policy()` and `rnp_explain_security_policy_subject()`,
+evaluate a descriptor with `rnp_security_evaluate_subject()`, and enumerate
+the recorded decisions with `rnp_get_security_decision_count()`,
+`rnp_get_security_decision_at()` and
+`rnp_get_security_decision_verdict_at()`.
 
 === Declarative policy files
 
-A declarative policy file sets rules per action and algorithm. It is loaded
-on top of the built-in profile rules (it does not replace them) through
-`rnp --policy-file FILE` or `rnp_load_security_policy_file()`. When no
-policy file is given, behaviour is unchanged.
+A declarative policy file sets rules per action, algorithm and subject
+attributes. It is loaded on top of the built-in profile rules (it does not
+replace them) through `rnp --policy-file FILE`,
+`rnp_load_security_policy_file()` or the inline
+`rnp_load_security_policy_json()`. When no policy file is given, behaviour is
+unchanged.
 
-The file is a JSON object with an optional `version` (must be `1` when
-present) and a `rules` array:
+Version 1 documents keep the original grammar: an optional `version` (must be
+`1` when present) and a `rules` array with `algorithm`, optional `type`,
+`action`, `level`, `from` and `override`:
 
 [source,json]
 ----
@@ -178,54 +311,93 @@ present) and a `rules` array:
       "level": "prohibited",
       "from": 1727730000,
       "override": false
-    },
-    {
-      "type": "hash",
-      "algorithm": "MD5",
-      "action": "sign-data",
-      "level": "default",
-      "override": true
-    },
-    {
-      "algorithm": "RSA",
-      "action": "generate-key",
-      "level": "prohibited"
     }
   ]
 }
 ----
 
-Each rule object accepts the following fields:
+Version 2 adds attribute predicates, verdicts, `until`, profile-level options
+and forward-compatible parsing:
+
+[source,json]
+----
+{
+  "version": 2,
+  "default_verdict": "deny",
+  "evaluation_time": "operation",
+  "ignore": {
+    "algorithms": ["FUTURE-ALGORITHM"],
+    "fields": ["future_field"]
+  },
+  "rules": [
+    {"type": "public-key", "algorithm": "RSA", "bits_lt": 1024, "action": "any", "verdict": "deny"},
+    {"type": "public-key", "algorithm": "DSA", "bits_lt": 2048, "action": "sign", "verdict": "warn"},
+    {"type": "hash", "algorithm": "SHA1", "action": "verify-data", "created_after": 1547856000, "verdict": "deny"},
+    {"kind": "s2k", "type": "simple", "verdict": "warn"},
+    {"kind": "integrity", "mode": "none", "action": "decrypt", "verdict": "deny"},
+    {"min_strength": 112, "verdict": "deny"},
+    {"type": "hash", "algorithm": "SHA256", "usage": "signature-v6", "verdict": "warn"}
+  ]
+}
+----
+
+Each rule object accepts the following fields (version 1 fields first):
 
 [cols="1,1,3",options="header"]
 |===
 | Field | Required | Meaning
-| `algorithm` | yes | Algorithm name from the algorithm registry (for example
-  `SHA1`, `CAST5`, `RSA`, `ML-DSA-65+ED25519`), matched case-insensitively.
-  Unknown names are rejected.
-| `type` | no | Feature type: `hash`, `cipher` (alias `symmetric`) or
-  `public-key`. Inferred from the algorithm when omitted; when present it
-  must match the algorithm's registry type.
-| `action` | no | Action the rule applies to: `any` (default), `verify-key`,
-  `verify-data`, `sign-key`, `sign-data`, `encrypt`, `decrypt` or
-  `generate-key`. The aliases `sign`, `verify`, `generate` and
-  `key-generation` are accepted. Unknown actions are rejected.
-| `level` | yes | `prohibited` (alias `disabled`), `insecure` or `default`.
-  Unknown levels are rejected.
-| `from` | no | Unix timestamp from which the rule is active (default `0`, a
-  non-negative integer).
-| `override` | no | Boolean (default `false`). An override rule takes
-  precedence over all other rules for the feature, as for
-  `RNP_SECURITY_OVERRIDE`, and can relax a `prohibited` rule or re-enable an
-  algorithm for a specific action.
+| `algorithm` | v1: yes; v2: no | Algorithm registry name or composite component /
+  parameter-set name, matched case-insensitively. Unknown names are rejected
+  (or skipped when listed in `ignore.algorithms`).
+| `type` / `kind` | no | Subject kind: `hash`, `cipher` (alias `symmetric`),
+  `public-key`, `s2k`, `integrity`, `aead` or `any`. Inferred from the
+  algorithm when omitted. With `kind: s2k` or `kind: integrity` the `type`
+  field may name the subtype (`simple`, `mdc`, ...) directly.
+| `action` | no | Action: `any` (default), `verify-key`, `verify-data`,
+  `sign-key`, `sign-data`, `encrypt`, `decrypt` or `generate-key`. Aliases
+  `sign`, `verify`, `generate` and `key-generation` are accepted.
+| `level` | v1: yes; v2: with verdict | `prohibited` (alias `disabled`),
+  `insecure` or `default`.
+| `verdict` | v2 | `allow`, `warn` or `deny`. When both `level` and `verdict`
+  are present they must be consistent.
+| `from` / `until` | no | Unix timestamps of the rule time window
+  (`from <= time < until`; `until` is exclusive and must be greater than
+  `from`).
+| `override` | no | Boolean; an override rule takes precedence over all other
+  rules for the subject.
+| `min_bits`, `max_bits`, `bits_lt`, `bits_gt`, `bits_le`, `bits_ge` | v2 | Key
+  or digest size bounds.
+| `min_strength`, `max_strength` | v2 | Derived security strength bounds.
+| `curve` | v2 | Curve name (`NIST P-256`, `brainpoolP384r1`, `Ed25519`, ...).
+| `version` | v2 | Key or packet version (4 or 6).
+| `pqc_class` | v2 | `classical` or `post-quantum`.
+| `pqc_category` | v2 | NIST PQC category 0-5.
+| `usage` | v2 | Hash use/purpose (`signature-data`, `signature-key`,
+  `signature-v6`, `fingerprint`, `ecdh-kdf`, `s2k-kdf`, `hmac`,
+  `random-bit-generation`).
+| `key_usage` | v2 | Key usage (`sign`, `certify`, `encrypt`, `authenticate`).
+| `integrity` / `mode` | v2 | Integrity mode (`mdc`, `aead`, `none`).
+| `seipd_version` | v2 | SEIPD version (1 or 2).
+| `s2k_type` | v2 | S2K type (`simple`, `salted`, `iterated`, `argon2`).
+| `min_s2k_iterations`, `max_s2k_iterations` | v2 | S2K iteration bounds.
+| `created_before`, `created_after` | v2 | Signature-subject creation time
+  predicates. `created_before` matches only known earlier times;
+  `created_after` treats an unknown creation time as new.
 |===
 
-Unknown fields, wrong value types, missing required fields, unknown
-algorithms, unknown actions or levels, and malformed JSON are rejected at
-load time with a diagnostic message naming the offending rule. The policy is
-validated completely before any rule is added, so a failed load leaves the
-active profile unchanged. Rules loaded from a policy file carry the
-`policy-file` origin and the file path as their source.
+Version 2 top-level fields: `default_verdict` (`allow`, `warn`, `deny`),
+`evaluation_time` (`operation` or `creation`), and `ignore`, either an array
+of ignored field names or an object with `fields` and `algorithms` arrays.
+`ignore` lets a newer policy file that uses future fields or names load on an
+older library without silently changing decisions: listed rule fields are
+ignored and a rule naming a listed algorithm is skipped. Unlisted unknown
+fields, algorithms, wrong value types, inconsistent verdicts, invalid
+predicates and malformed JSON are rejected at load time with a diagnostic
+message naming the offending rule.
+
+The policy is validated completely before any rule is added, so a failed load
+leaves the active profile unchanged. Rules loaded from a policy file carry
+the `policy-file` origin and the file path as their source.
 
 Two environment variables load policy files or inline JSON automatically when
 an `rnp` security context is created, with the `environment` origin:
@@ -234,9 +406,73 @@ an `rnp` security context is created, with the `environment` origin:
 * `RNP_SECURITY_POLICY`: inline JSON policy object (or a path to a policy
   file when the value does not start with `{`).
 
-An invalid environment policy is rejected when the security context is
-created; the diagnostic is available through
-`rnp_get_last_security_policy_error()` and is printed by the `rnp` CLI.
+=== Layered configuration
+
+Rule layers are loaded in deterministic order:
+
+. the built-in profile rules (`built-in`);
+. the FIPS profile rows when active (`fips`);
+. the system-wide policy file (`system`): `/etc/rnp/security-policy.json`, or
+  the path in `RNP_SYSTEM_SECURITY_POLICY_FILE`;
+. the per-user policy file (`system`):
+  `$XDG_CONFIG_HOME/rnp/security-policy.json` (or
+  `$HOME/.config/rnp/security-policy.json`), or the path in
+  `RNP_USER_SECURITY_POLICY_FILE`;
+. the process environment variables (`environment`);
+. policy files loaded through `rnp_load_security_policy_file()` /
+  `rnp_load_security_policy_json()` (`policy-file`), the CLI compatibility
+  flags and the security preset (`environment`), and rules added through the
+  FFI (`admin-set`).
+
+Within the resolution order above, a later layer wins the "most recently
+added" tie-break. To override a deny from a lower layer at the same
+specificity, use an `override: true` rule or a more specific rule. A missing
+system or per-user file is not an error; an invalid configured file is
+reported with the same diagnostic as `RNP_SECURITY_POLICY_FILE` through
+`rnp_get_last_security_policy_error()`.
+
+=== Rule origins
+
+Every rule carries an origin and a source string describing where it came
+from. The same origin and source are recorded alongside each security rule
+decision (sign, verify, encrypt, decrypt and key generation checks), exposed
+by `rnp_get_security_rule_origin_at()`, `rnp_get_security_decision_at()`,
+the findings accessors and the `rnp --explain-policy` output.
+
+[cols="1,3",options="header"]
+|===
+| Origin | Meaning and source
+| `built-in` | Rules compiled from the built-in default profile rows. The
+  source is the built-in profile name (`default`).
+| `fips` | Rules compiled from the built-in FIPS profile rows when `rnp` is
+  built with `ENABLE_FIPS_MODE=On`, or the FIPS rows applied by a named
+  policy. The source is `fips`.
+| `system` | Rules loaded from the system-wide or per-user policy file. The
+  source is the policy file path.
+| `environment` | Rules supplied by the process environment: the
+  `RNP_SECURITY_POLICY_FILE` and `RNP_SECURITY_POLICY` environment variables,
+  the CLI compatibility flags (`--allow-weak-hash`, `--allow-sha1-key-sigs`,
+  `--allow-old-ciphers`, `--allow-legacy-encryption`, `--allow-unprotected`),
+  the `--security-profile` policy and operation-scoped flags. The source is
+  the variable name, option name or policy path.
+| `admin-set` | Rules added at runtime through `rnp_add_security_rule()`,
+  `rnp_add_security_rule_with_origin()`, `rnp_load_security_policy_json()`
+  or `rnp_ffi_set_security_preset()`. The source is the API name or the
+  source supplied with the rule.
+| `policy-file` | Rules loaded from a declarative policy file with
+  `rnp --policy-file`, `rnp_load_security_policy_file()` or
+  `rnp_load_security_policy_json()`. The source is the policy file path or
+  the inline source name.
+|===
+
+The `--explain-policy` command and the `rnp_explain_security_policy()` FFI
+call report these origins together with the firing rule.
+
+To tag rules added programmatically, use `rnp_add_security_rule_with_origin()`
+with one of the `RNP_SECURITY_ORIGIN_*` values, or
+`rnp_ffi_set_security_preset_with_origin()`. Query a rule's origin with
+`rnp_get_security_rule_origin_at()` and its verdict with
+`rnp_get_security_rule_verdict_at()`.
 
 The FFI loader returns detailed diagnostics through its optional `error`
 buffer:
@@ -253,19 +489,14 @@ if (ret != RNP_SUCCESS) {
 }
 ----
 
-To tag rules added programmatically, use `rnp_add_security_rule_with_origin()`
-with one of the `RNP_SECURITY_ORIGIN_*` values, or
-`rnp_ffi_set_security_preset_with_origin()`. Query a rule's origin with
-`rnp_get_security_rule_origin_at()`.
-
 === Post-quantum security presets
 
-Three named presets classify public-key algorithms by the algorithm
-registry's NIST quantum security level and can be applied with
-`rnp_ffi_set_security_preset()` or the `rnp --security-profile=<preset>`
-option:
+Named policies classify public-key algorithms by the algorithm registry's
+NIST quantum security level and can be applied with
+`rnp_ffi_set_security_preset()`, `rnp_ffi_apply_security_profile()` or the
+`rnp --security-profile=<policy>` option:
 
-`classical`::
+`classical` / `no-pq`::
   Post-quantum public-key algorithms (the ML-KEM, ML-DSA and SLH-DSA
   composites) are disabled; classical algorithms remain governed by the
   other rules.
@@ -276,12 +507,16 @@ option:
 `pq-only`::
   Classical public-key algorithms are disabled; only post-quantum
   algorithms are allowed.
+`fips`::
+  Adds the FIPS profile rows (non-approved algorithms disabled).
 
-The presets leave symmetric algorithms and hashes untouched. Rules added
-by a preset are replaced by the next preset call, while rules added with
-`rnp_add_security_rule()` are preserved. As with other security rules,
-apply the preset before loading keyrings (or reload the keyrings
-afterwards), because signature validation results are cached.
+Named policies can be composed with `+`, for example `default+no-pq`.
+`default` is a no-op term that documents the starting profile. The presets
+leave symmetric algorithms and hashes untouched. Rules added by a preset or
+named policy are replaced by the next call, while rules added with
+`rnp_add_security_rule()` are preserved. As with other security rules, apply
+a preset before loading keyrings (or reload the keyrings afterwards), because
+signature validation results are cached.
 
 === Hybrid deployment with classical hardware
 

@@ -90,6 +90,7 @@ rnp::SigValidity signature_validate(const pgp::pkt::Signature & sig,
                                     const pgp::KeyMaterial &    key,
                                     rnp::Hash &                 hash,
                                     const rnp::SecurityContext &ctx,
-                                    const pgp_literal_hdr_t *   hdr = NULL);
+                                    const pgp_literal_hdr_t *   hdr = NULL,
+                                    uint8_t                     key_version = 0);
 
 #endif

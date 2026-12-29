@@ -26,12 +26,14 @@
 
 #include "sec_profile.hpp"
 #include "sec_policy.hpp"
+#include "sec_strength.hpp"
 #include "crypto/alg_registry.h"
 #include "types.h"
 #include "defaults.h"
 #include <ctime>
 #include <algorithm>
 #include <cstring>
+#include <sstream>
 
 namespace rnp {
 int
@@ -51,11 +53,29 @@ canonical_security_feature(FeatureType type, int feature) noexcept
     }
 }
 
+SecurityRule::SecurityRule(
+  FeatureType ftype, int fval, SecurityLevel flevel, uint64_t ffrom, SecurityAction faction)
+    : type(ftype), feature(fval), level(flevel), verdict(verdict_from_level(flevel)),
+      from(ffrom), until(0), override(false), action(faction), origin(RuleOrigin::Builtin)
+{
+}
+
 bool
 SecurityRule::operator==(const SecurityRule &src) const
 {
-    return (type == src.type) && (feature == src.feature) && (from == src.from) &&
-           (level == src.level) && (override == src.override) && (action == src.action);
+    return (type == src.type) && (feature == src.feature) && (level == src.level) &&
+           (verdict == src.verdict) && (from == src.from) && (until == src.until) &&
+           (override == src.override) && (action == src.action) &&
+           (min_bits == src.min_bits) && (max_bits == src.max_bits) &&
+           (bits_lt == src.bits_lt) && (bits_gt == src.bits_gt) &&
+           (min_strength == src.min_strength) && (max_strength == src.max_strength) &&
+           (curve == src.curve) && (key_version == src.key_version) &&
+           (pqc_category == src.pqc_category) && (pqc_class == src.pqc_class) &&
+           (usage == src.usage) && (key_usage == src.key_usage) &&
+           (integrity == src.integrity) && (seipd_version == src.seipd_version) &&
+           (s2k_type == src.s2k_type) && (min_s2k_iterations == src.min_s2k_iterations) &&
+           (max_s2k_iterations == src.max_s2k_iterations) &&
+           (created_before == src.created_before) && (created_after == src.created_after);
 }
 
 bool
@@ -65,21 +85,193 @@ SecurityRule::operator!=(const SecurityRule &src) const
 }
 
 bool
+SecurityRule::has_attribute_predicates() const noexcept
+{
+    return min_bits || max_bits || bits_lt || bits_gt || min_strength || max_strength ||
+           curve || key_version || (pqc_category != 0xFF) || (pqc_class != PqcClass::Any) ||
+           (usage != SecurityUsage::Any) || (key_usage != KeyUsage::Any) ||
+           (integrity != IntegrityMode::Any) || seipd_version || (s2k_type != 0xFF) ||
+           min_s2k_iterations || max_s2k_iterations || created_before || created_after;
+}
+
+static bool
+feature_matches(FeatureType type, int rule_feature, int subject_feature) noexcept
+{
+    if (rule_feature < 0) {
+        return true;
+    }
+    if (subject_feature < 0) {
+        return false;
+    }
+    if (rule_feature == subject_feature) {
+        return true;
+    }
+    return (type == FeatureType::PublicKey) &&
+           (canonical_security_feature(type, rule_feature) ==
+            canonical_security_feature(type, subject_feature));
+}
+
+bool
+SecurityRule::matches(const SecuritySubject &subject, uint64_t ftime) const noexcept
+{
+    if ((type != FeatureType::Any) && (type != subject.type)) {
+        return false;
+    }
+    if ((from > ftime) || (until && (ftime >= until))) {
+        return false;
+    }
+    if (!feature_matches(type, feature, subject.feature)) {
+        return false;
+    }
+    if ((action != SecurityAction::Any) && (subject.action != SecurityAction::Any) &&
+        (action != subject.action)) {
+        return false;
+    }
+    const uint32_t sbits = subject.bits;
+    if (min_bits && !(sbits && (sbits < min_bits))) {
+        return false;
+    }
+    if (max_bits && !(sbits && (sbits > max_bits))) {
+        return false;
+    }
+    if (bits_lt && !(sbits && (sbits < bits_lt))) {
+        return false;
+    }
+    if (bits_gt && !(sbits && (sbits > bits_gt))) {
+        return false;
+    }
+    if (min_strength && !(subject.strength_set && (subject.strength < min_strength))) {
+        return false;
+    }
+    if (max_strength && !(subject.strength_set && (subject.strength > max_strength))) {
+        return false;
+    }
+    if (curve && (subject.curve != curve)) {
+        return false;
+    }
+    if (key_version && (subject.key_version != key_version)) {
+        return false;
+    }
+    if ((pqc_category != 0xFF) && (subject.pqc_category != pqc_category)) {
+        return false;
+    }
+    if (pqc_class != PqcClass::Any) {
+        if ((subject.type != FeatureType::PublicKey) && (subject.type != FeatureType::Any)) {
+            return false;
+        }
+        bool is_pq = subject.pqc_category != 0;
+        if ((pqc_class == PqcClass::Classical) && is_pq) {
+            return false;
+        }
+        if ((pqc_class == PqcClass::PostQuantum) && !is_pq) {
+            return false;
+        }
+    }
+    if ((usage != SecurityUsage::Any) && (subject.usage != usage)) {
+        return false;
+    }
+    if ((key_usage != KeyUsage::Any) && (subject.key_usage != key_usage)) {
+        return false;
+    }
+    if ((integrity != IntegrityMode::Any) && (subject.integrity != integrity)) {
+        return false;
+    }
+    if (seipd_version && (subject.seipd_version != seipd_version)) {
+        return false;
+    }
+    if ((s2k_type != 0xFF) && (subject.s2k_type != s2k_type)) {
+        return false;
+    }
+    if (min_s2k_iterations &&
+        !(subject.s2k_iterations && (subject.s2k_iterations < min_s2k_iterations))) {
+        return false;
+    }
+    if (max_s2k_iterations && (subject.s2k_iterations > max_s2k_iterations)) {
+        return false;
+    }
+    if (created_before && !(subject.created && (subject.created < created_before))) {
+        return false;
+    }
+    if (created_after) {
+        /* An unknown creation time is treated as new: it matches the
+         * "created at or after" predicate. */
+        if (subject.created && (subject.created < created_after)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool
 SecurityRule::matches(FeatureType    ftype,
                       int            fval,
                       uint64_t       ftime,
                       SecurityAction faction) const noexcept
 {
-    if ((type != ftype) || (from > ftime)) {
-        return false;
+    SecuritySubject subject;
+    subject.type = ftype;
+    subject.feature = fval;
+    subject.action = faction;
+    return matches(subject, ftime);
+}
+
+int
+SecurityRule::specificity(const SecuritySubject &subject) const noexcept
+{
+    int spec = 0;
+    if (type != FeatureType::Any) {
+        spec++;
     }
-    if ((feature != fval) &&
-        !((type == FeatureType::PublicKey) && (canonical_security_feature(type, feature) ==
-                                               canonical_security_feature(ftype, fval)))) {
-        return false;
+    if (feature >= 0) {
+        spec++;
     }
-    return (action == SecurityAction::Any) || (faction == SecurityAction::Any) ||
-           (action == faction);
+    if (action != SecurityAction::Any) {
+        spec++;
+    }
+    if (min_bits || max_bits || bits_lt || bits_gt) {
+        spec++;
+    }
+    if (min_strength || max_strength) {
+        spec++;
+    }
+    if (curve) {
+        spec++;
+    }
+    if (key_version) {
+        spec++;
+    }
+    if (pqc_category != 0xFF) {
+        spec++;
+    }
+    if (pqc_class != PqcClass::Any) {
+        spec++;
+    }
+    if (usage != SecurityUsage::Any) {
+        spec++;
+    }
+    if (key_usage != KeyUsage::Any) {
+        spec++;
+    }
+    if (integrity != IntegrityMode::Any) {
+        spec++;
+    }
+    if (seipd_version) {
+        spec++;
+    }
+    if (s2k_type != 0xFF) {
+        spec++;
+    }
+    if (min_s2k_iterations || max_s2k_iterations) {
+        spec++;
+    }
+    if (created_before) {
+        spec++;
+    }
+    if (created_after) {
+        spec++;
+    }
+    (void) subject;
+    return spec;
 }
 
 size_t
@@ -107,8 +299,21 @@ SecurityProfile::del_rule(const SecurityRule &rule)
 {
     auto same_rule = [rule](const SecurityRule &item) {
         if ((item.type != rule.type) || (item.from != rule.from) ||
-            (item.level != rule.level) || (item.override != rule.override) ||
-            (item.action != rule.action)) {
+            (item.level != rule.level) || (item.verdict != rule.verdict) ||
+            (item.until != rule.until) || (item.override != rule.override) ||
+            (item.action != rule.action) || (item.min_bits != rule.min_bits) ||
+            (item.max_bits != rule.max_bits) || (item.bits_lt != rule.bits_lt) ||
+            (item.bits_gt != rule.bits_gt) || (item.min_strength != rule.min_strength) ||
+            (item.max_strength != rule.max_strength) || (item.curve != rule.curve) ||
+            (item.key_version != rule.key_version) ||
+            (item.pqc_category != rule.pqc_category) || (item.pqc_class != rule.pqc_class) ||
+            (item.usage != rule.usage) || (item.key_usage != rule.key_usage) ||
+            (item.integrity != rule.integrity) || (item.seipd_version != rule.seipd_version) ||
+            (item.s2k_type != rule.s2k_type) ||
+            (item.min_s2k_iterations != rule.min_s2k_iterations) ||
+            (item.max_s2k_iterations != rule.max_s2k_iterations) ||
+            (item.created_before != rule.created_before) ||
+            (item.created_after != rule.created_after)) {
             return false;
         }
         if (item.feature == rule.feature) {
@@ -123,28 +328,22 @@ SecurityProfile::del_rule(const SecurityRule &rule)
     return old_size != rules_.size();
 }
 
-bool
-SecurityProfile::set_preset(SecurityPreset preset, RuleOrigin origin, const char *source)
+namespace {
+
+std::vector<SecurityRule>
+preset_pqc_rules(SecurityPreset preset, RuleOrigin origin, const char *source)
 {
-    /* Remove the rules added by the previous preset call (if any). */
-    for (const auto &old : preset_rules_) {
-        auto it = std::find(rules_.begin(), rules_.end(), old);
-        if (it != rules_.end()) {
-            rules_.erase(it);
-        }
-    }
-    preset_rules_.clear();
+    std::vector<SecurityRule> result;
     if (preset == SecurityPreset::Hybrid) {
-        preset_ = preset;
-        preset_set_ = true;
-        return true;
+        return result;
     }
     if ((preset != SecurityPreset::Classical) && (preset != SecurityPreset::PqOnly)) {
-        return false;
+        return result;
     }
-    /* The classical preset disables the post-quantum algorithms; the post-quantum
-     * preset disables the classical ones. Classification uses the algorithm
-     * registry's NIST quantum security level (0 for classical algorithms). */
+    /* The classical preset disables the post-quantum algorithms (or the
+     * no-pq named policy); the post-quantum preset disables the classical
+     * ones. Classification uses the algorithm registry's NIST quantum
+     * security level (0 for classical algorithms). */
     const bool               disable_pqc = preset == SecurityPreset::Classical;
     size_t                   count = 0;
     const registry::AlgInfo *algs = registry::algorithms(&count);
@@ -164,9 +363,191 @@ SecurityProfile::set_preset(SecurityPreset preset, RuleOrigin origin, const char
             if (source) {
                 rule.source = source;
             }
-            rules_.push_back(rule);
-            preset_rules_.push_back(rule);
+            result.push_back(rule);
         }
+    }
+    return result;
+}
+
+bool
+append_builtin_profile_rules(std::vector<SecurityRule> &out,
+                             BuiltinProfile             id,
+                             RuleOrigin                 origin,
+                             bool                       include_base)
+{
+    const BuiltinProfileSpec *spec = builtin_profile_by_id(id);
+    if (!spec) {
+        return false;
+    }
+    if (include_base && (spec->base != BuiltinProfile::None) &&
+        !append_builtin_profile_rules(out, spec->base, origin, include_base)) {
+        return false;
+    }
+    size_t                    rule_count = 0;
+    const BuiltinProfileRule *rows = builtin_profile_rules(&rule_count);
+    for (size_t i = 0; i < rule_count; i++) {
+        const BuiltinProfileRule &row = rows[i];
+        if ((row.profile != id) || !builtin_profile_rule_enabled(row)) {
+            continue;
+        }
+        auto make_rule = [&](int feature) {
+            SecurityRule rule(row.feature, feature, row.level, row.from, row.action);
+            rule.verdict = row.verdict;
+            rule.override = row.override;
+            rule.origin = (row.profile == BuiltinProfile::Fips) ? RuleOrigin::Fips : origin;
+            const BuiltinProfileSpec *rowspec = builtin_profile_by_id(row.profile);
+            rule.source = rowspec ? rowspec->name : "";
+            rule.created_before = row.created_before;
+            rule.created_after = row.created_after;
+            rule.min_strength = row.min_strength;
+            rule.min_bits = row.min_bits;
+            rule.max_bits = row.max_bits;
+            rule.pqc_class = row.pqc_class;
+            rule.key_usage = row.key_usage;
+            rule.usage = row.usage;
+            rule.integrity = row.integrity;
+            rule.curve = row.curve;
+            out.push_back(rule);
+        };
+        if (!row.algorithm) {
+            make_rule(-1);
+            continue;
+        }
+        const registry::AlgInfo *info = registry::find(row.algorithm);
+        if (!info) {
+            continue;
+        }
+        bool type_ok = false;
+        switch (row.feature) {
+        case FeatureType::Hash:
+            type_ok = info->type == registry::AlgType::Hash;
+            break;
+        case FeatureType::Cipher:
+            type_ok = info->type == registry::AlgType::SymmetricCipher;
+            break;
+        case FeatureType::PublicKey:
+            type_ok = (info->type == registry::AlgType::PublicKey) ||
+                      (info->type == registry::AlgType::Kem);
+            break;
+        case FeatureType::Aead:
+            type_ok = info->type == registry::AlgType::Aead;
+            break;
+        default:
+            type_ok = false;
+            break;
+        }
+        if (!type_ok) {
+            continue;
+        }
+        for (size_t c = 0; (c < registry::MAX_CODES) && info->codes[c].spec; c++) {
+            int feature = info->codes[c].code;
+            if ((row.feature == FeatureType::PublicKey) && (feature == 0) &&
+                (strcmp(row.algorithm, RNP_ALGNAME_PERSISTENT_SYMMETRIC) == 0)) {
+                feature = PGP_PKA_PERSISTENT_SYMMETRIC;
+            }
+            make_rule(feature);
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+bool
+SecurityProfile::set_preset(SecurityPreset preset, RuleOrigin origin, const char *source)
+{
+    if ((preset != SecurityPreset::Hybrid) && (preset != SecurityPreset::Classical) &&
+        (preset != SecurityPreset::PqOnly)) {
+        return false;
+    }
+    /* Remove the rules added by the previous preset call (if any). */
+    for (const auto &old : preset_rules_) {
+        auto it = std::find(rules_.begin(), rules_.end(), old);
+        if (it != rules_.end()) {
+            rules_.erase(it);
+        }
+    }
+    preset_rules_.clear();
+    auto generated = preset_pqc_rules(preset, origin, source);
+    for (const auto &rule : generated) {
+        rules_.push_back(rule);
+        preset_rules_.push_back(rule);
+    }
+    preset_ = preset;
+    preset_set_ = true;
+    return true;
+}
+
+bool
+SecurityProfile::apply_named_policy(const std::string &names,
+                                    RuleOrigin         origin,
+                                    const char *       source,
+                                    std::string &      error)
+{
+    std::vector<std::string> terms;
+    size_t                   start = 0;
+    while (start <= names.size()) {
+        size_t      plus = names.find('+', start);
+        std::string term =
+          names.substr(start, plus == std::string::npos ? std::string::npos : plus - start);
+        /* trim */
+        size_t b = term.find_first_not_of(" \t");
+        size_t e = term.find_last_not_of(" \t");
+        if (b != std::string::npos) {
+            term = term.substr(b, e - b + 1);
+        } else {
+            term.clear();
+        }
+        if (!term.empty()) {
+            terms.push_back(term);
+        }
+        if (plus == std::string::npos) {
+            break;
+        }
+        start = plus + 1;
+    }
+    if (terms.empty()) {
+        error = "empty security policy name";
+        return false;
+    }
+    /* Generate the new preset rules and validate every term before changing
+     * the profile. */
+    std::vector<SecurityRule> generated;
+    SecurityPreset            preset = SecurityPreset::Hybrid;
+    for (const auto &term : terms) {
+        if ((term == "default") || (term == "hybrid")) {
+            preset = SecurityPreset::Hybrid;
+        } else if ((term == "classical") || (term == "no-pq")) {
+            preset = SecurityPreset::Classical;
+            auto rules = preset_pqc_rules(SecurityPreset::Classical, origin, source);
+            generated.insert(generated.end(), rules.begin(), rules.end());
+        } else if ((term == "pq-only") || (term == "pq")) {
+            preset = SecurityPreset::PqOnly;
+            auto rules = preset_pqc_rules(SecurityPreset::PqOnly, origin, source);
+            generated.insert(generated.end(), rules.begin(), rules.end());
+        } else if (term == "fips") {
+            if (!append_builtin_profile_rules(
+                  generated, BuiltinProfile::Fips, origin, false)) {
+                error = "unknown security policy '" + term + "'";
+                return false;
+            }
+        } else {
+            error = "unknown security policy '" + term +
+                    "'; expected default, hybrid, classical, no-pq, pq-only or fips";
+            return false;
+        }
+    }
+    /* Replace the previous preset rules. */
+    for (const auto &old : preset_rules_) {
+        auto it = std::find(rules_.begin(), rules_.end(), old);
+        if (it != rules_.end()) {
+            rules_.erase(it);
+        }
+    }
+    preset_rules_.clear();
+    for (const auto &rule : generated) {
+        rules_.push_back(rule);
+        preset_rules_.push_back(rule);
     }
     preset_ = preset;
     preset_set_ = true;
@@ -230,91 +611,269 @@ SecurityProfile::clear_rules()
     rules_.clear();
 }
 
+void
+SecurityProfile::set_default_verdict(SecurityVerdict verdict) noexcept
+{
+    default_verdict_ = verdict;
+}
+
+SecurityVerdict
+SecurityProfile::default_verdict() const noexcept
+{
+    return default_verdict_;
+}
+
+void
+SecurityProfile::set_evaluation_time(SecurityEvaluationTime mode) noexcept
+{
+    eval_time_ = mode;
+}
+
+SecurityEvaluationTime
+SecurityProfile::evaluation_time_mode() const noexcept
+{
+    return eval_time_;
+}
+
+uint64_t
+SecurityProfile::evaluation_time(uint64_t operation_time, uint64_t created) const noexcept
+{
+    if ((eval_time_ == SecurityEvaluationTime::TrustedCreationTime) && created) {
+        return created;
+    }
+    return operation_time;
+}
+
+/* Lexicographic "strictest" comparison: higher requirement floors and tighter
+ * bounds come first. Returns true when a is stricter than b. */
+static bool
+rule_more_strict(const SecurityRule &a, const SecurityRule &b) noexcept
+{
+    if (a.min_strength != b.min_strength) {
+        return a.min_strength > b.min_strength;
+    }
+    if (a.min_bits != b.min_bits) {
+        return a.min_bits > b.min_bits;
+    }
+    if (a.bits_gt != b.bits_gt) {
+        return a.bits_gt > b.bits_gt;
+    }
+    if (a.max_bits != b.max_bits) {
+        if (!a.max_bits) {
+            return false;
+        }
+        if (!b.max_bits) {
+            return true;
+        }
+        return a.max_bits < b.max_bits;
+    }
+    if (a.bits_lt != b.bits_lt) {
+        if (!a.bits_lt) {
+            return false;
+        }
+        if (!b.bits_lt) {
+            return true;
+        }
+        return a.bits_lt < b.bits_lt;
+    }
+    if (a.min_s2k_iterations != b.min_s2k_iterations) {
+        return a.min_s2k_iterations > b.min_s2k_iterations;
+    }
+    if (a.max_s2k_iterations != b.max_s2k_iterations) {
+        if (!a.max_s2k_iterations) {
+            return false;
+        }
+        if (!b.max_s2k_iterations) {
+            return true;
+        }
+        return a.max_s2k_iterations < b.max_s2k_iterations;
+    }
+    if (a.max_strength != b.max_strength) {
+        if (!a.max_strength) {
+            return false;
+        }
+        if (!b.max_strength) {
+            return true;
+        }
+        return a.max_strength < b.max_strength;
+    }
+    return false;
+}
+
+/* Ranking among matching rules:
+ *  - override rules before regular rules;
+ *  - a prohibited (Disabled-level) rule can only be relaxed by an override;
+ *  - then most specific match (number of concrete facets);
+ *  - then deny > warn > allow (and a stricter level within the same verdict);
+ *  - then the later `from` cutoff;
+ *  - then the strictest attribute bounds;
+ *  - then the most recently added rule.
+ * Among override rules the last explicit instruction wins: specificity, then
+ * the later `from` cutoff, then the most recently added rule.
+ */
+struct RankedRule {
+    const SecurityRule *rule{nullptr};
+    size_t              index{0};
+    int                 specificity{0};
+
+    bool
+    better_than(const RankedRule &other, bool override_group) const noexcept
+    {
+        if (!other.rule) {
+            return true;
+        }
+        if (!rule) {
+            return false;
+        }
+        int spec = specificity;
+        int other_spec = other.specificity;
+        if (!override_group) {
+            /* Action specificity participates in the specificity count for
+             * compatibility with the historical action-scoped ranking. */
+            spec += 0;
+            other_spec += 0;
+        }
+        if (spec != other_spec) {
+            return spec > other_spec;
+        }
+        if (!override_group) {
+            int vrank = security_verdict_rank(rule->verdict);
+            int ovrank = security_verdict_rank(other.rule->verdict);
+            if (vrank != ovrank) {
+                return vrank > ovrank;
+            }
+            int lrank = static_cast<int>(rule->level);
+            int olrank = static_cast<int>(other.rule->level);
+            if (lrank != olrank) {
+                /* Disabled (0) is stricter than Insecure (1) than Default (2). */
+                return lrank < olrank;
+            }
+        }
+        if (rule->from != other.rule->from) {
+            return rule->from > other.rule->from;
+        }
+        if (!override_group) {
+            if (rule_more_strict(*rule, *other.rule)) {
+                return true;
+            }
+            if (rule_more_strict(*other.rule, *rule)) {
+                return false;
+            }
+        }
+        return index > other.index;
+    }
+};
+
+static RankedRule
+select_rule_subject(const std::vector<SecurityRule> &rules,
+                    const SecuritySubject &          subject,
+                    uint64_t                         time) noexcept
+{
+    RankedRule best_override;
+    RankedRule best_prohibited;
+    RankedRule best_regular;
+    for (size_t idx = 0; idx < rules.size(); idx++) {
+        const auto &rule = rules[idx];
+        if (!rule.matches(subject, time)) {
+            continue;
+        }
+        RankedRule candidate;
+        candidate.rule = &rule;
+        candidate.index = idx;
+        candidate.specificity = rule.specificity(subject);
+        if (rule.override) {
+            if (candidate.better_than(best_override, true)) {
+                best_override = candidate;
+            }
+            continue;
+        }
+        if (rule.level == SecurityLevel::Disabled) {
+            if (candidate.better_than(best_prohibited, true)) {
+                best_prohibited = candidate;
+            }
+            continue;
+        }
+        if (candidate.better_than(best_regular, false)) {
+            best_regular = candidate;
+        }
+    }
+    if (best_override.rule) {
+        return best_override;
+    }
+    if (best_prohibited.rule) {
+        return best_prohibited;
+    }
+    return best_regular;
+}
+
+static SecuritySubject
+prepare_subject(const SecuritySubject &subject) noexcept
+{
+    SecuritySubject prepared = subject;
+    /* normalize_security_subject may allocate (algorithm_name) and is not
+     * noexcept; catch any failure and continue with the plain descriptor. */
+    try {
+        normalize_security_subject(prepared);
+    } catch (...) {
+    }
+    return prepared;
+}
+
+SecurityDecision
+SecurityProfile::decide(const SecuritySubject &raw_subject, uint64_t time) const noexcept
+{
+    SecuritySubject  subject = prepare_subject(raw_subject);
+    SecurityDecision decision;
+    decision.type = subject.type;
+    decision.feature = subject.feature;
+    decision.time = time;
+    decision.action = subject.action;
+    RankedRule selected = select_rule_subject(rules_, subject, time);
+    if (!selected.rule) {
+        decision.verdict = default_verdict_;
+        switch (default_verdict_) {
+        case SecurityVerdict::Allow:
+        case SecurityVerdict::Warn:
+            decision.level = SecurityLevel::Default;
+            break;
+        case SecurityVerdict::Deny:
+            decision.level = SecurityLevel::Disabled;
+            break;
+        }
+        decision.matched = false;
+        return decision;
+    }
+    const SecurityRule &rule = *selected.rule;
+    decision.matched = true;
+    decision.override = rule.override;
+    decision.rule_verdict = rule.verdict;
+    decision.verdict = rule.verdict;
+    decision.level = level_from_verdict(rule.verdict, rule.level);
+    decision.rule_action = rule.action;
+    decision.rule_from = rule.from;
+    decision.rule_until = rule.until;
+    decision.origin = rule.origin;
+    decision.source = rule.source;
+    return decision;
+}
+
 bool
 SecurityProfile::has_rule(FeatureType    type,
                           int            value,
                           uint64_t       time,
                           SecurityAction action) const noexcept
 {
+    SecuritySubject subject;
+    subject.type = type;
+    subject.feature = value;
+    subject.action = action;
+    SecuritySubject prepared = prepare_subject(subject);
     for (auto &rule : rules_) {
-        if (rule.matches(type, value, time, action)) {
+        if (rule.matches(prepared, time)) {
             return true;
         }
     }
     return false;
-}
-
-static int
-action_specificity(SecurityAction rule_action, SecurityAction query_action) noexcept
-{
-    if (query_action == SecurityAction::Any) {
-        return rule_action != SecurityAction::Any;
-    }
-    return (rule_action == query_action) ? 2 : 1;
-}
-
-/* Select the matching rule for the given evaluation time and action.
- *
- * Ranking, from highest to lowest:
- *  - override rules before regular rules; among overrides, exact action over
- *    wildcard action, later `from` first, then the most recently added rule;
- *  - `Disabled` regular rules before any other regular rule (an algorithm
- *    disabled by the profile cannot be re-enabled without an override);
- *  - other regular rules by later `from`, then stricter level, then the most
- *    recently added rule.
- */
-static const SecurityRule *
-select_rule(const std::vector<SecurityRule> &rules,
-            FeatureType                      type,
-            int                              value,
-            uint64_t                         time,
-            SecurityAction                   action) noexcept
-{
-    const SecurityRule *best_override = nullptr;
-    size_t              best_override_idx = 0;
-    const SecurityRule *best_disabled = nullptr;
-    const SecurityRule *best = nullptr;
-
-    for (size_t idx = 0; idx < rules.size(); idx++) {
-        const auto &rule = rules[idx];
-        if (!rule.matches(type, value, time, action)) {
-            continue;
-        }
-        if (rule.override) {
-            if (!best_override) {
-                best_override = &rule;
-                best_override_idx = idx;
-                continue;
-            }
-            int rule_spec = action_specificity(rule.action, action);
-            int best_spec = action_specificity(best_override->action, action);
-            if ((rule_spec > best_spec) ||
-                ((rule_spec == best_spec) &&
-                 ((rule.from > best_override->from) ||
-                  ((rule.from == best_override->from) && (idx > best_override_idx))))) {
-                best_override = &rule;
-                best_override_idx = idx;
-            }
-            continue;
-        }
-        if (rule.level == SecurityLevel::Disabled) {
-            if (!best_disabled || (rule.from > best_disabled->from)) {
-                best_disabled = &rule;
-            }
-            continue;
-        }
-        if (!best || (rule.from > best->from) ||
-            ((rule.from == best->from) && (rule.level < best->level))) {
-            best = &rule;
-        }
-    }
-    if (best_override) {
-        return best_override;
-    }
-    if (best_disabled) {
-        return best_disabled;
-    }
-    return best;
 }
 
 const SecurityRule &
@@ -323,11 +882,16 @@ SecurityProfile::get_rule(FeatureType    type,
                           uint64_t       time,
                           SecurityAction action) const
 {
-    const SecurityRule *res = select_rule(rules_, type, value, time, action);
-    if (!res) {
+    SecuritySubject subject;
+    subject.type = type;
+    subject.feature = value;
+    subject.action = action;
+    SecuritySubject prepared = prepare_subject(subject);
+    RankedRule      selected = select_rule_subject(rules_, prepared, time);
+    if (!selected.rule) {
         throw rnp::rnp_exception(RNP_ERROR_BAD_PARAMETERS);
     }
-    return *res;
+    return *selected.rule;
 }
 
 SecurityDecision
@@ -336,24 +900,116 @@ SecurityProfile::evaluate(FeatureType    type,
                           uint64_t       time,
                           SecurityAction action) const noexcept
 {
-    SecurityDecision decision;
-    decision.type = type;
-    decision.feature = value;
-    decision.time = time;
-    decision.action = action;
-    const SecurityRule *res = select_rule(rules_, type, value, time, action);
-    if (!res) {
-        decision.level = def_level();
-        decision.matched = false;
-        return decision;
+    SecuritySubject subject;
+    subject.type = type;
+    subject.feature = value;
+    subject.action = action;
+    return decide(subject, time);
+}
+
+SecurityDecision
+SecurityProfile::evaluate(const SecuritySubject &subject, uint64_t time) const noexcept
+{
+    return decide(subject, time);
+}
+
+SecurityVerdict
+SecurityProfile::verdict(const SecuritySubject &subject, uint64_t time) const noexcept
+{
+    return decide(subject, time).verdict;
+}
+
+const SecurityRule *
+SecurityProfile::find_rule(const SecuritySubject &subject, uint64_t time) const noexcept
+{
+    SecuritySubject prepared = prepare_subject(subject);
+    RankedRule      selected = select_rule_subject(rules_, prepared, time);
+    return selected.rule;
+}
+
+SecurityDecision
+SecurityProfile::check(const SecuritySubject &       subject,
+                       uint64_t                      time,
+                       std::vector<SecurityFinding> *findings) const noexcept
+{
+    SecurityDecision decision = decide(subject, time);
+    record_decision(decision);
+    if (findings && (decision.verdict != SecurityVerdict::Allow)) {
+        SecurityFinding finding = make_security_finding(prepare_subject(subject), decision);
+        bool            duplicate = false;
+        for (const auto &existing : *findings) {
+            if ((existing.type == finding.type) && (existing.feature == finding.feature) &&
+                (existing.algorithm == finding.algorithm) &&
+                (existing.action == finding.action) && (existing.usage == finding.usage) &&
+                (existing.verdict == finding.verdict) && (existing.origin == finding.origin) &&
+                (existing.source == finding.source) && (existing.rule == finding.rule) &&
+                (existing.created == finding.created)) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (!duplicate) {
+            findings->push_back(std::move(finding));
+        }
     }
-    decision.level = res->level;
-    decision.matched = true;
-    decision.override = res->override;
-    decision.rule_action = res->action;
-    decision.rule_from = res->from;
-    decision.origin = res->origin;
-    decision.source = res->source;
+    return decision;
+}
+
+SecurityDecision
+SecurityProfile::check_with_extra_rules(const SecuritySubject &          subject,
+                                        uint64_t                         time,
+                                        const std::vector<SecurityRule> &extra,
+                                        std::vector<SecurityFinding> *findings) const noexcept
+{
+    if (extra.empty()) {
+        return check(subject, time, findings);
+    }
+    std::vector<SecurityRule> combined = rules_;
+    combined.insert(combined.end(), extra.begin(), extra.end());
+    SecuritySubject  prepared = prepare_subject(subject);
+    SecurityDecision decision;
+    decision.type = prepared.type;
+    decision.feature = prepared.feature;
+    decision.time = time;
+    decision.action = prepared.action;
+    RankedRule selected = select_rule_subject(combined, prepared, time);
+    if (!selected.rule) {
+        decision.verdict = default_verdict_;
+        decision.level = (default_verdict_ == SecurityVerdict::Deny) ?
+                           SecurityLevel::Disabled :
+                           SecurityLevel::Default;
+        decision.matched = false;
+    } else {
+        const SecurityRule &rule = *selected.rule;
+        decision.matched = true;
+        decision.override = rule.override;
+        decision.rule_verdict = rule.verdict;
+        decision.verdict = rule.verdict;
+        decision.level = level_from_verdict(rule.verdict, rule.level);
+        decision.rule_action = rule.action;
+        decision.rule_from = rule.from;
+        decision.rule_until = rule.until;
+        decision.origin = rule.origin;
+        decision.source = rule.source;
+    }
+    record_decision(decision);
+    if (findings && (decision.verdict != SecurityVerdict::Allow)) {
+        SecurityFinding finding = make_security_finding(prepared, decision);
+        bool            duplicate = false;
+        for (const auto &existing : *findings) {
+            if ((existing.type == finding.type) && (existing.feature == finding.feature) &&
+                (existing.algorithm == finding.algorithm) &&
+                (existing.action == finding.action) && (existing.verdict == finding.verdict) &&
+                (existing.rule == finding.rule) && (existing.origin == finding.origin) &&
+                (existing.source == finding.source)) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (!duplicate) {
+            findings->push_back(std::move(finding));
+        }
+    }
     return decision;
 }
 
@@ -379,6 +1035,8 @@ SecurityProfile::operator=(const SecurityProfile &other)
         decisions_ = other.decisions_;
         preset_ = other.preset_;
         preset_set_ = other.preset_set_;
+        default_verdict_ = other.default_verdict_;
+        eval_time_ = other.eval_time_;
     }
     return *this;
 }
@@ -395,6 +1053,8 @@ SecurityProfile::operator=(SecurityProfile &&other) noexcept
         decisions_ = std::move(other.decisions_);
         preset_ = other.preset_;
         preset_set_ = other.preset_set_;
+        default_verdict_ = other.default_verdict_;
+        eval_time_ = other.eval_time_;
     }
     return *this;
 }
@@ -415,8 +1075,11 @@ SecurityProfile::level(FeatureType    type,
                        uint64_t       time,
                        SecurityAction action) const noexcept
 {
-    SecurityDecision decision = evaluate(type, value, time, action);
-    record_decision(decision);
+    SecuritySubject subject;
+    subject.type = type;
+    subject.feature = value;
+    subject.action = action;
+    SecurityDecision decision = check(subject, time);
     return decision.level;
 }
 
@@ -431,7 +1094,8 @@ SecurityProfile::hash_level(pgp_hash_alg_t hash,
 SecurityLevel
 SecurityProfile::def_level() const
 {
-    return SecurityLevel::Default;
+    return default_verdict_ == SecurityVerdict::Deny ? SecurityLevel::Disabled :
+                                                       SecurityLevel::Default;
 };
 
 const std::vector<SecurityRule> &
@@ -454,70 +1118,292 @@ SecurityProfile::clear_decisions() const noexcept
     decisions_.clear();
 }
 
-static bool
-alg_type_matches_feature(registry::AlgType atype, FeatureType feature) noexcept
+static std::string
+subject_summary(const SecuritySubject &subject)
 {
-    switch (feature) {
-    case FeatureType::Hash:
-        return atype == registry::AlgType::Hash;
-    case FeatureType::Cipher:
-        return atype == registry::AlgType::SymmetricCipher;
-    case FeatureType::PublicKey:
-        return (atype == registry::AlgType::PublicKey) || (atype == registry::AlgType::Kem);
+    std::ostringstream out;
+    out << feature_type_name(subject.type);
+    if (!subject.algorithm_name.empty()) {
+        out << " " << subject.algorithm_name;
+    } else if (subject.feature >= 0) {
+        const char *name = nullptr;
+        switch (subject.type) {
+        case FeatureType::Hash:
+            name = registry::name_by_id(registry::AlgType::Hash,
+                                        static_cast<unsigned>(subject.feature));
+            break;
+        case FeatureType::Cipher:
+            name = registry::name_by_id(registry::AlgType::SymmetricCipher,
+                                        static_cast<unsigned>(subject.feature));
+            break;
+        case FeatureType::PublicKey:
+            name = registry::pk_name_by_id(subject.feature);
+            break;
+        case FeatureType::Aead:
+            name = registry::name_by_id(registry::AlgType::Aead,
+                                        static_cast<unsigned>(subject.feature));
+            break;
+        default:
+            break;
+        }
+        if (name) {
+            out << " " << name;
+        }
     }
-    return false;
+    if (subject.action != SecurityAction::Any) {
+        out << " action=" << security_action_name(subject.action);
+    }
+    if (subject.usage != SecurityUsage::Any) {
+        out << " usage=" << security_usage_name(subject.usage);
+    }
+    if (subject.bits) {
+        out << " bits=" << subject.bits;
+    }
+    if (subject.strength_set) {
+        out << " strength=" << subject.strength;
+    }
+    if (subject.curve) {
+        out << " curve=" << subject.curve;
+    }
+    if (subject.key_version) {
+        out << " version=" << (int) subject.key_version;
+    }
+    if (subject.pqc_category) {
+        out << " pqc_category=" << (int) subject.pqc_category;
+    }
+    if (subject.integrity != IntegrityMode::Any) {
+        out << " integrity=" << integrity_mode_name(subject.integrity);
+    }
+    if (subject.seipd_version) {
+        out << " seipd_version=" << (int) subject.seipd_version;
+    }
+    if (subject.s2k_type != 0xFF) {
+        out << " s2k_type=" << s2k_type_name(subject.s2k_type);
+    }
+    if (subject.s2k_iterations) {
+        out << " s2k_iterations=" << subject.s2k_iterations;
+    }
+    if (subject.created) {
+        out << " created=" << subject.created;
+    }
+    if (subject.key_usage != KeyUsage::Any) {
+        out << " key_usage=" << key_usage_name(subject.key_usage);
+    }
+    return out.str();
 }
 
-static bool
-append_profile_rules(SecurityProfile &profile, BuiltinProfile id)
+SecurityDecision
+check_hash_subject(const SecurityProfile &       profile,
+                   pgp_hash_alg_t                halg,
+                   SecurityAction                action,
+                   SecurityUsage                 usage,
+                   uint64_t                      time,
+                   uint64_t                      created,
+                   std::vector<SecurityFinding> *findings)
 {
-    const BuiltinProfileSpec *spec = builtin_profile_by_id(id);
-    if (!spec) {
-        return false;
-    }
-    if ((spec->base != BuiltinProfile::None) && !append_profile_rules(profile, spec->base)) {
-        return false;
-    }
-    size_t                    rule_count = 0;
-    const BuiltinProfileRule *rows = builtin_profile_rules(&rule_count);
-    for (size_t i = 0; i < rule_count; i++) {
-        const BuiltinProfileRule &row = rows[i];
-        if ((row.profile != id) || !builtin_profile_rule_enabled(row)) {
-            continue;
+    SecuritySubject subject;
+    subject.type = FeatureType::Hash;
+    subject.feature = static_cast<int>(halg);
+    subject.action = action;
+    subject.usage = usage;
+    subject.created = created;
+    return profile.check(subject, time, findings);
+}
+
+SecurityDecision
+check_cipher_subject(const SecurityProfile &       profile,
+                     pgp_symm_alg_t                alg,
+                     SecurityAction                action,
+                     uint64_t                      time,
+                     std::vector<SecurityFinding> *findings)
+{
+    SecuritySubject subject;
+    subject.type = FeatureType::Cipher;
+    subject.feature = static_cast<int>(alg);
+    subject.action = action;
+    return profile.check(subject, time, findings);
+}
+
+SecurityVerdict
+check_public_key_subject(const SecurityProfile &       profile,
+                         pgp_pubkey_alg_t              alg,
+                         uint32_t                      bits,
+                         pgp_curve_t                   curve,
+                         uint8_t                       version,
+                         SecurityAction                action,
+                         uint64_t                      time,
+                         std::vector<SecurityFinding> *findings)
+{
+    SecuritySubject subject;
+    subject.type = FeatureType::PublicKey;
+    subject.feature = static_cast<int>(alg);
+    subject.bits = bits;
+    subject.curve = static_cast<int16_t>(curve);
+    subject.key_version = version;
+    subject.action = action;
+    normalize_security_subject(subject);
+    SecurityDecision               decision = profile.check(subject, time, findings);
+    SecurityVerdict                worst = decision.verdict;
+    const rnp::CompositeComponent *components = nullptr;
+    size_t comp_count = composite_components(subject.algorithm_name.c_str(), components);
+    for (size_t i = 0; i < comp_count; i++) {
+        const auto &    comp = components[i];
+        SecuritySubject cs;
+        cs.type = FeatureType::PublicKey;
+        cs.feature = comp.feature;
+        cs.bits = comp.bits;
+        cs.curve = static_cast<int16_t>(comp.curve);
+        cs.key_version = version;
+        cs.action = action;
+        cs.algorithm_name = comp.name;
+        SecurityDecision cd = profile.check(cs, time, findings);
+        if (security_verdict_rank(cd.verdict) > security_verdict_rank(worst)) {
+            worst = cd.verdict;
         }
-        const registry::AlgInfo *info = registry::find(row.algorithm);
-        if (!info || !alg_type_matches_feature(info->type, row.feature)) {
-            continue;
-        }
-        for (size_t c = 0; (c < registry::MAX_CODES) && info->codes[c].spec; c++) {
-            int feature = info->codes[c].code;
-            if ((row.feature == FeatureType::PublicKey) && (feature == 0) &&
-                (strcmp(row.algorithm, RNP_ALGNAME_PERSISTENT_SYMMETRIC) == 0)) {
-                feature = PGP_PKA_PERSISTENT_SYMMETRIC;
-            }
-            SecurityRule rule(row.feature, feature, row.level, row.from, row.action);
-            rule.override = row.override;
-            if (row.profile == BuiltinProfile::Fips) {
-                rule.origin = RuleOrigin::Fips;
-            } else {
-                rule.origin = RuleOrigin::Builtin;
-            }
-            const BuiltinProfileSpec *row_spec = builtin_profile_by_id(row.profile);
-            if (row_spec) {
-                rule.source = row_spec->name;
-            }
-            profile.add_rule(rule);
-        }
     }
-    return true;
+    return worst;
+}
+
+std::string
+security_rule_summary(const SecurityRule &rule)
+{
+    std::ostringstream out;
+    out << feature_type_name(rule.type) << " ";
+    if (rule.feature >= 0) {
+        const char *name = nullptr;
+        switch (rule.type) {
+        case FeatureType::Hash:
+            name = registry::name_by_id(registry::AlgType::Hash,
+                                        static_cast<unsigned>(rule.feature));
+            break;
+        case FeatureType::Cipher:
+            name = registry::name_by_id(registry::AlgType::SymmetricCipher,
+                                        static_cast<unsigned>(rule.feature));
+            break;
+        case FeatureType::PublicKey:
+            name = registry::pk_name_by_id(rule.feature);
+            break;
+        case FeatureType::Aead:
+            name = registry::name_by_id(registry::AlgType::Aead,
+                                        static_cast<unsigned>(rule.feature));
+            break;
+        default:
+            break;
+        }
+        out << (name ? name : "unknown");
+    } else {
+        out << "*";
+    }
+    out << " action=" << security_action_name(rule.action)
+        << " verdict=" << security_verdict_name(rule.verdict)
+        << " level=" << security_level_name(rule.level) << " from=" << rule.from;
+    if (rule.until) {
+        out << " until=" << rule.until;
+    }
+    out << " override=" << (rule.override ? "yes" : "no");
+    if (rule.min_bits) {
+        out << " min_bits=" << rule.min_bits;
+    }
+    if (rule.max_bits) {
+        out << " max_bits=" << rule.max_bits;
+    }
+    if (rule.bits_lt) {
+        out << " bits_lt=" << rule.bits_lt;
+    }
+    if (rule.bits_gt) {
+        out << " bits_gt=" << rule.bits_gt;
+    }
+    if (rule.min_strength) {
+        out << " min_strength=" << rule.min_strength;
+    }
+    if (rule.max_strength) {
+        out << " max_strength=" << rule.max_strength;
+    }
+    if (rule.curve) {
+        out << " curve=" << rule.curve;
+    }
+    if (rule.key_version) {
+        out << " version=" << (int) rule.key_version;
+    }
+    if (rule.pqc_category != 0xFF) {
+        out << " pqc_category=" << (int) rule.pqc_category;
+    }
+    if (rule.pqc_class != PqcClass::Any) {
+        out << " pqc_class=" << pqc_class_name(rule.pqc_class);
+    }
+    if (rule.usage != SecurityUsage::Any) {
+        out << " usage=" << security_usage_name(rule.usage);
+    }
+    if (rule.key_usage != KeyUsage::Any) {
+        out << " key_usage=" << key_usage_name(rule.key_usage);
+    }
+    if (rule.integrity != IntegrityMode::Any) {
+        out << " integrity=" << integrity_mode_name(rule.integrity);
+    }
+    if (rule.seipd_version) {
+        out << " seipd_version=" << (int) rule.seipd_version;
+    }
+    if (rule.s2k_type != 0xFF) {
+        out << " s2k_type=" << s2k_type_name(rule.s2k_type);
+    }
+    if (rule.min_s2k_iterations) {
+        out << " min_s2k_iterations=" << rule.min_s2k_iterations;
+    }
+    if (rule.max_s2k_iterations) {
+        out << " max_s2k_iterations=" << rule.max_s2k_iterations;
+    }
+    if (rule.created_before) {
+        out << " created_before=" << rule.created_before;
+    }
+    if (rule.created_after) {
+        out << " created_after=" << rule.created_after;
+    }
+    return out.str();
+}
+
+SecurityFinding
+make_security_finding(const SecuritySubject &subject, const SecurityDecision &decision)
+{
+    SecurityFinding finding;
+    finding.type = subject.type;
+    finding.feature = subject.feature;
+    finding.algorithm = subject.algorithm_name;
+    finding.action = subject.action;
+    finding.usage = subject.usage;
+    finding.created = subject.created;
+    finding.verdict = decision.verdict;
+    finding.matched = decision.matched;
+    finding.override_rule = decision.override;
+    finding.rule_action = decision.rule_action;
+    finding.rule_from = decision.rule_from;
+    finding.rule_until = decision.rule_until;
+    finding.origin = decision.origin;
+    finding.source = decision.source;
+    finding.subject = subject_summary(subject);
+    if (decision.matched) {
+        std::ostringstream rule;
+        rule << finding.subject << " -> " << security_verdict_name(decision.verdict)
+             << " (origin=" << rule_origin_name(decision.origin) << ")";
+        finding.rule = rule.str();
+    } else {
+        finding.rule = "no matching rule (default verdict " +
+                       std::string(security_verdict_name(decision.verdict)) + ")";
+    }
+    return finding;
 }
 
 SecurityProfile
 compile_security_profile(BuiltinProfile profile)
 {
-    SecurityProfile result;
+    SecurityProfile           result;
+    std::vector<SecurityRule> rules;
     if (profile != BuiltinProfile::None) {
-        append_profile_rules(result, profile);
+        if (!append_builtin_profile_rules(rules, profile, RuleOrigin::Builtin, true)) {
+            return result;
+        }
+    }
+    for (const auto &rule : rules) {
+        result.add_rule(rule);
     }
     return result;
 }

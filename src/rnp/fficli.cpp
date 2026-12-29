@@ -891,22 +891,39 @@ cli_rnp_t::init(const rnp_cfg &cfg)
 
     if (cfg_.has(CFG_SECURITY_PROFILE)) {
         const std::string &preset = cfg_.get_str(CFG_SECURITY_PROFILE);
-        uint32_t           value = 0;
-        if (preset == "classical") {
-            value = RNP_SECURITY_PRESET_CLASSICAL;
-        } else if (preset == "hybrid") {
-            value = RNP_SECURITY_PRESET_HYBRID;
-        } else if (preset == "pq-only") {
-            value = RNP_SECURITY_PRESET_PQ_ONLY;
-        } else {
-            ERR_MSG("Unknown security profile preset: %s", preset.c_str());
+        char *             profile_error = NULL;
+        if (rnp_ffi_apply_security_profile(ffi,
+                                           preset.c_str(),
+                                           RNP_SECURITY_ORIGIN_ENVIRONMENT,
+                                           "--security-profile",
+                                           &profile_error)) {
+            ERR_MSG("Unknown security profile preset: %s (%s)",
+                    preset.c_str(),
+                    profile_error ? profile_error : "unknown policy");
+            rnp_buffer_destroy(profile_error);
             goto done;
         }
-        if (rnp_ffi_set_security_preset_with_origin(
-              ffi, value, RNP_SECURITY_ORIGIN_ENVIRONMENT, "--security-profile")) {
-            ERR_MSG("Failed to apply security profile preset: %s", preset.c_str());
+        rnp_buffer_destroy(profile_error);
+    }
+
+    if (cfg_.get_bool(CFG_ALLOW_UNPROTECTED)) {
+        /* Compile --allow-unprotected into an environment override rule so the
+         * policy engine and --explain-policy see the same decision. */
+        const char *policy = "{\"version\":2,\"rules\":[{\"type\":\"integrity\","
+                             "\"integrity\":\"none\",\"action\":\"decrypt\","
+                             "\"verdict\":\"allow\",\"override\":true}]}";
+        char *policy_error = NULL;
+        if (rnp_load_security_policy_json(ffi,
+                                          policy,
+                                          RNP_SECURITY_ORIGIN_ENVIRONMENT,
+                                          "--allow-unprotected",
+                                          &policy_error)) {
+            ERR_MSG("Failed to apply --allow-unprotected policy: %s",
+                    policy_error ? policy_error : "unknown error");
+            rnp_buffer_destroy(policy_error);
             goto done;
         }
+        rnp_buffer_destroy(policy_error);
     }
 
     // by default use stdin password provider
@@ -4259,20 +4276,71 @@ cli_rnp_check_old_ciphers(cli_rnp_t *rnp)
 bool
 cli_rnp_explain_policy(cli_rnp_t *rnp)
 {
-    const std::string &operation = rnp->cfg().get_str(CFG_OPERATION);
+    const auto &       cfg = rnp->cfg();
+    const std::string &operation = cfg.get_str(CFG_OPERATION);
     if (operation.empty()) {
         ERR_MSG("--explain-policy requires --operation <op>");
         return false;
     }
-    const std::string &algorithm = rnp->cfg().get_str(CFG_ALGORITHM);
-    char *             report = NULL;
-    char *             error = NULL;
-    rnp_result_t       ret =
-      rnp_explain_security_policy(rnp->ffi,
-                                  operation.c_str(),
-                                  algorithm.empty() ? NULL : algorithm.c_str(),
-                                  &report,
-                                  &error);
+    const std::string &algorithm = cfg.get_str(CFG_ALGORITHM);
+    std::string        curve = cfg.has(CFG_CURVE) ? cfg.get_str(CFG_CURVE) : "";
+    std::string        usage = cfg.has(CFG_USAGE) ? cfg.get_str(CFG_USAGE) : "";
+    std::string        key_usage = cfg.has(CFG_KEY_USAGE) ? cfg.get_str(CFG_KEY_USAGE) : "";
+    std::string        integrity = cfg.has(CFG_INTEGRITY) ? cfg.get_str(CFG_INTEGRITY) : "";
+    std::string        s2k_type = cfg.has(CFG_S2K_TYPE) ? cfg.get_str(CFG_S2K_TYPE) : "";
+    bool has_attrs = cfg.has(CFG_KEY_BITS) || cfg.has(CFG_CURVE) || cfg.has(CFG_KEY_VERSION) ||
+                     cfg.has(CFG_STRENGTH) || cfg.has(CFG_PQC_CATEGORY) ||
+                     cfg.has(CFG_USAGE) || cfg.has(CFG_KEY_USAGE) || cfg.has(CFG_INTEGRITY) ||
+                     cfg.has(CFG_SEIPD_VERSION) || cfg.has(CFG_S2K_TYPE) ||
+                     cfg.has(CFG_SUBJECT_S2K_ITERATIONS) || cfg.has(CFG_SUBJECT_CREATED);
+    char *       report = NULL;
+    char *       error = NULL;
+    rnp_result_t ret;
+    if (!algorithm.empty() || has_attrs) {
+        rnp_security_subject_t subject{};
+        subject.algorithm = algorithm.empty() ? NULL : algorithm.c_str();
+        subject.operation = operation.c_str();
+        subject.curve = curve.empty() ? NULL : curve.c_str();
+        subject.usage = usage.empty() ? NULL : usage.c_str();
+        subject.key_usage = key_usage.empty() ? NULL : key_usage.c_str();
+        subject.integrity = integrity.empty() ? NULL : integrity.c_str();
+        subject.s2k_type = s2k_type.empty() ? NULL : s2k_type.c_str();
+        if (algorithm.empty()) {
+            if (!integrity.empty()) {
+                subject.type = "integrity";
+            } else if (!s2k_type.empty() || cfg.has(CFG_SUBJECT_S2K_ITERATIONS)) {
+                subject.type = "s2k";
+            } else if (cfg.has(CFG_KEY_BITS) || cfg.has(CFG_CURVE) ||
+                       cfg.has(CFG_KEY_VERSION) || cfg.has(CFG_STRENGTH) ||
+                       cfg.has(CFG_PQC_CATEGORY) || !key_usage.empty()) {
+                subject.type = "public-key";
+            } else if (!usage.empty()) {
+                subject.type = "hash";
+            }
+        }
+        subject.bits =
+          cfg.has(CFG_KEY_BITS) ? static_cast<uint32_t>(cfg.get_int(CFG_KEY_BITS)) : 0;
+        subject.version =
+          cfg.has(CFG_KEY_VERSION) ? static_cast<uint32_t>(cfg.get_int(CFG_KEY_VERSION)) : 0;
+        subject.strength =
+          cfg.has(CFG_STRENGTH) ? static_cast<uint32_t>(cfg.get_int(CFG_STRENGTH)) : 0;
+        subject.pqc_category =
+          cfg.has(CFG_PQC_CATEGORY) ? static_cast<uint32_t>(cfg.get_int(CFG_PQC_CATEGORY)) : 0;
+        subject.seipd_version = cfg.has(CFG_SEIPD_VERSION) ?
+                                  static_cast<uint32_t>(cfg.get_int(CFG_SEIPD_VERSION)) :
+                                  0;
+        subject.s2k_iterations =
+          cfg.has(CFG_SUBJECT_S2K_ITERATIONS) ?
+            static_cast<uint64_t>(cfg.get_int(CFG_SUBJECT_S2K_ITERATIONS)) :
+            0;
+        subject.created = cfg.has(CFG_SUBJECT_CREATED) ?
+                            static_cast<uint64_t>(cfg.get_int(CFG_SUBJECT_CREATED)) :
+                            0;
+        ret = rnp_explain_security_policy_subject(
+          rnp->ffi, operation.c_str(), &subject, &report, &error);
+    } else {
+        ret = rnp_explain_security_policy(rnp->ffi, operation.c_str(), NULL, &report, &error);
+    }
     if (ret) {
         ERR_MSG("%s", error ? error : rnp_result_to_string(ret));
         rnp_buffer_destroy(error);

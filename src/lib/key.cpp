@@ -247,8 +247,8 @@ hash_needs_upgrade(pgp_hash_alg_t halg, const SecurityContext &ctx)
     if (halg == PGP_HASH_RIPEMD) {
         return true;
     }
-    return ctx.profile.level(FeatureType::Hash, halg, ctx.time(), SecurityAction::Any) !=
-           SecurityLevel::Default;
+    return ctx.profile.evaluate(FeatureType::Hash, halg, ctx.time(), SecurityAction::Any)
+             .verdict != SecurityVerdict::Allow;
 }
 
 static bool
@@ -463,23 +463,27 @@ key_allowed_for_op(const SecurityContext *sec_ctx, pgp_op_t op, const Key *key) 
     if (!sec_ctx) {
         return true;
     }
+    auto allowed = [&](SecurityAction action) {
+        uint32_t bits = 0;
+        if (key->material()) {
+            bits = static_cast<uint32_t>(key->material()->bits());
+        }
+        return check_public_key_subject(sec_ctx->profile,
+                                        key->alg(),
+                                        bits,
+                                        key->curve(),
+                                        static_cast<uint8_t>(key->version()),
+                                        action,
+                                        sec_ctx->time()) == SecurityVerdict::Allow;
+    };
     if (op == PGP_OP_ENCRYPT) {
-        return sec_ctx->profile.level(FeatureType::PublicKey,
-                                      key->alg(),
-                                      sec_ctx->time(),
-                                      SecurityAction::Encrypt) >= SecurityLevel::Default;
+        return allowed(SecurityAction::Encrypt);
     }
     if (op == PGP_OP_SIGN) {
-        return sec_ctx->profile.level(FeatureType::PublicKey,
-                                      key->alg(),
-                                      sec_ctx->time(),
-                                      SecurityAction::SignData) >= SecurityLevel::Default;
+        return allowed(SecurityAction::SignData);
     }
     if (op == PGP_OP_CERTIFY) {
-        return sec_ctx->profile.level(FeatureType::PublicKey,
-                                      key->alg(),
-                                      sec_ctx->time(),
-                                      SecurityAction::SignKey) >= SecurityLevel::Default;
+        return allowed(SecurityAction::SignKey);
     }
     return true;
 }
@@ -2352,7 +2356,8 @@ Key::validate_sig(SignatureInfo &          sinfo,
                   const pgp_literal_hdr_t *hdr) const noexcept
 {
     /* Validate signature itself */
-    auto res = signature_validate(*sinfo.sig, *pkt_.material, hash, ctx, hdr);
+    auto res = signature_validate(
+      *sinfo.sig, *pkt_.material, hash, ctx, hdr, static_cast<uint8_t>(pkt_.version));
     if (!sinfo.signer_valid && !valid_at(sinfo.sig->creation())) {
         RNP_LOG("invalid or untrusted key");
         res.add_error(RNP_ERROR_SIG_SIGNER_UNTRUSTED);
@@ -2419,6 +2424,9 @@ Key::validate_sig(SignatureInfo &          sinfo,
 
     for (auto &err : res.errors()) {
         sinfo.validity.add_error(err);
+    }
+    for (auto &finding : res.findings()) {
+        sinfo.validity.add_finding(finding);
     }
     sinfo.validity.mark_validated();
 }
@@ -2838,14 +2846,23 @@ Key::sign_init(RNG &                rng,
 static void
 check_key_sign_policy(const Key &signer, pgp_hash_alg_t halg, const SecurityContext &ctx)
 {
-    if (ctx.profile.hash_level(halg, ctx.time(), SecurityAction::SignKey) <
-        SecurityLevel::Default) {
+    if (check_hash_subject(
+          ctx.profile, halg, SecurityAction::SignKey, SecurityUsage::SignatureKey, ctx.time())
+          .verdict != SecurityVerdict::Allow) {
         RNP_LOG("Refusing key signature with weak hash algorithm %d", (int) halg);
         throw rnp_exception(RNP_ERROR_SIG_WEAK_HASH);
     }
-    if (ctx.profile.level(
-          FeatureType::PublicKey, signer.alg(), ctx.time(), SecurityAction::SignKey) <
-        SecurityLevel::Default) {
+    uint32_t bits = 0;
+    if (signer.material()) {
+        bits = static_cast<uint32_t>(signer.material()->bits());
+    }
+    if (check_public_key_subject(ctx.profile,
+                                 signer.alg(),
+                                 bits,
+                                 signer.curve(),
+                                 static_cast<uint8_t>(signer.version()),
+                                 SecurityAction::SignKey,
+                                 ctx.time()) != SecurityVerdict::Allow) {
         RNP_LOG("Refusing key signature with deprecated/disallowed algorithm %d",
                 (int) signer.alg());
         throw rnp_exception(RNP_ERROR_DEPRECATED_ALGORITHM);

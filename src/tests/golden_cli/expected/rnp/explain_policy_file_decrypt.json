@@ -3,11 +3,13 @@
   "stdout": [
     "operation: decrypt",
     "time: 1800000000",
+    "subject: cipher CAST5 bits=128 strength=128",
     "algorithm: CAST5",
     "type: cipher",
     "decision: rejected",
+    "verdict: deny",
     "level: prohibited",
-    "rule: cipher CAST5 action=decrypt level=prohibited from=0 override=no",
+    "rule: cipher CAST5 action=decrypt verdict=deny level=prohibited from=0 override=no",
     "origin: policy-file",
     "source: policy.json",
     ""

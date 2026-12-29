@@ -486,6 +486,42 @@ handle_rnp_option(cli::RnpOptions &opts, const cli::ParsedOption &parsed)
     case cli::RNP_OPT_ALGORITHM:
         opts.algorithm = parsed.value;
         return 0;
+    case cli::RNP_OPT_KEY_BITS:
+        opts.key_bits = parsed.int_value;
+        return 0;
+    case cli::RNP_OPT_CURVE:
+        opts.curve = parsed.value;
+        return 0;
+    case cli::RNP_OPT_KEY_VERSION:
+        opts.key_version = parsed.int_value;
+        return 0;
+    case cli::RNP_OPT_STRENGTH:
+        opts.strength = parsed.int_value;
+        return 0;
+    case cli::RNP_OPT_PQC_CATEGORY:
+        opts.pqc_category = parsed.int_value;
+        return 0;
+    case cli::RNP_OPT_USAGE:
+        opts.usage = parsed.value;
+        return 0;
+    case cli::RNP_OPT_KEY_USAGE:
+        opts.key_usage = parsed.value;
+        return 0;
+    case cli::RNP_OPT_INTEGRITY:
+        opts.integrity = parsed.value;
+        return 0;
+    case cli::RNP_OPT_SEIPD_VERSION:
+        opts.seipd_version = parsed.int_value;
+        return 0;
+    case cli::RNP_OPT_S2K_TYPE:
+        opts.s2k_type = parsed.value;
+        return 0;
+    case cli::RNP_OPT_SUBJECT_S2K_ITERATIONS:
+        opts.subject_s2k_iterations = parsed.int_value;
+        return 0;
+    case cli::RNP_OPT_SUBJECT_CREATED:
+        opts.subject_created = parsed.int_value;
+        return 0;
     case cli::RNP_OPT_S2K_ITER:
         opts.s2k_iter = parsed.int_value;
         return 0;
@@ -679,6 +715,42 @@ rnp_options_to_cfg(const cli::RnpOptions &opts, rnp_cfg &cfg)
     }
     if (opts.algorithm.present()) {
         cfg.set_str(CFG_ALGORITHM, opts.algorithm.value());
+    }
+    if (opts.key_bits.present()) {
+        cfg.set_int(CFG_KEY_BITS, opts.key_bits.value());
+    }
+    if (opts.curve.present()) {
+        cfg.set_str(CFG_CURVE, opts.curve.value());
+    }
+    if (opts.key_version.present()) {
+        cfg.set_int(CFG_KEY_VERSION, opts.key_version.value());
+    }
+    if (opts.strength.present()) {
+        cfg.set_int(CFG_STRENGTH, opts.strength.value());
+    }
+    if (opts.pqc_category.present()) {
+        cfg.set_int(CFG_PQC_CATEGORY, opts.pqc_category.value());
+    }
+    if (opts.usage.present()) {
+        cfg.set_str(CFG_USAGE, opts.usage.value());
+    }
+    if (opts.key_usage.present()) {
+        cfg.set_str(CFG_KEY_USAGE, opts.key_usage.value());
+    }
+    if (opts.integrity.present()) {
+        cfg.set_str(CFG_INTEGRITY, opts.integrity.value());
+    }
+    if (opts.seipd_version.present()) {
+        cfg.set_int(CFG_SEIPD_VERSION, opts.seipd_version.value());
+    }
+    if (opts.s2k_type.present()) {
+        cfg.set_str(CFG_S2K_TYPE, opts.s2k_type.value());
+    }
+    if (opts.subject_s2k_iterations.present()) {
+        cfg.set_int(CFG_SUBJECT_S2K_ITERATIONS, opts.subject_s2k_iterations.value());
+    }
+    if (opts.subject_created.present()) {
+        cfg.set_int(CFG_SUBJECT_CREATED, opts.subject_created.value());
     }
     if (opts.coredumps) {
         cfg.set_bool(CFG_COREDUMPS, true);

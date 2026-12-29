@@ -25,8 +25,11 @@
  */
 
 #include "sec_policy.hpp"
+#include "sec_strength.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <set>
@@ -36,6 +39,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "config.h"
 #include "crypto/alg_registry.h"
 #include "env-utils.h"
 #include "file-utils.h"
@@ -51,6 +55,9 @@ const size_t MAX_POLICY_FILE_SIZE = 1024 * 1024;
 
 thread_local std::string last_policy_error;
 
+constexpr int CURVE_ED448_COMPAT = 11;
+constexpr int CURVE_448_COMPAT = 12;
+
 } // namespace
 
 const std::string &
@@ -61,67 +68,16 @@ last_security_policy_error() noexcept
 
 namespace {
 
-const registry::AlgInfo *
-find_policy_algorithm(const std::string &name)
+std::string
+normalize_name(const std::string &value)
 {
-    const registry::AlgInfo *info = registry::find(name.c_str());
-    if (info) {
-        return info;
-    }
-    size_t                   count = 0;
-    const registry::AlgInfo *algs = registry::algorithms(&count);
-    for (size_t i = 0; i < count; i++) {
-        if (str_case_eq(algs[i].name, name.c_str())) {
-            return &algs[i];
+    std::string out;
+    for (unsigned char c : value) {
+        if (std::isalnum(c)) {
+            out.push_back(static_cast<char>(std::tolower(c)));
         }
     }
-    return NULL;
-}
-
-bool
-alg_type_to_feature(registry::AlgType atype, FeatureType &type) noexcept
-{
-    switch (atype) {
-    case registry::AlgType::Hash:
-        type = FeatureType::Hash;
-        return true;
-    case registry::AlgType::SymmetricCipher:
-        type = FeatureType::Cipher;
-        return true;
-    case registry::AlgType::PublicKey:
-    case registry::AlgType::Kem:
-        type = FeatureType::PublicKey;
-        return true;
-    case registry::AlgType::Aead:
-        return false;
-    }
-    return false;
-}
-
-int
-feature_value_for_algorithm(const registry::AlgInfo &info) noexcept
-{
-    int feature = registry::primary_id(info);
-    if ((info.type == registry::AlgType::PublicKey || info.type == registry::AlgType::Kem) &&
-        (feature == 0) && (strcmp(info.name, RNP_ALGNAME_PERSISTENT_SYMMETRIC) == 0)) {
-        feature = PGP_PKA_PERSISTENT_SYMMETRIC;
-    }
-    return feature;
-}
-
-const char *
-algorithm_name_for_feature(FeatureType type, int feature)
-{
-    switch (type) {
-    case FeatureType::Hash:
-        return registry::name_by_id(registry::AlgType::Hash, static_cast<unsigned>(feature));
-    case FeatureType::Cipher:
-        return registry::name_by_id(registry::AlgType::SymmetricCipher,
-                                    static_cast<unsigned>(feature));
-    case FeatureType::PublicKey:
-        return registry::pk_name_by_id(static_cast<unsigned>(feature));
-    }
-    return NULL;
+    return out;
 }
 
 bool
@@ -142,6 +98,30 @@ get_uint_field(const nlohmann::ordered_json &value, uint64_t &result)
     return false;
 }
 
+const std::string &
+kind_name_for_error(const nlohmann::ordered_json &item)
+{
+    static const std::string empty;
+    if (item.count("type") && item["type"].is_string()) {
+        return item["type"].get_ref<const std::string &>();
+    }
+    if (item.count("kind") && item["kind"].is_string()) {
+        return item["kind"].get_ref<const std::string &>();
+    }
+    return empty;
+}
+
+bool
+get_u32_field(const nlohmann::ordered_json &value, uint32_t &result)
+{
+    uint64_t u64 = 0;
+    if (!get_uint_field(value, u64) || (u64 > UINT32_MAX)) {
+        return false;
+    }
+    result = static_cast<uint32_t>(u64);
+    return true;
+}
+
 std::string
 trim_copy(const std::string &value)
 {
@@ -158,15 +138,92 @@ trim_copy(const std::string &value)
     return value.substr(start, end - start);
 }
 
+bool
+parse_policy_curve(const std::string &name, int &curve)
+{
+    std::string norm = normalize_name(name);
+    static const struct {
+        const char *norm;
+        int         id;
+    } curves[] = {
+      {"nistp256", PGP_CURVE_NIST_P_256},   {"p256", PGP_CURVE_NIST_P_256},
+      {"secp256r1", PGP_CURVE_NIST_P_256},  {"prime256v1", PGP_CURVE_NIST_P_256},
+      {"nistp384", PGP_CURVE_NIST_P_384},   {"p384", PGP_CURVE_NIST_P_384},
+      {"secp384r1", PGP_CURVE_NIST_P_384},  {"nistp521", PGP_CURVE_NIST_P_521},
+      {"p521", PGP_CURVE_NIST_P_521},       {"secp521r1", PGP_CURVE_NIST_P_521},
+      {"ed25519", PGP_CURVE_ED25519},       {"curve25519", PGP_CURVE_25519},
+      {"x25519", PGP_CURVE_25519},          {"brainpool256r1", PGP_CURVE_BP256},
+      {"brainpoolp256r1", PGP_CURVE_BP256}, {"brainpool384r1", PGP_CURVE_BP384},
+      {"brainpoolp384r1", PGP_CURVE_BP384}, {"brainpool512r1", PGP_CURVE_BP512},
+      {"brainpoolp512r1", PGP_CURVE_BP512}, {"secp256k1", PGP_CURVE_P256K1},
+      {"sm2p256", PGP_CURVE_SM2_P_256},     {"sm2", PGP_CURVE_SM2_P_256},
+      {"ed448", CURVE_ED448_COMPAT},        {"curve448", CURVE_448_COMPAT},
+      {"x448", CURVE_448_COMPAT},
+    };
+    for (const auto &entry : curves) {
+        if (norm == entry.norm) {
+            curve = entry.id;
+            return true;
+        }
+    }
+    return false;
+}
+
+const char *
+policy_curve_name(int curve)
+{
+    switch (curve) {
+    case PGP_CURVE_NIST_P_256:
+        return "NIST P-256";
+    case PGP_CURVE_NIST_P_384:
+        return "NIST P-384";
+    case PGP_CURVE_NIST_P_521:
+        return "NIST P-521";
+    case PGP_CURVE_ED25519:
+        return "Ed25519";
+    case PGP_CURVE_25519:
+        return "Curve25519";
+    case PGP_CURVE_BP256:
+        return "brainpoolP256r1";
+    case PGP_CURVE_BP384:
+        return "brainpoolP384r1";
+    case PGP_CURVE_BP512:
+        return "brainpoolP512r1";
+    case PGP_CURVE_P256K1:
+        return "secp256k1";
+    case PGP_CURVE_SM2_P_256:
+        return "SM2 P-256";
+    case CURVE_ED448_COMPAT:
+        return "Ed448";
+    case CURVE_448_COMPAT:
+        return "Curve448";
+    default:
+        return "unknown";
+    }
+}
+
 } // namespace
 
-rnp_result_t
-parse_security_policy_json(const std::string &        json_text,
-                           RuleOrigin                 origin,
-                           const std::string &        source,
-                           std::vector<SecurityRule> &rules,
-                           std::string &              error)
+bool
+parse_policy_curve_name(const std::string &name, int &curve)
 {
+    return parse_policy_curve(name, curve);
+}
+
+const char *
+policy_curve_display_name(int curve)
+{
+    return policy_curve_name(curve);
+}
+
+rnp_result_t
+parse_security_policy_json(const std::string &   json_text,
+                           RuleOrigin            origin,
+                           const std::string &   source,
+                           ParsedSecurityPolicy &parsed,
+                           std::string &         error)
+{
+    parsed = ParsedSecurityPolicy();
     nlohmann::ordered_json doc;
     try {
         doc = nlohmann::ordered_json::parse(json_text);
@@ -178,18 +235,98 @@ parse_security_policy_json(const std::string &        json_text,
         error = "policy must be a JSON object";
         return RNP_ERROR_BAD_FORMAT;
     }
-    for (auto it = doc.begin(); it != doc.end(); ++it) {
-        if ((it.key() != "version") && (it.key() != "rules")) {
-            error = "unknown top-level field '" + it.key() + "'";
+    uint64_t version = 1;
+    if (doc.count("version")) {
+        if (!get_uint_field(doc["version"], version) || ((version != 1) && (version != 2))) {
+            error = "unsupported policy version (expected 1 or 2)";
             return RNP_ERROR_BAD_PARAMETERS;
         }
     }
-    if (doc.count("version")) {
-        uint64_t version = 0;
-        if (!get_uint_field(doc["version"], version) || (version != 1)) {
-            error = "unsupported policy version (expected 1)";
+    const bool v2 = version >= 2;
+
+    std::set<std::string> ignored_fields;
+    std::set<std::string> ignored_algorithms;
+    if (doc.count("ignore")) {
+        if (!v2) {
+            error = "unknown top-level field 'ignore'";
             return RNP_ERROR_BAD_PARAMETERS;
         }
+        const auto &ign = doc["ignore"];
+        if (ign.is_array()) {
+            for (const auto &item : ign) {
+                if (!item.is_string()) {
+                    error = "'ignore' entries must be strings";
+                    return RNP_ERROR_BAD_PARAMETERS;
+                }
+                ignored_fields.insert(item.get_ref<const std::string &>());
+            }
+        } else if (ign.is_object()) {
+            for (auto it = ign.begin(); it != ign.end(); ++it) {
+                if ((it.key() != "fields") && (it.key() != "algorithms")) {
+                    error = "unknown field in 'ignore': '" + it.key() + "'";
+                    return RNP_ERROR_BAD_PARAMETERS;
+                }
+                if (!it.value().is_array()) {
+                    error = "'ignore." + it.key() + "' must be an array of strings";
+                    return RNP_ERROR_BAD_PARAMETERS;
+                }
+                for (const auto &item : it.value()) {
+                    if (!item.is_string()) {
+                        error = "'ignore." + it.key() + "' entries must be strings";
+                        return RNP_ERROR_BAD_PARAMETERS;
+                    }
+                    if (it.key() == "fields") {
+                        ignored_fields.insert(item.get_ref<const std::string &>());
+                    } else {
+                        ignored_algorithms.insert(item.get_ref<const std::string &>());
+                    }
+                }
+            }
+        } else {
+            error = "'ignore' must be an array or an object";
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+    }
+
+    for (auto it = doc.begin(); it != doc.end(); ++it) {
+        const std::string &key = it.key();
+        if ((key == "version") || (key == "rules")) {
+            continue;
+        }
+        if (v2 &&
+            ((key == "default_verdict") || (key == "evaluation_time") || (key == "ignore"))) {
+            continue;
+        }
+        if (v2 && ignored_fields.count(key)) {
+            parsed.ignored.push_back(key);
+            continue;
+        }
+        error = "unknown top-level field '" + key + "'";
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    if (v2 && doc.count("default_verdict")) {
+        if (!doc["default_verdict"].is_string()) {
+            error = "'default_verdict' must be a string";
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+        const std::string &name = doc["default_verdict"].get_ref<const std::string &>();
+        if (!parse_security_verdict(name.c_str(), parsed.default_verdict)) {
+            error = "unknown default_verdict '" + name + "'";
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+        parsed.has_default_verdict = true;
+    }
+    if (v2 && doc.count("evaluation_time")) {
+        if (!doc["evaluation_time"].is_string()) {
+            error = "'evaluation_time' must be a string";
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+        const std::string &name = doc["evaluation_time"].get_ref<const std::string &>();
+        if (!parse_security_eval_time(name.c_str(), parsed.eval_time)) {
+            error = "unknown evaluation_time '" + name + "' (expected operation or creation)";
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+        parsed.has_eval_time = true;
     }
     if (!doc.count("rules")) {
         error = "missing 'rules' array";
@@ -201,7 +338,24 @@ parse_security_policy_json(const std::string &        json_text,
         return RNP_ERROR_BAD_PARAMETERS;
     }
 
-    std::vector<SecurityRule> parsed;
+    auto field_allowed_v1 = [](const std::string &key) {
+        return (key == "type") || (key == "algorithm") || (key == "action") ||
+               (key == "level") || (key == "from") || (key == "override");
+    };
+    auto field_allowed_v2 = [&field_allowed_v1](const std::string &key) {
+        return field_allowed_v1(key) || (key == "verdict") || (key == "until") ||
+               (key == "min_bits") || (key == "max_bits") || (key == "bits_lt") ||
+               (key == "bits_gt") || (key == "bits_le") || (key == "bits_ge") ||
+               (key == "min_strength") || (key == "max_strength") || (key == "curve") ||
+               (key == "version") || (key == "pqc_category") || (key == "pqc_class") ||
+               (key == "kind") || (key == "mode") || (key == "usage") ||
+               (key == "key_usage") || (key == "integrity") || (key == "seipd_version") ||
+               (key == "s2k_type") || (key == "min_s2k_iterations") ||
+               (key == "max_s2k_iterations") || (key == "created_before") ||
+               (key == "created_after");
+    };
+
+    std::vector<SecurityRule> rules;
     size_t                    index = 0;
     for (const auto &item : json_rules) {
         index++;
@@ -210,47 +364,110 @@ parse_security_policy_json(const std::string &        json_text,
             error = prefix + "rule must be a JSON object";
             return RNP_ERROR_BAD_PARAMETERS;
         }
+        bool skip_rule = false;
         for (auto it = item.begin(); it != item.end(); ++it) {
             const std::string &key = it.key();
-            if ((key != "type") && (key != "algorithm") && (key != "action") &&
-                (key != "level") && (key != "from") && (key != "override")) {
-                error = prefix + "unknown field '" + key + "'";
+            if (v2 ? field_allowed_v2(key) : field_allowed_v1(key)) {
+                continue;
+            }
+            if (v2 && ignored_fields.count(key)) {
+                parsed.ignored.push_back(prefix + "field " + key);
+                continue;
+            }
+            error = prefix + "unknown field '" + key + "'";
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+        if (item.count("algorithm")) {
+            if (!item["algorithm"].is_string() ||
+                item["algorithm"].get_ref<const std::string &>().empty()) {
+                error = prefix + "missing or invalid 'algorithm'";
                 return RNP_ERROR_BAD_PARAMETERS;
             }
-        }
-        if (!item.count("algorithm") || !item["algorithm"].is_string() ||
-            item["algorithm"].get_ref<const std::string &>().empty()) {
+        } else if (!v2) {
             error = prefix + "missing or invalid 'algorithm'";
             return RNP_ERROR_BAD_PARAMETERS;
         }
-        const std::string &      alg_name = item["algorithm"].get_ref<const std::string &>();
-        const registry::AlgInfo *info = find_policy_algorithm(alg_name);
-        if (!info) {
-            error = prefix + "unknown algorithm '" + alg_name + "'";
-            return RNP_ERROR_BAD_PARAMETERS;
+
+        const std::string *alg_name = nullptr;
+        if (item.count("algorithm")) {
+            alg_name = &item["algorithm"].get_ref<const std::string &>();
         }
-        FeatureType alg_type;
-        if (!alg_type_to_feature(info->type, alg_type)) {
-            error = prefix + "algorithm '" + alg_name + "' cannot be used in a security rule";
-            return RNP_ERROR_BAD_PARAMETERS;
+        FeatureType alg_type = FeatureType::Any;
+        int         alg_value = -1;
+        std::string canonical_alg;
+        if (alg_name) {
+            if (!resolve_policy_algorithm(*alg_name, alg_type, alg_value, canonical_alg)) {
+                if (v2 && ignored_algorithms.count(*alg_name)) {
+                    parsed.ignored.push_back(prefix + "algorithm " + *alg_name);
+                    continue;
+                }
+                error = prefix + "unknown algorithm '" + *alg_name + "'";
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
         }
+
+        FeatureType rule_type = alg_type;
+        FeatureType declared_type = FeatureType::Any;
+        bool        has_declared = false;
+        if (item.count("kind")) {
+            if (!item["kind"].is_string()) {
+                error = prefix + "'kind' must be a string";
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+            const std::string &kind_name = item["kind"].get_ref<const std::string &>();
+            if (!parse_feature_type(kind_name.c_str(), declared_type)) {
+                error = prefix + "unknown kind '" + kind_name + "'";
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+            has_declared = true;
+        }
+        int           s2k_from_type = -1;
+        IntegrityMode integrity_from_type = IntegrityMode::Any;
         if (item.count("type")) {
             if (!item["type"].is_string()) {
                 error = prefix + "'type' must be a string";
                 return RNP_ERROR_BAD_PARAMETERS;
             }
             const std::string &type_name = item["type"].get_ref<const std::string &>();
-            FeatureType        declared;
-            if (!parse_feature_type(type_name.c_str(), declared)) {
+            FeatureType        parsed_type;
+            if (parse_feature_type(type_name.c_str(), parsed_type)) {
+                if (has_declared && (declared_type != FeatureType::Any) &&
+                    (parsed_type != FeatureType::Any) && (parsed_type != declared_type)) {
+                    error = prefix + "'kind' and 'type' disagree";
+                    return RNP_ERROR_BAD_PARAMETERS;
+                }
+                if (!has_declared) {
+                    declared_type = parsed_type;
+                    has_declared = true;
+                }
+            } else if (v2 && has_declared && (declared_type == FeatureType::S2k)) {
+                if (!parse_s2k_type(type_name.c_str(), s2k_from_type)) {
+                    error = prefix + "unknown type '" + type_name + "'";
+                    return RNP_ERROR_BAD_PARAMETERS;
+                }
+            } else if (v2 && has_declared && (declared_type == FeatureType::Integrity)) {
+                if (!parse_integrity_mode(type_name.c_str(), integrity_from_type) ||
+                    (integrity_from_type == IntegrityMode::Any)) {
+                    error = prefix + "unknown type '" + type_name + "'";
+                    return RNP_ERROR_BAD_PARAMETERS;
+                }
+            } else {
                 error = prefix + "unknown type '" + type_name + "'";
                 return RNP_ERROR_BAD_PARAMETERS;
             }
-            if (declared != alg_type) {
-                error = prefix + "type '" + type_name + "' does not match algorithm '" +
-                        alg_name + "'";
-                return RNP_ERROR_BAD_PARAMETERS;
+        }
+        if (has_declared) {
+            if (alg_name) {
+                if ((declared_type != FeatureType::Any) && (declared_type != alg_type)) {
+                    error = prefix + "type '" + kind_name_for_error(item) +
+                            "' does not match algorithm '" + *alg_name + "'";
+                    return RNP_ERROR_BAD_PARAMETERS;
+                }
+            } else {
+                rule_type = declared_type;
             }
         }
+
         SecurityAction action = SecurityAction::Any;
         if (item.count("action")) {
             if (!item["action"].is_string()) {
@@ -263,20 +480,88 @@ parse_security_policy_json(const std::string &        json_text,
                 return RNP_ERROR_BAD_PARAMETERS;
             }
         }
-        if (!item.count("level") || !item["level"].is_string()) {
+
+        bool            has_level = item.count("level") > 0;
+        bool            has_verdict = v2 && item.count("verdict") > 0;
+        SecurityLevel   level = SecurityLevel::Insecure;
+        SecurityVerdict verdict = SecurityVerdict::Deny;
+        if (has_level) {
+            if (!item["level"].is_string()) {
+                error = prefix + "missing or invalid 'level'";
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+            const std::string &level_name = item["level"].get_ref<const std::string &>();
+            if (!parse_security_level(level_name.c_str(), level)) {
+                error = prefix + "unknown level '" + level_name + "'";
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+        }
+        if (has_verdict) {
+            if (!item["verdict"].is_string()) {
+                error = prefix + "'verdict' must be a string";
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+            const std::string &verdict_name = item["verdict"].get_ref<const std::string &>();
+            if (!parse_security_verdict(verdict_name.c_str(), verdict)) {
+                error = prefix + "unknown verdict '" + verdict_name + "'";
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+        }
+        if (!has_level && !has_verdict) {
             error = prefix + "missing or invalid 'level'";
             return RNP_ERROR_BAD_PARAMETERS;
         }
-        SecurityLevel      level = SecurityLevel::Default;
-        const std::string &level_name = item["level"].get_ref<const std::string &>();
-        if (!parse_security_level(level_name.c_str(), level)) {
-            error = prefix + "unknown level '" + level_name + "'";
-            return RNP_ERROR_BAD_PARAMETERS;
+        if (has_level && has_verdict) {
+            bool consistent = true;
+            if ((level == SecurityLevel::Default) && (verdict != SecurityVerdict::Allow)) {
+                consistent = false;
+            }
+            if ((level == SecurityLevel::Disabled) && (verdict != SecurityVerdict::Deny)) {
+                consistent = false;
+            }
+            if ((level == SecurityLevel::Insecure) && (verdict == SecurityVerdict::Allow)) {
+                consistent = false;
+            }
+            if (!consistent) {
+                error = prefix + "verdict '" + security_verdict_name(verdict) +
+                        "' is inconsistent with level '" + security_level_name(level) + "'";
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
         }
+        if (!has_level && has_verdict) {
+            switch (verdict) {
+            case SecurityVerdict::Allow:
+                level = SecurityLevel::Default;
+                break;
+            case SecurityVerdict::Warn:
+            case SecurityVerdict::Deny:
+                level = SecurityLevel::Insecure;
+                break;
+            }
+        }
+        if (!has_verdict) {
+            verdict = verdict_from_level(level);
+        }
+
         uint64_t from = 0;
         if (item.count("from") && !get_uint_field(item["from"], from)) {
             error = prefix + "'from' must be a non-negative integer";
             return RNP_ERROR_BAD_PARAMETERS;
+        }
+        uint64_t until = 0;
+        if (item.count("until")) {
+            if (!v2) {
+                error = prefix + "unknown field 'until'";
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+            if (!get_uint_field(item["until"], until)) {
+                error = prefix + "'until' must be a non-negative integer";
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+            if (until && (until <= from)) {
+                error = prefix + "'until' must be greater than 'from'";
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
         }
         bool is_override = false;
         if (item.count("override")) {
@@ -286,22 +571,208 @@ parse_security_policy_json(const std::string &        json_text,
             }
             is_override = item["override"].get<bool>();
         }
-        SecurityRule rule(alg_type, feature_value_for_algorithm(*info), level, from, action);
+
+        SecurityRule rule(rule_type, alg_value, level, from, action);
+        rule.verdict = verdict;
+        rule.until = until;
         rule.override = is_override;
         rule.origin = origin;
         rule.source = source;
-        parsed.push_back(rule);
+        if (s2k_from_type >= 0) {
+            rule.s2k_type = static_cast<uint8_t>(s2k_from_type);
+        }
+        if (integrity_from_type != IntegrityMode::Any) {
+            rule.integrity = integrity_from_type;
+        }
+
+        auto get_opt_u32 = [&](const char *field, uint32_t &value) -> bool {
+            if (!item.count(field)) {
+                return true;
+            }
+            if (!get_u32_field(item[field], value)) {
+                error = prefix + "'" + field + "' must be a non-negative integer";
+                return false;
+            }
+            return true;
+        };
+        auto get_opt_u64 = [&](const char *field, uint64_t &value) -> bool {
+            if (!item.count(field)) {
+                return true;
+            }
+            if (!get_uint_field(item[field], value)) {
+                error = prefix + "'" + field + "' must be a non-negative integer";
+                return false;
+            }
+            return true;
+        };
+        auto get_opt_str = [&](const char *field, std::string &value) -> bool {
+            if (!item.count(field)) {
+                return true;
+            }
+            if (!item[field].is_string()) {
+                error = prefix + "'" + std::string(field) + "' must be a string";
+                return false;
+            }
+            value = item[field].get_ref<const std::string &>();
+            return true;
+        };
+
+        if (!get_opt_u32("min_bits", rule.min_bits) ||
+            !get_opt_u32("max_bits", rule.max_bits) || !get_opt_u32("bits_lt", rule.bits_lt) ||
+            !get_opt_u32("bits_gt", rule.bits_gt) ||
+            !get_opt_u32("min_strength", rule.min_strength) ||
+            !get_opt_u32("max_strength", rule.max_strength) ||
+            !get_opt_u64("min_s2k_iterations", rule.min_s2k_iterations) ||
+            !get_opt_u64("max_s2k_iterations", rule.max_s2k_iterations) ||
+            !get_opt_u64("created_before", rule.created_before) ||
+            !get_opt_u64("created_after", rule.created_after)) {
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+        uint32_t tmp = 0;
+        if (v2 && item.count("bits_le")) {
+            if (!get_u32_field(item["bits_le"], tmp)) {
+                error = prefix + "'bits_le' must be a non-negative integer";
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+            rule.max_bits = tmp;
+        }
+        if (v2 && item.count("bits_ge")) {
+            if (!get_u32_field(item["bits_ge"], tmp)) {
+                error = prefix + "'bits_ge' must be a non-negative integer";
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+            rule.min_bits = tmp;
+        }
+        if (item.count("curve")) {
+            std::string curve_str;
+            if (!get_opt_str("curve", curve_str)) {
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+            if (!parse_policy_curve(curve_str, rule.curve)) {
+                error = prefix + "unknown curve '" + curve_str + "'";
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+        }
+        if (item.count("version")) {
+            uint32_t v = 0;
+            if (!get_u32_field(item["version"], v) || ((v != 4) && (v != 6))) {
+                error = prefix + "'version' must be 4 or 6";
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+            rule.key_version = static_cast<uint8_t>(v);
+        }
+        if (item.count("pqc_category")) {
+            uint32_t v = 0;
+            if (!get_u32_field(item["pqc_category"], v) || (v > 5)) {
+                error = prefix + "'pqc_category' must be between 0 and 5";
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+            rule.pqc_category = static_cast<uint8_t>(v);
+        }
+        if (item.count("seipd_version")) {
+            uint32_t v = 0;
+            if (!get_u32_field(item["seipd_version"], v) || ((v != 1) && (v != 2))) {
+                error = prefix + "'seipd_version' must be 1 or 2";
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+            rule.seipd_version = static_cast<uint8_t>(v);
+        }
+        if (item.count("pqc_class")) {
+            std::string s;
+            if (!get_opt_str("pqc_class", s)) {
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+            if (!parse_pqc_class(s.c_str(), rule.pqc_class)) {
+                error = prefix + "unknown pqc_class '" + s + "'";
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+        }
+        if (item.count("usage")) {
+            std::string s;
+            if (!get_opt_str("usage", s)) {
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+            if (!parse_security_usage(s.c_str(), rule.usage)) {
+                error = prefix + "unknown usage '" + s + "'";
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+        }
+        if (item.count("key_usage")) {
+            std::string s;
+            if (!get_opt_str("key_usage", s)) {
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+            if (!parse_key_usage(s.c_str(), rule.key_usage)) {
+                error = prefix + "unknown key_usage '" + s + "'";
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+        }
+        if (item.count("integrity")) {
+            std::string s;
+            if (!get_opt_str("integrity", s)) {
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+            if (!parse_integrity_mode(s.c_str(), rule.integrity) ||
+                (rule.integrity == IntegrityMode::Any)) {
+                error = prefix + "unknown integrity mode '" + s + "'";
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+        }
+        if (item.count("mode")) {
+            std::string s;
+            if (!get_opt_str("mode", s)) {
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+            IntegrityMode mode = IntegrityMode::Any;
+            if (!parse_integrity_mode(s.c_str(), mode) || (mode == IntegrityMode::Any)) {
+                error = prefix + "unknown mode '" + s + "'";
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+            rule.integrity = mode;
+        }
+        if (item.count("s2k_type")) {
+            std::string s;
+            if (!get_opt_str("s2k_type", s)) {
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+            int s2k = 0;
+            if (!parse_s2k_type(s.c_str(), s2k)) {
+                error = prefix + "unknown s2k_type '" + s + "'";
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+            rule.s2k_type = static_cast<uint8_t>(s2k);
+        }
+        if (!skip_rule) {
+            rules.push_back(rule);
+        }
     }
-    rules.insert(rules.end(), parsed.begin(), parsed.end());
+    parsed.rules.insert(parsed.rules.end(), rules.begin(), rules.end());
     return RNP_SUCCESS;
 }
 
 rnp_result_t
-load_security_policy_file(const std::string &        path,
-                          RuleOrigin                 origin,
-                          std::vector<SecurityRule> &rules,
-                          std::string &              error)
+parse_security_policy_json(const std::string &        json,
+                           RuleOrigin                 origin,
+                           const std::string &        source,
+                           std::vector<SecurityRule> &rules,
+                           std::string &              error)
 {
+    ParsedSecurityPolicy parsed;
+    rnp_result_t         ret = parse_security_policy_json(json, origin, source, parsed, error);
+    if (ret) {
+        return ret;
+    }
+    rules.insert(rules.end(), parsed.rules.begin(), parsed.rules.end());
+    return RNP_SUCCESS;
+}
+
+rnp_result_t
+load_security_policy_file(const std::string &   path,
+                          RuleOrigin            origin,
+                          ParsedSecurityPolicy &parsed,
+                          std::string &         error)
+{
+    parsed = ParsedSecurityPolicy();
     if (path.empty()) {
         error = "policy file path is empty";
         return RNP_ERROR_BAD_PARAMETERS;
@@ -333,11 +804,40 @@ load_security_policy_file(const std::string &        path,
         error = "cannot read policy file '" + path + "'";
         return RNP_ERROR_READ;
     }
-    rnp_result_t ret = parse_security_policy_json(contents, origin, path, rules, error);
+    rnp_result_t ret = parse_security_policy_json(contents, origin, path, parsed, error);
     if (ret) {
         error = "policy file '" + path + "': " + error;
     }
     return ret;
+}
+
+rnp_result_t
+load_security_policy_file(const std::string &        path,
+                          RuleOrigin                 origin,
+                          std::vector<SecurityRule> &rules,
+                          std::string &              error)
+{
+    ParsedSecurityPolicy parsed;
+    rnp_result_t         ret = load_security_policy_file(path, origin, parsed, error);
+    if (ret) {
+        return ret;
+    }
+    rules.insert(rules.end(), parsed.rules.begin(), parsed.rules.end());
+    return RNP_SUCCESS;
+}
+
+void
+apply_parsed_security_policy(SecurityProfile &profile, const ParsedSecurityPolicy &parsed)
+{
+    if (parsed.has_default_verdict) {
+        profile.set_default_verdict(parsed.default_verdict);
+    }
+    if (parsed.has_eval_time) {
+        profile.set_evaluation_time(parsed.eval_time);
+    }
+    for (const auto &rule : parsed.rules) {
+        profile.add_rule(rule);
+    }
 }
 
 bool
@@ -390,54 +890,40 @@ resolve_policy_algorithm(const std::string &algorithm,
                          int &              value,
                          std::string &      canonical)
 {
-    const registry::AlgInfo *info = find_policy_algorithm(algorithm);
-    if (!info || !alg_type_to_feature(info->type, type)) {
+    FeatureType resolved_type;
+    std::string resolved_name;
+    int feature = strength_algorithm_feature(algorithm.c_str(), resolved_type, resolved_name);
+    if (!feature) {
         return false;
     }
-    value = feature_value_for_algorithm(*info);
-    canonical = info->name;
+    type = resolved_type;
+    value = feature;
+    canonical = resolved_name;
+    return true;
+}
+
+bool
+resolve_policy_subject_algorithm(const std::string &algorithm,
+                                 SecuritySubject &  subject,
+                                 std::string &      canonical)
+{
+    FeatureType type;
+    int         value = 0;
+    if (!resolve_policy_algorithm(algorithm, type, value, canonical)) {
+        return false;
+    }
+    subject.type = type;
+    subject.feature = value;
+    subject.algorithm_name = canonical;
     return true;
 }
 
 namespace {
 
-struct ExplainRow {
-    FeatureType    type;
-    std::string    algorithm;
-    SecurityAction action;
-    SecurityLevel  level;
-    uint64_t       from;
-    bool           override;
-    RuleOrigin     origin;
-    std::string    source;
-    int            canonical_feature;
-};
-
 bool
-explain_row_less(const ExplainRow &a, const ExplainRow &b)
+explain_row_less(const std::string &a, const std::string &b)
 {
-    if (a.type != b.type) {
-        return static_cast<int>(a.type) < static_cast<int>(b.type);
-    }
-    if (a.algorithm != b.algorithm) {
-        return a.algorithm < b.algorithm;
-    }
-    if (a.action != b.action) {
-        return static_cast<int>(a.action) < static_cast<int>(b.action);
-    }
-    if (a.from != b.from) {
-        return a.from < b.from;
-    }
-    if (a.level != b.level) {
-        return static_cast<int>(a.level) < static_cast<int>(b.level);
-    }
-    if (a.origin != b.origin) {
-        return static_cast<int>(a.origin) < static_cast<int>(b.origin);
-    }
-    if (a.source != b.source) {
-        return a.source < b.source;
-    }
-    return a.override < b.override;
+    return a < b;
 }
 
 const char *
@@ -447,25 +933,108 @@ source_or_dash(const std::string &source)
 }
 
 void
-append_rule_line(std::ostringstream &out,
-                 const char *        indent,
-                 FeatureType         type,
-                 const std::string & algorithm,
-                 SecurityAction      action,
-                 SecurityLevel       level,
-                 uint64_t            from,
-                 bool                override,
-                 RuleOrigin          origin,
-                 const std::string & source)
+append_decision_report(std::ostringstream &   out,
+                       const SecurityProfile &profile,
+                       uint64_t               time,
+                       const std::string &    canonical_operation,
+                       SecuritySubject &      subject)
 {
-    out << indent << feature_type_name(type) << " " << algorithm
-        << " action=" << security_action_name(action)
-        << " level=" << security_level_name(level) << " from=" << from
-        << " override=" << (override ? "yes" : "no") << " origin=" << rule_origin_name(origin)
-        << " source=" << source_or_dash(source);
+    normalize_security_subject(subject);
+    SecurityDecision    decision = profile.evaluate(subject, time);
+    const SecurityRule *rule = decision.matched ? profile.find_rule(subject, time) : nullptr;
+    out << "operation: " << canonical_operation << "\n";
+    out << "time: " << time << "\n";
+    std::string subject_text;
+    if (!subject.algorithm_name.empty()) {
+        subject_text =
+          std::string(feature_type_name(subject.type)) + " " + subject.algorithm_name;
+    } else {
+        subject_text = feature_type_name(subject.type);
+    }
+    if (subject.bits) {
+        subject_text += " bits=" + std::to_string(subject.bits);
+    }
+    if (subject.strength_set) {
+        subject_text += " strength=" + std::to_string(subject.strength);
+    }
+    if (subject.curve) {
+        subject_text += std::string(" curve=") + policy_curve_name(subject.curve);
+    }
+    if (subject.key_version) {
+        subject_text += " version=" + std::to_string(subject.key_version);
+    }
+    if (subject.pqc_category) {
+        subject_text += " pqc_category=" + std::to_string(subject.pqc_category);
+    }
+    if (subject.usage != SecurityUsage::Any) {
+        subject_text += std::string(" usage=") + security_usage_name(subject.usage);
+    }
+    if (subject.integrity != IntegrityMode::Any) {
+        subject_text += std::string(" integrity=") + integrity_mode_name(subject.integrity);
+    }
+    if (subject.seipd_version) {
+        subject_text += " seipd_version=" + std::to_string(subject.seipd_version);
+    }
+    if (subject.s2k_type != 0xFF) {
+        subject_text += std::string(" s2k_type=") + s2k_type_name(subject.s2k_type);
+    }
+    if (subject.s2k_iterations) {
+        subject_text += " s2k_iterations=" + std::to_string(subject.s2k_iterations);
+    }
+    std::string context_text = subject_text;
+    out << "subject: " << subject_text << "\n";
+    if (!subject.algorithm_name.empty()) {
+        out << "algorithm: " << subject.algorithm_name << "\n";
+    }
+    out << "type: " << feature_type_name(subject.type) << "\n";
+    out << "decision: "
+        << ((decision.verdict == SecurityVerdict::Deny) ? "rejected" : "allowed") << "\n";
+    out << "verdict: " << security_verdict_name(decision.verdict) << "\n";
+    out << "level: " << security_level_name(decision.level) << "\n";
+    if (decision.matched) {
+        out << "rule: "
+            << (rule ?
+                  security_rule_summary(*rule) :
+                  std::string(feature_type_name(subject.type)) + " " + subject.algorithm_name)
+            << "\n";
+        out << "origin: " << rule_origin_name(decision.origin) << "\n";
+        out << "source: " << source_or_dash(decision.source) << "\n";
+    } else {
+        out << "rule: none\n";
+        out << "origin: none\n";
+        out << "source: none\n";
+    }
+    (void) context_text;
 }
 
 } // namespace
+
+bool
+explain_security_policy_subject(const SecurityProfile &profile,
+                                uint64_t               time,
+                                const std::string &    operation,
+                                SecuritySubject &      subject,
+                                std::string &          report,
+                                std::string &          error)
+{
+    SecurityAction action;
+    std::string    canonical_operation;
+    if (!parse_policy_operation(operation, action, canonical_operation)) {
+        error = "unknown operation '" + operation +
+                "'; expected sign, verify, encrypt, decrypt or generate-key";
+        return false;
+    }
+    if (subject.action == SecurityAction::Any) {
+        subject.action = action;
+    } else if (subject.action != action) {
+        /* the operation selects the action; the subject's action must agree */
+        subject.action = action;
+    }
+    std::ostringstream out;
+    append_decision_report(out, profile, time, canonical_operation, subject);
+    report = out.str();
+    return true;
+}
 
 bool
 explain_security_policy(const SecurityProfile &profile,
@@ -482,71 +1051,40 @@ explain_security_policy(const SecurityProfile &profile,
                 "'; expected sign, verify, encrypt, decrypt or generate-key";
         return false;
     }
-    std::ostringstream out;
-    out << "operation: " << canonical_operation << "\n";
-    out << "time: " << time << "\n";
     if (!algorithm.empty()) {
-        FeatureType alg_type;
-        int         alg_value = 0;
+        SecuritySubject subject;
+        subject.action = action;
         std::string canonical_alg;
-        if (!resolve_policy_algorithm(algorithm, alg_type, alg_value, canonical_alg)) {
+        if (!resolve_policy_subject_algorithm(algorithm, subject, canonical_alg)) {
             error = "unknown algorithm '" + algorithm + "'";
             return false;
         }
-        SecurityDecision decision = profile.evaluate(alg_type, alg_value, time, action);
-        out << "algorithm: " << canonical_alg << "\n";
-        out << "type: " << feature_type_name(alg_type) << "\n";
-        out << "decision: "
-            << ((decision.level == SecurityLevel::Default) ? "allowed" : "rejected") << "\n";
-        out << "level: " << security_level_name(decision.level) << "\n";
-        if (decision.matched) {
-            out << "rule: " << feature_type_name(alg_type) << " " << canonical_alg
-                << " action=" << security_action_name(decision.rule_action)
-                << " level=" << security_level_name(decision.level)
-                << " from=" << decision.rule_from
-                << " override=" << (decision.override ? "yes" : "no") << "\n";
-            out << "origin: " << rule_origin_name(decision.origin) << "\n";
-            out << "source: " << source_or_dash(decision.source) << "\n";
-        } else {
-            out << "rule: none\n";
-            out << "origin: none\n";
-            out << "source: none\n";
-        }
-        report = out.str();
-        return true;
+        return explain_security_policy_subject(
+          profile, time, operation, subject, report, error);
     }
 
-    std::vector<ExplainRow> rows;
-    std::set<std::string>   seen;
+    std::ostringstream out;
+    out << "operation: " << canonical_operation << "\n";
+    out << "time: " << time << "\n";
+    std::set<std::string>    seen;
+    std::vector<std::string> rows;
     for (const auto &rule : profile.rules()) {
         if (rule.from > time) {
+            continue;
+        }
+        if (rule.until && (time >= rule.until)) {
             continue;
         }
         if ((rule.action != SecurityAction::Any) && (rule.action != action)) {
             continue;
         }
-        int         canonical_feature = canonical_security_feature(rule.type, rule.feature);
-        const char *alg_name = algorithm_name_for_feature(rule.type, canonical_feature);
-        std::string alg = alg_name ? alg_name : "unknown";
-        std::ostringstream key;
-        key << static_cast<int>(rule.type) << "|" << canonical_feature << "|"
-            << static_cast<int>(rule.action) << "|" << static_cast<int>(rule.level) << "|"
-            << rule.from << "|" << (rule.override ? 1 : 0) << "|"
-            << static_cast<int>(rule.origin) << "|" << rule.source;
-        if (!seen.insert(key.str()).second) {
-            continue;
+        std::ostringstream line;
+        line << "  " << security_rule_summary(rule)
+             << " origin=" << rule_origin_name(rule.origin)
+             << " source=" << source_or_dash(rule.source);
+        if (seen.insert(line.str()).second) {
+            rows.push_back(line.str());
         }
-        ExplainRow row;
-        row.type = rule.type;
-        row.algorithm = alg;
-        row.action = rule.action;
-        row.level = rule.level;
-        row.from = rule.from;
-        row.override = rule.override;
-        row.origin = rule.origin;
-        row.source = rule.source;
-        row.canonical_feature = canonical_feature;
-        rows.push_back(row);
     }
     std::sort(rows.begin(), rows.end(), explain_row_less);
     out << "rules in effect:\n";
@@ -554,17 +1092,7 @@ explain_security_policy(const SecurityProfile &profile,
         out << "  (none)\n";
     }
     for (const auto &row : rows) {
-        append_rule_line(out,
-                         "  ",
-                         row.type,
-                         row.algorithm,
-                         row.action,
-                         row.level,
-                         row.from,
-                         row.override,
-                         row.origin,
-                         row.source);
-        out << "\n";
+        out << row << "\n";
     }
     report = out.str();
     return true;
@@ -574,33 +1102,74 @@ void
 load_environment_security_policies(SecurityProfile &profile)
 {
     last_policy_error.clear();
-    std::string path;
-    if (getenv_utf8("RNP_SECURITY_POLICY_FILE", path) && !trim_copy(path).empty()) {
-        std::vector<SecurityRule> rules;
-        std::string               error;
-        rnp_result_t              ret =
-          load_security_policy_file(trim_copy(path), RuleOrigin::Environment, rules, error);
+
+    auto load_file_layer = [&](const std::string &raw_path, RuleOrigin origin) {
+        std::string path = trim_copy(raw_path);
+        if (path.empty()) {
+            return;
+        }
+        ParsedSecurityPolicy parsed;
+        std::string          error;
+        rnp_result_t         ret = load_security_policy_file(path, origin, parsed, error);
         if (ret) {
-            error = "RNP_SECURITY_POLICY_FILE: " + error;
             last_policy_error = error;
             RNP_LOG("%s", error.c_str());
             throw rnp_exception(static_cast<rnp_result_t>(ret), error);
         }
-        for (const auto &rule : rules) {
-            profile.add_rule(rule);
+        apply_parsed_security_policy(profile, parsed);
+    };
+
+    /* Layer 1: system-wide policy file. RNP_SYSTEM_SECURITY_POLICY_FILE
+     * overrides the compiled default path for tests and non-standard
+     * installations; a missing default file is not an error. */
+    std::string system_path;
+    if (getenv_utf8("RNP_SYSTEM_SECURITY_POLICY_FILE", system_path) &&
+        !trim_copy(system_path).empty()) {
+        load_file_layer(system_path, RuleOrigin::System);
+    } else if (FILE *fp = rnp_fopen("/etc/rnp/security-policy.json", "rb")) {
+        fclose(fp);
+        load_file_layer("/etc/rnp/security-policy.json", RuleOrigin::System);
+    }
+
+    /* Layer 2: per-user policy file. */
+    std::string user_path;
+    if (getenv_utf8("RNP_USER_SECURITY_POLICY_FILE", user_path) &&
+        !trim_copy(user_path).empty()) {
+        load_file_layer(user_path, RuleOrigin::System);
+    } else {
+        std::string config_home;
+        if (getenv_utf8("XDG_CONFIG_HOME", config_home) && !trim_copy(config_home).empty()) {
+            user_path = trim_copy(config_home) + "/rnp/security-policy.json";
+        } else {
+            std::string home;
+            if (getenv_utf8("HOME", home) && !trim_copy(home).empty()) {
+                user_path = trim_copy(home) + "/.config/rnp/security-policy.json";
+            }
         }
+        if (!user_path.empty()) {
+            if (FILE *fp = rnp_fopen(user_path.c_str(), "rb")) {
+                fclose(fp);
+                load_file_layer(user_path, RuleOrigin::System);
+            }
+        }
+    }
+
+    /* Layer 3: process environment policy variables. */
+    std::string path;
+    if (getenv_utf8("RNP_SECURITY_POLICY_FILE", path) && !trim_copy(path).empty()) {
+        load_file_layer(path, RuleOrigin::Environment);
     }
     std::string value;
     if (getenv_utf8("RNP_SECURITY_POLICY", value) && !trim_copy(value).empty()) {
         value = trim_copy(value);
-        std::vector<SecurityRule> rules;
-        std::string               error;
-        rnp_result_t              ret;
+        ParsedSecurityPolicy parsed;
+        std::string          error;
+        rnp_result_t         ret;
         if (!value.empty() && (value[0] == '{')) {
             ret = parse_security_policy_json(
-              value, RuleOrigin::Environment, "RNP_SECURITY_POLICY", rules, error);
+              value, RuleOrigin::Environment, "RNP_SECURITY_POLICY", parsed, error);
         } else {
-            ret = load_security_policy_file(value, RuleOrigin::Environment, rules, error);
+            ret = load_security_policy_file(value, RuleOrigin::Environment, parsed, error);
         }
         if (ret) {
             error = "RNP_SECURITY_POLICY: " + error;
@@ -608,10 +1177,14 @@ load_environment_security_policies(SecurityProfile &profile)
             RNP_LOG("%s", error.c_str());
             throw rnp_exception(static_cast<rnp_result_t>(ret), error);
         }
-        for (const auto &rule : rules) {
-            profile.add_rule(rule);
-        }
+        apply_parsed_security_policy(profile, parsed);
     }
+}
+
+void
+load_environment_security_policy_vars(SecurityProfile &profile)
+{
+    load_environment_security_policies(profile);
 }
 
 } // namespace rnp

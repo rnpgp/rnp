@@ -3,11 +3,13 @@
   "stdout": [
     "operation: encrypt",
     "time: 1800000000",
+    "subject: cipher CAST5 bits=128 strength=128",
     "algorithm: CAST5",
     "type: cipher",
     "decision: allowed",
+    "verdict: allow",
     "level: default",
-    "rule: cipher CAST5 action=any level=default from=1727730000 override=yes",
+    "rule: cipher CAST5 action=any verdict=allow level=default from=1727730000 override=yes",
     "origin: environment",
     "source: --allow-old-ciphers",
     ""
