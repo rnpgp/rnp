@@ -408,7 +408,10 @@ BENCHMARK_DEFINE_F(HiddenRecipientBench, Decrypt)
 }
 
 static const bool hidden_registered = [] {
-    BENCHMARK_REGISTER_F(HiddenRecipientBench, Decrypt)->Arg(1)->Arg(16)->Arg(64);
+    /* Each generated key pair is two secret-key objects (the ECDSA primary and its
+     * ECDH subkey), and the per-PKESK hidden-recipient try limit is 64 candidate
+     * keys, so at most 32 pairs can be swept before reaching the matching subkey. */
+    BENCHMARK_REGISTER_F(HiddenRecipientBench, Decrypt)->Arg(1)->Arg(16)->Arg(32);
     return true;
 }();
 

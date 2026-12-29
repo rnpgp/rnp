@@ -90,9 +90,11 @@ handful of recipients, and are prepared concurrently.
 
 |`HiddenRecipientBench/Decrypt/*`
 |Decrypt a 1 MiB message whose first PKESK is a hidden recipient (all-zero
-key ID), with 1, 16 or 64 ECDH secret keys loaded and the matching key last
+key ID), with 1, 16 or 32 ECDH key pairs loaded and the matching key last
 in the key ring: the candidate secret keys are tried concurrently before the
-payload is decrypted.
+payload is decrypted. Each pair is two secret-key objects (the ECDSA primary
+and its ECDH subkey), so 32 pairs is the largest sweep within the 64-key
+hidden-recipient try limit.
 |===
 
 All data-processing benchmarks other than `SigBench/ShortVerify` use a fixed
