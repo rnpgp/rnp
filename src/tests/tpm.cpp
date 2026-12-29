@@ -32,6 +32,8 @@
 #include <nlohmann/json.hpp>
 #include "rnp_tests.h"
 #include "support.h"
+#include "librepgp/stream-common.h"
+#include "librepgp/stream-packet.h"
 
 namespace {
 
@@ -236,6 +238,53 @@ tpm_import_key(rnp_ffi_t ffi, const std::vector<uint8_t> &data, uint32_t flags)
     return ret;
 }
 
+/* Zero the Key ID of the first PKESK to make it a hidden-recipient one. */
+void
+tpm_make_hidden(std::vector<uint8_t> &msg)
+{
+    pgp_source_t src{};
+    assert_rnp_success(init_mem_src(&src, msg.data(), msg.size(), false));
+    pgp_pk_sesskey_t pkesk;
+    assert_rnp_success(pkesk.parse(src));
+    size_t consumed = src.readb;
+    src.close();
+    assert_int_equal(pkesk.version, PGP_PKSK_V3);
+    pkesk.key_id = pgp::KeyID{};
+    pgp_dest_t dst{};
+    assert_rnp_success(init_mem_dest(&dst, NULL, 0));
+    pkesk.write(dst);
+    const uint8_t *packet = (const uint8_t *) mem_dest_get_memory(&dst);
+    assert_non_null(packet);
+    std::vector<uint8_t> res(packet, packet + dst.writeb);
+    dst_close(&dst, true);
+    res.insert(res.end(), msg.begin() + consumed, msg.end());
+    msg.swap(res);
+}
+
+void
+tpm_decrypt_hidden(rnp_ffi_t                   ffi,
+                   const std::vector<uint8_t> &msg,
+                   const std::string &         plaintext)
+{
+    rnp_input_t     input = NULL;
+    rnp_output_t    output = NULL;
+    rnp_op_verify_t verify = NULL;
+    assert_rnp_success(rnp_input_from_memory(&input, msg.data(), msg.size(), false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_op_verify_create(&verify, ffi, input, output));
+    assert_rnp_success(rnp_op_verify_set_flags(verify, RNP_VERIFY_ALLOW_HIDDEN_RECIPIENT));
+    assert_rnp_success(rnp_op_verify_execute(verify));
+    uint8_t *buf = NULL;
+    size_t   len = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, true));
+    assert_int_equal(len, plaintext.size());
+    assert_memory_equal(buf, plaintext.data(), len);
+    rnp_buffer_destroy(buf);
+    assert_rnp_success(rnp_op_verify_destroy(verify));
+    assert_rnp_success(rnp_input_destroy(input));
+    assert_rnp_success(rnp_output_destroy(output));
+}
+
 /* Configure the TPM for a test. Returns false when no TPM is reachable and no
  * explicit RNP_TEST_TPM_TCTI was configured (the caller should skip). Fails the
  * test when an explicit TCTI cannot be reached. */
@@ -369,6 +418,12 @@ TEST_F(rnp_tests, test_ffi_tpm_sign_decrypt)
     std::string plaintext;
     assert_rnp_success(tpm_decrypt_memory(ffi, ciphertext, plaintext));
     assert_string_equal(plaintext.c_str(), emsg.c_str());
+
+    /* a hidden-recipient PKESK keeps TPM-backed keys on the serial path */
+    assert_rnp_success(rnp_ffi_set_max_threads(ffi, 4));
+    std::vector<uint8_t> hidden_ct = ciphertext;
+    tpm_make_hidden(hidden_ct);
+    tpm_decrypt_hidden(ffi, hidden_ct, emsg);
 
     /* a wrong auth value fails with RNP_ERROR_BAD_PASSWORD */
     assert_rnp_success(
