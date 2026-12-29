@@ -34,6 +34,10 @@
 #include "entropy_encoding.hpp"
 #include "defaults.h"
 #include "pkcs11.hpp"
+#include "tpm.hpp"
+#include "keygen.hpp"
+#include "key_material.hpp"
+#include "crypto/rsa.h"
 #include <assert.h>
 #include <algorithm>
 #include <nlohmann/json.hpp>
@@ -5514,7 +5518,7 @@ rnp_key_get_revocation(rnp_ffi_t            ffi,
     }
     /* unlock the secret key if needed; token keys are unlocked by the card */
     rnp::KeyLocker revlock(*revoker);
-    if (!revoker->is_on_token() && revoker->is_locked() &&
+    if (!revoker->is_on_token() && !revoker->has_tpm() && revoker->is_locked() &&
         !revoker->unlock(ffi->pass_provider)) {
         FFI_LOG(ffi, "Failed to unlock secret key");
         return RNP_ERROR_BAD_PASSWORD;
@@ -5547,7 +5551,7 @@ check_revocation_issuer(rnp_key_handle_t key, rnp::Key *exkey, rnp::Key *revoker
     }
 #endif
     if (!((revoker->is_primary()) || (revoker->can_certify())) ||
-        (!revoker->has_secret() && !revoker->is_on_token())) {
+        (!revoker->has_secret() && !revoker->is_on_token() && !revoker->has_tpm())) {
         FFI_LOG(key->ffi, "Revoker key cannot issue certifications");
         return RNP_ERROR_BAD_PARAMETERS;
     }
@@ -7525,7 +7529,7 @@ try {
         return RNP_ERROR_NO_SUITABLE_KEY;
     }
     rnp::KeyLocker seclock(*secret_key);
-    if (!secret_key->is_on_token() && secret_key->is_locked() &&
+    if (!secret_key->is_on_token() && !secret_key->has_tpm() && secret_key->is_locked() &&
         !secret_key->unlock(handle->ffi->pass_provider, PGP_OP_ADD_USERID)) {
         return RNP_ERROR_BAD_PASSWORD;
     }
@@ -7595,7 +7599,7 @@ try {
     auto *public_key = get_key_prefer_public(handle);
     /* Note: add_photo_cert() rejects G10 and non-primary keys. */
     rnp::KeyLocker seclock(*secret_key);
-    if (!secret_key->is_on_token() && secret_key->is_locked() &&
+    if (!secret_key->is_on_token() && !secret_key->has_tpm() && secret_key->is_locked() &&
         !secret_key->unlock(handle->ffi->pass_provider, PGP_OP_ADD_USERID)) {
         return RNP_ERROR_BAD_PASSWORD;
     }
@@ -8240,7 +8244,8 @@ try {
     }
     /* Unlock if needed */
     rnp::KeyLocker seclock(*signer);
-    if (signer->is_locked() && !signer->unlock(sig->ffi->pass_provider)) {
+    if (!signer->has_tpm() && signer->is_locked() &&
+        !signer->unlock(sig->ffi->pass_provider)) {
         FFI_LOG(sig->ffi, "Failed to unlock secret key");
         return RNP_ERROR_BAD_PASSWORD;
     }
@@ -8258,20 +8263,24 @@ try {
             return RNP_ERROR_BAD_STATE;
         }
         auto &uidpkt = sig->key->get_uid(sig->sig->uid).pkt;
-        signer->sign_cert(sig->key->pkt(), uidpkt, sigpkt, sig->ffi->context);
+        signer->sign_cert(
+          sig->key->pkt(), uidpkt, sigpkt, sig->ffi->context, &sig->ffi->pass_provider);
         uidptr = &uidpkt;
         break;
     }
     case PGP_SIG_DIRECT:
-        signer->sign_direct(sig->key->pkt(), sigpkt, sig->ffi->context);
+        signer->sign_direct(
+          sig->key->pkt(), sigpkt, sig->ffi->context, &sig->ffi->pass_provider);
         front = true;
         break;
     case PGP_SIG_REV_KEY:
-        signer->sign_direct(sig->key->pkt(), sigpkt, sig->ffi->context);
+        signer->sign_direct(
+          sig->key->pkt(), sigpkt, sig->ffi->context, &sig->ffi->pass_provider);
         front = true;
         break;
     case PGP_SIG_REV_SUBKEY:
-        signer->sign_binding(sig->key->pkt(), sigpkt, sig->ffi->context);
+        signer->sign_binding(
+          sig->key->pkt(), sigpkt, sig->ffi->context, &sig->ffi->pass_provider);
         front = true;
         break;
     default:
@@ -9807,6 +9816,9 @@ try {
         (s2k.gpg_ext_num == PGP_S2K_GPG_SMARTCARD)) {
         res = "GPG-Smartcard";
     }
+    if (key->sec->has_tpm()) {
+        res = "TPM";
+    }
 
     return ret_str_value(res, type);
 }
@@ -9941,7 +9953,7 @@ try {
     if (!key) {
         return RNP_ERROR_NO_SUITABLE_KEY;
     }
-    if (key->is_on_token()) {
+    if (key->is_on_token() || key->has_tpm()) {
         return RNP_ERROR_KEY_ON_TOKEN;
     }
     bool ok = false;
@@ -10009,7 +10021,7 @@ try {
     if (!key) {
         return RNP_ERROR_NO_SUITABLE_KEY;
     }
-    if (key->is_on_token()) {
+    if (key->is_on_token() || key->has_tpm()) {
         return RNP_ERROR_KEY_ON_TOKEN;
     }
     pgp_key_pkt_t *   decrypted_key = NULL;
@@ -10142,7 +10154,7 @@ try {
     if (!key) {
         return RNP_ERROR_NO_SUITABLE_KEY;
     }
-    if (key->is_on_token()) {
+    if (key->is_on_token() || key->has_tpm()) {
         return RNP_ERROR_KEY_ON_TOKEN;
     }
     pgp_key_pkt_t *   decrypted_key = NULL;
@@ -10225,7 +10237,7 @@ try {
     if (!key) {
         return RNP_ERROR_NO_SUITABLE_KEY;
     }
-    if (key->is_on_token()) {
+    if (key->is_on_token() || key->has_tpm()) {
         return RNP_ERROR_KEY_ON_TOKEN;
     }
     bool ok = false;
@@ -10561,6 +10573,166 @@ try {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
     }
     return ret_str_value(rnp::json::dump_pretty(jso).c_str(), result);
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_ffi_set_tpm_tcti(rnp_ffi_t ffi, const char *tcti)
+try {
+    if (ffi == NULL) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+#if !defined(ENABLE_TPM)
+    (void) tcti;
+    return RNP_ERROR_NOT_SUPPORTED;
+#else
+    if (!rnp::tpm::set_tcti(tcti)) {
+        return RNP_ERROR_KEY_ON_TOKEN;
+    }
+    return RNP_SUCCESS;
+#endif
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_generate_key_tpm(
+  rnp_ffi_t ffi, const char *userid, uint32_t bits, const char *auth, rnp_key_handle_t *handle)
+try {
+    if ((ffi == NULL) || (userid == NULL) || (handle == NULL)) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    *handle = NULL;
+#if !defined(ENABLE_TPM)
+    (void) bits;
+    (void) auth;
+    return RNP_ERROR_NOT_SUPPORTED;
+#else
+    if (!*userid || (strlen(userid) > MAX_ID_LENGTH)) {
+        FFI_LOG(ffi, "Invalid userid for a TPM-backed key");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    if (!bits) {
+        bits = 2048;
+    }
+    if ((bits != 2048) && (bits != 3072) && (bits != 4096)) {
+        FFI_LOG(ffi, "Unsupported RSA key size for a TPM-backed key: %u", bits);
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    std::string            auth_str = auth ? auth : "";
+    rnp::tpm::KeyInfo      info;
+    rnp::tpm::RsaPublicKey rsapub;
+    rnp_result_t           ret = rnp::tpm::create_rsa_key(bits, auth_str, info, rsapub);
+    if (ret) {
+        return ret;
+    }
+    if (rsapub.n.empty()) {
+        return RNP_ERROR_KEY_GENERATION; // LCOV_EXCL_LINE
+    }
+    pgp_key_pkt_t secpkt;
+    secpkt.tag = PGP_PKT_SECRET_KEY;
+    secpkt.version = PGP_V4;
+    secpkt.creation_time = ffi->context.time();
+    secpkt.alg = PGP_PKA_RSA;
+    pgp::rsa::Key rsakey;
+    rsakey.n.assign(rsapub.n.data(), rsapub.n.size());
+    std::vector<uint8_t> ebytes;
+    for (int shift = 24; shift >= 0; shift -= 8) {
+        uint8_t b = static_cast<uint8_t>((rsapub.e >> shift) & 0xff);
+        if (!ebytes.empty() || b) {
+            ebytes.push_back(b);
+        }
+    }
+    if (ebytes.empty()) {
+        ebytes.push_back(0);
+    }
+    rsakey.e.assign(ebytes.data(), ebytes.size());
+    secpkt.material = pgp::KeyMaterial::create(PGP_PKA_RSA, rsakey);
+    if (!secpkt.material) {
+        return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+    }
+    rnp::tpm::encode_stub(secpkt, info);
+    secpkt.fill_hashed_data();
+
+    rnp::KeygenParams keygen(PGP_PKA_RSA, ffi->context);
+    keygen.set_version(PGP_V4);
+    keygen.set_hash(PGP_HASH_SHA256);
+    keygen.check_defaults();
+    rnp::CertParams cert;
+    cert.userid = userid;
+    cert.flags = PGP_KF_CERTIFY | PGP_KF_SIGN | PGP_KF_ENCRYPT;
+    cert.check_defaults(keygen);
+    if (!keygen.validate(cert)) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    rnp::Key                sec(secpkt);
+    rnp::Key                pub(sec, true);
+    pgp_password_provider_t prov(rnp_password_provider_string,
+                                 reinterpret_cast<void *>(&auth_str[0]));
+    sec.add_uid_cert(cert, keygen.hash(), ffi->context, &pub, &prov);
+    sec.mark_valid();
+    pub.mark_valid();
+    if (!pub.refresh_data(ffi->context) || !sec.refresh_data(ffi->context)) {
+        return RNP_ERROR_KEY_GENERATION;
+    }
+    rnp::Key *pub_added = ffi->pubring->add_key(pub);
+    if (!pub_added) {
+        return RNP_ERROR_OUT_OF_MEMORY;
+    }
+    rnp::Key *sec_added = ffi->secring->add_key(sec);
+    if (!sec_added) {
+        ffi->pubring->remove_key(*pub_added);
+        return RNP_ERROR_OUT_OF_MEMORY;
+    }
+    *handle = new rnp_key_handle_st(ffi, pub_added, sec_added);
+    return RNP_SUCCESS;
+#endif
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_key_is_tpm(rnp_key_handle_t handle, bool *result)
+try {
+    if ((handle == NULL) || (result == NULL)) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    if (!handle->pub && !handle->sec) {
+        return RNP_ERROR_NO_SUITABLE_KEY;
+    }
+    auto *sec = get_key_require_secret(handle);
+    *result = sec && sec->has_tpm();
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_key_get_tpm_info(rnp_key_handle_t handle, char **result)
+try {
+    if ((handle == NULL) || (result == NULL)) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+#if !defined(ENABLE_TPM)
+    return RNP_ERROR_NO_SUITABLE_KEY;
+#else
+    auto *key = get_key_require_secret(handle);
+    if (!key || !key->has_tpm()) {
+        return RNP_ERROR_NO_SUITABLE_KEY;
+    }
+    rnp::tpm::KeyInfo info;
+    if (!rnp::tpm::parse_stub(key->pkt(), info)) {
+        return RNP_ERROR_GENERIC; // LCOV_EXCL_LINE
+    }
+    char handle_str[16];
+    char parent_str[16];
+    snprintf(handle_str, sizeof(handle_str), "%08x", info.handle);
+    snprintf(parent_str, sizeof(parent_str), "%08x", info.parent);
+    nlohmann::ordered_json jso = nlohmann::ordered_json::object();
+    if (!rnp::json::add(jso, "protection", "TPM") ||
+        !rnp::json::add(jso, "handle", handle_str) ||
+        !rnp::json::add(jso, "parent", parent_str)) {
+        return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+    }
+    return ret_str_value(rnp::json::dump_pretty(jso).c_str(), result);
+#endif
 }
 FFI_GUARD
 

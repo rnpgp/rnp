@@ -34,6 +34,9 @@
 #include "keygen.hpp"
 #include "crypto/alg_registry.h"
 #include "smartcard.hpp"
+#if defined(ENABLE_TPM)
+#include "tpm.hpp"
+#endif
 
 #include <librepgp/stream-packet.h>
 #include <librepgp/stream-key.h>
@@ -315,7 +318,8 @@ pgp_key_set_expiration(Key *                          key,
         }
 
         /* unlock secret key if needed; token keys are unlocked by the card */
-        if (!seckey->is_on_token() && seckey->is_locked() && !seckey->unlock(prov)) {
+        if (!seckey->is_on_token() && !seckey->has_tpm() && seckey->is_locked() &&
+            !seckey->unlock(prov)) {
             RNP_LOG("Failed to unlock secret key");
             return RNP_ERROR_BAD_PASSWORD;
         }
@@ -388,13 +392,15 @@ pgp_subkey_set_expiration(Key *                          sub,
     }
 
     KeyLocker primlock(*primsec);
-    if (!primsec->is_on_token() && primsec->is_locked() && !primsec->unlock(prov)) {
+    if (!primsec->is_on_token() && !primsec->has_tpm() && primsec->is_locked() &&
+        !primsec->unlock(prov)) {
         RNP_LOG("Failed to unlock primary key");
         return RNP_ERROR_BAD_PASSWORD;
     }
     bool      subsign = secsub->can_sign();
     KeyLocker sublock(*secsub);
-    if (subsign && !secsub->is_on_token() && secsub->is_locked() && !secsub->unlock(prov)) {
+    if (subsign && !secsub->is_on_token() && !secsub->has_tpm() && secsub->is_locked() &&
+        !secsub->unlock(prov)) {
         RNP_LOG("Failed to unlock subkey");
         return RNP_ERROR_BAD_PASSWORD;
     }
@@ -1426,6 +1432,20 @@ Key::set_pkcs11_uri(const std::string &uri) noexcept
 }
 
 bool
+Key::has_tpm() const noexcept
+{
+#if defined(ENABLE_TPM)
+    if (!is_secret()) {
+        return false;
+    }
+    rnp::tpm::KeyInfo info;
+    return rnp::tpm::parse_stub(pkt_, info);
+#else
+    return false;
+#endif
+}
+
+bool
 Key::has_secret() const noexcept
 {
     if (!is_secret()) {
@@ -1497,13 +1517,15 @@ Key::usable_for(pgp_op_t op, bool if_secret) const
         return is_primary() && (can_certify() || can_sign()) && (if_secret || has_secret());
     case PGP_OP_SIGN:
         return can_sign() && valid() &&
-               (if_secret || has_secret() || external_ || has_pkcs11());
+               (if_secret || has_secret() || external_ || has_pkcs11() || has_tpm());
     case PGP_OP_CERTIFY:
         /* A primary key can always certify, regardless of the certified
          * key flags -- matching GnuPG's behavior (issue #751). */
-        return (is_primary() || can_certify()) && valid() && (if_secret || has_secret());
+        return (is_primary() || can_certify()) && valid() &&
+               (if_secret || has_secret() || has_tpm());
     case PGP_OP_DECRYPT:
-        return can_encrypt() && valid() && (if_secret || has_secret() || has_pkcs11());
+        return can_encrypt() && valid() &&
+               (if_secret || has_secret() || has_pkcs11() || has_tpm());
     case PGP_OP_UNLOCK:
     case PGP_OP_PROTECT:
     case PGP_OP_UNPROTECT:
@@ -1511,7 +1533,8 @@ Key::usable_for(pgp_op_t op, bool if_secret) const
     case PGP_OP_VERIFY:
         return can_sign() && valid();
     case PGP_OP_ADD_USERID:
-        return is_primary() && (can_certify() || can_sign()) && (if_secret || has_secret());
+        return is_primary() && (can_certify() || can_sign()) &&
+               (if_secret || has_secret() || has_tpm());
     case PGP_OP_ENCRYPT:
         return can_encrypt() && valid();
     default:
@@ -2844,6 +2867,21 @@ calculate_key_signature(Key &                          signer,
           sig, signer.fp(), *signer.material(), token_signer, hash, ctx);
         return;
     }
+#if defined(ENABLE_TPM)
+    if (signer.has_tpm()) {
+        if (!provider) {
+            RNP_LOG("TPM signing requires a password provider for the auth value");
+            throw rnp_exception(RNP_ERROR_BAD_PASSWORD);
+        }
+        rnp::tpm::SignerContext tpm_ctx{&signer, provider};
+        rnp_external_signer_t   tpm_signer;
+        tpm_signer.cb = rnp::tpm::signer_cb;
+        tpm_signer.app_ctx = &tpm_ctx;
+        signature_calculate_external(
+          sig, signer.fp(), *signer.material(), tpm_signer, hash, ctx);
+        return;
+    }
+#endif
     signature_calculate(sig, *signer.material(), hash, ctx);
 }
 

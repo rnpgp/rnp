@@ -61,6 +61,9 @@
 #include "key.hpp"
 #include "smartcard.hpp"
 #include "pkcs11.hpp"
+#if defined(ENABLE_TPM)
+#include "tpm.hpp"
+#endif
 #ifdef ENABLE_CRYPTO_REFRESH
 #include "crypto/hkdf.hpp"
 #include "v2_seipd.h"
@@ -2373,6 +2376,12 @@ encrypted_decrypt_session_key(const encrypted_key_try_env &env,
         /* the private-key operation is performed by the PKCS#11 token */
         err = rnp::pkcs11::decrypt_session_key(
           seckey, sesskey, *encmaterial, env.password_provider, decbuf);
+#if defined(ENABLE_TPM)
+    } else if (seckey.has_tpm()) {
+        /* the private-key operation is performed by the TPM */
+        err = rnp::tpm::decrypt_session_key(
+          seckey, sesskey, *encmaterial, env.password_provider, decbuf);
+#endif
     } else {
         err = seckey.material()->decrypt(env.sec_ctx, decbuf, *encmaterial);
     }
@@ -3723,7 +3732,7 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
                 continue;
             }
             if (!seckey->has_secret() && !seckey->external() && !seckey->is_on_token() &&
-                !seckey->has_pkcs11()) {
+                !seckey->has_pkcs11() && !seckey->has_tpm()) {
                 continue;
             }
             if (seckey->is_on_token() && !seckey->external() &&
@@ -3732,9 +3741,10 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
                 continue;
             }
             /* Decrypt key, unless the private-key operation is delegated externally or
-             * performed by a smartcard or PKCS#11 token */
+             * performed by a smartcard, PKCS#11 or TPM token */
             std::unique_ptr<rnp::KeyLocker> seclock;
-            if (!seckey->external() && !seckey->is_on_token() && !seckey->has_pkcs11()) {
+            if (!seckey->external() && !seckey->is_on_token() && !seckey->has_pkcs11() &&
+                !seckey->has_tpm()) {
                 seclock.reset(new rnp::KeyLocker(*seckey));
                 if (!seckey->unlock(*handler->password_provider, PGP_OP_DECRYPT)) {
                     errcode = RNP_ERROR_BAD_PASSWORD;

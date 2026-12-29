@@ -98,6 +98,10 @@ option(SYSTEM_LIBSEXPP "Use system sexpp library" OFF)
 # library. Turning this off removes the G10 key store together with the sexpp
 # dependency, so the libsexpp submodule is not needed at all, see issue #2252.
 option(ENABLE_G10 "Enable the G10 (GnuPG-style s-expression) key store support." ON)
+# TPM 2.0-backed secret keys (issue #2845). Off by default: enabling it needs
+# the tpm2-tss ESAPI and TCTI loader development packages (tss2-esys, tss2-mu,
+# tss2-tctildr). The TPM sources are compiled only when this is ON.
+option(ENABLE_TPM "Enable TPM 2.0-backed secret keys (requires tpm2-tss)." OFF)
 option(ENABLE_SOPV "Build the libsopv verification-only C API shared library." ON)
 set(SOPV_SOVERSION 0)
 # nlohmann/json is vendored as a single-header under src/lib/nlohmann/ — see
@@ -372,6 +376,54 @@ else (SYSTEM_LIBSEXPP)
   add_subdirectory(src/libsexpp EXCLUDE_FROM_ALL)
   set(BUILD_SHARED_LIBS ${SAVED_BUILD_SHARED_LIBS})
   set(SEXPP_TARGET sexpp)
+endif ()
+
+if (ENABLE_TPM)
+  # TPM 2.0-backed secret keys need the tpm2-tss ESAPI and TCTI loader
+  # development packages. Find them with pkg-config and fail clearly if any is
+  # missing; the TPM sources are compiled only for ENABLE_TPM builds.
+  find_package(PkgConfig QUIET)
+  if (NOT PKG_CONFIG_FOUND)
+    message(FATAL_ERROR
+      "ENABLE_TPM requires pkg-config to locate the tpm2-tss libraries "
+      "(tss2-esys, tss2-mu, tss2-tctildr). Install pkg-config and the tpm2-tss "
+      "development package (libtss2-dev on Debian/Ubuntu, tpm2-tss-devel on "
+      "Fedora) or set ENABLE_TPM=Off.")
+  endif ()
+  pkg_check_modules(TSS2 QUIET IMPORTED_TARGET tss2-esys tss2-mu tss2-tctildr)
+  if (NOT TARGET PkgConfig::TSS2)
+    message(FATAL_ERROR
+      "ENABLE_TPM requires the tpm2-tss development libraries tss2-esys, "
+      "tss2-mu and tss2-tctildr, which pkg-config could not find. Install the "
+      "tpm2-tss development package (libtss2-dev on Debian/Ubuntu, tpm2-tss-devel "
+      "on Fedora) or set ENABLE_TPM=Off.")
+  endif ()
+  # Some pkg-config files (tss2-esys puts -L after -l) make FindPkgConfig
+  # leave a library as a bare -l name. Resolve any such name against the
+  # reported library directories so the link interface carries a path.
+  get_target_property(_tss2_link_libs PkgConfig::TSS2 INTERFACE_LINK_LIBRARIES)
+  set(_tss2_resolved "")
+  foreach(_tss2_lib IN LISTS _tss2_link_libs)
+    if (NOT IS_ABSOLUTE "${_tss2_lib}" AND NOT _tss2_lib MATCHES "^-")
+      find_library(_tss2_lib_path
+        NAMES "${_tss2_lib}"
+        HINTS ${TSS2_LIBRARY_DIRS}
+        NO_DEFAULT_PATH)
+      if (_tss2_lib_path)
+        list(APPEND _tss2_resolved "${_tss2_lib_path}")
+        continue ()
+      endif ()
+    endif ()
+    list(APPEND _tss2_resolved "${_tss2_lib}")
+  endforeach()
+  if (_tss2_resolved)
+    set_property(TARGET PkgConfig::TSS2 PROPERTY INTERFACE_LINK_LIBRARIES "${_tss2_resolved}")
+  endif ()
+  execute_process(COMMAND "${PKG_CONFIG_EXECUTABLE}" --modversion tss2-esys
+    OUTPUT_VARIABLE _TSS2_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE)
+  message(STATUS "TPM 2.0 support is enabled (tpm2-tss ${_TSS2_VERSION})")
+else ()
+  message(STATUS "TPM 2.0 support is disabled (ENABLE_TPM=Off)")
 endif ()
 
 # nlohmann/json is vendored as a single-header under src/lib/nlohmann/.
