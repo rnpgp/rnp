@@ -24,6 +24,7 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#include <algorithm>
 #include <cerrno>
 #include <climits>
 #include <cstdint>
@@ -39,6 +40,7 @@
 #include "key.hpp"
 #include "key_material.hpp"
 #include "pkcs11.hpp"
+#include "pkcs11_test_module.h"
 #include <nlohmann/json.hpp>
 
 #ifndef _WIN32
@@ -47,7 +49,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #if defined(ENABLE_PQC)
-#include "pkcs11_test_module.h"
 #include "crypto/dilithium.h"
 #include "crypto/dilithium_common.h"
 #include "crypto/exdsa_ecdhkem.h"
@@ -300,6 +301,104 @@ sign_verify_detached(rnp_ffi_t ffi, rnp_key_handle_t key, const std::string &msg
     rnp_input_destroy(sigin);
     rnp_input_destroy(input);
 }
+
+void
+encrypt_decrypt_roundtrip(rnp_ffi_t ffi, rnp_key_handle_t key, const std::string &msg)
+{
+    rnp_input_t input = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) msg.data(), msg.size(), false));
+    rnp_output_t encout = NULL;
+    assert_rnp_success(rnp_output_to_memory(&encout, 0));
+    rnp_op_encrypt_t eop = NULL;
+    assert_rnp_success(rnp_op_encrypt_create(&eop, ffi, input, encout));
+    assert_rnp_success(rnp_op_encrypt_add_recipient(eop, key));
+    assert_rnp_success(rnp_op_encrypt_execute(eop));
+    rnp_op_encrypt_destroy(eop);
+    rnp_input_destroy(input);
+    uint8_t *encbuf = NULL;
+    size_t   enclen = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(encout, &encbuf, &enclen, false));
+    std::vector<uint8_t> enc(encbuf, encbuf + enclen);
+    rnp_output_destroy(encout);
+    assert_false(enc.empty());
+
+    rnp_input_t encin = NULL;
+    assert_rnp_success(rnp_input_from_memory(&encin, enc.data(), enc.size(), false));
+    rnp_output_t pout = NULL;
+    assert_rnp_success(rnp_output_to_memory(&pout, 0));
+    assert_rnp_success(rnp_decrypt(ffi, encin, pout));
+    rnp_input_destroy(encin);
+    uint8_t *plainbuf = NULL;
+    size_t   plainlen = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(pout, &plainbuf, &plainlen, false));
+    assert_true(std::string(plainbuf, plainbuf + plainlen) == msg);
+    rnp_output_destroy(pout);
+}
+
+#if defined(RNP_PKCS11_TEST_MODULE)
+typedef int (*test_module_add_key_fn)(
+  const char *, const uint8_t *, size_t, int, const uint8_t *, size_t);
+
+class TestPkcs11Module {
+  public:
+    void *                 handle{nullptr};
+    test_module_add_key_fn add_key{nullptr};
+
+    TestPkcs11Module() = default;
+    TestPkcs11Module(const TestPkcs11Module &) = delete;
+    TestPkcs11Module &operator=(const TestPkcs11Module &) = delete;
+    ~TestPkcs11Module()
+    {
+        close();
+    }
+
+    void
+    close()
+    {
+        if (handle) {
+            dlclose(handle);
+        }
+        handle = nullptr;
+        add_key = nullptr;
+    }
+
+    bool
+    open()
+    {
+        close();
+        handle = dlopen(RNP_PKCS11_TEST_MODULE, RTLD_NOW | RTLD_LOCAL);
+        if (!handle) {
+            return false;
+        }
+        add_key =
+          reinterpret_cast<test_module_add_key_fn>(dlsym(handle, "rnp_test_pkcs11_add_key"));
+        if (!add_key) {
+            close();
+            return false;
+        }
+        return true;
+    }
+
+    bool
+    add(const char *label, uint8_t id, int kind, const uint8_t *value, size_t len)
+    {
+        return add_key(label, &id, 1, kind, value, len) == 0;
+    }
+};
+
+std::string
+pkcs11_test_uri(const char *label, uint8_t id)
+{
+    char buf[160] = {0};
+    snprintf(buf,
+             sizeof(buf),
+             "pkcs11:token=rnp-test-pqc;object=%s;id=%%%02x",
+             label,
+             static_cast<unsigned>(id));
+    return std::string(buf);
+}
+#endif
 
 } // namespace
 #endif
@@ -613,6 +712,256 @@ TEST_F(rnp_tests, test_ffi_pkcs11_sign_soft_hsm)
     rnp_output_destroy(output);
 
     rnp_key_handle_destroy(key);
+    rnp_ffi_destroy(ffi);
+}
+
+#if defined(RNP_PKCS11_TEST_MODULE)
+TEST_F(rnp_tests, test_ffi_pkcs11_test_module_ecdh)
+{
+    TestPkcs11Module mod;
+    if (!mod.open()) {
+        GTEST_SKIP() << "PKCS#11 test module not found";
+    }
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(rnp_ffi_set_pkcs11_module(ffi, RNP_PKCS11_TEST_MODULE));
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "1234"));
+
+    /* legacy ECDH over Curve25519: the OpenPGP key stores the public value as
+     * 0x40 || u and the secret scalar as a big-endian MPI; the token key object
+     * holds the raw RFC 7748 little-endian scalar as a CKK_EC_MONTGOMERY key. */
+    rnp_op_generate_t op = NULL;
+    assert_rnp_success(rnp_op_generate_create(&op, ffi, "ECDSA"));
+    assert_rnp_success(rnp_op_generate_set_curve(op, "NIST P-256"));
+    assert_rnp_success(rnp_op_generate_set_userid(op, "pkcs11-mod <pkcs11-mod@rnp>"));
+    assert_rnp_success(rnp_op_generate_execute(op));
+    rnp_key_handle_t primary = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(op, &primary));
+    rnp_op_generate_destroy(op);
+    rnp_op_generate_t subop = NULL;
+    assert_rnp_success(rnp_op_generate_subkey_create(&subop, ffi, primary, "ECDH"));
+    assert_rnp_success(rnp_op_generate_set_curve(subop, "Curve25519"));
+    assert_rnp_success(rnp_op_generate_execute(subop));
+    rnp_op_generate_destroy(subop);
+    rnp_key_handle_t ecdh = NULL;
+    assert_rnp_success(rnp_key_get_subkey_at(primary, 0, &ecdh));
+
+    auto *ecdh_mat = dynamic_cast<pgp::ECDHKeyMaterial *>(ecdh->sec->material());
+    assert_non_null(ecdh_mat);
+    const pgp::mpi &x = ecdh_mat->x();
+    assert_int_not_equal(x.size(), 0);
+    assert_true(x.size() <= 32);
+    std::vector<uint8_t> scalar(32, 0);
+    memcpy(scalar.data() + 32 - x.size(), x.data(), x.size());
+    std::reverse(scalar.begin(), scalar.end());
+    assert_true(mod.add(
+      "rnp-ecdh-x25519", 0x11, RNP_TEST_PKCS11_KEY_X25519, scalar.data(), scalar.size()));
+    assert_rnp_success(
+      rnp_key_set_pkcs11(ecdh, pkcs11_test_uri("rnp-ecdh-x25519", 0x11).c_str()));
+    bool on_pkcs11 = false;
+    assert_rnp_success(rnp_key_is_on_pkcs11(ecdh, &on_pkcs11));
+    assert_true(on_pkcs11);
+    encrypt_decrypt_roundtrip(ffi, ecdh, "pkcs11 module ecdh curve25519 message");
+    rnp_key_handle_destroy(ecdh);
+
+#if defined(ENABLE_CRYPTO_REFRESH)
+    /* v6 primary with native X25519 and X448 encryption subkeys (RFC 9580) */
+    rnp_op_generate_t v6op = NULL;
+    assert_rnp_success(rnp_op_generate_create(&v6op, ffi, "ECDSA"));
+    assert_rnp_success(rnp_op_generate_set_curve(v6op, "NIST P-256"));
+    assert_rnp_success(rnp_op_generate_set_v6_key(v6op));
+    assert_rnp_success(rnp_op_generate_set_userid(v6op, "pkcs11-v6 <pkcs11-v6@rnp>"));
+    assert_rnp_success(rnp_op_generate_execute(v6op));
+    rnp_key_handle_t v6primary = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(v6op, &v6primary));
+    rnp_op_generate_destroy(v6op);
+
+    rnp_op_generate_t x25519op = NULL;
+    assert_rnp_success(rnp_op_generate_subkey_create(&x25519op, ffi, v6primary, "X25519"));
+    assert_rnp_success(rnp_op_generate_add_usage(x25519op, "encrypt"));
+    assert_rnp_success(rnp_op_generate_execute(x25519op));
+    rnp_op_generate_destroy(x25519op);
+    rnp_key_handle_t x25519 = NULL;
+    assert_rnp_success(rnp_key_get_subkey_at(v6primary, 0, &x25519));
+    auto *x25519_mat = dynamic_cast<pgp::X25519KeyMaterial *>(x25519->sec->material());
+    assert_non_null(x25519_mat);
+    assert_int_equal(x25519_mat->priv().size(), 32);
+    assert_true(mod.add("rnp-x25519",
+                        0x21,
+                        RNP_TEST_PKCS11_KEY_X25519,
+                        x25519_mat->priv().data(),
+                        x25519_mat->priv().size()));
+    assert_rnp_success(
+      rnp_key_set_pkcs11(x25519, pkcs11_test_uri("rnp-x25519", 0x21).c_str()));
+    encrypt_decrypt_roundtrip(ffi, x25519, "pkcs11 module x25519 message");
+    rnp_key_handle_destroy(x25519);
+
+    rnp_op_generate_t x448op = NULL;
+    assert_rnp_success(rnp_op_generate_subkey_create(&x448op, ffi, v6primary, "X448"));
+    assert_rnp_success(rnp_op_generate_add_usage(x448op, "encrypt"));
+    assert_rnp_success(rnp_op_generate_execute(x448op));
+    rnp_op_generate_destroy(x448op);
+    rnp_key_handle_t x448 = NULL;
+    assert_rnp_success(rnp_key_get_subkey_at(v6primary, 1, &x448));
+    auto *x448_mat = dynamic_cast<pgp::X448KeyMaterial *>(x448->sec->material());
+    assert_non_null(x448_mat);
+    assert_int_equal(x448_mat->priv().size(), 56);
+    assert_true(mod.add("rnp-x448",
+                        0x22,
+                        RNP_TEST_PKCS11_KEY_X448,
+                        x448_mat->priv().data(),
+                        x448_mat->priv().size()));
+    assert_rnp_success(rnp_key_set_pkcs11(x448, pkcs11_test_uri("rnp-x448", 0x22).c_str()));
+    encrypt_decrypt_roundtrip(ffi, x448, "pkcs11 module x448 message");
+    rnp_key_handle_destroy(x448);
+    rnp_key_handle_destroy(v6primary);
+#endif
+
+    rnp_key_handle_destroy(primary);
+    assert_rnp_success(rnp_ffi_set_pkcs11_module(ffi, NULL));
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, test_ffi_pkcs11_test_module_ed448)
+{
+#if defined(ENABLE_CRYPTO_REFRESH)
+    TestPkcs11Module mod;
+    if (!mod.open()) {
+        GTEST_SKIP() << "PKCS#11 test module not found";
+    }
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(rnp_ffi_set_pkcs11_module(ffi, RNP_PKCS11_TEST_MODULE));
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "1234"));
+
+    rnp_op_generate_t op = NULL;
+    assert_rnp_success(rnp_op_generate_create(&op, ffi, "ED448"));
+    assert_rnp_success(
+      rnp_op_generate_set_userid(op, "pkcs11-mod-ed448 <pkcs11-mod-ed448@rnp>"));
+    assert_rnp_success(rnp_op_generate_execute(op));
+    rnp_key_handle_t key = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(op, &key));
+    rnp_op_generate_destroy(op);
+    auto *mat = dynamic_cast<pgp::Ed448KeyMaterial *>(key->sec->material());
+    assert_non_null(mat);
+    assert_int_equal(mat->priv().size(), 57);
+    assert_true(mod.add(
+      "rnp-ed448", 0x31, RNP_TEST_PKCS11_KEY_ED448, mat->priv().data(), mat->priv().size()));
+    assert_rnp_success(rnp_key_set_pkcs11(key, pkcs11_test_uri("rnp-ed448", 0x31).c_str()));
+    sign_verify_detached(ffi, key, "pkcs11 module ed448 message");
+
+    /* a wrong PIN fails the signing operation */
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "9999"));
+    rnp_input_t input = NULL;
+    assert_rnp_success(rnp_input_from_memory(&input, (const uint8_t *) "x", 1, false));
+    rnp_output_t output = NULL;
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    rnp_op_sign_t sop = NULL;
+    assert_rnp_success(rnp_op_sign_detached_create(&sop, ffi, input, output));
+    assert_rnp_success(rnp_op_sign_add_signature(sop, key, NULL));
+    assert_int_equal(rnp_op_sign_execute(sop), RNP_ERROR_BAD_PASSWORD);
+    rnp_op_sign_destroy(sop);
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+
+    rnp_key_handle_destroy(key);
+    assert_rnp_success(rnp_ffi_set_pkcs11_module(ffi, NULL));
+    rnp_ffi_destroy(ffi);
+#else
+    GTEST_SKIP() << "ENABLE_CRYPTO_REFRESH is not enabled";
+#endif
+}
+#endif
+
+/* Opt-in live test against a hardware PKCS#11 module. Set
+ *   RNP_TEST_PKCS11_MODULE  - path to the PKCS#11 module
+ *   RNP_TEST_PKCS11_FPR     - fingerprint of the key to bind
+ *   RNP_TEST_PKCS11_URI     - PKCS#11 URI of its key object
+ *   RNP_TEST_PKCS11_PIN     - PIN (default: 123456)
+ * and provide a key file (public or secret, for example from gpg --export)
+ * through RNP_TEST_PKCS11_KEYFILE, ./pkcs11-live-key.pgp, or
+ * src/tests/pkcs11-live-key.pgp. The test signs and/or encrypts according to
+ * the key's usage flags and is skipped when the settings or files are absent. */
+TEST_F(rnp_tests, test_ffi_pkcs11_live)
+{
+    const char *module = getenv("RNP_TEST_PKCS11_MODULE");
+    if (!module || !*module) {
+        GTEST_SKIP() << "RNP_TEST_PKCS11_MODULE not set";
+    }
+    if (!file_readable(module)) {
+        GTEST_SKIP() << "PKCS#11 module not readable: " << module;
+    }
+    const char *fpr = getenv("RNP_TEST_PKCS11_FPR");
+    const char *uri = getenv("RNP_TEST_PKCS11_URI");
+    if (!fpr || !*fpr || !uri || !*uri) {
+        GTEST_SKIP() << "RNP_TEST_PKCS11_FPR or RNP_TEST_PKCS11_URI not set";
+    }
+    const char *pin = getenv("RNP_TEST_PKCS11_PIN");
+    if (!pin || !*pin) {
+        pin = "123456";
+    }
+    std::string keyfile;
+    if (const char *envfile = getenv("RNP_TEST_PKCS11_KEYFILE")) {
+        keyfile = envfile;
+    }
+    FILE *keyf = file_readable(keyfile) ? fopen(keyfile.c_str(), "rb") : nullptr;
+    if (!keyf && !keyfile.empty()) {
+        keyfile.clear();
+    }
+    if (!keyf) {
+        keyfile = "pkcs11-live-key.pgp";
+        keyf = fopen(keyfile.c_str(), "rb");
+    }
+#ifdef RNP_SOURCE_DIR
+    if (!keyf) {
+        keyfile = RNP_SOURCE_DIR "/src/tests/pkcs11-live-key.pgp";
+        keyf = fopen(keyfile.c_str(), "rb");
+    }
+#endif
+    if (!keyf) {
+        GTEST_SKIP() << "pkcs11-live-key.pgp not found";
+    }
+    fclose(keyf);
+
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(rnp_ffi_set_pkcs11_module(ffi, module));
+    /* the default profile marks legacy RSA encryption as insecure; allow it
+     * for this hardware test as the smartcard live test does */
+    assert_true(allow_legacy_encryption(ffi));
+    rnp_input_t input = NULL;
+    assert_rnp_success(rnp_input_from_path(&input, keyfile.c_str()));
+    assert_rnp_success(rnp_import_keys(
+      ffi, input, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SECRET_KEYS, NULL));
+    rnp_input_destroy(input);
+
+    rnp_key_handle_t key = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "fingerprint", fpr, &key));
+    assert_non_null(key);
+    assert_rnp_success(rnp_key_set_pkcs11(key, uri));
+    bool on_pkcs11 = false;
+    assert_rnp_success(rnp_key_is_on_pkcs11(key, &on_pkcs11));
+    assert_true(on_pkcs11);
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) pin));
+
+    bool can_sign = false;
+    bool can_encrypt = false;
+    assert_rnp_success(rnp_key_allows_usage(key, "sign", &can_sign));
+    assert_rnp_success(rnp_key_allows_usage(key, "encrypt", &can_encrypt));
+    if (can_sign) {
+        sign_verify_detached(ffi, key, "pkcs11 live signed message");
+    }
+    if (can_encrypt) {
+        encrypt_decrypt_roundtrip(ffi, key, "pkcs11 live encrypted message");
+    }
+    assert_true(can_sign || can_encrypt);
+
+    rnp_key_handle_destroy(key);
+    assert_rnp_success(rnp_ffi_set_pkcs11_module(ffi, NULL));
     rnp_ffi_destroy(ffi);
 }
 #endif

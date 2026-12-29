@@ -127,6 +127,23 @@ TEST_F(rnp_tests, test_x25519_x448_native_kem)
           x25519_native_decrypt(&global_ctx.rng, {pub, priv}, &enc, dec.data(), &dec_len));
         assert_int_equal(dec_len, plaintext.size());
         assert_memory_equal(dec.data(), plaintext.data(), dec_len);
+
+        /* decryption with the shared secret already derived (PKCS#11 / smartcard) */
+        std::vector<uint8_t>   shared;
+        ecdh_kem_private_key_t privkey(priv, PGP_CURVE_25519);
+        assert_rnp_success(privkey.decapsulate(&global_ctx.rng, enc.eph_key, shared));
+        rnp::secure_bytes dec_secret;
+        assert_rnp_success(
+          x25519_decrypt_with_secret(dec_secret, pub, enc, shared.data(), shared.size()));
+        assert_int_equal(dec_secret.size(), plaintext.size());
+        assert_memory_equal(dec_secret.data(), plaintext.data(), dec_secret.size());
+
+        /* public-only key material validates without the secret scalar */
+        pgp_x25519_key_t pub_only{pub, {}};
+        assert_rnp_success(x25519_validate_key_native(&global_ctx.rng, &pub_only, false));
+        assert_rnp_failure(x25519_validate_key_native(&global_ctx.rng, &pub_only, true));
+        pgp_x25519_key_t full_key{pub, priv};
+        assert_rnp_success(x25519_validate_key_native(&global_ctx.rng, &full_key, true));
     }
 
     /* native X448 KEM encryption roundtrip: the ephemeral key is 56 bytes,
@@ -148,6 +165,21 @@ TEST_F(rnp_tests, test_x25519_x448_native_kem)
           x448_native_decrypt(&global_ctx.rng, {pub, priv}, &enc, dec.data(), &dec_len));
         assert_int_equal(dec_len, plaintext.size());
         assert_memory_equal(dec.data(), plaintext.data(), dec_len);
+
+        std::vector<uint8_t>   shared;
+        ecdh_kem_private_key_t privkey(priv, PGP_CURVE_448);
+        assert_rnp_success(privkey.decapsulate(&global_ctx.rng, enc.eph_key, shared));
+        rnp::secure_bytes dec_secret;
+        assert_rnp_success(
+          x448_decrypt_with_secret(dec_secret, pub, enc, shared.data(), shared.size()));
+        assert_int_equal(dec_secret.size(), plaintext.size());
+        assert_memory_equal(dec_secret.data(), plaintext.data(), dec_secret.size());
+
+        pgp_x448_key_t pub_only{pub, {}};
+        assert_rnp_success(x448_validate_key_native(&global_ctx.rng, &pub_only, false));
+        assert_rnp_failure(x448_validate_key_native(&global_ctx.rng, &pub_only, true));
+        pgp_x448_key_t full_key{pub, priv};
+        assert_rnp_success(x448_validate_key_native(&global_ctx.rng, &full_key, true));
     }
 }
 

@@ -4423,9 +4423,13 @@ RNP_API rnp_result_t rnp_ffi_set_pkcs11_module(rnp_ffi_t ffi, const char *module
  * imported into the keyring). The PKCS#11 URI (RFC 7512) selects the token and
  * key object; the `token`, `object` (CKA_LABEL) and `id` (CKA_ID) attributes are
  * recognised, and at least `object` or `id` must be present. Signing operations
- * (RSA PKCS#1 v1.5, ECDSA and EdDSA) and PKESK decryption (RSA and ECDH) are
- * delegated to the token. The PIN is requested through the password provider
- * with operation "sign" or "decrypt".
+ * (RSA PKCS#1 v1.5, ECDSA and EdDSA for Ed25519 and Ed448) and PKESK
+ * decryption (RSA, ECDH over NIST and Brainpool curves or Curve25519 and
+ * Curve448, and RFC 9580 X25519 and X448) are delegated to the token. EdDSA
+ * signing uses CKM_EDDSA; the ECDH and X25519/X448 operations use
+ * CKM_ECDH1_DERIVE, with Montgomery-curve keys stored as CKK_EC_MONTGOMERY key
+ * objects. The PIN is requested through the password provider with operation
+ * "sign" or "decrypt".
  *
  * OpenPGP composite post-quantum keys (ML-DSA+EdDSA/ECDSA and
  * ML-KEM+X25519/X448/ECDH) are bound with a two-component binding: two

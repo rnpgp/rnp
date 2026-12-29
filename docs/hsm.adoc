@@ -101,14 +101,30 @@ A software component has `"software": true`, an empty `"uri"`, and empty
 == Operations
 
 Signing (RSA PKCS#1 v1.5, ECDSA and EdDSA through `CKM_EDDSA`) and PKESK
-decryption (RSA and ECDH; for ECDH the shared secret is derived on the token
-with `CKM_ECDH1_DERIVE` and rnp performs the RFC 6637 KDF and key unwrap)
-are performed on the token. The token PIN is requested through the password
-provider registered with `rnp_ffi_set_pass_provider()` with operation
-`"sign"` or `"decrypt"`. A wrong or cancelled PIN fails with
-`RNP_ERROR_BAD_PASSWORD`; a missing token or key object fails with
-`RNP_ERROR_KEY_ON_TOKEN` or `RNP_ERROR_NO_SUITABLE_KEY`; a mechanism the
-module does not support fails with `RNP_ERROR_NOT_SUPPORTED`.
+decryption (RSA, ECDH and RFC 9580 X25519/X448) are performed on the token.
+Ed25519 signs without mechanism parameters; Ed448 passes `CK_EDDSA_PARAMS`
+with `phFlag` false (pure Ed448). EdDSA token keys are `CKK_EC_EDWARDS`
+private key objects.
+
+For ECDH the shared secret is derived on the token with
+`CKM_ECDH1_DERIVE`/`CKD_NULL` and rnp performs the KDF and key unwrap:
+
+* NIST P-256, P-384, P-521 and Brainpool curves pass the uncompressed point
+  (`0x04 || X || Y`) as the public value and use the RFC 6637 KDF.
+* Curve25519 and Curve448 are Montgomery curves; their public value is the
+  RFC 7748 little-endian `u` coordinate (the legacy OpenPGP ECDH Curve25519
+  `0x40 || u` encoding is accepted too). The token private key object must
+  have key type `CKK_EC_MONTGOMERY`.
+* RFC 9580 `X25519` and `X448` keys likewise use `CKK_EC_MONTGOMERY` key
+  objects with `CKM_ECDH1_DERIVE`; rnp applies the RFC 9580 HKDF-SHA256 and
+  AES key unwrap to the shared secret derived by the token.
+
+The token PIN is requested through the password provider registered with
+`rnp_ffi_set_pass_provider()` with operation `"sign"` or `"decrypt"`. A wrong
+or cancelled PIN fails with `RNP_ERROR_BAD_PASSWORD`; a missing token or key
+object fails with `RNP_ERROR_KEY_ON_TOKEN` or `RNP_ERROR_NO_SUITABLE_KEY`; a
+mechanism the module does not support fails with
+`RNP_ERROR_NOT_SUPPORTED`.
 
 For composite post-quantum keys the two halves are performed as follows:
 
@@ -152,14 +168,30 @@ an alternative for delegating these operations to a PQC device or key
 service without PKCS#11 (see link:hardware-tokens.adoc[Hardware tokens and
 smartcard keys]).
 
-== Testing with SoftHSM2
+== Testing with SoftHSM2 and the test module
 
 The test suite includes a SoftHSM2 test (`test_ffi_pkcs11_sign_soft_hsm`):
 when `softhsm2-util` and a SoftHSM2 module are found in the standard
 locations, it initialises a token in a temporary directory, imports P-256,
 Ed25519 and Ed448 keys and verifies detached signatures made on the token,
 and imports an ECDH key to encrypt and decrypt a message through the token.
-The test is skipped when the tools are not available.
+The test is skipped when the tools are not available. SoftHSM2 2.7 has no
+`CKK_EC_MONTGOMERY` key objects, so it cannot cover the Montgomery curves.
+
+The in-tree PKCS#11 test module (`src/tests/pkcs11_test_module.cpp`, built as
+`pkcs11-test-module` on non-Windows builds) implements `CKK_EC_MONTGOMERY`
+and `CKK_EC_EDWARDS` key objects and is loaded by the tests by its full path.
+`test_ffi_pkcs11_test_module_ecdh` covers legacy ECDH over Curve25519 and,
+with crypto-refresh enabled, RFC 9580 X25519 and X448 decryption through the
+token; `test_ffi_pkcs11_test_module_ed448` covers Ed448 signing through
+`CKM_EDDSA`.
+
+`test_ffi_pkcs11_live` is an opt-in test against a hardware PKCS#11 module:
+it runs when `RNP_TEST_PKCS11_MODULE`, `RNP_TEST_PKCS11_FPR` and
+`RNP_TEST_PKCS11_URI` are set (PIN in `RNP_TEST_PKCS11_PIN`, default
+`123456`) and a key file is available at `RNP_TEST_PKCS11_KEYFILE`,
+`./pkcs11-live-key.pgp` or `src/tests/pkcs11-live-key.pgp`, and is skipped
+otherwise.
 
 SoftHSM2 does not implement ML-DSA, ML-KEM or Montgomery-curve mechanisms,
 so the composite post-quantum path is covered by

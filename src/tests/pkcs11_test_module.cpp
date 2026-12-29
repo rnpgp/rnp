@@ -24,21 +24,39 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-/* An in-tree PKCS#11 module for the PKCS#11 post-quantum key tests. It
- * implements the Cryptoki entry points used by rnp with standard ML-DSA
- * (CKM_ML_DSA, CKK_ML_DSA, CKA_PARAMETER_SET) and ML-KEM (CKM_ML_KEM,
- * CKK_ML_KEM, C_DecapsulateKey) semantics. The cryptographic operations are
- * delegated to the host test binary through rnp_test_p11_ops so the test does
- * not duplicate any crypto implementation and works with both crypto
- * backends. */
+/* An in-tree PKCS#11 test module for the PKCS#11 tests. SoftHSM2 2.7 does not
+ * implement CKK_EC_MONTGOMERY key objects, CKM_ECDH1_DERIVE on Montgomery
+ * curves or the PKCS#11 3.2 post-quantum mechanisms, so this module implements
+ * just enough of the Cryptoki interface for the client code to exercise:
+ *
+ *  - CKK_EC_MONTGOMERY private key objects with CKM_ECDH1_DERIVE (X25519 and
+ *    X448, including CKA_DERIVE management and the RFC 7748 little-endian
+ *    public value);
+ *  - CKK_EC_EDWARDS private key objects with CKM_EDDSA (Ed25519 and Ed448)
+ *    and CKK_EC objects with CKM_ECDSA;
+ *  - ML-DSA (CKM_ML_DSA, CKK_ML_DSA, CKA_PARAMETER_SET) and ML-KEM
+ *    (CKM_ML_KEM, CKK_ML_KEM, C_DecapsulateKey) key objects.
+ *
+ * The curve operations are computed with the crypto backend the module is
+ * built against. The post-quantum operations are delegated to the host test
+ * binary through rnp_test_p11_ops so the module does not duplicate the crypto
+ * implementation of the test binary. Key objects are installed through the
+ * rnp_test_* helpers below, which the tests reach with dlopen(). */
 
 #include "pkcs11_test_module.h"
+#include <cstdint>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
-namespace {
+#if defined(CRYPTO_BACKEND_BOTAN)
+#include <botan/ffi.h>
+#elif defined(CRYPTO_BACKEND_OPENSSL)
+#include <openssl/evp.h>
+#endif
 
+/* Minimal PKCS#11 type and constant definitions, matching src/lib/pkcs11.cpp. */
 typedef unsigned char ck_byte;
 typedef unsigned long ck_ulong;
 typedef ck_ulong      ck_rv;
@@ -97,6 +115,8 @@ struct ck_token_info {
     char       utc_time[16];
 };
 
+/* PKCS#11 function list. The v2.40 CK_FUNCTION_LIST ends after 68 function
+ * pointers; v3.0 extends it to 92 and v3.2 to 104. */
 struct ck_function_list {
     ck_version  version;
     ck_void_ptr fn[104];
@@ -108,7 +128,33 @@ struct ck_interface {
     ck_flags    flags;
 };
 
+enum fn_index : size_t {
+    FN_INITIALIZE = 0,
+    FN_FINALIZE = 1,
+    FN_GET_FUNCTION_LIST = 3,
+    FN_GET_SLOT_LIST = 4,
+    FN_GET_TOKEN_INFO = 6,
+    FN_OPEN_SESSION = 12,
+    FN_CLOSE_SESSION = 13,
+    FN_CLOSE_ALL_SESSIONS = 14,
+    FN_LOGIN = 18,
+    FN_DESTROY_OBJECT = 22,
+    FN_GET_ATTRIBUTE_VALUE = 24,
+    FN_SET_ATTRIBUTE_VALUE = 25,
+    FN_FIND_OBJECTS_INIT = 26,
+    FN_FIND_OBJECTS = 27,
+    FN_FIND_OBJECTS_FINAL = 28,
+    FN_SIGN_INIT = 42,
+    FN_SIGN = 43,
+    FN_DERIVE_KEY = 62,
+    FN_GET_INTERFACE_LIST = 68,
+    FN_GET_INTERFACE = 69,
+    FN_DECAPSULATE_KEY = 93,
+};
+
 constexpr ck_rv CKR_OK = 0x00000000UL;
+constexpr ck_rv CKR_SLOT_ID_INVALID = 0x00000003UL;
+constexpr ck_rv CKR_GENERAL_ERROR = 0x00000005UL;
 constexpr ck_rv CKR_FUNCTION_FAILED = 0x00000006UL;
 constexpr ck_rv CKR_ARGUMENTS_BAD = 0x00000007UL;
 constexpr ck_rv CKR_ATTRIBUTE_TYPE_INVALID = 0x00000012UL;
@@ -126,6 +172,11 @@ constexpr ck_rv CKR_USER_ALREADY_LOGGED_IN = 0x00000100UL;
 constexpr ck_rv CKR_USER_NOT_LOGGED_IN = 0x00000101UL;
 constexpr ck_rv CKR_BUFFER_TOO_SMALL = 0x00000150UL;
 
+constexpr ck_flags CKF_TOKEN_PRESENT = 0x00000001UL;
+constexpr ck_flags CKF_LOGIN_REQUIRED = 0x00000004UL;
+
+constexpr ck_ulong CKK_GENERIC_SECRET = 0x00000010UL;
+
 constexpr ck_attribute_type CKA_CLASS = 0x00000000UL;
 constexpr ck_attribute_type CKA_TOKEN = 0x00000001UL;
 constexpr ck_attribute_type CKA_LABEL = 0x00000003UL;
@@ -141,27 +192,207 @@ constexpr ck_attribute_type CKA_DECAPSULATE = 0x00000634UL;
 
 constexpr ck_byte      CK_FALSE = 0;
 constexpr ck_byte      CK_TRUE = 1;
+constexpr ck_ulong     CKD_NULL = 0x00000001UL;
 constexpr ck_user_type CKU_USER = 1UL;
 
-constexpr ck_ulong CKO_PRIVATE_KEY = 3UL;
-constexpr ck_ulong CKO_SECRET_KEY = 4UL;
-constexpr ck_ulong CKK_GENERIC_SECRET = 0x00000010UL;
+constexpr ck_ulong CK_UNAVAILABLE_INFORMATION = ~static_cast<ck_ulong>(0);
+
+namespace {
+
+/* Local curve crypto helpers, computed with the crypto backend rnp is built
+ * against. */
+bool
+derive_shared(int                         kind,
+              const std::vector<uint8_t> &priv,
+              const ck_byte *             peer,
+              size_t                      peer_len,
+              std::vector<ck_byte> &      out)
+{
+#if defined(CRYPTO_BACKEND_BOTAN)
+    botan_privkey_t key = nullptr;
+    int             rc = 1;
+    switch (kind) {
+    case RNP_TEST_PKCS11_KEY_X25519:
+        rc = botan_privkey_load_x25519(&key, priv.data());
+        break;
+#if defined(ENABLE_CRYPTO_REFRESH)
+    case RNP_TEST_PKCS11_KEY_X448:
+        rc = botan_privkey_load_x448(&key, priv.data());
+        break;
+#endif
+    default:
+        return false;
+    }
+    if (rc) {
+        return false;
+    }
+    botan_pk_op_ka_t op = nullptr;
+    if (botan_pk_op_key_agreement_create(&op, key, "Raw", 0)) {
+        botan_privkey_destroy(key);
+        return false;
+    }
+    size_t slen = 0;
+    bool   ok = false;
+    if (!botan_pk_op_key_agreement_size(op, &slen) && slen) {
+        out.resize(slen);
+        if (!botan_pk_op_key_agreement(op, out.data(), &slen, peer, peer_len, nullptr, 0)) {
+            out.resize(slen);
+            ok = true;
+        }
+    }
+    botan_pk_op_key_agreement_destroy(op);
+    botan_privkey_destroy(key);
+    return ok;
+#elif defined(CRYPTO_BACKEND_OPENSSL)
+    int nid = 0;
+    switch (kind) {
+    case RNP_TEST_PKCS11_KEY_X25519:
+        nid = EVP_PKEY_X25519;
+        break;
+#if defined(ENABLE_CRYPTO_REFRESH)
+    case RNP_TEST_PKCS11_KEY_X448:
+        nid = EVP_PKEY_X448;
+        break;
+#endif
+    default:
+        return false;
+    }
+    EVP_PKEY *    key = EVP_PKEY_new_raw_private_key(nid, nullptr, priv.data(), priv.size());
+    EVP_PKEY *    other = EVP_PKEY_new_raw_public_key(nid, nullptr, peer, peer_len);
+    EVP_PKEY_CTX *ctx = key ? EVP_PKEY_CTX_new(key, nullptr) : nullptr;
+    bool          ok = false;
+    if (key && other && ctx && (EVP_PKEY_derive_init(ctx) > 0) &&
+        (EVP_PKEY_derive_set_peer(ctx, other) > 0)) {
+        size_t slen = 0;
+        if ((EVP_PKEY_derive(ctx, nullptr, &slen) > 0) && slen) {
+            out.resize(slen);
+            if ((EVP_PKEY_derive(ctx, out.data(), &slen) > 0) && slen) {
+                out.resize(slen);
+                ok = true;
+            }
+        }
+    }
+    EVP_PKEY_CTX_free(ctx);
+    EVP_PKEY_free(other);
+    EVP_PKEY_free(key);
+    return ok;
+#else
+    (void) kind;
+    (void) priv;
+    (void) peer;
+    (void) peer_len;
+    (void) out;
+    return false;
+#endif
+}
+
+bool
+sign_message(int                         kind,
+             const std::vector<uint8_t> &priv,
+             const ck_byte *             data,
+             size_t                      data_len,
+             std::vector<ck_byte> &      sig)
+{
+#if defined(CRYPTO_BACKEND_BOTAN)
+    botan_privkey_t key = nullptr;
+    size_t          sig_len = 0;
+    int             rc = 1;
+    switch (kind) {
+    case RNP_TEST_PKCS11_KEY_ED25519:
+        rc = botan_privkey_load_ed25519(&key, priv.data());
+        sig_len = 64;
+        break;
+#if defined(ENABLE_CRYPTO_REFRESH)
+    case RNP_TEST_PKCS11_KEY_ED448:
+        rc = botan_privkey_load_ed448(&key, priv.data());
+        sig_len = 114;
+        break;
+#endif
+    default:
+        return false;
+    }
+    if (rc) {
+        return false;
+    }
+    botan_rng_t rng = nullptr;
+    if (botan_rng_init(&rng, nullptr)) {
+        botan_privkey_destroy(key);
+        return false;
+    }
+    botan_pk_op_sign_t op = nullptr;
+    bool               ok = false;
+    if (!botan_pk_op_sign_create(&op, key, "Pure", 0) &&
+        !botan_pk_op_sign_update(op, data, data_len)) {
+        sig.resize(sig_len);
+        if (!botan_pk_op_sign_finish(op, rng, sig.data(), &sig_len)) {
+            sig.resize(sig_len);
+            ok = true;
+        }
+    }
+    if (op) {
+        botan_pk_op_sign_destroy(op);
+    }
+    botan_rng_destroy(rng);
+    botan_privkey_destroy(key);
+    return ok;
+#elif defined(CRYPTO_BACKEND_OPENSSL)
+    int nid = 0;
+    switch (kind) {
+    case RNP_TEST_PKCS11_KEY_ED25519:
+        nid = EVP_PKEY_ED25519;
+        break;
+#if defined(ENABLE_CRYPTO_REFRESH)
+    case RNP_TEST_PKCS11_KEY_ED448:
+        nid = EVP_PKEY_ED448;
+        break;
+#endif
+    default:
+        return false;
+    }
+    EVP_PKEY *  key = EVP_PKEY_new_raw_private_key(nid, nullptr, priv.data(), priv.size());
+    EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+    bool        ok = false;
+    if (key && ctx && (EVP_DigestSignInit(ctx, nullptr, nullptr, nullptr, key) > 0)) {
+        size_t sig_len = (nid == EVP_PKEY_ED25519) ? 64 : 114;
+        sig.resize(sig_len);
+        if ((EVP_DigestSign(ctx, sig.data(), &sig_len, data, data_len) > 0) && sig_len) {
+            sig.resize(sig_len);
+            ok = true;
+        }
+    }
+    EVP_MD_CTX_free(ctx);
+    EVP_PKEY_free(key);
+    return ok;
+#else
+    (void) kind;
+    (void) priv;
+    (void) data;
+    (void) data_len;
+    (void) sig;
+    return false;
+#endif
+}
 
 struct Object {
     ck_object_handle     handle{};
     ck_ulong             cls{};
     ck_ulong             key_type{};
     ck_ulong             param_set{};
+    int                  kind{};
     std::vector<ck_byte> id;
     std::string          label;
     std::vector<ck_byte> value;
     bool                 derive{};
     bool                 decapsulate{};
+    bool                 sensitive{};
+    bool                 extractable{};
+    bool                 token{};
 };
 
 struct SessionState {
     ck_session_handle             handle{};
     bool                          logged_in{};
+    bool                          find_active{};
     std::vector<ck_object_handle> find_results;
     size_t                        find_pos{};
     bool                          sign_active{};
@@ -171,9 +402,9 @@ struct SessionState {
 
 std::vector<Object>       g_objects;
 std::vector<SessionState> g_sessions;
-ck_ulong                  g_next_session = 1;
-ck_ulong                  g_next_object = 1;
-std::string               g_pin;
+ck_session_handle         g_next_session = 1;
+ck_object_handle          g_next_object = 1;
+std::string               g_pin = "1234";
 rnp_test_p11_ops          g_ops{};
 void *                    g_ops_ctx = nullptr;
 
@@ -199,6 +430,24 @@ find_session(ck_session_handle handle)
     return nullptr;
 }
 
+bool
+attr_ulong(const ck_attribute &attr, ck_ulong &out)
+{
+    if (!attr.pValue || (attr.ulValueLen != sizeof(out))) {
+        return false;
+    }
+    memcpy(&out, attr.pValue, sizeof(out));
+    return true;
+}
+
+ck_object_handle
+push_object(Object obj)
+{
+    obj.handle = g_next_object++;
+    g_objects.push_back(std::move(obj));
+    return g_objects.back().handle;
+}
+
 ck_object_handle
 add_object(ck_ulong       cls,
            ck_ulong       key_type,
@@ -210,7 +459,6 @@ add_object(ck_ulong       cls,
            size_t         value_len)
 {
     Object obj;
-    obj.handle = g_next_object++;
     obj.cls = cls;
     obj.key_type = key_type;
     obj.param_set = param_set;
@@ -223,11 +471,20 @@ add_object(ck_ulong       cls,
     if (value && value_len) {
         obj.value.assign(value, value + value_len);
     }
-    obj.derive = (cls == CKO_PRIVATE_KEY) && ((key_type == RNP_TEST_P11_CKK_EC_MONTGOMERY) ||
-                                              (key_type == RNP_TEST_P11_CKK_EC));
-    obj.decapsulate = (cls == CKO_PRIVATE_KEY) && (key_type == RNP_TEST_P11_CKK_ML_KEM);
-    g_objects.push_back(std::move(obj));
-    return g_objects.back().handle;
+    obj.derive = (cls == 3UL) && ((key_type == RNP_TEST_P11_CKK_EC_MONTGOMERY) ||
+                                  (key_type == RNP_TEST_P11_CKK_EC));
+    obj.decapsulate = (cls == 3UL) && (key_type == RNP_TEST_P11_CKK_ML_KEM);
+    obj.sensitive = (cls == 3UL);
+    obj.extractable = (cls != 3UL);
+    obj.token = false;
+    return push_object(std::move(obj));
+}
+
+ck_object_handle
+add_secret_key(const std::vector<ck_byte> &value)
+{
+    return add_object(
+      4UL, CKK_GENERIC_SECRET, 0, nullptr, 0, nullptr, value.data(), value.size());
 }
 
 bool
@@ -262,13 +519,13 @@ object_attribute(const Object &obj, ck_attribute_type type, std::vector<ck_byte>
         out.assign(obj.value.begin(), obj.value.end());
         return true;
     case CKA_SENSITIVE:
-        add_byte((obj.cls == CKO_PRIVATE_KEY) ? CK_TRUE : CK_FALSE);
+        add_byte(obj.sensitive ? CK_TRUE : CK_FALSE);
         return true;
     case CKA_EXTRACTABLE:
-        add_byte((obj.cls == CKO_PRIVATE_KEY) ? CK_FALSE : CK_TRUE);
+        add_byte(obj.extractable ? CK_TRUE : CK_FALSE);
         return true;
     case CKA_TOKEN:
-        add_byte(CK_FALSE);
+        add_byte(obj.token ? CK_TRUE : CK_FALSE);
         return true;
     case CKA_DERIVE:
         add_byte(obj.derive ? CK_TRUE : CK_FALSE);
@@ -284,25 +541,19 @@ object_attribute(const Object &obj, ck_attribute_type type, std::vector<ck_byte>
     }
 }
 
-ck_object_handle
-add_secret_key(const std::vector<ck_byte> &value)
-{
-    return add_object(
-      CKO_SECRET_KEY, CKK_GENERIC_SECRET, 0, nullptr, 0, nullptr, value.data(), value.size());
-}
-
-ck_rv C_Initialize(ck_void_ptr)
+ck_rv ck_initialize(ck_void_ptr)
 {
     return CKR_OK;
 }
 
-ck_rv C_Finalize(ck_void_ptr)
+ck_rv ck_finalize(ck_void_ptr)
 {
+    g_sessions.clear();
     return CKR_OK;
 }
 
 ck_rv
-C_GetSlotList(ck_byte token_present, ck_slot_id *slot_list, ck_ulong *count)
+ck_get_slot_list(ck_byte token_present, ck_slot_id *slot_list, ck_ulong *count)
 {
     (void) token_present;
     if (!count) {
@@ -322,38 +573,38 @@ C_GetSlotList(ck_byte token_present, ck_slot_id *slot_list, ck_ulong *count)
 }
 
 ck_rv
-C_GetTokenInfo(ck_slot_id slot_id, ck_token_info *info)
+ck_get_token_info(ck_slot_id slot, ck_token_info *info)
 {
     if (!info) {
         return CKR_ARGUMENTS_BAD;
     }
-    if (slot_id != 1) {
-        return CKR_ARGUMENTS_BAD;
+    if (slot != 1) {
+        return CKR_SLOT_ID_INVALID;
     }
     memset(info, 0, sizeof(*info));
     memset(info->label, ' ', sizeof(info->label));
-    const char *label = "rnp-test-pqc";
-    memcpy(info->label, label, strlen(label));
-    const char *manuf = "rnp";
-    memcpy(info->manufacturer_id, manuf, strlen(manuf));
-    const char *model = "test-module";
-    memcpy(info->model, model, strlen(model));
-    const char *serial = "0000000000000001";
-    memcpy(info->serial_number, serial, strlen(serial));
+    memcpy(info->label, "rnp-test-pqc", 12);
+    memset(info->manufacturer_id, ' ', sizeof(info->manufacturer_id));
+    memcpy(info->manufacturer_id, "rnp", 3);
+    memset(info->model, ' ', sizeof(info->model));
+    memcpy(info->model, "test-module", 11);
+    memset(info->serial_number, ' ', sizeof(info->serial_number));
+    memcpy(info->serial_number, "0000000000000001", 16);
+    info->flags = CKF_TOKEN_PRESENT | CKF_LOGIN_REQUIRED;
     return CKR_OK;
 }
 
 ck_rv
-C_OpenSession(ck_slot_id         slot_id,
-              ck_flags           flags,
-              ck_void_ptr        application,
-              ck_void_ptr        notify,
-              ck_session_handle *session)
+ck_open_session(ck_slot_id         slot,
+                ck_flags           flags,
+                ck_void_ptr        application,
+                ck_void_ptr        notify,
+                ck_session_handle *session)
 {
     (void) flags;
     (void) application;
     (void) notify;
-    if (!session || slot_id != 1) {
+    if (!session || (slot != 1)) {
         return CKR_ARGUMENTS_BAD;
     }
     SessionState state;
@@ -364,7 +615,7 @@ C_OpenSession(ck_slot_id         slot_id,
 }
 
 ck_rv
-C_CloseSession(ck_session_handle session)
+ck_close_session(ck_session_handle session)
 {
     for (auto it = g_sessions.begin(); it != g_sessions.end(); ++it) {
         if (it->handle == session) {
@@ -375,16 +626,16 @@ C_CloseSession(ck_session_handle session)
     return CKR_SESSION_HANDLE_INVALID;
 }
 
-ck_rv C_CloseAllSessions(ck_slot_id)
+ck_rv ck_close_all_sessions(ck_slot_id)
 {
     g_sessions.clear();
     return CKR_OK;
 }
 
 ck_rv
-C_Login(ck_session_handle session, ck_user_type user_type, ck_byte *pin, ck_ulong pin_len)
+ck_login(ck_session_handle session, ck_user_type user, ck_byte *pin, ck_ulong pin_len)
 {
-    if (user_type != CKU_USER) {
+    if (user != CKU_USER) {
         return CKR_ARGUMENTS_BAD;
     }
     auto *s = find_session(session);
@@ -403,27 +654,27 @@ C_Login(ck_session_handle session, ck_user_type user_type, ck_byte *pin, ck_ulon
 }
 
 ck_rv
-C_FindObjectsInit(ck_session_handle session, ck_attribute *templ, ck_ulong count)
+ck_find_objects_init(ck_session_handle session, ck_attribute *tmpl, ck_ulong count)
 {
     auto *s = find_session(session);
     if (!s) {
         return CKR_SESSION_HANDLE_INVALID;
     }
-    if (count && !templ) {
+    if (count && !tmpl) {
         return CKR_ARGUMENTS_BAD;
     }
+    s->find_active = true;
     s->find_results.clear();
     s->find_pos = 0;
     for (const auto &obj : g_objects) {
         bool match = true;
         for (ck_ulong i = 0; i < count; i++) {
-            const auto &a = templ[i];
+            const auto &a = tmpl[i];
             if (a.type == CKA_CLASS) {
-                if ((a.ulValueLen != sizeof(ck_ulong)) || !a.pValue) {
+                ck_ulong cls = 0;
+                if (!attr_ulong(a, cls)) {
                     return CKR_ATTRIBUTE_VALUE_INVALID;
                 }
-                ck_ulong cls = 0;
-                memcpy(&cls, a.pValue, sizeof(cls));
                 match = match && (cls == obj.cls);
             } else if (a.type == CKA_ID) {
                 std::vector<ck_byte> id;
@@ -451,41 +702,50 @@ C_FindObjectsInit(ck_session_handle session, ck_attribute *templ, ck_ulong count
 }
 
 ck_rv
-C_FindObjects(ck_session_handle session,
-              ck_object_handle *objects,
-              ck_ulong          max_count,
-              ck_ulong *        found)
-{
-    auto *s = find_session(session);
-    if (!s || !objects || !found) {
-        return CKR_ARGUMENTS_BAD;
-    }
-    *found = 0;
-    while ((*found < max_count) && (s->find_pos < s->find_results.size())) {
-        objects[(*found)++] = s->find_results[s->find_pos++];
-    }
-    return CKR_OK;
-}
-
-ck_rv
-C_FindObjectsFinal(ck_session_handle session)
+ck_find_objects(ck_session_handle session,
+                ck_object_handle *objects,
+                ck_ulong          max_count,
+                ck_ulong *        found)
 {
     auto *s = find_session(session);
     if (!s) {
         return CKR_SESSION_HANDLE_INVALID;
     }
+    if (!found || (!objects && max_count)) {
+        return CKR_ARGUMENTS_BAD;
+    }
+    *found = 0;
+    while (s->find_active && (*found < max_count) && (s->find_pos < s->find_results.size())) {
+        const ck_object_handle handle = s->find_results[s->find_pos++];
+        if (find_object_handle(handle)) {
+            objects[(*found)++] = handle;
+        }
+    }
+    return CKR_OK;
+}
+
+ck_rv
+ck_find_objects_final(ck_session_handle session)
+{
+    auto *s = find_session(session);
+    if (!s) {
+        return CKR_SESSION_HANDLE_INVALID;
+    }
+    s->find_active = false;
     s->find_results.clear();
     s->find_pos = 0;
     return CKR_OK;
 }
 
 ck_rv
-C_GetAttributeValue(ck_session_handle session,
-                    ck_object_handle  object,
-                    ck_attribute *    templ,
-                    ck_ulong          count)
+ck_get_attribute_value(ck_session_handle session,
+                       ck_object_handle  object,
+                       ck_attribute *    templ,
+                       ck_ulong          count)
 {
-    (void) session;
+    if (!find_session(session)) {
+        return CKR_SESSION_HANDLE_INVALID;
+    }
     auto *obj = find_object_handle(object);
     if (!obj) {
         return CKR_OBJECT_HANDLE_INVALID;
@@ -497,7 +757,7 @@ C_GetAttributeValue(ck_session_handle session,
         auto &               a = templ[i];
         std::vector<ck_byte> value;
         if (!object_attribute(*obj, a.type, value)) {
-            a.ulValueLen = (ck_ulong) -1;
+            a.ulValueLen = CK_UNAVAILABLE_INFORMATION;
             return CKR_ATTRIBUTE_TYPE_INVALID;
         }
         if (!a.pValue) {
@@ -517,31 +777,36 @@ C_GetAttributeValue(ck_session_handle session,
 }
 
 ck_rv
-C_SetAttributeValue(ck_session_handle session,
-                    ck_object_handle  object,
-                    ck_attribute *    templ,
-                    ck_ulong          count)
+ck_set_attribute_value(ck_session_handle session,
+                       ck_object_handle  object,
+                       ck_attribute *    templ,
+                       ck_ulong          count)
 {
-    (void) session;
+    if (!find_session(session)) {
+        return CKR_SESSION_HANDLE_INVALID;
+    }
     auto *obj = find_object_handle(object);
     if (!obj) {
         return CKR_OBJECT_HANDLE_INVALID;
     }
     for (ck_ulong i = 0; i < count; i++) {
-        if (templ[i].type == CKA_DERIVE) {
-            if ((templ[i].ulValueLen != 1) || !templ[i].pValue) {
-                return CKR_ATTRIBUTE_VALUE_INVALID;
-            }
-            obj->derive = *static_cast<ck_byte *>(templ[i].pValue) != 0;
+        if (templ[i].type != CKA_DERIVE) {
+            return CKR_ATTRIBUTE_TYPE_INVALID;
         }
+        if ((templ[i].ulValueLen != 1) || !templ[i].pValue) {
+            return CKR_ATTRIBUTE_VALUE_INVALID;
+        }
+        obj->derive = *static_cast<ck_byte *>(templ[i].pValue) != 0;
     }
     return CKR_OK;
 }
 
 ck_rv
-C_DestroyObject(ck_session_handle session, ck_object_handle object)
+ck_destroy_object(ck_session_handle session, ck_object_handle object)
 {
-    (void) session;
+    if (!find_session(session)) {
+        return CKR_SESSION_HANDLE_INVALID;
+    }
     for (auto it = g_objects.begin(); it != g_objects.end(); ++it) {
         if (it->handle == object) {
             g_objects.erase(it);
@@ -552,7 +817,7 @@ C_DestroyObject(ck_session_handle session, ck_object_handle object)
 }
 
 ck_rv
-C_SignInit(ck_session_handle session, ck_mechanism *mechanism, ck_object_handle key)
+ck_sign_init(ck_session_handle session, ck_mechanism *mechanism, ck_object_handle key)
 {
     auto *s = find_session(session);
     if (!s) {
@@ -565,7 +830,7 @@ C_SignInit(ck_session_handle session, ck_mechanism *mechanism, ck_object_handle 
         return CKR_ARGUMENTS_BAD;
     }
     auto *obj = find_object_handle(key);
-    if (!obj || (obj->cls != CKO_PRIVATE_KEY)) {
+    if (!obj || (obj->cls != 3UL)) {
         return CKR_KEY_HANDLE_INVALID;
     }
     ck_ulong expected_type = 0;
@@ -593,7 +858,7 @@ C_SignInit(ck_session_handle session, ck_mechanism *mechanism, ck_object_handle 
             return CKR_MECHANISM_PARAM_INVALID;
         }
     }
-    if (!g_ops.sign) {
+    if (!obj->kind && !g_ops.sign) {
         return CKR_FUNCTION_NOT_SUPPORTED;
     }
     s->sign_active = true;
@@ -603,8 +868,11 @@ C_SignInit(ck_session_handle session, ck_mechanism *mechanism, ck_object_handle 
 }
 
 ck_rv
-C_Sign(
-  ck_session_handle session, ck_byte *data, ck_ulong data_len, ck_byte *sig, ck_ulong *sig_len)
+ck_sign(ck_session_handle session,
+        ck_byte *         data,
+        ck_ulong          data_len,
+        ck_byte *         signature,
+        ck_ulong *        signature_len)
 {
     auto *s = find_session(session);
     if (!s) {
@@ -616,7 +884,7 @@ C_Sign(
     if (!s->sign_active) {
         return CKR_OPERATION_NOT_INITIALIZED;
     }
-    if (!sig_len) {
+    if (!signature_len || (!data && data_len)) {
         return CKR_ARGUMENTS_BAD;
     }
     auto *obj = find_object_handle(s->sign_key);
@@ -624,11 +892,26 @@ C_Sign(
         s->sign_active = false;
         return CKR_KEY_HANDLE_INVALID;
     }
+    if (obj->kind) {
+        std::vector<ck_byte> sig;
+        if (!sign_message(obj->kind, obj->value, data, data_len, sig)) {
+            s->sign_active = false;
+            return CKR_GENERAL_ERROR;
+        }
+        s->sign_active = false;
+        const ck_ulong capacity = *signature_len;
+        *signature_len = static_cast<ck_ulong>(sig.size());
+        if (!signature || (capacity < sig.size())) {
+            return CKR_BUFFER_TOO_SMALL;
+        }
+        memcpy(signature, sig.data(), sig.size());
+        return CKR_OK;
+    }
     if (!g_ops.sign) {
         s->sign_active = false;
         return CKR_FUNCTION_NOT_SUPPORTED;
     }
-    size_t cap = *sig_len;
+    size_t cap = *signature_len;
     size_t produced = cap;
     int    rc = g_ops.sign(g_ops_ctx,
                         obj->key_type,
@@ -638,27 +921,27 @@ C_Sign(
                         s->sign_mech,
                         data,
                         data_len,
-                        sig,
+                        signature,
                         &produced);
     s->sign_active = false;
     if (rc) {
         if (produced > cap) {
-            *sig_len = produced;
+            *signature_len = produced;
             return CKR_BUFFER_TOO_SMALL;
         }
         return CKR_FUNCTION_FAILED;
     }
-    *sig_len = produced;
+    *signature_len = produced;
     return CKR_OK;
 }
 
 ck_rv
-C_DeriveKey(ck_session_handle session,
-            ck_mechanism *    mechanism,
-            ck_object_handle  priv,
-            ck_attribute *    templ,
-            ck_ulong          count,
-            ck_object_handle *key)
+ck_derive_key(ck_session_handle session,
+              ck_mechanism *    mechanism,
+              ck_object_handle  priv,
+              ck_attribute *    templ,
+              ck_ulong          count,
+              ck_object_handle *key)
 {
     auto *s = find_session(session);
     if (!s) {
@@ -678,26 +961,85 @@ C_DeriveKey(ck_session_handle session,
         return CKR_MECHANISM_PARAM_INVALID;
     }
     auto *obj = find_object_handle(priv);
-    if (!obj || (obj->cls != CKO_PRIVATE_KEY)) {
+    if (!obj || (obj->cls != 3UL)) {
         return CKR_KEY_HANDLE_INVALID;
     }
     if ((obj->key_type != RNP_TEST_P11_CKK_EC_MONTGOMERY) &&
         (obj->key_type != RNP_TEST_P11_CKK_EC)) {
         return CKR_KEY_TYPE_INCONSISTENT;
     }
+    auto *params = static_cast<ck_ecdh1_derive_params *>(mechanism->pParameter);
+    if (obj->kind) {
+        if ((params->kdf != CKD_NULL) || params->ul_shared_data_len || params->p_shared_data) {
+            return CKR_MECHANISM_PARAM_INVALID;
+        }
+        size_t field = 0;
+        switch (obj->kind) {
+        case RNP_TEST_PKCS11_KEY_X25519:
+            field = 32;
+            break;
+#if defined(ENABLE_CRYPTO_REFRESH)
+        case RNP_TEST_PKCS11_KEY_X448:
+            field = 56;
+            break;
+#endif
+        default:
+            return CKR_KEY_TYPE_INCONSISTENT;
+        }
+        if ((params->ul_public_data_len != field) || !params->p_public_data) {
+            return CKR_MECHANISM_PARAM_INVALID;
+        }
+        ck_ulong cls = 4UL;
+        ck_ulong key_type = CKK_GENERIC_SECRET;
+        ck_ulong value_len = 0;
+        bool     has_value_len = false;
+        for (ck_ulong i = 0; i < count; i++) {
+            const ck_attribute &attr = templ[i];
+            if (attr.type == CKA_CLASS) {
+                if (!attr_ulong(attr, cls)) {
+                    return CKR_ATTRIBUTE_VALUE_INVALID;
+                }
+            } else if (attr.type == CKA_KEY_TYPE) {
+                if (!attr_ulong(attr, key_type)) {
+                    return CKR_ATTRIBUTE_VALUE_INVALID;
+                }
+            } else if (attr.type == CKA_VALUE_LEN) {
+                if (!attr_ulong(attr, value_len)) {
+                    return CKR_ATTRIBUTE_VALUE_INVALID;
+                }
+                has_value_len = true;
+            }
+        }
+        if ((cls != 4UL) || (key_type != CKK_GENERIC_SECRET)) {
+            return CKR_ATTRIBUTE_VALUE_INVALID;
+        }
+        std::vector<ck_byte> secret;
+        if (!derive_shared(obj->kind,
+                           obj->value,
+                           params->p_public_data,
+                           params->ul_public_data_len,
+                           secret)) {
+            return CKR_GENERAL_ERROR;
+        }
+        if (has_value_len) {
+            if (value_len > secret.size()) {
+                return CKR_ATTRIBUTE_VALUE_INVALID;
+            }
+            if (value_len < secret.size()) {
+                secret.erase(secret.begin(), secret.begin() + (secret.size() - value_len));
+            }
+        }
+        *key = add_secret_key(secret);
+        return CKR_OK;
+    }
     if (!g_ops.derive) {
         return CKR_FUNCTION_NOT_SUPPORTED;
     }
-    auto * params = static_cast<ck_ecdh1_derive_params *>(mechanism->pParameter);
     size_t cap = 512;
     for (ck_ulong i = 0; (i < count) && templ; i++) {
-        if ((templ[i].type == CKA_VALUE_LEN) && (templ[i].ulValueLen == sizeof(ck_ulong)) &&
-            templ[i].pValue) {
-            ck_ulong vlen = 0;
-            memcpy(&vlen, templ[i].pValue, sizeof(vlen));
-            if (vlen) {
-                cap = vlen;
-            }
+        ck_ulong value_len = 0;
+        if ((templ[i].type == CKA_VALUE_LEN) && attr_ulong(templ[i], value_len) && value_len) {
+            cap = value_len;
         }
     }
     std::vector<ck_byte> secret(cap);
@@ -721,14 +1063,14 @@ C_DeriveKey(ck_session_handle session,
 }
 
 ck_rv
-C_DecapsulateKey(ck_session_handle session,
-                 ck_mechanism *    mechanism,
-                 ck_object_handle  priv,
-                 ck_attribute *    templ,
-                 ck_ulong          count,
-                 ck_byte *         ciphertext,
-                 ck_ulong          ciphertext_len,
-                 ck_object_handle *key)
+ck_decapsulate_key(ck_session_handle session,
+                   ck_mechanism *    mechanism,
+                   ck_object_handle  priv,
+                   ck_attribute *    templ,
+                   ck_ulong          count,
+                   ck_byte *         ciphertext,
+                   ck_ulong          ciphertext_len,
+                   ck_object_handle *key)
 {
     auto *s = find_session(session);
     if (!s) {
@@ -747,7 +1089,7 @@ C_DecapsulateKey(ck_session_handle session,
         return CKR_MECHANISM_PARAM_INVALID;
     }
     auto *obj = find_object_handle(priv);
-    if (!obj || (obj->cls != CKO_PRIVATE_KEY)) {
+    if (!obj || (obj->cls != 3UL)) {
         return CKR_KEY_HANDLE_INVALID;
     }
     if (obj->key_type != RNP_TEST_P11_CKK_ML_KEM) {
@@ -761,13 +1103,9 @@ C_DecapsulateKey(ck_session_handle session,
     }
     size_t cap = 32;
     for (ck_ulong i = 0; (i < count) && templ; i++) {
-        if ((templ[i].type == CKA_VALUE_LEN) && (templ[i].ulValueLen == sizeof(ck_ulong)) &&
-            templ[i].pValue) {
-            ck_ulong vlen = 0;
-            memcpy(&vlen, templ[i].pValue, sizeof(vlen));
-            if (vlen) {
-                cap = vlen;
-            }
+        ck_ulong value_len = 0;
+        if ((templ[i].type == CKA_VALUE_LEN) && attr_ulong(templ[i], value_len) && value_len) {
+            cap = value_len;
         }
     }
     std::vector<ck_byte> secret(cap);
@@ -791,6 +1129,7 @@ C_DecapsulateKey(ck_session_handle session,
 }
 
 extern "C" ck_rv C_GetInterface(const char *, ck_version *, ck_interface **, ck_flags);
+extern "C" ck_rv C_GetFunctionList(ck_function_list **);
 ck_rv            C_GetInterfaceList(ck_interface *interfaces, ck_ulong *count);
 
 ck_function_list *
@@ -802,26 +1141,27 @@ function_list()
     }
     list.version.major = 3;
     list.version.minor = 2;
-    list.fn[0] = reinterpret_cast<ck_void_ptr>(&C_Initialize);
-    list.fn[1] = reinterpret_cast<ck_void_ptr>(&C_Finalize);
-    list.fn[4] = reinterpret_cast<ck_void_ptr>(&C_GetSlotList);
-    list.fn[6] = reinterpret_cast<ck_void_ptr>(&C_GetTokenInfo);
-    list.fn[12] = reinterpret_cast<ck_void_ptr>(&C_OpenSession);
-    list.fn[13] = reinterpret_cast<ck_void_ptr>(&C_CloseSession);
-    list.fn[14] = reinterpret_cast<ck_void_ptr>(&C_CloseAllSessions);
-    list.fn[18] = reinterpret_cast<ck_void_ptr>(&C_Login);
-    list.fn[22] = reinterpret_cast<ck_void_ptr>(&C_DestroyObject);
-    list.fn[24] = reinterpret_cast<ck_void_ptr>(&C_GetAttributeValue);
-    list.fn[25] = reinterpret_cast<ck_void_ptr>(&C_SetAttributeValue);
-    list.fn[26] = reinterpret_cast<ck_void_ptr>(&C_FindObjectsInit);
-    list.fn[27] = reinterpret_cast<ck_void_ptr>(&C_FindObjects);
-    list.fn[28] = reinterpret_cast<ck_void_ptr>(&C_FindObjectsFinal);
-    list.fn[42] = reinterpret_cast<ck_void_ptr>(&C_SignInit);
-    list.fn[43] = reinterpret_cast<ck_void_ptr>(&C_Sign);
-    list.fn[62] = reinterpret_cast<ck_void_ptr>(&C_DeriveKey);
-    list.fn[68] = reinterpret_cast<ck_void_ptr>(&C_GetInterfaceList);
-    list.fn[69] = reinterpret_cast<ck_void_ptr>(&C_GetInterface);
-    list.fn[93] = reinterpret_cast<ck_void_ptr>(&C_DecapsulateKey);
+    list.fn[FN_INITIALIZE] = reinterpret_cast<ck_void_ptr>(&ck_initialize);
+    list.fn[FN_FINALIZE] = reinterpret_cast<ck_void_ptr>(&ck_finalize);
+    list.fn[FN_GET_FUNCTION_LIST] = reinterpret_cast<ck_void_ptr>(&C_GetFunctionList);
+    list.fn[FN_GET_SLOT_LIST] = reinterpret_cast<ck_void_ptr>(&ck_get_slot_list);
+    list.fn[FN_GET_TOKEN_INFO] = reinterpret_cast<ck_void_ptr>(&ck_get_token_info);
+    list.fn[FN_OPEN_SESSION] = reinterpret_cast<ck_void_ptr>(&ck_open_session);
+    list.fn[FN_CLOSE_SESSION] = reinterpret_cast<ck_void_ptr>(&ck_close_session);
+    list.fn[FN_CLOSE_ALL_SESSIONS] = reinterpret_cast<ck_void_ptr>(&ck_close_all_sessions);
+    list.fn[FN_LOGIN] = reinterpret_cast<ck_void_ptr>(&ck_login);
+    list.fn[FN_DESTROY_OBJECT] = reinterpret_cast<ck_void_ptr>(&ck_destroy_object);
+    list.fn[FN_GET_ATTRIBUTE_VALUE] = reinterpret_cast<ck_void_ptr>(&ck_get_attribute_value);
+    list.fn[FN_SET_ATTRIBUTE_VALUE] = reinterpret_cast<ck_void_ptr>(&ck_set_attribute_value);
+    list.fn[FN_FIND_OBJECTS_INIT] = reinterpret_cast<ck_void_ptr>(&ck_find_objects_init);
+    list.fn[FN_FIND_OBJECTS] = reinterpret_cast<ck_void_ptr>(&ck_find_objects);
+    list.fn[FN_FIND_OBJECTS_FINAL] = reinterpret_cast<ck_void_ptr>(&ck_find_objects_final);
+    list.fn[FN_SIGN_INIT] = reinterpret_cast<ck_void_ptr>(&ck_sign_init);
+    list.fn[FN_SIGN] = reinterpret_cast<ck_void_ptr>(&ck_sign);
+    list.fn[FN_DERIVE_KEY] = reinterpret_cast<ck_void_ptr>(&ck_derive_key);
+    list.fn[FN_GET_INTERFACE_LIST] = reinterpret_cast<ck_void_ptr>(&C_GetInterfaceList);
+    list.fn[FN_GET_INTERFACE] = reinterpret_cast<ck_void_ptr>(&C_GetInterface);
+    list.fn[FN_DECAPSULATE_KEY] = reinterpret_cast<ck_void_ptr>(&ck_decapsulate_key);
     return &list;
 }
 
@@ -852,6 +1192,18 @@ C_GetInterfaceList(ck_interface *interfaces, ck_ulong *count)
     interfaces[0] = *module_interface();
     *count = 1;
     return CKR_OK;
+}
+
+void
+reset_state()
+{
+    g_objects.clear();
+    g_sessions.clear();
+    g_next_session = 1;
+    g_next_object = 1;
+    g_pin = "1234";
+    g_ops = rnp_test_p11_ops{};
+    g_ops_ctx = nullptr;
 }
 
 } // namespace
@@ -905,13 +1257,7 @@ rnp_test_p11_set_pin(const char *pin)
 void
 rnp_test_p11_reset(void)
 {
-    g_objects.clear();
-    g_sessions.clear();
-    g_next_session = 1;
-    g_next_object = 1;
-    g_pin.clear();
-    g_ops = rnp_test_p11_ops{};
-    g_ops_ctx = nullptr;
+    reset_state();
 }
 
 int
@@ -925,6 +1271,65 @@ rnp_test_p11_add_object(unsigned long        cls,
                         size_t               value_len)
 {
     return (int) add_object(cls, key_type, param_set, id, id_len, label, value, value_len);
+}
+
+int
+rnp_test_pkcs11_reset(void)
+{
+    reset_state();
+    return 0;
+}
+
+int
+rnp_test_pkcs11_add_key(const char *   label,
+                        const uint8_t *id,
+                        size_t         id_len,
+                        int            kind,
+                        const uint8_t *value,
+                        size_t         value_len)
+{
+    if (!label || !id || !id_len || !value) {
+        return -1;
+    }
+    ck_ulong key_type = 0;
+    size_t   expected = 0;
+    switch (kind) {
+    case RNP_TEST_PKCS11_KEY_X25519:
+        key_type = RNP_TEST_P11_CKK_EC_MONTGOMERY;
+        expected = 32;
+        break;
+    case RNP_TEST_PKCS11_KEY_X448:
+        key_type = RNP_TEST_P11_CKK_EC_MONTGOMERY;
+        expected = 56;
+        break;
+    case RNP_TEST_PKCS11_KEY_ED25519:
+        key_type = RNP_TEST_P11_CKK_EC_EDWARDS;
+        expected = 32;
+        break;
+    case RNP_TEST_PKCS11_KEY_ED448:
+        key_type = RNP_TEST_P11_CKK_EC_EDWARDS;
+        expected = 57;
+        break;
+    default:
+        return -1;
+    }
+    if (value_len != expected) {
+        return -1;
+    }
+    Object obj;
+    obj.cls = 3UL;
+    obj.key_type = key_type;
+    obj.kind = kind;
+    obj.label = label;
+    obj.id.assign(id, id + id_len);
+    obj.value.assign(value, value + value_len);
+    obj.derive = false;
+    obj.decapsulate = false;
+    obj.sensitive = true;
+    obj.extractable = false;
+    obj.token = true;
+    push_object(std::move(obj));
+    return 0;
 }
 
 } // extern "C"

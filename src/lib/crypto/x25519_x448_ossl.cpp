@@ -45,7 +45,8 @@ static void
 x_hkdf(std::vector<uint8_t> &      derived_key,
        const std::vector<uint8_t> &ephemeral_pubkey_material,
        const std::vector<uint8_t> &recipient_pubkey_material,
-       const std::vector<uint8_t> &shared_key,
+       const uint8_t *             shared_key,
+       size_t                      shared_key_len,
        const std::vector<uint8_t> &info_str)
 {
     auto kdf = rnp::Hkdf::create(PGP_HASH_SHA256);
@@ -58,7 +59,7 @@ x_hkdf(std::vector<uint8_t> &      derived_key,
     kdf_input.insert(kdf_input.end(),
                      std::begin(recipient_pubkey_material),
                      std::end(recipient_pubkey_material));
-    kdf_input.insert(kdf_input.end(), std::begin(shared_key), std::end(shared_key));
+    kdf_input.insert(kdf_input.end(), shared_key, shared_key + shared_key_len);
 
     kdf->extract_expand(NULL,
                         0, // no salt
@@ -187,13 +188,61 @@ x25519_native_encrypt(rnp::RNG *                  rng,
         return ret;
     }
 
-    x_hkdf(derived_key, encrypted->eph_key, pubkey, shared_key, hkdf_x25519_info_str);
+    x_hkdf(derived_key,
+           encrypted->eph_key,
+           pubkey,
+           shared_key.data(),
+           shared_key.size(),
+           hkdf_x25519_info_str);
 
     ret = rfc3394_wrap(encrypted->enc_sess_key, in, in_len, derived_key);
     if (ret != RNP_SUCCESS) {
         RNP_LOG("Keywrap failed");
     }
     return ret;
+}
+
+rnp_result_t
+x25519_decrypt_with_secret(rnp::secure_bytes &           out,
+                           const std::vector<uint8_t> &  recipient_pubkey,
+                           const pgp_x25519_encrypted_t &encrypted,
+                           const uint8_t *               shared_secret,
+                           size_t                        shared_secret_len)
+{
+    if (encrypted.eph_key.size() != X25519_KEY_LEN) {
+        RNP_LOG("Wrong ephemeral public key size");
+        return RNP_ERROR_BAD_FORMAT;
+    }
+    if (encrypted.enc_sess_key.empty()) {
+        RNP_LOG("No encrypted session key provided");
+        return RNP_ERROR_BAD_FORMAT;
+    }
+    if (recipient_pubkey.size() != X25519_KEY_LEN) {
+        RNP_LOG("Wrong recipient public key size");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    if (!shared_secret || !shared_secret_len) {
+        RNP_LOG("No shared secret provided");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+
+    std::vector<uint8_t> derived_key;
+    x_hkdf(derived_key,
+           encrypted.eph_key,
+           recipient_pubkey,
+           shared_secret,
+           shared_secret_len,
+           hkdf_x25519_info_str);
+    std::vector<uint8_t> tmp_out;
+    rnp_result_t         ret = rfc3394_unwrap(tmp_out, encrypted.enc_sess_key, derived_key);
+    secure_clear(derived_key.data(), derived_key.size());
+    if (ret != RNP_SUCCESS) {
+        RNP_LOG("Keyunwrap failed");
+        return ret;
+    }
+    out.assign(tmp_out.begin(), tmp_out.end());
+    secure_clear(tmp_out.data(), tmp_out.size());
+    return RNP_SUCCESS;
 }
 
 rnp_result_t
@@ -206,8 +255,6 @@ x25519_native_decrypt(rnp::RNG *                    rng,
     rnp_result_t         ret;
     std::vector<uint8_t> shared_key;
     rnp::VectorWipe      shared_wipe{shared_key};
-    std::vector<uint8_t> derived_key;
-    rnp::VectorWipe      derived_wipe{derived_key};
 
     static const size_t x25519_pubkey_size = 32;
     if (encrypted->eph_key.size() != x25519_pubkey_size) {
@@ -227,34 +274,37 @@ x25519_native_decrypt(rnp::RNG *                    rng,
         return ret;
     }
 
-    x_hkdf(derived_key, encrypted->eph_key, keypair.pub, shared_key, hkdf_x25519_info_str);
-
-    std::vector<uint8_t> tmp_out;
-    rnp::VectorWipe      tmp_wipe{tmp_out};
-    ret = rfc3394_unwrap(tmp_out, encrypted->enc_sess_key, derived_key);
+    rnp::secure_bytes plain;
+    ret = x25519_decrypt_with_secret(
+      plain, keypair.pub, *encrypted, shared_key.data(), shared_key.size());
     if (ret != RNP_SUCCESS) {
-        RNP_LOG("Keyunwrap failed");
         return ret;
     }
-    if (*decbuf_len < tmp_out.size()) {
+    if (*decbuf_len < plain.size()) {
         RNP_LOG("buffer for decryption result too small");
         return RNP_ERROR_DECRYPT_FAILED;
     }
-    *decbuf_len = tmp_out.size();
-    memcpy(decbuf, tmp_out.data(), tmp_out.size());
+    *decbuf_len = plain.size();
+    memcpy(decbuf, plain.data(), plain.size());
     return RNP_SUCCESS;
 }
 
 rnp_result_t
 x25519_validate_key_native(rnp::RNG *rng, const pgp_x25519_key_t *key, bool secret)
 {
-    /* mirror Botan version: use priv field for the public key check */
+    (void) rng;
+    if (key->pub.size() != X25519_KEY_LEN) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
     rnp::ossl::evp::PKey pub(
-      EVP_PKEY_new_raw_public_key(EVP_PKEY_X25519, NULL, key->priv.data(), key->priv.size()));
+      EVP_PKEY_new_raw_public_key(EVP_PKEY_X25519, NULL, key->pub.data(), key->pub.size()));
     if (!pub) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
     if (secret) {
+        if (key->priv.size() != X25519_KEY_LEN) {
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
         rnp::ossl::evp::PKey priv(EVP_PKEY_new_raw_private_key(
           EVP_PKEY_X25519, NULL, key->priv.data(), key->priv.size()));
         if (!priv) {
@@ -319,13 +369,61 @@ x448_native_encrypt(rnp::RNG *                  rng,
         return ret;
     }
 
-    x_hkdf(derived_key, encrypted->eph_key, pubkey, shared_key, hkdf_x448_info_str);
+    x_hkdf(derived_key,
+           encrypted->eph_key,
+           pubkey,
+           shared_key.data(),
+           shared_key.size(),
+           hkdf_x448_info_str);
 
     ret = rfc3394_wrap(encrypted->enc_sess_key, in, in_len, derived_key);
     if (ret != RNP_SUCCESS) {
         RNP_LOG("Keywrap failed");
     }
     return ret;
+}
+
+rnp_result_t
+x448_decrypt_with_secret(rnp::secure_bytes &         out,
+                         const std::vector<uint8_t> &recipient_pubkey,
+                         const pgp_x448_encrypted_t &encrypted,
+                         const uint8_t *             shared_secret,
+                         size_t                      shared_secret_len)
+{
+    if (encrypted.eph_key.size() != X448_KEY_LEN) {
+        RNP_LOG("Wrong ephemeral public key size");
+        return RNP_ERROR_BAD_FORMAT;
+    }
+    if (encrypted.enc_sess_key.empty()) {
+        RNP_LOG("No encrypted session key provided");
+        return RNP_ERROR_BAD_FORMAT;
+    }
+    if (recipient_pubkey.size() != X448_KEY_LEN) {
+        RNP_LOG("Wrong recipient public key size");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    if (!shared_secret || !shared_secret_len) {
+        RNP_LOG("No shared secret provided");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+
+    std::vector<uint8_t> derived_key;
+    x_hkdf(derived_key,
+           encrypted.eph_key,
+           recipient_pubkey,
+           shared_secret,
+           shared_secret_len,
+           hkdf_x448_info_str);
+    std::vector<uint8_t> tmp_out;
+    rnp_result_t         ret = rfc3394_unwrap(tmp_out, encrypted.enc_sess_key, derived_key);
+    secure_clear(derived_key.data(), derived_key.size());
+    if (ret != RNP_SUCCESS) {
+        RNP_LOG("Keyunwrap failed");
+        return ret;
+    }
+    out.assign(tmp_out.begin(), tmp_out.end());
+    secure_clear(tmp_out.data(), tmp_out.size());
+    return RNP_SUCCESS;
 }
 
 rnp_result_t
@@ -338,8 +436,6 @@ x448_native_decrypt(rnp::RNG *                  rng,
     rnp_result_t         ret;
     std::vector<uint8_t> shared_key;
     rnp::VectorWipe      shared_wipe{shared_key};
-    std::vector<uint8_t> derived_key;
-    rnp::VectorWipe      derived_wipe{derived_key};
 
     static const size_t x448_pubkey_size = 56;
     if (encrypted->eph_key.size() != x448_pubkey_size) {
@@ -359,34 +455,37 @@ x448_native_decrypt(rnp::RNG *                  rng,
         return ret;
     }
 
-    x_hkdf(derived_key, encrypted->eph_key, keypair.pub, shared_key, hkdf_x448_info_str);
-
-    std::vector<uint8_t> tmp_out;
-    rnp::VectorWipe      tmp_wipe{tmp_out};
-    ret = rfc3394_unwrap(tmp_out, encrypted->enc_sess_key, derived_key);
+    rnp::secure_bytes plain;
+    ret = x448_decrypt_with_secret(
+      plain, keypair.pub, *encrypted, shared_key.data(), shared_key.size());
     if (ret != RNP_SUCCESS) {
-        RNP_LOG("Keyunwrap failed");
         return ret;
     }
-    if (*decbuf_len < tmp_out.size()) {
+    if (*decbuf_len < plain.size()) {
         RNP_LOG("buffer for decryption result too small");
         return RNP_ERROR_DECRYPT_FAILED;
     }
-    *decbuf_len = tmp_out.size();
-    memcpy(decbuf, tmp_out.data(), tmp_out.size());
+    *decbuf_len = plain.size();
+    memcpy(decbuf, plain.data(), plain.size());
     return RNP_SUCCESS;
 }
 
 rnp_result_t
 x448_validate_key_native(rnp::RNG *rng, const pgp_x448_key_t *key, bool secret)
 {
-    /* mirror Botan version: use priv field for the public key check */
+    (void) rng;
+    if (key->pub.size() != X448_KEY_LEN) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
     rnp::ossl::evp::PKey pub(
-      EVP_PKEY_new_raw_public_key(EVP_PKEY_X448, NULL, key->priv.data(), key->priv.size()));
+      EVP_PKEY_new_raw_public_key(EVP_PKEY_X448, NULL, key->pub.data(), key->pub.size()));
     if (!pub) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
     if (secret) {
+        if (key->priv.size() != X448_KEY_LEN) {
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
         rnp::ossl::evp::PKey priv(EVP_PKEY_new_raw_private_key(
           EVP_PKEY_X448, NULL, key->priv.data(), key->priv.size()));
         if (!priv) {

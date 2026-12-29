@@ -24,19 +24,19 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-/* Interface between the in-tree PKCS#11 test module (which implements the
- * Cryptoki entry points for the PQC mechanisms) and the host test binary
- * (which performs the cryptographic operations through rnp's crypto
- * backends). The module does not link against librnp. */
+/* Interface between the in-tree PKCS#11 test module and the host test binary.
+ * The module implements the Cryptoki entry points for the post-quantum
+ * mechanisms (CKM_ML_DSA, CKM_ML_KEM, C_DecapsulateKey) and for the curve
+ * key types (CKK_EC_MONTGOMERY, CKK_EC_EDWARDS, CKK_EC). The post-quantum
+ * operations are delegated to the host test binary through rnp_test_p11_ops
+ * so the module does not link against librnp; the curve operations use the
+ * crypto backend the module is built against. */
 
 #ifndef RNP_TEST_PKCS11_MODULE_H_
 #define RNP_TEST_PKCS11_MODULE_H_
 
 #include <stddef.h>
-
-#ifdef __cplusplus
-extern "C" {
-#endif
+#include <stdint.h>
 
 /* Object classes, key types, mechanisms and parameter-set values from
  * PKCS#11 v3.2, matching src/lib/pkcs11.cpp. */
@@ -60,6 +60,16 @@ extern "C" {
 #define RNP_TEST_P11_CKP_ML_DSA_87 3UL
 #define RNP_TEST_P11_CKP_ML_KEM_768 2UL
 #define RNP_TEST_P11_CKP_ML_KEM_1024 3UL
+
+/* Key kinds accepted by rnp_test_pkcs11_add_key(). The value passed for a key
+ * is the raw private material: the RFC 7748 little-endian scalar for X25519
+ * and X448 and the 32/57-byte seed for Ed25519 and Ed448. */
+enum rnp_test_pkcs11_key_kind {
+    RNP_TEST_PKCS11_KEY_X25519 = 1,
+    RNP_TEST_PKCS11_KEY_X448 = 2,
+    RNP_TEST_PKCS11_KEY_ED25519 = 3,
+    RNP_TEST_PKCS11_KEY_ED448 = 4,
+};
 
 /* Host cryptographic callbacks. Each returns 0 on success and non-zero on
  * failure (including a too-small output buffer). *out_len is the buffer
@@ -95,6 +105,11 @@ struct rnp_test_p11_ops {
                        size_t *             secret_len);
 };
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Post-quantum / generic object interface. */
 void rnp_test_p11_set_ops(const struct rnp_test_p11_ops *ops, void *ctx);
 
 void rnp_test_p11_set_pin(const char *pin);
@@ -109,6 +124,20 @@ int rnp_test_p11_add_object(unsigned long        cls,
                             const char *         label,
                             const unsigned char *value,
                             size_t               value_len);
+
+/* Curve key object interface. */
+
+/* Remove all objects and sessions from the test module. */
+int rnp_test_pkcs11_reset(void);
+
+/* Add a private key object with the given label and CKA_ID. Returns 0 on
+ * success and -1 on invalid arguments. */
+int rnp_test_pkcs11_add_key(const char *   label,
+                            const uint8_t *id,
+                            size_t         id_len,
+                            int            kind,
+                            const uint8_t *value,
+                            size_t         value_len);
 
 #ifdef __cplusplus
 }

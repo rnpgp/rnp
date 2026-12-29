@@ -52,6 +52,9 @@
 #include "crypto/ec.h"
 #include "crypto/ecdh.h"
 #include "crypto/mem.h"
+#if defined(ENABLE_CRYPTO_REFRESH)
+#include "crypto/x25519_x448.h"
+#endif
 #include "logging.h"
 #if defined(ENABLE_PQC)
 #include "crypto/kyber_common.h"
@@ -104,6 +107,12 @@ struct ck_ecdh1_derive_params {
     ck_byte *p_shared_data;
     ck_ulong ul_public_data_len;
     ck_byte *p_public_data;
+};
+
+struct ck_eddsa_params {
+    ck_byte  ph_flag;
+    ck_ulong context_data_len;
+    ck_byte *context_data;
 };
 
 struct ck_token_info {
@@ -981,12 +990,24 @@ sign_classical_on_token(ck_session_handle           session,
         return RNP_ERROR_NOT_SUPPORTED;
     }
     ck_mechanism mech{};
+#if defined(ENABLE_CRYPTO_REFRESH)
+    ck_eddsa_params eddsa_params{};
+#endif
     if ((curve == PGP_CURVE_ED25519)
 #if defined(ENABLE_CRYPTO_REFRESH)
         || (curve == PGP_CURVE_ED448)
 #endif
     ) {
         mech.mechanism = CKM_EDDSA;
+#if defined(ENABLE_CRYPTO_REFRESH)
+        if (curve == PGP_CURVE_ED448) {
+            /* RFC 8032 Ed448 takes the mechanism parameters with phFlag false
+             * (pure Ed448). */
+            eddsa_params.ph_flag = CK_FALSE;
+            mech.pParameter = &eddsa_params;
+            mech.ulParameterLen = sizeof(eddsa_params);
+        }
+#endif
     } else {
         mech.mechanism = CKM_ECDSA;
     }
@@ -1202,7 +1223,10 @@ sign(const rnp::Key &               key,
     if (!sign_init || !sign_fn) {
         return RNP_ERROR_NOT_SUPPORTED;
     }
-    ck_mechanism         mech{};
+    ck_mechanism mech{};
+#if defined(ENABLE_CRYPTO_REFRESH)
+    ck_eddsa_params eddsa_params{};
+#endif
     std::vector<uint8_t> input;
     const auto           alg = key.alg();
     if ((alg == PGP_PKA_RSA) || (alg == PGP_PKA_RSA_SIGN_ONLY)) {
@@ -1223,6 +1247,16 @@ sign(const rnp::Key &               key,
     ) {
         input = digest;
         mech.mechanism = CKM_EDDSA;
+#if defined(ENABLE_CRYPTO_REFRESH)
+        if (alg == PGP_PKA_ED448) {
+            /* RFC 8032 Ed448 takes the mechanism parameters with phFlag false
+             * (pure Ed448). Ed25519 selects pure Ed25519 by passing no
+             * parameter at all. */
+            eddsa_params.ph_flag = CK_FALSE;
+            mech.pParameter = &eddsa_params;
+            mech.ulParameterLen = sizeof(eddsa_params);
+        }
+#endif
     } else {
         RNP_LOG("PKCS#11 signing is not supported for algorithm %d", (int) alg);
         return RNP_ERROR_NOT_SUPPORTED;
@@ -1348,6 +1382,29 @@ derive_ecdh_secret(ck_session_handle           session,
     return true;
 }
 
+/* Normalise a Montgomery-curve public value to the RFC 7748 little-endian octet
+ * string expected by CKM_ECDH1_DERIVE. The legacy OpenPGP ECDH Curve25519
+ * encoding prefixes the 32-byte value with 0x40; accept both forms. */
+bool
+montgomery_public_value(const std::vector<uint8_t> &in,
+                        size_t                      field,
+                        std::vector<uint8_t> &      out)
+{
+    out = in;
+    if ((out.size() == field + 1) && (out[0] == 0x40)) {
+        out.erase(out.begin());
+    }
+    if (out.empty() || (out.size() > field)) {
+        return false;
+    }
+    if (out.size() < field) {
+        /* The value is little-endian, so a short encoding is padded with
+         * zero octets at the high-order end. */
+        out.resize(field, 0);
+    }
+    return true;
+}
+
 #if defined(ENABLE_PQC)
 namespace {
 
@@ -1371,20 +1428,14 @@ prepare_ecdh_point(pgp_curve_t                 curve,
         return false;
     }
     field = curve_desc->bytes();
-    point = ciphertext;
     bool montgomery = curve == PGP_CURVE_25519;
 #if defined(ENABLE_CRYPTO_REFRESH)
     montgomery = montgomery || (curve == PGP_CURVE_448);
 #endif
     if (montgomery) {
-        if ((point.size() == field + 1) && (point[0] == 0x40)) {
-            point.erase(point.begin());
-        }
-        if (point.size() < field) {
-            point.insert(point.begin(), field - point.size(), 0x00);
-        }
-        return point.size() == field;
+        return montgomery_public_value(ciphertext, field, point);
     }
+    point = ciphertext;
     return (point.size() == field * 2 + 1) && (point[0] == 0x04);
 }
 
@@ -1586,6 +1637,71 @@ decrypt_composite(const rnp::Key &               key,
 } // namespace
 #endif
 
+#if defined(ENABLE_CRYPTO_REFRESH)
+/* Decrypt an RFC 9580 X25519 or X448 PKESK through CKM_ECDH1_DERIVE. The token
+ * derives the raw shared secret (RFC 7748 little-endian octets); the RFC 9580
+ * HKDF and AES key unwrap are then performed by rnp. */
+rnp_result_t
+decrypt_x25519_x448_session_key(const rnp::Key &               key,
+                                const pgp_pk_sesskey_t &       sesskey,
+                                const pgp::EncMaterial &       encmaterial,
+                                const pgp_password_provider_t &password_provider,
+                                rnp::secure_bytes &            out)
+{
+    const bool                    is_x448 = sesskey.alg == PGP_PKA_X448;
+    const size_t                  field = is_x448 ? X448_KEY_LEN : X25519_KEY_LEN;
+    const pgp_x25519_encrypted_t *material = nullptr;
+    const std::vector<uint8_t> *  pubkey = nullptr;
+    if (is_x448) {
+        auto mat = dynamic_cast<const pgp::X448EncMaterial *>(&encmaterial);
+        auto km = dynamic_cast<const pgp::X448KeyMaterial *>(key.material());
+        if (!mat || !km) {
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+        material = &mat->enc;
+        pubkey = &km->pub();
+    } else {
+        auto mat = dynamic_cast<const pgp::X25519EncMaterial *>(&encmaterial);
+        auto km = dynamic_cast<const pgp::X25519KeyMaterial *>(key.material());
+        if (!mat || !km) {
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+        material = &mat->enc;
+        pubkey = &km->pub();
+    }
+    if ((material->eph_key.size() != field) || (pubkey->size() != field)) {
+        return RNP_ERROR_DECRYPT_FAILED;
+    }
+    Session          session;
+    ck_object_handle priv = 0;
+    rnp_result_t ret = open_key_session(key, PGP_OP_DECRYPT, password_provider, session, priv);
+    if (ret) {
+        return ret;
+    }
+    rnp::secure_bytes secret;
+    if (!derive_ecdh_secret(session.h, priv, material->eph_key, field, secret)) {
+        RNP_LOG("PKCS#11 ECDH derivation failed");
+        return RNP_ERROR_DECRYPT_FAILED;
+    }
+    if (secret.size() > field) {
+        secure_clear(secret.data(), secret.size());
+        return RNP_ERROR_DECRYPT_FAILED;
+    }
+    if (secret.size() < field) {
+        /* Montgomery shared secrets are little-endian. */
+        secret.resize(field, 0);
+    }
+    if (is_x448) {
+        ret = x448_decrypt_with_secret(out, *pubkey, *material, secret.data(), secret.size());
+    } else {
+        ret =
+          x25519_decrypt_with_secret(out, *pubkey, *material, secret.data(), secret.size());
+    }
+    secure_clear(secret.data(), secret.size());
+    return ret;
+}
+#endif
+
 rnp_result_t
 decrypt_session_key(const rnp::Key &               key,
                     const pgp_pk_sesskey_t &       sesskey,
@@ -1633,16 +1749,15 @@ decrypt_session_key(const rnp::Key &               key,
         if (!field) {
             return RNP_ERROR_NOT_SUPPORTED;
         }
+        const bool montgomery = (eckey.curve == PGP_CURVE_25519)
+#if defined(ENABLE_CRYPTO_REFRESH)
+                                || (eckey.curve == PGP_CURVE_448)
+#endif
+          ;
         std::vector<uint8_t> point(ecdh_mat->enc.p.data(),
                                    ecdh_mat->enc.p.data() + ecdh_mat->enc.p.size());
-        if (eckey.curve == PGP_CURVE_25519) {
-            if ((point.size() == 33) && (point[0] == 0x40)) {
-                point.erase(point.begin());
-            }
-            if (point.size() < field) {
-                point.insert(point.begin(), field - point.size(), 0x00);
-            }
-            if (point.size() != field) {
+        if (montgomery) {
+            if (!montgomery_public_value(point, field, point)) {
                 return RNP_ERROR_DECRYPT_FAILED;
             }
         } else if ((point.size() != field * 2 + 1) || (point[0] != 0x04)) {
@@ -1658,12 +1773,23 @@ decrypt_session_key(const rnp::Key &               key,
             return RNP_ERROR_DECRYPT_FAILED;
         }
         if (secret.size() < field) {
-            secret.insert(secret.begin(), field - secret.size(), 0x00);
+            if (montgomery) {
+                /* Montgomery shared secrets are little-endian. */
+                secret.resize(field, 0);
+            } else {
+                secret.insert(secret.begin(), field - secret.size(), 0x00);
+            }
         }
         auto dret = pgp::ecdh::decrypt_pkcs5_with_secret(out, ecdh_mat->enc, eckey, secret);
         secure_clear(secret.data(), secret.size());
         return dret;
     }
+#if defined(ENABLE_CRYPTO_REFRESH)
+    if ((sesskey.alg == PGP_PKA_X25519) || (sesskey.alg == PGP_PKA_X448)) {
+        return decrypt_x25519_x448_session_key(
+          key, sesskey, encmaterial, password_provider, out);
+    }
+#endif
     if ((sesskey.alg != PGP_PKA_RSA) && (sesskey.alg != PGP_PKA_RSA_ENCRYPT_ONLY)) {
         RNP_LOG("PKCS#11 decryption is not supported for algorithm %d", (int) sesskey.alg);
         return RNP_ERROR_NOT_SUPPORTED;
