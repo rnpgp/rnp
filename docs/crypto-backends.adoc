@@ -3,7 +3,7 @@
 `librnp` supports two pluggable crypto backends, selected at configure time
 via `-DCRYPTO_BACKEND=<value>`:
 
-* `botan` (default) — link against https://botan.randombit.net[Botan] 2.x or 3.x.
+* `botan` (default) — link against https://botan.randombit.net[Botan] 2.x, 3.x or 4.x.
 * `botan3` — require https://botan.randombit.net[Botan] 3.x or newer.
 * `openssl` — link against any libcrypto that ships the OpenSSL 1.1 stable
   API. This covers https://www.openssl.org[OpenSSL] 1.1.x and 3.x, and the
@@ -20,8 +20,47 @@ platforms ship each by default, and which OpenPGP features each lacks.
 | `openssl` (OpenSSL 3.x) | OpenSSL Project | most Linux distros, Homebrew | yes (default + legacy + fips) | `Auto`: on with OpenSSL 3.5+ (ML-KEM, ML-DSA and SLH-DSA), off otherwise; configure probes the algorithm names (see <<optional-features>>)
 | `openssl` (OpenSSL 1.1.x) | OpenSSL Project | older LTS distros (EOL 2023-09) | n/a | not available (`requires OpenSSL 3.0+`)
 | `openssl` (LibreSSL) | OpenBSD project | OpenBSD (system), Chimera; macOS `/usr/lib` (no headers); optional on Alpine, Void, Gentoo, FreeBSD | n/a | not available (`requires OpenSSL 3.0+`)
-| `botan` (2.x or 3.x) | Botan project | rnp default | n/a | `Auto`: on with Botan 3.10.0 or newer, off otherwise (see <<optional-features>>)
+| `botan` (2.x, 3.x or 4.x) | Botan project | rnp default | n/a | `Auto`: on with Botan 3.10.0 or newer, off otherwise (see <<optional-features>>)
 |===
+
+== Botan 4 readiness
+
+Botan 4, planned for release around mid 2027, raises Botan's compiler
+requirements (approximately GCC 15 and Clang 21) and removes interfaces
+deprecated in Botan 3. rnp does not require Botan 4 and keeps its Botan
+version floors unchanged, so embedders on older toolchains (Thunderbird, for
+example) keep building:
+
+* Botan 2.14 or newer for the classic configuration without the crypto
+  refresh;
+* Botan 3.0 or newer for the `botan3` configuration (`CRYPTO_BACKEND=botan3`);
+* Botan 3.6 or newer with `ENABLE_CRYPTO_REFRESH`;
+* Botan 3.7 or newer for `ENABLE_PQC`.
+
+Version checks use `BOTAN_VERSION_CODE`, which orders correctly across the
+major version boundary (`4.0.0` compares greater than every `3.x`), and the
+configure probes in `src/lib/CMakeLists.txt` name the missing module or FFI
+symbol in the error or warning. `cmake/Modules/FindBotan.cmake` searches the
+`botan-2`, `botan-3` and `botan-4` library layouts.
+
+A scheduled `botan-master` workflow
+(`.github/workflows/botan-master.yml`) builds rnp and runs the test suite
+against Botan's `master` branch weekly and on demand, so API changes headed
+for Botan 4 are detected while they are still easy to react to. It is not
+part of the pull request required checks. An explicit Botan 4 entry joins the
+build matrix once Botan 4 pre-releases exist.
+
+The interfaces that Botan 3 deprecates, and Botan 4 is expected to remove,
+are not used by the Botan backend:
+
+* RSA PKCS#1 v1.5 signatures name the padding `PKCS1v15(Raw,<hash>)`; the
+  `EMSA-PKCS1-v1_5` spelling is an alias deprecated in Botan 3.
+* SM2 keys are created as `SM2`; the split `SM2_Sig` / `SM2_Enc` names are
+  deprecated in Botan 3 and expected to be removed in Botan 4.
+* The raw SEC1 point loaders (`botan_pubkey_load_ec*_sec1`, Botan 3.10.0+)
+  are used only when building against Botan 3.x; the Botan 4 code path loads
+  the uncompressed point through `botan_pubkey_load_ecdsa()` and
+  `botan_pubkey_load_ecdh()` instead.
 
 == Machine-readable capability report
 
@@ -115,7 +154,7 @@ be turned on. See <<optional-features>> for the switches and their defaults.
 
 [cols="2,1,1,1,1", options="header"]
 |===
-| Feature | OpenSSL 1.1 | OpenSSL 3.x | LibreSSL | Botan 3
+| Feature | OpenSSL 1.1 | OpenSSL 3.x | LibreSSL | Botan 3+
 | RSA, DSA, DH, ECDSA, ECDH | yes | yes | yes | yes
 | X25519, Ed25519 (the native algorithm IDs need `ENABLE_CRYPTO_REFRESH`) | yes | yes | yes | yes
 | X448, Ed448 (needs `ENABLE_CRYPTO_REFRESH`) | no | yes | no | yes
@@ -367,3 +406,5 @@ cmake --build rnp-build
   Twofish is not coming to OpenSSL.
 * https://github.com/rnpgp/rnp/issues/1877[#1877] — SM2 support for the
   OpenSSL backend.
+* https://github.com/rnpgp/rnp/issues/2562[#2562] — support Botan 4 as an
+  optional backend while keeping Botan 2 and Botan 3 support.

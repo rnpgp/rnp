@@ -329,13 +329,18 @@ if(CRYPTO_BACKEND_BOTAN)
       "(SIGBUS in BigInt::is_equal) that breaks ordinary ECDSA/ECDH. "
       "Use Botan >= 3.7.0 on arm64 if possible.")
   endif()
-  # exdsa_ecdhkem.cpp loads the raw SEC1 point encodings through the
+  # exdsa_ecdhkem.cpp loads EC public keys from their point encoding. Up to
+  # Botan 3.x it passes the raw SEC1 encoding to the
   # botan_pubkey_load_ec*_sec1() FFI functions, which first exist in
-  # Botan 3.10.0. The module checks above pass on the older releases
-  # (3.7-3.9 ship HKDF/ED448/X448/ARGON2 and the FIPS 203/204/205
-  # APIs), so probe the FFI symbol directly and turn the features off
-  # instead of failing the compile. Both flags go off together: the
-  # source list compiles exdsa_ecdhkem.cpp when either one is enabled.
+  # Botan 3.10.0. Botan 4 removes those loaders, so the Botan 4 code path
+  # in exdsa_ecdhkem.cpp splits the uncompressed SEC1 point into the X and
+  # Y coordinates and passes them to botan_pubkey_load_ecdsa() /
+  # botan_pubkey_load_ecdh(), which exist since Botan 2. The module checks
+  # above pass on the older releases (3.7-3.9 ship HKDF/ED448/X448/ARGON2
+  # and the FIPS 203/204/205 APIs), so probe the FFI symbols the detected
+  # Botan major version uses and turn the features off instead of failing
+  # the compile. Both flags go off together: the source list compiles
+  # exdsa_ecdhkem.cpp when either one is enabled.
   # The FFI loader probe links the library, unlike the module macro checks.
   # A static Botan archive depends on the thread library: on glibc Linux the
   # probe's link dies inside Botan's own thread users (pthread_setname_np,
@@ -344,15 +349,28 @@ if(CRYPTO_BACKEND_BOTAN)
   # features (#2667). macOS folds pthread into libSystem and never sees this.
   find_package(Threads REQUIRED)
   set(CMAKE_REQUIRED_LIBRARIES ${BOTAN_LIBRARIES} Threads::Threads)
-  check_cxx_symbol_exists("botan_pubkey_load_ecdsa_sec1" "botan/ffi.h" _botan_has_sec1_loaders)
+  if(Botan_VERSION VERSION_GREATER_EQUAL 4.0.0)
+    check_cxx_symbol_exists("botan_pubkey_load_ecdsa" "botan/ffi.h" _botan_has_ecdsa_xy_loader)
+    check_cxx_symbol_exists("botan_pubkey_load_ecdh" "botan/ffi.h" _botan_has_ecdh_xy_loader)
+    if(_botan_has_ecdsa_xy_loader AND _botan_has_ecdh_xy_loader)
+      set(_botan_has_ec_loaders TRUE)
+    else()
+      set(_botan_has_ec_loaders FALSE)
+    endif()
+    set(_botan_ec_loader_desc "botan_pubkey_load_ecdsa/botan_pubkey_load_ecdh")
+  else()
+    check_cxx_symbol_exists("botan_pubkey_load_ecdsa_sec1" "botan/ffi.h" _botan_has_sec1_loaders)
+    set(_botan_has_ec_loaders ${_botan_has_sec1_loaders})
+    set(_botan_ec_loader_desc "botan_pubkey_load_ec*_sec1, Botan 3.10.0+")
+  endif()
   set(CMAKE_REQUIRED_LIBRARIES)
-  if(NOT _botan_has_sec1_loaders)
+  if(NOT _botan_has_ec_loaders)
     foreach(_sec1_gated_feature ENABLE_CRYPTO_REFRESH ENABLE_PQC)
       if(${_sec1_gated_feature})
         set(${_sec1_gated_feature} Off CACHE STRING "Auto -> Off as no support" FORCE)
         message(WARNING
-          "${_sec1_gated_feature} requires the Botan FFI SEC1 loaders "
-          "(botan_pubkey_load_ec*_sec1, Botan 3.10.0+). Turning it off.")
+          "${_sec1_gated_feature} requires the Botan FFI EC public key "
+          "loaders (${_botan_ec_loader_desc}). Turning it off.")
       endif()
     endforeach()
   endif()

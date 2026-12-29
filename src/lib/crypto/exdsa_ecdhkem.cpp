@@ -63,22 +63,23 @@ load_ec_privkey(rnp::botan::Privkey &out,
     return s && !loader(&out.get(), s.get(), name);
 }
 
+enum class PubkeyKind { Ecdsa, Ecdh };
+
 bool
 load_ec_pubkey(rnp::botan::Pubkey &out,
-               int (*sec1_loader)(botan_pubkey_t *, const uint8_t *, size_t, const char *),
-               int (*xy_loader)(botan_pubkey_t *, botan_mp_t, botan_mp_t, const char *),
-               const uint8_t *sec1,
-               size_t         sec1_len,
-               pgp_curve_t    curve)
+               PubkeyKind          kind,
+               const uint8_t *     sec1,
+               size_t              sec1_len,
+               pgp_curve_t         curve)
 {
     const char *name = curve_botan_name(curve);
     if (!name) {
         return false;
     }
+    const bool ecdh = kind == PubkeyKind::Ecdh;
 #if BOTAN_VERSION_CODE >= BOTAN_VERSION_CODE_FOR(4, 0, 0)
     /* Botan 4.x dropped the *_sec1 loaders, so split the uncompressed SEC1
      * point into the X and Y coordinates and load them directly. */
-    (void) sec1_loader;
     auto ec_desc = pgp::ec::Curve::get(curve);
     if (!ec_desc || (sec1_len != 2 * ((ec_desc->bitlen + 7) / 8) + 1) || (sec1[0] != 0x04)) {
         return false;
@@ -86,10 +87,14 @@ load_ec_pubkey(rnp::botan::Pubkey &out,
     size_t  coordlen = (ec_desc->bitlen + 7) / 8;
     rnp::bn x(sec1 + 1, coordlen);
     rnp::bn y(sec1 + 1 + coordlen, coordlen);
-    return x && y && !xy_loader(&out.get(), x.get(), y.get(), name);
+    if (!x || !y) {
+        return false;
+    }
+    return !(ecdh ? botan_pubkey_load_ecdh(&out.get(), x.get(), y.get(), name) :
+                    botan_pubkey_load_ecdsa(&out.get(), x.get(), y.get(), name));
 #else
-    (void) xy_loader;
-    return !sec1_loader(&out.get(), sec1, sec1_len, name);
+    return !(ecdh ? botan_pubkey_load_ecdh_sec1(&out.get(), sec1, sec1_len, name) :
+                    botan_pubkey_load_ecdsa_sec1(&out.get(), sec1, sec1_len, name));
 #endif
 }
 
@@ -382,12 +387,7 @@ exdsa_public_key_t::verify(const std::vector<uint8_t> &sig,
 #endif
     default: {
         rnp::botan::Pubkey pub_key;
-        if (!load_ec_pubkey(pub_key,
-                            botan_pubkey_load_ecdsa_sec1,
-                            botan_pubkey_load_ecdsa,
-                            key_.data(),
-                            key_.size(),
-                            curve_)) {
+        if (!load_ec_pubkey(pub_key, PubkeyKind::Ecdsa, key_.data(), key_.size(), curve_)) {
             return RNP_ERROR_SIGNATURE_INVALID;
         }
         rnp::botan::op::Verify verifier;
@@ -421,12 +421,7 @@ exdsa_public_key_t::is_valid(rnp::RNG *rng) const
         break;
 #endif
     default:
-        ok = load_ec_pubkey(pub_key,
-                            botan_pubkey_load_ecdsa_sec1,
-                            botan_pubkey_load_ecdsa,
-                            key_.data(),
-                            key_.size(),
-                            curve_);
+        ok = load_ec_pubkey(pub_key, PubkeyKind::Ecdsa, key_.data(), key_.size(), curve_);
         break;
     }
     return ok && !botan_pubkey_check_key(pub_key.get(), rng->handle(), 0);
@@ -474,12 +469,7 @@ ecdh_kem_public_key_t::is_valid(rnp::RNG *rng) const
         break;
 #endif
     default:
-        ok = load_ec_pubkey(pub_key,
-                            botan_pubkey_load_ecdh_sec1,
-                            botan_pubkey_load_ecdh,
-                            key_.data(),
-                            key_.size(),
-                            curve_);
+        ok = load_ec_pubkey(pub_key, PubkeyKind::Ecdh, key_.data(), key_.size(), curve_);
         break;
     }
     return ok && !botan_pubkey_check_key(pub_key.get(), rng->handle(), 0);

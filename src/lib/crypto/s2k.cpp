@@ -41,9 +41,6 @@
 #include "types.h"
 #include "utils.h"
 #ifdef CRYPTO_BACKEND_BOTAN
-#if defined(ENABLE_CRYPTO_REFRESH)
-#include "botan/bigint.h"
-#endif
 #include <botan/ffi.h>
 #include "hash_botan.hpp"
 #endif

@@ -286,6 +286,19 @@
 
 #### Changed
 
+* Botan 4 readiness while keeping the existing Botan 2/3 support: the
+  version floors are unchanged (Botan 2.14, Botan 3.0, Botan 3.6 for the
+  crypto refresh, Botan 3.7 for PQC). A scheduled `botan-master` workflow
+  builds rnp and runs the test suite against Botan's `master` branch weekly
+  and on demand, so changes headed for Botan 4 surface early;
+  `cmake/Modules/FindBotan.cmake` also searches the `botan-4` layout; the
+  Botan 4 code path loads EC public keys through
+  `botan_pubkey_load_ecdsa()`/`botan_pubkey_load_ecdh()` instead of
+  referencing the removed `*_sec1` loaders, and the configure probe selects
+  the loader for the detected Botan major version; and the Botan backend
+  uses the non-deprecated Botan 3 spellings (`PKCS1v15(Raw,...)` for RSA
+  PKCS#1 v1.5 signatures and `SM2` instead of `SM2_Sig`) that Botan 2 and 3
+  also accept. (#2562)
 * Verifying a composite post-quantum signature (ML-DSA with EdDSA or ECDSA)
   checks the ML-DSA component on a worker thread while the EdDSA/ECDSA
   component is checked on the calling thread, so the verification costs the

@@ -32,8 +32,6 @@
 #include "utils.h"
 #include "mem.h"
 #include "botan_utils.hpp"
-#include "botan/ec_group.h"
-#include "botan/ecdh.h"
 #if defined(ENABLE_CRYPTO_REFRESH) || defined(ENABLE_PQC)
 #include "x25519_x448.h"
 #include "ed25519_ed448.h"
@@ -46,7 +44,10 @@ namespace ec {
 static const id_str_pair ec_algo_to_botan[] = {
   {PGP_PKA_ECDH, "ECDH"},
   {PGP_PKA_ECDSA, "ECDSA"},
-  {PGP_PKA_SM2, "SM2_Sig"},
+  /* Botan 3 deprecates the split SM2_Sig/SM2_Enc names and Botan 4 is
+   * expected to remove them; the merged "SM2" name has been accepted since
+   * Botan 2.8. */
+  {PGP_PKA_SM2, "SM2"},
   {0, NULL},
 };
 
