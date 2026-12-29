@@ -720,6 +720,8 @@ struct rnp_op_encrypt_st
     }
 };
 
+struct rnp_decryption_kp_param_t;
+
 /** Verification/decryption operation handle. */
 struct rnp_op_verify_st
     : rnp::ffi::Operation<rnp::ffi::VerifyRequest, rnp::ffi::VerifyResult> {
@@ -730,6 +732,8 @@ struct rnp_op_verify_st
     /* Active receipt stream wrappers, used by the parse callbacks. */
     rnp::DigestSource *digest_source{};
     rnp::DigestDest *  digest_dest{};
+    /* Key provider state of the running verification/decryption. */
+    rnp_decryption_kp_param_t *decrypt_kparam{};
 
     /* Constructor for attached signature verification. */
     rnp_op_verify_st(rnp_ffi_t affi, rnp_input_t in, rnp_output_t out)

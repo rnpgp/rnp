@@ -473,6 +473,20 @@ This is a *policy* layer, not a *validation*. In particular:
 * The FIPS provider must be separately installed, configured, and
   validated by the operator.
 
+== Parallel public-key operations
+
+Encrypting to multiple recipients and decrypting a message for a hidden
+recipient may spread the independent public-key operations over a bounded
+worker thread pool. Each worker only decrypts the session key of the PKESK
+packets against its own candidate key; key unlocking, the password provider,
+and token, PKCS#11 and external-key operations always run on the calling
+thread. Security profile lookups and logging are thread-safe, so algorithm
+decisions and diagnostics are the same whichever thread count is used. The
+pool size is capped at `RNP_MAX_THREADS_LIMIT` (16); `RNP_THREADS=0` or `1`
+disables worker threads and keeps the serial path (see
+link:c-usage.adoc[Using the RNP C API] and link:cli-usage.adoc[Using CLI
+tool]).
+
 == Keyring cache
 
 The parsed-keyring cache (see link:keyring-cache.adoc[Keyring cache]) stores

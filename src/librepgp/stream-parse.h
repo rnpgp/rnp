@@ -49,6 +49,7 @@ typedef void pgp_on_recipients_func_t(const std::vector<pgp_pk_sesskey_t> &recip
                                       void *                               param);
 typedef void pgp_decryption_start_func_t(pgp_pk_sesskey_t *pubenc,
                                          pgp_sk_sesskey_t *symenc,
+                                         rnp::Key *        key,
                                          void *            param);
 typedef void pgp_decryption_info_func_t(bool           mdc,
                                         pgp_aead_alg_t aead,

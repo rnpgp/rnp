@@ -714,6 +714,56 @@ RNP_API rnp_result_t rnp_log_set_callback(rnp_log_cb cb, void *userdata);
 
 RNP_API rnp_result_t rnp_ffi_set_log_fd(rnp_ffi_t ffi, int fd);
 
+/** Upper bound on the worker thread count accepted by rnp_ffi_set_max_threads()
+ *  and the RNP_THREADS environment variable. */
+#define RNP_MAX_THREADS_LIMIT 16U
+
+/**
+ * @brief Set the maximum number of threads used for parallel public-key
+ *        operations on this context.
+ *
+ * Encrypting to multiple recipients prepares the recipients' public-key
+ * encrypted session key packets concurrently, and decrypting a hidden
+ * (all-zero key ID or anonymous v6) recipient tries the available secret keys
+ * concurrently. Both paths use at most max_threads threads taking part in the
+ * operation, including the calling thread. A value of 0 or 1 disables worker
+ * threads: all operations run serially on the calling thread. Values above
+ * RNP_MAX_THREADS_LIMIT are clamped to the limit.
+ *
+ * The initial value is resolved when the ffi object is created: the RNP_THREADS
+ * environment variable when it holds a valid decimal number (0 and 1 meaning
+ * serial), otherwise one thread per available hardware core, capped at
+ * RNP_MAX_THREADS_LIMIT. An invalid RNP_THREADS value is ignored and the
+ * default is used. Calling this function overrides the environment setting for
+ * this ffi object.
+ *
+ * This setting does not affect the safety rules of the operation: key
+ * unlocking, the password provider and token, PKCS#11 and external-key
+ * operations still happen on the calling thread, and a message encrypted to a
+ * single visible recipient does not use worker threads.
+ *
+ * @param ffi initialized ffi object, cannot be NULL.
+ * @param max_threads maximum number of threads taking part in an operation;
+ *        0 or 1 means serial execution. Larger values are capped at
+ *        RNP_MAX_THREADS_LIMIT.
+ * @return RNP_SUCCESS on success, or RNP_ERROR_NULL_POINTER if ffi is NULL.
+ */
+RNP_API rnp_result_t rnp_ffi_set_max_threads(rnp_ffi_t ffi, size_t max_threads);
+
+/**
+ * @brief Get the effective maximum number of threads used for parallel
+ *        public-key operations on this context.
+ *
+ * The returned value is normalized to the range [1, RNP_MAX_THREADS_LIMIT]; 1
+ * means all operations run serially on the calling thread.
+ *
+ * @param ffi initialized ffi object, cannot be NULL.
+ * @param max_threads pointer that will receive the configured thread count.
+ * @return RNP_SUCCESS on success, or RNP_ERROR_NULL_POINTER if ffi or
+ *         max_threads is NULL.
+ */
+RNP_API rnp_result_t rnp_ffi_get_max_threads(rnp_ffi_t ffi, size_t *max_threads);
+
 /**
  * @brief Set key provider callback. This callback would be called in case when required public
  *        or secret key is not loaded to the keyrings.

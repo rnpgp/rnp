@@ -289,3 +289,15 @@ rnpkeys --rebuild-keyring-cache --homedir=${keyringdir}
 ----
 
 Set `RNP_NO_KEYRING_CACHE=1` to disable the cache for a run.
+
+== Parallel public-key operations
+
+Encrypting to several recipients and decrypting a message with a hidden
+recipient (`--allow-hidden`) use a bounded thread pool. The default pool size
+is one thread per available hardware core, capped at 16
+(`RNP_MAX_THREADS_LIMIT`). Set the `RNP_THREADS` environment variable to a
+decimal number to change it for a run: `0` and `1` run the operations serially
+on the calling thread, values above 16 are capped, and invalid values are
+ignored. Library users can also set the pool size per context with
+`rnp_ffi_set_max_threads()`; the password provider and key unlocking always
+run on the calling thread.

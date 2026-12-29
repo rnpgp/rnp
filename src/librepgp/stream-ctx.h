@@ -64,6 +64,22 @@ typedef struct rnp_symmetric_pass_info_t {
     rnp::secure_array<uint8_t, PGP_MAX_KEY_SIZE> key;
 } rnp_symmetric_pass_info_t;
 
+namespace rnp {
+/* Upper bound on the number of threads taking part in a parallel public-key
+ * operation: encrypting to multiple recipients and trying the secret keys
+ * against a hidden recipient. */
+constexpr size_t MAX_THREADS_CAP = 16;
+
+/* Resolve the default thread count: the RNP_THREADS environment variable when it
+ * holds a valid decimal number (0 and 1 mean serial execution), otherwise one
+ * thread per available hardware core, capped at MAX_THREADS_CAP. */
+size_t default_max_threads();
+
+/* Normalize a configured thread count: 0 and 1 mean serial execution on the
+ * calling thread, larger values are capped at MAX_THREADS_CAP. */
+size_t normalize_max_threads(size_t requested);
+} // namespace rnp
+
 /** rnp operation context : contains configuration data about the currently ongoing operation.
  *
  *  Common fields which make sense for every operation:
@@ -111,6 +127,12 @@ typedef struct rnp_symmetric_pass_info_t {
  *  For data decryption and/or verification there is not much of fields:
  *  - discard: discard the output data (i.e. just decrypt and/or verify signatures)
  *
+ *  Threading:
+ *  - max_threads: upper bound on the number of threads (including the calling
+ *    thread) used for parallel public-key operations: preparing the recipients'
+ *    PKESK packets and trying candidate secret keys for a hidden recipient.
+ *    Values of 0 and 1 run the work serially on the calling thread.
+ *
  */
 
 typedef struct rnp_ctx_t {
@@ -147,6 +169,9 @@ typedef struct rnp_ctx_t {
     uint64_t max_signatures{MAXIMUM_SIGNATURE_COUNT}; /* signatures per message */
     uint64_t max_keys{MAXIMUM_KEY_COUNT};             /* keys per certificate */
     uint64_t max_time_ms{0};                          /* processing time budget in ms */
+    size_t   max_threads{rnp::default_max_threads()}; /* max threads for parallel
+                                                         public-key operations,
+                                                         0/1 = serial */
     /* Resource accounting during the operation */
     uint64_t                              res_packets{};
     std::chrono::steady_clock::time_point res_deadline{};
