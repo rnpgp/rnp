@@ -2688,6 +2688,11 @@ apply_profile_rules(rnp_ffi_t ffi, const rnp::BuiltinProfileSpec &profile)
             case rnp::FeatureType::PublicKey:
                 type = RNP_FEATURE_PK_ALG;
                 break;
+            case rnp::FeatureType::S2k:
+            case rnp::FeatureType::Integrity:
+            case rnp::FeatureType::Aead:
+            case rnp::FeatureType::Any:
+                break;
             }
             if (!type) {
                 continue;
