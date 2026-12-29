@@ -3159,7 +3159,7 @@ encrypted_read_packet_data(pgp_source_encrypted_param_t *param)
 struct hidden_key_entry_t {
     rnp::Key *   key{};
     bool         skip{false};
-    bool         special{false}; /* external, smartcard or PKCS#11 key */
+    bool         special{false}; /* external, smartcard, PKCS#11 or TPM key */
     bool         local{false};   /* local secret key, can be tried concurrently */
     bool         unlocked{false};
     bool         unlock_failed{false};
@@ -3202,7 +3202,7 @@ encrypted_try_hidden_entries(pgp_parse_handler_t *            handler,
                 continue;
             }
             if (!seckey->has_secret() && !seckey->external() && !seckey->is_on_token() &&
-                !seckey->has_pkcs11()) {
+                !seckey->has_pkcs11() && !seckey->has_tpm()) {
                 continue;
             }
             if (seckey->is_on_token() && !seckey->external() &&
@@ -3211,8 +3211,9 @@ encrypted_try_hidden_entries(pgp_parse_handler_t *            handler,
                 continue;
             }
             /* Decrypt key, unless the private-key operation is delegated externally or
-             * performed by a smartcard or PKCS#11 token */
-            if (!seckey->external() && !seckey->is_on_token() && !seckey->has_pkcs11()) {
+             * performed by a smartcard, PKCS#11 or TPM token */
+            if (!seckey->external() && !seckey->is_on_token() && !seckey->has_pkcs11() &&
+                !seckey->has_tpm()) {
                 e.locker.reset(new rnp::KeyLocker(*seckey));
                 if (!seckey->unlock(*handler->password_provider, PGP_OP_DECRYPT)) {
                     errcode = RNP_ERROR_BAD_PASSWORD;
@@ -3248,8 +3249,8 @@ encrypted_try_hidden_entries(pgp_parse_handler_t *            handler,
  * requested from the provider and unlocked on the calling thread, because the password
  * provider must never be invoked from a worker thread; the unlocked local keys are then
  * trial-decrypted concurrently, committing the results in provider order so the outcome
- * matches a serial sweep. Keys that are external, on a smartcard or on a PKCS#11 token
- * keep the serial path. Guarantees of the caller's hidden-recipient gates (the key
+ * matches a serial sweep. Keys that are external, on a smartcard, on a PKCS#11 token or
+ * TPM-backed keep the serial path. Guarantees of the caller's hidden-recipient gates (the key
  * provider's allow_hidden flag and try budgets) are preserved because the keys are
  * still requested through the provider. */
 static bool
@@ -3298,11 +3299,12 @@ encrypted_try_hidden_concurrent(pgp_parse_handler_t *         handler,
         bool external = key->external();
         bool token = key->is_on_token();
         bool pkcs11 = key->has_pkcs11();
-        if (!key->has_secret() && !external && !token && !pkcs11) {
+        bool tpm = key->has_tpm();
+        if (!key->has_secret() && !external && !token && !pkcs11 && !tpm) {
             e.skip = true;
             continue;
         }
-        if (external || token || pkcs11) {
+        if (external || token || pkcs11 || tpm) {
             e.special = true;
             has_special = true;
             continue;
