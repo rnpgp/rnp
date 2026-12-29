@@ -279,25 +279,215 @@ and decryptor callbacks above remain the extension path.
 == Testing with a live card
 
 The APDU and TLV parsing is covered by unit tests that need no hardware.
-The opt-in live test (`test_ffi_smartcard_live`) signs, verifies, encrypts
-and decrypts with a connected OpenPGP card. It is skipped unless
-`RNP_TEST_SMARTCARD_FPR` is set to the fingerprint of a card-resident key
-and a GnuPG-exported stub key named `smartcard-stub.pgp` is present in the
-test working directory. `RNP_TEST_SMARTCARD_PIN` sets the user PIN
-(default `123456`). The opt-in token management live test
-(`test_ffi_smartcard_live_management`) runs when
-`RNP_TEST_SMARTCARD_SERIAL` is set to the card serial; it changes the
-user and admin PINs to temporary values and back, resets the user PIN,
-and exercises the PIN KDF when the card permits it
-(`RNP_TEST_SMARTCARD_ADMIN_PIN`, default `12345678`). Two further
-destructive live tests require explicit opt-in acknowledgement:
-`test_ffi_smartcard_live_erase` (`RNP_TEST_SMARTCARD_ERASE=1`) factory
-resets the card and verifies the PIN KDF on the factory-fresh card, and
-`test_ffi_smartcard_live_keys` (`RNP_TEST_SMARTCARD_WRITE=1`) overwrites
-the card key slots with an imported ECDSA/ECDH/RSA key and card
-generated keys. Because a card cannot be attached to hosted CI runners,
-run the live tests on a workstation with the card connected; CI only
-runs the hardware-free tests.
+The live tests in `src/tests/ffi-smartcard.cpp` are opt-in and are skipped
+unless their environment variables are set:
+
+[cols="2,3"]
+|===
+|Variable |Meaning
+
+|`RNP_TEST_SMARTCARD_SERIAL`
+|Card serial (hex), required by `test_ffi_smartcard_live_management`,
+`test_ffi_smartcard_live_erase` and `test_ffi_smartcard_live_keys`. It is
+the `serial` value reported by `rnp_token_get_info()`: the OpenPGP
+Application ID with the application version bytes (bytes 6 and 7) zeroed,
+for example `D2760001240100000006385311630000`.
+
+|`RNP_TEST_SMARTCARD_PIN`
+|User PIN (default `123456`).
+
+|`RNP_TEST_SMARTCARD_ADMIN_PIN`
+|Admin PIN (default `12345678`).
+
+|`RNP_TEST_SMARTCARD_FPR`
+|Fingerprint of the card-resident primary key, required by
+`test_ffi_smartcard_live`.
+
+|`RNP_TEST_SMARTCARD_ERASE=1`
+|Acknowledge that `test_ffi_smartcard_live_erase` factory-resets the card.
+An unset, empty or `0` value keeps the test skipped.
+
+|`RNP_TEST_SMARTCARD_WRITE=1`
+|Acknowledge that `test_ffi_smartcard_live_keys` overwrites the card key
+slots. An unset, empty or `0` value keeps the test skipped.
+|===
+
+`test_ffi_smartcard_live` signs, verifies, encrypts and decrypts with a
+card-provisioned key and certifies a user ID, changes the key expiration
+and revokes the key through the card primary key. It needs a GnuPG-exported
+secret stub key named `smartcard-stub.pgp` in the current directory, or
+`src/tests/smartcard-stub.pgp` in the source tree (the test fixture runs
+from a temporary directory, so use the source-tree path when running the
+test suite). `test_ffi_smartcard_live_management` changes the user and
+admin PINs to temporary values and back, resets the user PIN with the
+admin PIN and exercises the PIN KDF when the card permits it. The two
+destructive live tests require the explicit acknowledgement above:
+`test_ffi_smartcard_live_erase` factory-resets the card and verifies the
+PIN KDF on the factory-fresh card; `test_ffi_smartcard_live_keys` imports
+ECDSA, ECDH, EdDSA, Curve25519, RSA and other supported curves into the
+card slots and generates keys on the card.
+
+=== Preparing a dedicated card with GnuPG
+
+Use a dedicated OpenPGP card that holds no real keys or certificates:
+provisioning, the erase test and the hardware-in-the-loop lane destroy all
+card content. `ci/smartcard_provision.sh <stub-output>` runs the steps
+below non-interactively and prints the `RNP_TEST_SMARTCARD_SERIAL` and
+`RNP_TEST_SMARTCARD_FPR` assignments. To do them by hand:
+
+. Create a throwaway GnuPG home and reset the card to factory defaults,
+  which erases the card, restores the default PINs (`123456` user,
+  `12345678` admin) and disables the card PIN KDF:
+
+[source,sh]
+----
+export GNUPGHOME="$(mktemp -d)"
+chmod 700 "$GNUPGHOME"
+gpg --no-tty --homedir "$GNUPGHOME" --command-fd 0 --card-edit <<'EOF'
+admin
+factory-reset
+y
+yes
+quit
+EOF
+----
+
+. Generate an Ed25519 primary key with certify and sign usage and a
+  Curve25519 encryption subkey in the throwaway GnuPG home, then move both
+  to the card's signature and decryption slots. Moving them sets the card
+  algorithm attributes to EdDSA/Ed25519 and ECDH/Curve25519:
+
+[source,sh]
+----
+gpg --no-tty --batch --yes --pinentry-mode loopback --passphrase '' \
+  --quick-generate-key "RNP Smartcard Live <smartcard-live@rnp>" \
+  ed25519 cert,sign 0
+FPR="$(gpg --no-tty --batch --with-colons --list-keys |
+  awk -F: '$1 == "fpr" { print $10; exit }')"
+gpg --no-tty --batch --yes --pinentry-mode loopback --passphrase '' \
+  --quick-add-key "$FPR" cv25519 encr 0
+gpg --no-tty --batch --yes --pinentry-mode loopback --passphrase '12345678' \
+  --command-fd 0 --edit-key "$FPR" <<'EOF'
+keytocard
+y
+1
+key 1
+keytocard
+2
+save
+EOF
+----
+
+. Export the stub key. After the keys are moved to the card, GnuPG keeps
+  only a smartcard stub in its keyring; exporting the secret key produces
+  the `smartcard-stub.pgp` file the live test imports. `gpg --card-status`
+  should report the Ed25519 and Curve25519 key attributes and the card
+  fingerprints:
+
+[source,sh]
+----
+gpg --no-tty --batch --export-secret-keys "$FPR" > src/tests/smartcard-stub.pgp
+gpg --card-status
+----
+
+. Release the GnuPG scdaemon's exclusive claim on the card before running
+  rnp. Stop the scdaemon of the default GnuPG home, and the agent and
+  scdaemon of the temporary home:
+
+[source,sh]
+----
+gpgconf --kill scdaemon
+gpgconf --homedir "$GNUPGHOME" --kill all
+----
+
+. Set the test environment variables. The serial is the card's Application
+  ID with the version bytes (bytes 6 and 7) zeroed:
+  `D2760001240103040006385311630000` becomes
+  `D2760001240100000006385311630000`. The fingerprint is `$FPR`:
+
+[source,sh]
+----
+export RNP_TEST_SMARTCARD_SERIAL=D2760001240100000006385311630000
+export RNP_TEST_SMARTCARD_FPR="$FPR"
+export RNP_TEST_SMARTCARD_PIN=123456
+export RNP_TEST_SMARTCARD_ADMIN_PIN=12345678
+# destructive tests only, after reading the safety notes:
+# export RNP_TEST_SMARTCARD_ERASE=1
+# export RNP_TEST_SMARTCARD_WRITE=1
+----
+
+Run `build/src/tests/rnp_tests --gtest_filter='test_ffi_smartcard_live*'`
+or `ctest --test-dir build -R test_ffi_smartcard_live`. Hosted CI has no
+card and does not run the live tests; `ci/smartcard_live_tests.sh` fails
+when a selected live test is skipped, so the CI lane cannot pass by
+skipping.
+
+=== Hardware-in-the-loop CI lane
+
+`.github/workflows/smartcard-hitl.yml` runs the live card tests on a
+self-hosted runner with a PC/SC reader and a dedicated OpenPGP card. The
+lane is opt-in and dispatch-only:
+
+[source,sh]
+----
+gh workflow run smartcard-hitl.yml --repo rnpgp/rnp --ref main
+gh workflow run smartcard-hitl.yml --repo rnpgp/rnp --ref main \
+  -f destructive=true
+----
+
+The first form runs `test_ffi_smartcard_live` and
+`test_ffi_smartcard_live_management`. The second also runs the destructive
+`test_ffi_smartcard_live_keys` and `test_ffi_smartcard_live_erase` tests,
+with `RNP_TEST_SMARTCARD_WRITE=1` and `RNP_TEST_SMARTCARD_ERASE=1`. Hosted
+CI remains hardware-free: the lane has only a `workflow_dispatch` trigger
+and requires the self-hosted runner labels `self-hosted`, `linux`, `x64`
+and `rnp-openpgp-card`, which GitHub-hosted runners never carry. No pull
+request event triggers the workflow, and `workflow_dispatch` requires
+repository write access; dispatch only trusted branches, since the lane
+runs the checked-out branch on the card host.
+
+Runner setup:
+
+* Install a PC/SC reader and the PC/SC daemon (`pcscd` from pcsc-lite);
+  rnp loads `libpcsclite` at run time, so the `libpcsclite1` runtime
+  library is needed. Make sure the runner user can access the reader.
+* Install GnuPG (`gpg`, `gpgconf`, `gpg-agent` and `scdaemon`), the build
+  prerequisites (`cmake`, `gcc`/`g++`, `pkg-config`, `libssl-dev`,
+  `zlib1g-dev` and `libbz2-dev`) and Python 3 for the CMake setup.
+* Register the dedicated card host with the labels `self-hosted`, `linux`,
+  `x64` and `rnp-openpgp-card`; only that host should carry
+  `rnp-openpgp-card`.
+* Do not leave another GnuPG process claiming the card on the runner. The
+  provisioning script stops the default `scdaemon`, and its own agent and
+  scdaemon, before the tests run.
+
+The workflow builds rnp with the OpenSSL backend and runs
+`ci/smartcard_provision.sh` to factory-reset the card, provision the
+Ed25519/Curve25519 key, export the stub to `src/tests/smartcard-stub.pgp`,
+stop GnuPG and publish `RNP_TEST_SMARTCARD_SERIAL` and
+`RNP_TEST_SMARTCARD_FPR` to the test steps. It runs the non-destructive
+live tests, the destructive ones when `destructive=true` is dispatched,
+and reprovisions the card at the end of the run (also after a test
+failure) so the card is provisioned between runs. The PINs are the card
+defaults, `123456` (user) and `12345678` (admin). Set the repository
+variable `RNP_SMARTCARD_SERIAL` to the dedicated card's serial to make
+provisioning refuse any other card. The lane uses one concurrency group
+and does not cancel a running job, because the card and reader are a
+single shared resource and cancelling mid-run could leave the card
+partially provisioned.
+
+Safety notes for the destructive tests:
+
+* `test_ffi_smartcard_live_keys` overwrites the card key slots with
+  imported keys and keys generated on the card.
+* `test_ffi_smartcard_live_erase` factory-resets the card: all keys,
+  certificates and PINs are destroyed, the PIN retry counters are restored
+  and the PIN KDF is disabled. If a run fails partway, the cleanup
+  provisioning runs a factory reset again; a card left blocked or
+  inconsistent can be reset with `ci/smartcard_provision.sh` or from
+  `gpg --card-edit` (`admin`, then `factory-reset`).
+* Never run the lane or the live tests against a card holding real keys or
+  certificates.
 
 == See also
 

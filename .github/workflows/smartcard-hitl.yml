@@ -1,0 +1,138 @@
+# Copyright (c) 2026 [Ribose Inc](https://www.ribose.com).
+# All rights reserved.
+# This file is a part of rnp
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions
+# are met:
+# 1. Redistributions of source code must retain the above copyright
+#    notice, this list of conditions and the following disclaimer.
+# 2. Redistributions in binary form must reproduce the above copyright
+#    notice, this list of conditions and the following disclaimer in the
+#    documentation and/or other materials provided with the distribution.
+#
+# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+# ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+# TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+# PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS
+# BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+# CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+# SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+# INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+# CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+# ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+# POSSIBILITY OF SUCH DAMAGE.
+
+name: smartcard-hitl
+
+# Hardware-in-the-loop lane for the opt-in OpenPGP card live tests in
+# src/tests/ffi-smartcard.cpp. Hosted runners have no card, so the lane is
+# dispatch-only and runs only on a self-hosted runner carrying the labels
+# `self-hosted`, `linux`, `x64` and `rnp-openpgp-card`, with a PC/SC reader
+# and a dedicated OpenPGP card. GitHub-hosted runners never carry the
+# self-hosted label, so the job cannot land on hosted CI.
+#
+# Runner setup, card preparation and the environment variables are
+# documented in docs/hardware-tokens.adoc. Each run factory-resets and
+# reprovisions the card with GnuPG (Ed25519 primary key, Curve25519
+# encryption subkey), exports the stub key to src/tests/smartcard-stub.pgp
+# and runs test_ffi_smartcard_live and test_ffi_smartcard_live_management.
+# The destructive test_ffi_smartcard_live_keys and
+# test_ffi_smartcard_live_erase run only when dispatched with
+# destructive=true, acknowledged with RNP_TEST_SMARTCARD_WRITE=1 and
+# RNP_TEST_SMARTCARD_ERASE=1; the card is reprovisioned afterwards, even
+# when a test fails.
+#
+# Optional repository variable: RNP_SMARTCARD_SERIAL, the serial of the
+# dedicated card; when set, provisioning refuses to run on another card.
+#
+# Manual dispatch:
+#   gh workflow run smartcard-hitl.yml --ref <branch> [-f destructive=true]
+
+on:
+  workflow_dispatch:
+    inputs:
+      destructive:
+        description: 'Also run the destructive erase and keys card live tests'
+        required: false
+        default: false
+        type: boolean
+
+# One card and one reader are a single shared resource: serialize runs in
+# one group and never cancel a run that may be provisioning or erasing the
+# card.
+concurrency:
+  group: smartcard-hitl
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    name: OpenPGP card live tests
+    # The dispatch-only trigger and the self-hosted label set keep hosted CI
+    # completely hardware-free.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, linux, x64, rnp-openpgp-card]
+    timeout-minutes: 90
+    env:
+      CC: gcc
+      CXX: g++
+      RNP_TEST_SMARTCARD_PIN: "123456"
+      RNP_TEST_SMARTCARD_ADMIN_PIN: "12345678"
+      RNP_SMARTCARD_EXPECTED_SERIAL: ${{ vars.RNP_SMARTCARD_SERIAL }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 1
+          submodules: true
+          persist-credentials: false
+
+      - name: Check runner prerequisites
+        run: |
+          set -eu
+          for tool in cmake gcc g++ gpg gpgconf pkg-config; do
+            if ! command -v "$tool" > /dev/null; then
+              echo "::error::required tool not found on this runner: $tool"
+              exit 1
+            fi
+          done
+
+      - name: Configure
+        run: |
+          echo CORES="$(nproc --all)" >> "$GITHUB_ENV"
+          cmake -B build \
+                -DBUILD_SHARED_LIBS=ON \
+                -DCRYPTO_BACKEND=openssl \
+                -DDOWNLOAD_GTEST=ON \
+                -DCMAKE_BUILD_TYPE=Release .
+
+      - name: Build
+        run: cmake --build build --parallel "${CORES}"
+
+      - name: Provision the OpenPGP card
+        id: provision
+        run: |
+          bash ci/smartcard_provision.sh src/tests/smartcard-stub.pgp >> "$GITHUB_ENV"
+
+      - name: Run the non-destructive live tests
+        run: |
+          bash ci/smartcard_live_tests.sh \
+            test_ffi_smartcard_live \
+            test_ffi_smartcard_live_management
+
+      - name: Run the destructive live tests
+        if: inputs.destructive
+        env:
+          RNP_TEST_SMARTCARD_ERASE: "1"
+          RNP_TEST_SMARTCARD_WRITE: "1"
+        run: |
+          bash ci/smartcard_live_tests.sh \
+            test_ffi_smartcard_live_keys \
+            test_ffi_smartcard_live_erase
+
+      - name: Re-provision the OpenPGP card for the next run
+        if: always() && steps.provision.outcome == 'success'
+        run: bash ci/smartcard_provision.sh src/tests/smartcard-stub.pgp > /dev/null

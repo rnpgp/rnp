@@ -1,0 +1,5 @@
+# Configuration for actionlint (https://github.com/rhysd/actionlint).
+# Custom self-hosted runner labels used by the workflows.
+self-hosted-runner:
+  labels:
+    - rnp-openpgp-card
