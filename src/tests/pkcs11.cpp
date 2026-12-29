@@ -907,17 +907,23 @@ TEST_F(rnp_tests, test_ffi_pkcs11_live)
     if (const char *envfile = getenv("RNP_TEST_PKCS11_KEYFILE")) {
         keyfile = envfile;
     }
+    /* The key file is test configuration supplied by the operator through the
+     * environment or one of the fixed test paths; the warnings are
+     * suppressed. */
+    // codeql[cpp/path-injection]
     FILE *keyf = file_readable(keyfile) ? fopen(keyfile.c_str(), "rb") : nullptr;
     if (!keyf && !keyfile.empty()) {
         keyfile.clear();
     }
     if (!keyf) {
         keyfile = "pkcs11-live-key.pgp";
+        // codeql[cpp/path-injection]
         keyf = fopen(keyfile.c_str(), "rb");
     }
 #ifdef RNP_SOURCE_DIR
     if (!keyf) {
         keyfile = RNP_SOURCE_DIR "/src/tests/pkcs11-live-key.pgp";
+        // codeql[cpp/path-injection]
         keyf = fopen(keyfile.c_str(), "rb");
     }
 #endif
@@ -933,6 +939,7 @@ TEST_F(rnp_tests, test_ffi_pkcs11_live)
      * for this hardware test as the smartcard live test does */
     assert_true(allow_legacy_encryption(ffi));
     rnp_input_t input = NULL;
+    // codeql[cpp/path-injection]
     assert_rnp_success(rnp_input_from_path(&input, keyfile.c_str()));
     assert_rnp_success(rnp_import_keys(
       ffi, input, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SECRET_KEYS, NULL));

@@ -352,6 +352,10 @@ ensure_loaded()
         void *getif = reinterpret_cast<void *>(GetProcAddress(handle, "C_GetInterface"));
         void *getlist = reinterpret_cast<void *>(GetProcAddress(handle, "C_GetFunctionList"));
 #else
+        /* g_module_path is operator configuration set through
+         * rnp_ffi_set_pkcs11_module(); loading the configured module is the
+         * purpose of the API, not untrusted input. */
+        // codeql[cpp/uncontrolled-process-operation]
         void *lib = dlopen(g_module_path.c_str(), RTLD_LAZY | RTLD_LOCAL);
         if (!lib) {
             return false;
