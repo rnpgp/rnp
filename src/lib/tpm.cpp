@@ -715,11 +715,12 @@ decrypt_session_key(const rnp::Key &               key,
     if (ret) {
         return ret;
     }
-    const size_t modlen = (key.material()->bits() + 7) / 8;
-    if (!modlen || (rsa->enc.m.size() > modlen)) {
+    const size_t         modlen = (key.material()->bits() + 7) / 8;
+    TPM2B_PUBLIC_KEY_RSA ciphertext{};
+    if (!modlen || (modlen > sizeof(ciphertext.buffer)) || (rsa->enc.m.size() > modlen)) {
+        RNP_LOG("unsupported RSA modulus length for TPM decryption: %zu bytes", modlen);
         return RNP_ERROR_DECRYPT_FAILED;
     }
-    TPM2B_PUBLIC_KEY_RSA ciphertext{};
     ciphertext.size = static_cast<UINT16>(modlen);
     memcpy(
       ciphertext.buffer + modlen - rsa->enc.m.size(), rsa->enc.m.data(), rsa->enc.m.size());
