@@ -282,6 +282,20 @@ target_compile_definitions(rnp_tests
     $<$<BOOL:${ENABLE_TPM}>:ENABLE_TPM>
 )
 
+# In-tree PKCS#11 test module for the post-quantum composite key tests. It
+# implements the Cryptoki PQC mechanisms and delegates the cryptography to
+# callbacks in the test process (see pkcs11_test_module.h).
+if(NOT WIN32)
+  add_library(rnp_test_pkcs11 MODULE pkcs11_test_module.cpp)
+  set_target_properties(rnp_test_pkcs11 PROPERTIES
+    PREFIX ""
+    CXX_VISIBILITY_PRESET default)
+  add_dependencies(rnp_tests rnp_test_pkcs11)
+  target_compile_definitions(rnp_tests
+    PRIVATE
+      RNP_TEST_PKCS11_MODULE_PATH="$<TARGET_FILE:rnp_test_pkcs11>")
+endif()
+
 # Centos 7 with CLang 7.0.1 reports strange memory leak in GoogleTest, maybe there is a better solution
 if (NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR CMAKE_CXX_COMPILER_VERSION VERSION_GREATER 7.0.1)
   set_target_properties(rnp_tests PROPERTIES CXX_VISIBILITY_PRESET hidden)

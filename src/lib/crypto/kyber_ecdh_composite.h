@@ -104,6 +104,26 @@ class pgp_kyber_ecdh_composite_private_key_t : public pgp_kyber_ecdh_composite_k
       const pgp_kyber_ecdh_encrypted_t *           enc,
       const pgp_kyber_ecdh_composite_public_key_t &ecdh_kyber_pub_key) const;
 
+    /* Decapsulate a single KEM component of the composite key. Kept public so
+     * callers can run one component on a hardware token and the other one
+     * locally before combining the key shares with combine_and_unwrap(). */
+    rnp_result_t decapsulate_ecdh(rnp::RNG *                  rng,
+                                  const std::vector<uint8_t> &ciphertext,
+                                  std::vector<uint8_t> &      keyshare) const;
+    rnp_result_t decapsulate_ml_kem(rnp::RNG *            rng,
+                                    const uint8_t *       ciphertext,
+                                    size_t                ciphertext_len,
+                                    std::vector<uint8_t> &keyshare) const;
+
+    /* Combine the two component key shares and unwrap the session key.
+     * ecc_pub_key is the encoded ECDH public key of the composite key. */
+    static rnp_result_t combine_and_unwrap(const pgp_kyber_ecdh_encrypted_t &enc,
+                                           const std::vector<uint8_t> &      ecc_pub_key,
+                                           pgp_pubkey_alg_t                  pk_alg,
+                                           const std::vector<uint8_t> &      mlkem_keyshare,
+                                           const std::vector<uint8_t> &      ecc_keyshare,
+                                           rnp::secure_bytes &               out);
+
     bool is_valid(rnp::RNG *rng) const;
     /* the encoded private key is secret material, so it is handed out in secure memory */
     rnp::SecureBytes get_encoded() const;

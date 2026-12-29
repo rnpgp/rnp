@@ -34,6 +34,7 @@
 #include "keygen.hpp"
 #include "crypto/alg_registry.h"
 #include "smartcard.hpp"
+#include "pkcs11.hpp"
 #if defined(ENABLE_TPM)
 #include "tpm.hpp"
 #endif
@@ -2865,6 +2866,15 @@ calculate_key_signature(Key &                          signer,
         token_signer.app_ctx = &token_ctx;
         signature_calculate_external(
           sig, signer.fp(), *signer.material(), token_signer, hash, ctx);
+        return;
+    }
+    if (signer.has_pkcs11() && provider) {
+        rnp::pkcs11::SignerContext pkcs11_ctx{&signer, provider};
+        rnp_external_signer_t      pkcs11_signer;
+        pkcs11_signer.cb = rnp::pkcs11::signer_cb;
+        pkcs11_signer.app_ctx = &pkcs11_ctx;
+        signature_calculate_external(
+          sig, signer.fp(), *signer.material(), pkcs11_signer, hash, ctx);
         return;
     }
 #if defined(ENABLE_TPM)

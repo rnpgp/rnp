@@ -100,6 +100,18 @@ class pgp_dilithium_exdsa_composite_private_key_t
                       const uint8_t *                  msg,
                       size_t                           msg_len) const;
 
+    /* Sign with a single component of the composite key. sign() concatenates
+     * the two component signatures in exdsa || ML-DSA order. */
+    rnp_result_t sign_exdsa(rnp::RNG *            rng,
+                            std::vector<uint8_t> &sig_out,
+                            pgp_hash_alg_t        hash_alg,
+                            const uint8_t *       msg,
+                            size_t                msg_len) const;
+    rnp_result_t sign_ml_dsa(rnp::RNG *            rng,
+                             std::vector<uint8_t> &sig_out,
+                             const uint8_t *       msg,
+                             size_t                msg_len) const;
+
     /* the encoded private key is secret material, so it is handed out in secure memory */
     rnp::SecureBytes get_encoded() const;
 
