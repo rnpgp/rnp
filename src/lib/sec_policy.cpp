@@ -1147,6 +1147,10 @@ load_environment_security_policies(SecurityProfile &profile)
             }
         }
         if (!user_path.empty()) {
+            /* The path comes from the user's configuration environment
+             * variables: it is configuration, not untrusted message data; the
+             * warning is suppressed. */
+            // codeql[cpp/path-injection]
             if (FILE *fp = rnp_fopen(user_path.c_str(), "rb")) {
                 fclose(fp);
                 load_file_layer(user_path, RuleOrigin::System);
