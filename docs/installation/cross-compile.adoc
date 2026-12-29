@@ -68,18 +68,41 @@ installs them in CI (this is what rnp's `ohos` workflow uses). Outside CI,
 download the SDK via DevEco Studio's SDK Manager if the CDN is unreachable.
 ====
 
+The SDK bundles clang 15, whose libc++ lacks the C++20 ranges algorithms
+that Botan 3.10 and newer use. The
+https://github.com/openharmony-rs/ohos-llvm-toolchains[openharmony-rs LLVM
+toolchain mirror] mirrors and validates newer OpenHarmony LLVM forks;
+`toolchain-21.1.8-7fda98` (LLVM 21.1.8, libc++ 21) targets
+`aarch64-linux-ohos` and, unlike the 19.1.4 preview, its `lld` does not need
+`libxml2`. Replace the SDK's `native/llvm` with that toolchain and keep the
+SDK's `native/sysroot`; `ohos.toolchain.cmake` then resolves the compiler,
+archiver and ranlib from `native/llvm`:
+
+[source,console]
+----
+TAG=toolchain-21.1.8-7fda98
+ASSET=clang_linux-x86_64-7fda98-20260917.tar.gz
+BASE=https://github.com/openharmony-rs/ohos-llvm-toolchains/releases/download/$TAG
+curl -fSLO $BASE/SHA256SUMS $BASE/$ASSET
+sha256sum --check --ignore-missing SHA256SUMS
+rm -rf $OHOS_NDK_HOME/native/llvm
+mkdir -p $OHOS_NDK_HOME/native/llvm
+tar -xf $ASSET --strip-components=1 -C $OHOS_NDK_HOME/native/llvm
+----
+
 [source,console]
 ----
 TOOLCHAIN=$OHOS_NDK_HOME/native/build/cmake/ohos.toolchain.cmake
 SYSROOT=$OHOS_NDK_HOME/native/sysroot
 
 # 1. Cross-build Botan 3 against the OHOS sysroot.
-cd Botan-3.12.0
+cd Botan-3.14.1
 python3 ./configure.py \
   --cc=clang \
   --cpu=aarch64 \
   --cc-abi-flags="--target=aarch64-linux-ohos --sysroot=$SYSROOT" \
   --cc-bin="$OHOS_NDK_HOME/native/llvm/bin/clang++ --target=aarch64-linux-ohos --sysroot=$SYSROOT" \
+  --ar-command=$OHOS_NDK_HOME/native/llvm/bin/llvm-ar \
   --build-targets=static \
   --disable-shared-library \
   --prefix=$DEPS/botan \
