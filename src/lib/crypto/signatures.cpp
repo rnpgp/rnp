@@ -32,6 +32,8 @@
 #include "librepgp/stream-key.h"
 #include "utils.h"
 #include "sec_profile.hpp"
+#include "sec_strength.hpp"
+#include "crypto/alg_registry.h"
 
 /**
  * @brief Add signature fields to the hash context and finish it.
@@ -356,7 +358,8 @@ signature_validate(const pgp::pkt::Signature & sig,
                    const pgp::KeyMaterial &    key,
                    rnp::Hash &                 hash,
                    const rnp::SecurityContext &ctx,
-                   const pgp_literal_hdr_t *   hdr)
+                   const pgp_literal_hdr_t *   hdr,
+                   uint8_t                     key_version)
 {
     rnp::SigValidity res;
     if (sig.palg != key.alg()) {
@@ -371,19 +374,86 @@ signature_validate(const pgp::pkt::Signature & sig,
         res.add_error(RNP_ERROR_SIG_UNHANDLED_CRITICAL);
     }
 
-    /* Check signature security */
+    /* Check signature security. Every subject evaluated during the operation is
+     * evaluated: the signature hash, the public-key algorithm and the key
+     * strength (including both components of a composite algorithm). The
+     * operation verdict is the weakest element. Revocation signatures are
+     * never rejected by policy: rejecting a revocation would leave a revoked
+     * key usable. */
     auto action =
       sig.is_document() ? rnp::SecurityAction::VerifyData : rnp::SecurityAction::VerifyKey;
-    if (ctx.profile.hash_level(sig.halg, sig.creation(), action) <
-        rnp::SecurityLevel::Default) {
+    const bool revocation = (sig.type() == PGP_SIG_REV_KEY) ||
+                            (sig.type() == PGP_SIG_REV_SUBKEY) ||
+                            (sig.type() == PGP_SIG_REV_CERT);
+    rnp::SecurityUsage hash_usage =
+      sig.is_document() ? rnp::SecurityUsage::SignatureData : rnp::SecurityUsage::SignatureKey;
+#if defined(ENABLE_CRYPTO_REFRESH)
+    if ((sig.version == PGP_V6) && rnp::public_key_pqc_category(sig.palg)) {
+        hash_usage = rnp::SecurityUsage::SignatureV6;
+    }
+#endif
+    const uint64_t at = ctx.profile.evaluation_time(ctx.time(), sig.creation());
+    auto           evaluate = [&](rnp::SecuritySubject subject) -> rnp::SecurityDecision {
+        subject.action = action;
+        subject.created = sig.creation();
+        if (revocation) {
+            subject.revocation = true;
+        }
+        rnp::normalize_security_subject(subject);
+        rnp::SecurityDecision decision = ctx.profile.check(subject, at);
+        if (decision.verdict != rnp::SecurityVerdict::Allow) {
+            rnp::SecurityDecision reported = decision;
+            if (revocation && (reported.verdict == rnp::SecurityVerdict::Deny)) {
+                /* revocation leniency: accept with a warn finding */
+                reported.verdict = rnp::SecurityVerdict::Warn;
+                reported.level = rnp::SecurityLevel::Default;
+            }
+            res.add_finding(rnp::make_security_finding(subject, reported));
+        }
+        return decision;
+    };
+
+    rnp::SecuritySubject hash_subject;
+    hash_subject.type = rnp::FeatureType::Hash;
+    hash_subject.feature = static_cast<int>(sig.halg);
+    hash_subject.usage = hash_usage;
+    rnp::SecurityDecision hash_decision = evaluate(hash_subject);
+    if (!revocation && (hash_decision.verdict == rnp::SecurityVerdict::Deny)) {
         RNP_LOG("Insecure hash algorithm %d, marking signature as invalid.", sig.halg);
         res.add_error(RNP_ERROR_SIG_WEAK_HASH);
     }
-    if (ctx.profile.level(rnp::FeatureType::PublicKey, sig.palg, sig.creation(), action) <
-        rnp::SecurityLevel::Default) {
+
+    rnp::SecuritySubject pk_subject;
+    pk_subject.type = rnp::FeatureType::PublicKey;
+    pk_subject.feature = static_cast<int>(sig.palg);
+    pk_subject.bits = static_cast<uint32_t>(key.bits());
+    pk_subject.curve = static_cast<int16_t>(key.curve());
+    pk_subject.key_version = key_version;
+    rnp::SecurityDecision pk_decision = evaluate(pk_subject);
+    if (!revocation && (pk_decision.verdict == rnp::SecurityVerdict::Deny)) {
         RNP_LOG("Deprecated/disallowed public-key algorithm %d, marking signature as invalid.",
                 (int) sig.palg);
         res.add_error(RNP_ERROR_DEPRECATED_ALGORITHM);
+    }
+
+    /* Composite/hybrid algorithms: evaluate both components as well. */
+    const char *                   pk_name = rnp::registry::pk_name_by_id(sig.palg);
+    const rnp::CompositeComponent *components = nullptr;
+    size_t                         comp_count = rnp::composite_components(pk_name, components);
+    for (size_t i = 0; i < comp_count; i++) {
+        const auto &         comp = components[i];
+        rnp::SecuritySubject comp_subject;
+        comp_subject.type = rnp::FeatureType::PublicKey;
+        comp_subject.feature = comp.feature;
+        comp_subject.bits = comp.bits;
+        comp_subject.curve = static_cast<int16_t>(comp.curve);
+        comp_subject.key_version = key_version;
+        comp_subject.algorithm_name = comp.name;
+        rnp::SecurityDecision comp_decision = evaluate(comp_subject);
+        if (!revocation && (comp_decision.verdict == rnp::SecurityVerdict::Deny)) {
+            RNP_LOG("Disallowed composite component %s in signature.", comp.name);
+            res.add_error(RNP_ERROR_DEPRECATED_ALGORITHM);
+        }
     }
 
     /* check that hash matches minimum requirements */

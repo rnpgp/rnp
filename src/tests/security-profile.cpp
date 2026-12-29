@@ -48,22 +48,55 @@ make_security_rule(rnp::FeatureType    type,
     return rule;
 }
 
+static rnp::SecurityRule
+warn_rule(rnp::FeatureType    type,
+          int                 feature,
+          uint64_t            from,
+          rnp::SecurityAction action,
+          uint64_t            created_before,
+          uint32_t            min_strength = 0,
+          rnp::SecurityUsage  usage = rnp::SecurityUsage::Any)
+{
+    rnp::SecurityRule rule(type, feature, rnp::SecurityLevel::Insecure, from, action);
+    rule.verdict = rnp::SecurityVerdict::Warn;
+    rule.created_before = created_before;
+    rule.min_strength = min_strength;
+    rule.usage = usage;
+    return rule;
+}
+
 static std::vector<rnp::SecurityRule>
 expected_default_rules()
 {
     std::vector<rnp::SecurityRule> rules;
-    rules.push_back(make_security_rule(rnp::FeatureType::Hash,
+    {
+        auto rule = make_security_rule(rnp::FeatureType::Hash,
                                        PGP_HASH_SHA1,
                                        rnp::SecurityLevel::Insecure,
                                        1547856000,
-                                       rnp::SecurityAction::VerifyData));
-    rules.push_back(make_security_rule(rnp::FeatureType::Hash,
+                                       rnp::SecurityAction::VerifyData);
+        rule.created_after = 1547856000;
+        rules.push_back(rule);
+    }
+    {
+        auto rule = make_security_rule(rnp::FeatureType::Hash,
                                        PGP_HASH_SHA1,
                                        rnp::SecurityLevel::Insecure,
                                        1705629600,
-                                       rnp::SecurityAction::VerifyKey));
+                                       rnp::SecurityAction::VerifyKey);
+        rule.created_after = 1705629600;
+        rules.push_back(rule);
+    }
+    rules.push_back(warn_rule(
+      rnp::FeatureType::Hash, PGP_HASH_SHA1, 0, rnp::SecurityAction::VerifyData, 1547856000));
+    rules.push_back(warn_rule(
+      rnp::FeatureType::Hash, PGP_HASH_SHA1, 0, rnp::SecurityAction::VerifyKey, 1705629600));
     rules.push_back(make_security_rule(
       rnp::FeatureType::Hash, PGP_HASH_MD5, rnp::SecurityLevel::Insecure, 1325376000));
+    rules.push_back(warn_rule(
+      rnp::FeatureType::Hash, PGP_HASH_MD5, 0, rnp::SecurityAction::VerifyData, 1325376000));
+    rules.push_back(warn_rule(
+      rnp::FeatureType::Hash, PGP_HASH_MD5, 0, rnp::SecurityAction::VerifyKey, 1325376000));
     rules.push_back(make_security_rule(rnp::FeatureType::Cipher,
                                        PGP_SA_CAST5,
                                        rnp::SecurityLevel::Insecure,
@@ -87,6 +120,13 @@ expected_default_rules()
 #if defined(ENABLE_CRYPTO_REFRESH)
     rules.push_back(make_security_rule(
       rnp::FeatureType::Hash, PGP_HASH_RIPEMD, rnp::SecurityLevel::Insecure, 1705629600));
+    rules.push_back(warn_rule(rnp::FeatureType::Hash,
+                              PGP_HASH_RIPEMD,
+                              0,
+                              rnp::SecurityAction::VerifyData,
+                              1705629600));
+    rules.push_back(warn_rule(
+      rnp::FeatureType::Hash, PGP_HASH_RIPEMD, 0, rnp::SecurityAction::VerifyKey, 1705629600));
 #endif
     rules.push_back(make_security_rule(rnp::FeatureType::Hash,
                                        PGP_HASH_SHA1,
@@ -111,6 +151,73 @@ expected_default_rules()
                                            rnp::SecurityLevel::Insecure,
                                            0,
                                            rnp::SecurityAction::Encrypt));
+    }
+    {
+        rnp::SecurityRule rule(rnp::FeatureType::Hash, -1, rnp::SecurityLevel::Insecure);
+        rule.min_strength = 256;
+        rule.usage = rnp::SecurityUsage::SignatureV6;
+        rules.push_back(rule);
+    }
+    {
+        rnp::SecurityRule rule(rnp::FeatureType::Integrity,
+                               -1,
+                               rnp::SecurityLevel::Disabled,
+                               0,
+                               rnp::SecurityAction::Decrypt);
+        rule.integrity = rnp::IntegrityMode::None;
+        rules.push_back(rule);
+    }
+    rules.push_back(warn_rule(rnp::FeatureType::Hash,
+                              PGP_HASH_MD5,
+                              0,
+                              rnp::SecurityAction::Decrypt,
+                              0,
+                              0,
+                              rnp::SecurityUsage::S2kKdf));
+    rules.push_back(warn_rule(rnp::FeatureType::Hash,
+                              PGP_HASH_SHA1,
+                              0,
+                              rnp::SecurityAction::Decrypt,
+                              0,
+                              0,
+                              rnp::SecurityUsage::S2kKdf));
+#if defined(ENABLE_CRYPTO_REFRESH)
+    rules.push_back(warn_rule(rnp::FeatureType::Hash,
+                              PGP_HASH_RIPEMD,
+                              0,
+                              rnp::SecurityAction::Decrypt,
+                              0,
+                              0,
+                              rnp::SecurityUsage::S2kKdf));
+#endif
+    static const rnp::KeyUsage audit_usages[] = {rnp::KeyUsage::Sign,
+                                                 rnp::KeyUsage::Certify,
+                                                 rnp::KeyUsage::Encrypt,
+                                                 rnp::KeyUsage::Authenticate,
+                                                 rnp::KeyUsage::Audit};
+    for (auto usage : audit_usages) {
+        {
+            rnp::SecurityRule rule(
+              rnp::FeatureType::PublicKey, -1, rnp::SecurityLevel::Insecure);
+            rule.key_usage = usage;
+            rule.min_bits = 2048;
+            rules.push_back(rule);
+        }
+        {
+            rnp::SecurityRule rule(
+              rnp::FeatureType::PublicKey, -1, rnp::SecurityLevel::Insecure);
+            rule.verdict = rnp::SecurityVerdict::Warn;
+            rule.key_usage = usage;
+            rule.min_bits = 3072;
+            rules.push_back(rule);
+        }
+    }
+    for (int curve : {PGP_CURVE_BP256, PGP_CURVE_P256K1, PGP_CURVE_SM2_P_256}) {
+        rnp::SecurityRule rule(rnp::FeatureType::PublicKey, -1, rnp::SecurityLevel::Insecure);
+        rule.verdict = rnp::SecurityVerdict::Warn;
+        rule.key_usage = rnp::KeyUsage::Audit;
+        rule.curve = curve;
+        rules.push_back(rule);
     }
     return rules;
 }
@@ -153,6 +260,61 @@ expected_fips_rules()
                                        PGP_PKA_PERSISTENT_SYMMETRIC,
                                        rnp::SecurityLevel::Disabled,
                                        0));
+    {
+        rnp::SecurityRule rule(rnp::FeatureType::PublicKey,
+                               -1,
+                               rnp::SecurityLevel::Insecure,
+                               0,
+                               rnp::SecurityAction::GenerateKey);
+        rule.min_strength = 112;
+        rules.push_back(rule);
+    }
+    for (auto action : {rnp::SecurityAction::SignData,
+                        rnp::SecurityAction::SignKey,
+                        rnp::SecurityAction::Encrypt}) {
+        rnp::SecurityRule rule(rnp::FeatureType::Hash,
+                               -1,
+                               rnp::SecurityLevel::Insecure,
+                               rnp::SEC_TIME_2031_01_01,
+                               action);
+        if (action == rnp::SecurityAction::Encrypt) {
+            rule.type = rnp::FeatureType::Cipher;
+        }
+        rule.min_strength = 128;
+        rules.push_back(rule);
+    }
+    for (auto action : {rnp::SecurityAction::VerifyData,
+                        rnp::SecurityAction::VerifyKey,
+                        rnp::SecurityAction::Decrypt}) {
+        rnp::SecurityRule rule(rnp::FeatureType::Hash,
+                               -1,
+                               rnp::SecurityLevel::Insecure,
+                               rnp::SEC_TIME_2031_01_01,
+                               action);
+        if (action == rnp::SecurityAction::Decrypt) {
+            rule.type = rnp::FeatureType::Cipher;
+        }
+        rule.verdict = rnp::SecurityVerdict::Warn;
+        rule.min_strength = 128;
+        rules.push_back(rule);
+    }
+    {
+        rnp::SecurityRule rule(rnp::FeatureType::PublicKey,
+                               -1,
+                               rnp::SecurityLevel::Insecure,
+                               rnp::SEC_TIME_2031_01_01);
+        rule.verdict = rnp::SecurityVerdict::Warn;
+        rule.pqc_class = rnp::PqcClass::Classical;
+        rules.push_back(rule);
+    }
+    {
+        rnp::SecurityRule rule(rnp::FeatureType::PublicKey,
+                               -1,
+                               rnp::SecurityLevel::Disabled,
+                               rnp::SEC_TIME_2036_01_01);
+        rule.pqc_class = rnp::PqcClass::Classical;
+        rules.push_back(rule);
+    }
     return rules;
 }
 
@@ -204,7 +366,9 @@ TEST_F(rnp_tests, test_security_profile_compiled_rule_sets)
     const rnp::BuiltinProfileRule *rows = rnp::builtin_profile_rules(&rule_count);
     assert_greater_than((int) rule_count, 0);
     for (size_t i = 0; i < rule_count; i++) {
-        assert_non_null(rnp::registry::find(rows[i].algorithm));
+        if (rows[i].algorithm) {
+            assert_non_null(rnp::registry::find(rows[i].algorithm));
+        }
         assert_non_null(rnp::builtin_profile_by_id(rows[i].profile));
     }
 }
@@ -580,7 +744,7 @@ TEST_F(rnp_tests, test_security_policy_parse_and_errors)
        "does not match"},
       {"{\"rules\":[{\"algorithm\":\"MD5\",\"level\":\"insecure\",\"type\":\"bogus\"}]}",
        "unknown type"},
-      {"{\"version\":2,\"rules\":[]}", "unsupported policy version"},
+      {"{\"version\":3,\"rules\":[]}", "unsupported policy version"},
       {"{\"rules\":{}}", "must be an array"},
       {"{\"rules\":[]", "invalid JSON"},
       {"{\"bogus\":1,\"rules\":[]}", "unknown top-level field"},
@@ -651,7 +815,11 @@ TEST_F(rnp_tests, test_ffi_security_policy_file)
     level = RNP_SECURITY_DEFAULT;
     assert_rnp_success(
       rnp_get_security_rule(ffi, RNP_FEATURE_SYMM_ALG, "CAST5", now, &flags, &from, &level));
+#if defined(RNP_FIPS_MODE)
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+#else
     assert_int_equal(level, RNP_SECURITY_DEFAULT);
+#endif
 
     flags = RNP_SECURITY_SIGN_DATA;
     level = RNP_SECURITY_DEFAULT;
@@ -663,7 +831,11 @@ TEST_F(rnp_tests, test_ffi_security_policy_file)
     level = RNP_SECURITY_DEFAULT;
     assert_rnp_success(
       rnp_get_security_rule(ffi, RNP_FEATURE_HASH_ALG, "MD5", now, &flags, &from, &level));
+#if defined(RNP_FIPS_MODE)
+    assert_int_equal(level, RNP_SECURITY_PROHIBITED);
+#else
     assert_int_equal(level, RNP_SECURITY_INSECURE);
+#endif
 
     flags = RNP_SECURITY_GENERATE_KEY;
     level = RNP_SECURITY_DEFAULT;
@@ -694,8 +866,14 @@ TEST_F(rnp_tests, test_ffi_security_policy_file)
             policy_rules++;
             assert_string_equal(src.c_str(), path.c_str());
         } else {
+#if defined(RNP_FIPS_MODE)
+            /* The FIPS-profile rows carry the FIPS origin and source. */
+            assert_true((orig == "built-in" && src == "default") ||
+                        (orig == "fips" && src == "fips"));
+#else
             assert_string_equal(orig.c_str(), "built-in");
             assert_string_equal(src.c_str(), "default");
+#endif
         }
     }
     assert_int_equal(policy_rules, 5);
@@ -833,12 +1011,18 @@ TEST_F(rnp_tests, test_ffi_security_policy_explain_matrix)
         const char *origin;
     };
     ExplainRow rows[] = {
-      {"sign", "MD5", "rejected", "insecure", "built-in"},
-      {"verify", "MD5", "rejected", "insecure", "built-in"},
-      {"encrypt", "CAST5", "rejected", "insecure", "built-in"},
-      {"decrypt", "CAST5", "rejected", "prohibited", "policy-file"},
-      {"generate-key", "RSA", "rejected", "prohibited", "admin-set"},
-      {"sign", "SHA1", "allowed", "default", "environment"},
+#if defined(RNP_FIPS_MODE)
+        {"sign", "MD5", "rejected", "prohibited", "fips"},
+        {"verify", "MD5", "rejected", "prohibited", "fips"},
+        {"encrypt", "CAST5", "rejected", "prohibited", "fips"},
+#else
+        {"sign", "MD5", "rejected", "insecure", "built-in"},
+        {"verify", "MD5", "rejected", "insecure", "built-in"},
+        {"encrypt", "CAST5", "rejected", "insecure", "built-in"},
+#endif
+        {"decrypt", "CAST5", "rejected", "prohibited", "policy-file"},
+        {"generate-key", "RSA", "rejected", "prohibited", "admin-set"},
+        {"sign", "SHA1", "allowed", "default", "environment"},
     };
     for (const auto &row : rows) {
         char *report = NULL;
@@ -914,6 +1098,17 @@ TEST_F(rnp_tests, test_ffi_security_policy_explain_matrix)
         rnp_result_t ret = rnp_get_security_decision_at(
           ffi, idx, &operation, &type, &algorithm, &level, &from, &flags, &origin, &source);
         assert_rnp_success(ret);
+#if defined(RNP_FIPS_MODE)
+        if (operation && algorithm && (std::string(operation) == "encrypt") &&
+            (std::string(algorithm) == "CAST5") && (level == RNP_SECURITY_PROHIBITED) &&
+            origin && (std::string(origin) == "fips")) {
+            found_encrypt_rejection = true;
+            assert_string_equal(type, "symmetric");
+            assert_string_equal(origin, "fips");
+            assert_string_equal(source, "fips");
+            assert_int_equal(from, 0u);
+        }
+#else
         if (operation && algorithm && (std::string(operation) == "encrypt") &&
             (std::string(algorithm) == "CAST5") && (level == RNP_SECURITY_INSECURE)) {
             found_encrypt_rejection = true;
@@ -923,6 +1118,7 @@ TEST_F(rnp_tests, test_ffi_security_policy_explain_matrix)
             assert_int_equal(from, 1727730000u);
             assert_int_equal(flags & RNP_SECURITY_ENCRYPT, RNP_SECURITY_ENCRYPT);
         }
+#endif
         rnp_buffer_destroy(operation);
         rnp_buffer_destroy(type);
         rnp_buffer_destroy(algorithm);

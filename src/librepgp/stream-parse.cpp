@@ -54,6 +54,7 @@
 #include "packet_metadata.hpp"
 #include "str-utils.h"
 #include "types.h"
+#include "sec_strength.hpp"
 #include "crypto/s2k.h"
 #include "crypto/signatures.h"
 #include "crypto/mem.h"
@@ -1956,16 +1957,44 @@ cleartext_src_read(pgp_source_t *src, void *buf, size_t len, size_t *readres)
     return true;
 }
 
+static void
+append_security_finding_safe(std::vector<rnp::SecurityFinding> *findings,
+                             std::mutex *                       mtx,
+                             const rnp::SecurityFinding &       finding)
+{
+    if (!findings) {
+        return;
+    }
+    std::unique_lock<std::mutex> lock;
+    if (mtx) {
+        lock = std::unique_lock<std::mutex>(*mtx);
+    }
+    for (const auto &existing : *findings) {
+        if ((existing.type == finding.type) && (existing.feature == finding.feature) &&
+            (existing.algorithm == finding.algorithm) && (existing.action == finding.action) &&
+            (existing.verdict == finding.verdict) && (existing.rule == finding.rule) &&
+            (existing.origin == finding.origin) && (existing.source == finding.source)) {
+            return;
+        }
+    }
+    findings->push_back(finding);
+}
+
 static bool
 cipher_decryption_allowed(pgp_source_encrypted_param_t *param, pgp_symm_alg_t alg)
 {
     if (!param || !param->handler || !param->handler->ctx) {
         return true;
     }
-    auto &sec_ctx = param->handler->ctx->sec_ctx;
-    return sec_ctx.profile.level(
-             rnp::FeatureType::Cipher, alg, sec_ctx.time(), rnp::SecurityAction::Decrypt) >=
-           rnp::SecurityLevel::Default;
+    auto &               sec_ctx = param->handler->ctx->sec_ctx;
+    rnp::SecuritySubject subject;
+    subject.type = rnp::FeatureType::Cipher;
+    subject.feature = static_cast<int>(alg);
+    subject.action = rnp::SecurityAction::Decrypt;
+    rnp::SecurityDecision decision =
+      sec_ctx.profile.check(subject, sec_ctx.time(), &param->handler->ctx->security_findings);
+    /* warn is accepted (with a finding); only deny refuses processing. */
+    return decision.verdict != rnp::SecurityVerdict::Deny;
 }
 
 static bool
@@ -1974,11 +2003,17 @@ s2k_hash_decryption_allowed(pgp_source_encrypted_param_t *param, pgp_hash_alg_t 
     if (!param || !param->handler || !param->handler->ctx) {
         return true;
     }
-    auto &sec_ctx = param->handler->ctx->sec_ctx;
-    /* Deprecated (Insecure) S2K hashes remain decryptable for historical
-     * messages; only Disabled algorithms are rejected. */
-    return sec_ctx.profile.hash_level(halg, sec_ctx.time(), rnp::SecurityAction::Decrypt) !=
-           rnp::SecurityLevel::Disabled;
+    auto &               sec_ctx = param->handler->ctx->sec_ctx;
+    rnp::SecuritySubject subject;
+    subject.type = rnp::FeatureType::Hash;
+    subject.feature = static_cast<int>(halg);
+    subject.action = rnp::SecurityAction::Decrypt;
+    subject.usage = rnp::SecurityUsage::S2kKdf;
+    rnp::SecurityDecision decision =
+      sec_ctx.profile.check(subject, sec_ctx.time(), &param->handler->ctx->security_findings);
+    /* Deprecated S2K hashes remain decryptable as legacy use (warn finding);
+     * only a deny verdict rejects. */
+    return decision.verdict != rnp::SecurityVerdict::Deny;
 }
 
 static bool
@@ -2259,38 +2294,51 @@ encrypted_decrypt_external(const rnp::Key &                seckey,
  * source state. Copied before worker threads start, so the concurrent trial only
  * touches its own PKESK copy, the key material and thread-safe process state. */
 struct encrypted_key_try_env {
-    rnp::SecurityContext &          sec_ctx;
-    const rnp_external_decryptor_t &decryptor;
-    const pgp_password_provider_t & password_provider;
-    rnp::AuthType                   auth_type;
-    pgp_symm_alg_t                  aead_ealg;
-    bool                            v2_seipd;
+    rnp::SecurityContext &             sec_ctx;
+    const rnp_external_decryptor_t &   decryptor;
+    const pgp_password_provider_t &    password_provider;
+    rnp::AuthType                      auth_type;
+    pgp_symm_alg_t                     aead_ealg;
+    bool                               v2_seipd;
+    std::vector<rnp::SecurityFinding> *findings;
+    std::mutex *                       findings_mtx;
 
-    encrypted_key_try_env(rnp::SecurityContext &          sctx,
-                          const rnp_external_decryptor_t &decryptor,
-                          const pgp_password_provider_t & password_provider,
-                          rnp::AuthType                   auth_type,
-                          pgp_symm_alg_t                  aead_ealg,
-                          bool                            v2_seipd)
+    encrypted_key_try_env(rnp::SecurityContext &             sctx,
+                          const rnp_external_decryptor_t &   decryptor,
+                          const pgp_password_provider_t &    password_provider,
+                          rnp::AuthType                      auth_type,
+                          pgp_symm_alg_t                     aead_ealg,
+                          bool                               v2_seipd,
+                          std::vector<rnp::SecurityFinding> *findings,
+                          std::mutex *                       findings_mtx)
         : sec_ctx(sctx), decryptor(decryptor), password_provider(password_provider),
-          auth_type(auth_type), aead_ealg(aead_ealg), v2_seipd(v2_seipd)
+          auth_type(auth_type), aead_ealg(aead_ealg), v2_seipd(v2_seipd), findings(findings),
+          findings_mtx(findings_mtx)
     {
     }
 };
 
 static encrypted_key_try_env
-encrypted_key_env_from_param(pgp_source_encrypted_param_t &  param,
-                             rnp::SecurityContext &          ctx,
-                             const rnp_external_decryptor_t &decryptor,
-                             const pgp_password_provider_t & password_provider)
+encrypted_key_env_from_param(pgp_source_encrypted_param_t &     param,
+                             rnp::SecurityContext &             ctx,
+                             const rnp_external_decryptor_t &   decryptor,
+                             const pgp_password_provider_t &    password_provider,
+                             std::vector<rnp::SecurityFinding> *findings = nullptr,
+                             std::mutex *                       findings_mtx = nullptr)
 {
 #if defined(ENABLE_CRYPTO_REFRESH)
     bool v2_seipd = param.is_v2_seipd();
 #else
     bool v2_seipd = false;
 #endif
-    return encrypted_key_try_env(
-      ctx, decryptor, password_provider, param.auth_type, param.aead_hdr.ealg, v2_seipd);
+    return encrypted_key_try_env(ctx,
+                                 decryptor,
+                                 password_provider,
+                                 param.auth_type,
+                                 param.aead_hdr.ealg,
+                                 v2_seipd,
+                                 findings,
+                                 findings_mtx);
 }
 
 /* Outcome of decrypting one PKESK with one candidate key. `key` and `salg` are
@@ -2325,13 +2373,80 @@ encrypted_decrypt_session_key(const encrypted_key_try_env &env,
         return false;
         /* LCOV_EXCL_END */
     }
-    if (env.sec_ctx.profile.level(rnp::FeatureType::PublicKey,
-                                  sesskey.alg,
-                                  env.sec_ctx.time(),
-                                  rnp::SecurityAction::Decrypt) <
-        rnp::SecurityLevel::Default) {
-        RNP_LOG("Public key algorithm is disallowed for decryption by the security profile");
-        return false;
+    {
+        uint32_t bits = 0;
+        if (seckey.material()) {
+            bits = static_cast<uint32_t>(seckey.material()->bits());
+        }
+        rnp::SecuritySubject pk_subject;
+        pk_subject.type = rnp::FeatureType::PublicKey;
+        pk_subject.feature = static_cast<int>(sesskey.alg);
+        pk_subject.bits = bits;
+        pk_subject.curve = static_cast<int16_t>(seckey.curve());
+        pk_subject.key_version = static_cast<uint8_t>(seckey.version());
+        pk_subject.action = rnp::SecurityAction::Decrypt;
+        rnp::normalize_security_subject(pk_subject);
+        rnp::SecurityDecision pdecision =
+          env.sec_ctx.profile.check(pk_subject, env.sec_ctx.time(), nullptr);
+        if (pdecision.verdict != rnp::SecurityVerdict::Allow) {
+            rnp::SecurityFinding finding = rnp::make_security_finding(pk_subject, pdecision);
+            append_security_finding_safe(env.findings, env.findings_mtx, finding);
+        }
+        if (pdecision.verdict == rnp::SecurityVerdict::Deny) {
+            RNP_LOG(
+              "Public key algorithm is disallowed for decryption by the security profile");
+            return false;
+        }
+        /* Composite algorithms evaluate both components as well. */
+        const rnp::CompositeComponent *components = nullptr;
+        size_t                         comp_count =
+          rnp::composite_components(pk_subject.algorithm_name.c_str(), components);
+        for (size_t i = 0; i < comp_count; i++) {
+            const auto &         comp = components[i];
+            rnp::SecuritySubject cs;
+            cs.type = rnp::FeatureType::PublicKey;
+            cs.feature = comp.feature;
+            cs.bits = comp.bits;
+            cs.curve = static_cast<int16_t>(comp.curve);
+            cs.key_version = pk_subject.key_version;
+            cs.action = rnp::SecurityAction::Decrypt;
+            cs.algorithm_name = comp.name;
+            rnp::normalize_security_subject(cs);
+            rnp::SecurityDecision cd =
+              env.sec_ctx.profile.check(cs, env.sec_ctx.time(), nullptr);
+            if (cd.verdict != rnp::SecurityVerdict::Allow) {
+                rnp::SecurityFinding finding = rnp::make_security_finding(cs, cd);
+                append_security_finding_safe(env.findings, env.findings_mtx, finding);
+            }
+            if (cd.verdict == rnp::SecurityVerdict::Deny) {
+                RNP_LOG("Composite public key component %s is disallowed for decryption",
+                        comp.name);
+                return false;
+            }
+        }
+        /* ECDH KDF hash use. */
+        if (sesskey.alg == PGP_PKA_ECDH) {
+            auto *ecdh = dynamic_cast<pgp::ECDHKeyMaterial *>(seckey.material());
+            if (ecdh && ecdh->kdf_hash_alg()) {
+                rnp::SecuritySubject kdf_subject;
+                kdf_subject.type = rnp::FeatureType::Hash;
+                kdf_subject.feature = static_cast<int>(ecdh->kdf_hash_alg());
+                kdf_subject.usage = rnp::SecurityUsage::EcdhKdf;
+                kdf_subject.action = rnp::SecurityAction::Decrypt;
+                rnp::normalize_security_subject(kdf_subject);
+                rnp::SecurityDecision kd =
+                  env.sec_ctx.profile.check(kdf_subject, env.sec_ctx.time(), nullptr);
+                if (kd.verdict != rnp::SecurityVerdict::Allow) {
+                    rnp::SecurityFinding finding = rnp::make_security_finding(kdf_subject, kd);
+                    append_security_finding_safe(env.findings, env.findings_mtx, finding);
+                }
+                if (kd.verdict == rnp::SecurityVerdict::Deny) {
+                    RNP_LOG("ECDH KDF hash is disallowed for decryption by the security "
+                            "profile");
+                    return false;
+                }
+            }
+        }
     }
 
 #if defined(ENABLE_CRYPTO_REFRESH)
@@ -2484,7 +2599,11 @@ encrypted_try_key(pgp_source_encrypted_param_t *  param,
                   const pgp_password_provider_t & password_provider,
                   rnp_result_t *                  keyerr)
 {
-    auto env = encrypted_key_env_from_param(*param, ctx, decryptor, password_provider);
+    std::vector<rnp::SecurityFinding> *findings = (param->handler && param->handler->ctx) ?
+                                                    &param->handler->ctx->security_findings :
+                                                    nullptr;
+    auto                               env = encrypted_key_env_from_param(
+      *param, ctx, decryptor, password_provider, findings, nullptr);
     encrypted_key_trial_t trial;
     if (!encrypted_decrypt_session_key(env, sesskey, seckey, trial)) {
         if (keyerr && (trial.keyerr != RNP_SUCCESS)) {
@@ -2515,6 +2634,24 @@ encrypted_try_password(pgp_source_encrypted_param_t *param, const char *password
         if (!s2k_hash_decryption_allowed(param, skey.s2k.hash_alg)) {
             RNP_LOG("S2K hash is disallowed for decryption by the security profile");
             continue;
+        }
+        {
+            rnp::SecuritySubject s2k_subject;
+            s2k_subject.type = rnp::FeatureType::S2k;
+            s2k_subject.action = rnp::SecurityAction::Decrypt;
+            s2k_subject.s2k_type = static_cast<uint8_t>(skey.s2k.specifier);
+            if (skey.s2k.specifier == PGP_S2KS_ITERATED_AND_SALTED) {
+                s2k_subject.s2k_iterations = pgp_s2k_decode_iterations(skey.s2k.iterations);
+            }
+            rnp::SecurityDecision s2k_decision = param->handler->ctx->sec_ctx.profile.check(
+              s2k_subject,
+              param->handler->ctx->sec_ctx.time(),
+              &param->handler->ctx->security_findings);
+            if (s2k_decision.verdict == rnp::SecurityVerdict::Deny) {
+                RNP_LOG(
+                  "S2K parameters are disallowed for decryption by the security profile");
+                continue;
+            }
         }
         if (param->handler->ctx->s2k_tries >= MAX_S2K_TRIES) {
             RNP_LOG("Limit of %d S2K derivations for the operation is reached, "
@@ -3378,10 +3515,13 @@ encrypted_try_hidden_concurrent(pgp_parse_handler_t *         handler,
     std::condition_variable            cv;
     size_t                             next_idx = 0;
     bool                               stop = false;
+    std::mutex                         findings_mtx;
     auto                               env = encrypted_key_env_from_param(*param,
                                             handler->ctx->sec_ctx,
                                             handler->ctx->external_decryptor,
-                                            *handler->password_provider);
+                                            *handler->password_provider,
+                                            &handler->ctx->security_findings,
+                                            &findings_mtx);
 
     auto compute = [&](size_t idx) {
         encrypted_key_trial_t res;
@@ -3589,19 +3729,90 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
     }
 
     /* RFC 9580, 5.7: Symmetrically Encrypted Data packet is obsolete and malleable, so it
-     * should be rejected. Do this before any session key decryption so no data is output.
-     * Report the container first. The cipher is not known yet, and integrity is not
-     * validated: on_decryption_done is intentionally not called. Allowed SED still reports
-     * once, later, after the real cipher is known. */
-    if ((param->auth_type == rnp::AuthType::None) &&
-        (!handler->ctx || !handler->ctx->allow_unprotected)) {
-        RNP_LOG("Refusing to decrypt Symmetrically Encrypted Data packet without integrity "
-                "protection (allow it explicitly to override).");
-        if (handler->on_decryption_info) {
-            handler->on_decryption_info(false, PGP_AEAD_NONE, PGP_SA_UNKNOWN, handler->param);
+     * should be rejected by the default policy (an override, for example the
+     * allow_unprotected flag compiled into an override rule, allows it). Do this before
+     * any session key decryption so no data is output. Report the container first. The
+     * cipher is not known yet, and integrity is not validated: on_decryption_done is
+     * intentionally not called. Allowed SED still reports once, later, after the real
+     * cipher is known. */
+    {
+        rnp::SecuritySubject integrity_subject;
+        integrity_subject.type = rnp::FeatureType::Integrity;
+        integrity_subject.action = rnp::SecurityAction::Decrypt;
+        switch (param->auth_type) {
+        case rnp::AuthType::None:
+            integrity_subject.integrity = rnp::IntegrityMode::None;
+            break;
+        case rnp::AuthType::MDC:
+            integrity_subject.integrity = rnp::IntegrityMode::Mdc;
+            break;
+        case rnp::AuthType::AEADv1:
+            integrity_subject.integrity = rnp::IntegrityMode::Aead;
+            integrity_subject.seipd_version = 1;
+            break;
+#if defined(ENABLE_CRYPTO_REFRESH)
+        case rnp::AuthType::AEADv2:
+            integrity_subject.integrity = rnp::IntegrityMode::Aead;
+            integrity_subject.seipd_version = 2;
+            break;
+#endif
         }
-        errcode = RNP_ERROR_DECRYPT_FAILED;
-        goto finish;
+        rnp::SecurityDecision idecision;
+        if (handler->ctx) {
+            idecision = handler->ctx->sec_ctx.profile.check_with_extra_rules(
+              integrity_subject,
+              handler->ctx->sec_ctx.time(),
+              handler->ctx->security_extra_rules,
+              &handler->ctx->security_findings);
+        } else if (param->auth_type == rnp::AuthType::None) {
+            /* No context to hold an override: the default policy refuses SED. */
+            idecision.verdict = rnp::SecurityVerdict::Deny;
+        }
+        if (idecision.verdict == rnp::SecurityVerdict::Deny) {
+            if (param->auth_type == rnp::AuthType::None) {
+                /* RFC 9580, 5.7: keep the specific diagnostic for the obsolete
+                 * Symmetrically Encrypted Data packet. */
+                RNP_LOG("Refusing to decrypt Symmetrically Encrypted Data packet without "
+                        "integrity protection (allow it explicitly to override).");
+            } else {
+                RNP_LOG("Refusing to decrypt encrypted packet with disallowed integrity "
+                        "protection (allow it explicitly to override).");
+            }
+            if (handler->on_decryption_info) {
+                handler->on_decryption_info(
+                  false, PGP_AEAD_NONE, PGP_SA_UNKNOWN, handler->param);
+            }
+            errcode = RNP_ERROR_DECRYPT_FAILED;
+            goto finish;
+        }
+        /* AEAD mode subject (EAX/OCB/GCM). */
+        if ((param->auth_type == rnp::AuthType::AEADv1)
+#if defined(ENABLE_CRYPTO_REFRESH)
+            || (param->auth_type == rnp::AuthType::AEADv2)
+#endif
+        ) {
+            rnp::SecuritySubject aead_subject;
+            aead_subject.type = rnp::FeatureType::Aead;
+            aead_subject.feature = static_cast<int>(param->aead_hdr.aalg);
+            aead_subject.action = rnp::SecurityAction::Decrypt;
+            rnp::SecurityDecision adecision;
+            if (handler->ctx) {
+                adecision = handler->ctx->sec_ctx.profile.check_with_extra_rules(
+                  aead_subject,
+                  handler->ctx->sec_ctx.time(),
+                  handler->ctx->security_extra_rules,
+                  &handler->ctx->security_findings);
+            }
+            if (adecision.verdict == rnp::SecurityVerdict::Deny) {
+                RNP_LOG("AEAD mode is disallowed for decryption by the security profile");
+                if (handler->on_decryption_info) {
+                    handler->on_decryption_info(
+                      false, PGP_AEAD_NONE, PGP_SA_UNKNOWN, handler->param);
+                }
+                errcode = RNP_ERROR_DECRYPT_FAILED;
+                goto finish;
+            }
+        }
     }
 
     /* The authenticated-output mode cannot make a guarantee for a packet without

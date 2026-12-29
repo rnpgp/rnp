@@ -7775,45 +7775,71 @@ TEST_F(rnp_tests, test_ffi_security_profile)
 #endif
     size_t sha1_sign_rules = 0;
     size_t pk_encrypt_rules = 0;
+    /* Built-in default-profile rules added by the security policy v2: the
+     * historical SHA-1/MD5/RIPEMD-160 legacy-use warn rules, the v6 digest
+     * strength rule, the unprotected integrity rule, the legacy S2K KDF hash
+     * rules and the key-usage strength thresholds shared with
+     * `rnpkeys --audit`. */
+    const size_t sha1_warn_rules = 2; /* verify-data + verify-key */
+    const size_t md5_warn_rules = 2;  /* historical MD5: verify-data + verify-key */
+    const size_t ripemd_warn_rules = 2 * add_removed_hash; /* historical RIPEMD-160 */
+    const size_t v6_hash_rules = 1;                        /* v6/PQ digest >= 256 bits */
+    const size_t integrity_rules = 1;                      /* MDC-less SEIPD */
+    const size_t s2k_hash_rules = 2 + add_removed_hash;    /* MD5 + SHA1 + RIPEMD */
+    const size_t audit_strength_rules = 13;
+    const size_t policy_v2_rules = sha1_warn_rules + md5_warn_rules + ripemd_warn_rules +
+                                   v6_hash_rules + integrity_rules + s2k_hash_rules +
+                                   audit_strength_rules;
 #if defined(RNP_FIPS_MODE)
-    /* FIPS adds 15 Disabled rules: 6 symmetric, 4 hash, 5 public-key. */
-    const size_t add_removed_fips = 15;
+    /* FIPS adds 15 Disabled rules (6 symmetric, 4 hash, 5 public-key) and the
+     * 9 NIST transition rules: the strength floor, the 2031 strength floor and
+     * the IR 8547 quantum-vulnerability cutoffs. */
+    const size_t add_removed_fips = 15 + 9;
     const size_t fips_symm = 6;
-    const size_t fips_hash_dupes = 4; /* MD5 + SHA1 + RIPEMD + SM3 */
+    const size_t fips_transition_cipher_rules = 2; /* Encrypt + Decrypt from 2031 */
+    const size_t fips_hash_dupes = 4;              /* MD5 + SHA1 + RIPEMD + SM3 */
+    const size_t fips_transition_hash_rules = 4; /* SignData, SignKey, VerifyData, VerifyKey */
     const size_t fips_hash_alg_dupe = 1;
     sha1_sign_rules = 2;  /* SHA1 SignData + SignKey */
     pk_encrypt_rules = 5; /* RSA (3 codes) + ELGAMAL (2 codes) Encrypt */
 #else
     const size_t add_removed_fips = 0;
     const size_t fips_symm = 0;
+    const size_t fips_transition_cipher_rules = 0;
     const size_t fips_hash_dupes = 0;
+    const size_t fips_transition_hash_rules = 0;
     const size_t fips_hash_alg_dupe = 0;
     sha1_sign_rules = 2;  /* SHA1 SignData + SignKey */
     pk_encrypt_rules = 5; /* RSA (3 codes) + ELGAMAL (2 codes) Encrypt */
 #endif
     assert_int_equal(removed,
                      3 /*HASH*/ + add_removed_hash + sha1_sign_rules + 4 /*SYMM*/ +
-                       add_removed_fips + pk_encrypt_rules);
+                       add_removed_fips + pk_encrypt_rules + policy_v2_rules);
     rnp_ffi_destroy(ffi);
     rnp_ffi_create(&ffi, "GPG", "GPG");
     /* Remove all rules for hash */
     removed = 0;
     assert_rnp_success(
       rnp_remove_security_rule(ffi, RNP_FEATURE_SYMM_ALG, NULL, 0, 0, 0, &removed));
-    assert_int_equal(removed, 4 + fips_symm);
+    assert_int_equal(removed, 4 + fips_symm + fips_transition_cipher_rules);
     removed = 0;
     assert_rnp_success(
       rnp_remove_security_rule(ffi, RNP_FEATURE_HASH_ALG, NULL, 0, 0, 0, &removed));
-    assert_int_equal(removed, 3 + add_removed_hash + sha1_sign_rules + fips_hash_dupes);
+    assert_int_equal(removed,
+                     3 + add_removed_hash + sha1_sign_rules + sha1_warn_rules +
+                       md5_warn_rules + ripemd_warn_rules + v6_hash_rules + s2k_hash_rules +
+                       fips_hash_dupes + fips_transition_hash_rules);
     rnp_ffi_destroy(ffi);
     rnp_ffi_create(&ffi, "GPG", "GPG");
     /* Remove all rules for specific hash */
     assert_rnp_success(rnp_remove_security_rule(
       ffi, RNP_FEATURE_HASH_ALG, "MD5", 0, RNP_SECURITY_REMOVE_ALL, 0, &removed));
-    assert_int_equal(removed, 1 + fips_hash_alg_dupe);
+    assert_int_equal(removed, 2 + md5_warn_rules + fips_hash_alg_dupe);
     assert_rnp_success(rnp_remove_security_rule(
       ffi, RNP_FEATURE_HASH_ALG, "SHA1", 0, RNP_SECURITY_REMOVE_ALL, 0, &removed));
-    assert_int_equal(removed, 2 + sha1_sign_rules + fips_hash_alg_dupe);
+    assert_int_equal(removed,
+                     2 + sha1_sign_rules + sha1_warn_rules + 1 /* decrypt S2K */ +
+                       fips_hash_alg_dupe);
     rnp_ffi_destroy(ffi);
     rnp_ffi_create(&ffi, "GPG", "GPG");
     /* SHA1 - ancient times */
@@ -8021,12 +8047,19 @@ TEST_F(rnp_tests, test_ffi_security_rule_enumeration)
 #if defined(ENABLE_CRYPTO_REFRESH)
     add_ripemd = 1;
 #endif
-    size_t add_sha1_sign = 0;
-    size_t add_pk_encrypt = 0;
+    size_t       add_sha1_sign = 0;
+    size_t       add_pk_encrypt = 0;
+    const size_t policy_v2_rules = 2 /* SHA1 historical verify-data + verify-key */ +
+                                   2 /* MD5 historical verify-data + verify-key */ +
+                                   2 * add_ripemd /* RIPEMD-160 historical */ +
+                                   1 /* v6 digest strength */ + 1 /* MDC-less integrity */ +
+                                   2 + add_ripemd /* S2K KDF hash rules */ +
+                                   13 /* key-usage strength thresholds */;
 #if defined(RNP_FIPS_MODE)
     /* The FIPS default profile adds 15 Disabled rules (6 symmetric, 4 hash,
-     * 5 public-key) on top of the default profile rules. */
-    const size_t fips_rules = 15;
+     * 5 public-key) and 9 NIST transition rules on top of the default profile
+     * rules. */
+    const size_t fips_rules = 15 + 9;
     add_sha1_sign = 2;  /* SHA1 SignData + SignKey */
     add_pk_encrypt = 5; /* RSA (3 codes) + ELGAMAL (2 codes) Encrypt */
 #else
@@ -8035,8 +8068,10 @@ TEST_F(rnp_tests, test_ffi_security_rule_enumeration)
     add_pk_encrypt = 5; /* RSA (3 codes) + ELGAMAL (2 codes) Encrypt */
 #endif
     /* 2 SHA1 (data + key) + MD5 + 4 symmetric ciphers + optional RIPEMD +
-     * sign rules + public-key encryption rules */
-    assert_int_equal(count, 3 + 4 + add_ripemd + add_sha1_sign + add_pk_encrypt + fips_rules);
+     * sign rules + public-key encryption rules + policy v2 rules */
+    assert_int_equal(count,
+                     3 + 4 + add_ripemd + add_sha1_sign + add_pk_encrypt + policy_v2_rules +
+                       fips_rules);
 
     /* Out-of-range index */
     uint32_t level = 0;

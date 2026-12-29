@@ -14,6 +14,38 @@
   dispatch input and their `RNP_TEST_SMARTCARD_ERASE=1` /
   `RNP_TEST_SMARTCARD_WRITE=1` acknowledgements, and a skipped live test
   fails the lane. Hosted CI remains hardware-free. (#2816)
+* Redesign the security policy as one attribute-aware decision engine
+  (issue #2878): the subject descriptor now carries key/digest size, curve,
+  key/packet version, derived NIST SP 800-57 security strength, PQC
+  class/category, hash use/purpose, key usage, integrity mode (MDC/AEAD/none),
+  SEIPD version, S2K type and iteration count, and signature creation time.
+  Rules become partial patterns over these facets with deterministic
+  specificity-based precedence, `from`/`until` windows and
+  `created_before`/`created_after` predicates; verdicts distinguish `allow`
+  (silent), `warn` (accepted with a finding) and `deny` (refused). Creation
+  actions refuse warn/deny unless overridden; consumption actions accept warn
+  findings. Verification/decryption results carry per-operation and
+  per-signature findings through the new `rnp_op_verify_get_findings_count()`,
+  `rnp_op_verify_get_finding_at()`,
+  `rnp_op_verify_signature_get_findings_count()` and
+  `rnp_op_verify_signature_get_finding_at()` accessors. The strength model
+  derives hash collision/preimage strength per use, symmetric strength with
+  the 3TDEA/2TDEA overrides, RSA E(L), FFC min(E(L), N/2), ECC order-length
+  strengths, PQC categories and composite minimums, and encodes the final NIST
+  transition dates (SP 800-131A Rev. 2, SP 800-57 Table 4, NIST IR 8547).
+  Policy files accept schema version 2 with attribute predicates, `verdict`,
+  `until`, `default_verdict`, `evaluation_time` and a forward-compatible
+  `ignore` list while version 1 stays valid. Add layering for a system-wide
+  and per-user policy file (new `system` rule origin),
+  `rnp_security_evaluate_subject()`, `rnp_explain_security_policy_subject()`
+  and `rnp --explain-policy` descriptor options, `rnp_load_security_policy_json()`,
+  `rnp_ffi_apply_security_profile()` with composable named policies such as
+  `default+no-pq`, `rnp_ffi_set_security_default_verdict()`,
+  `rnp_ffi_set_security_evaluation_time()`, rule/decision verdict accessors,
+  revocation leniency and `rnpkeys --audit` threshold rules evaluated by the
+  same engine. Also encode `--allow-unprotected` as an override rule, keep the
+  evaluation default at the current operation time, and document the model,
+  strength table and schema in `docs/security.adoc`. (#2878)
 * Add optional TPM 2.0-backed secret keys (`ENABLE_TPM`, off by default):
   `rnp_generate_key_tpm()` creates an RSA key pair inside the TPM with the
   fixedTPM, fixedParent and sensitiveDataOrigin attributes under a persistent

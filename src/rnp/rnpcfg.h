@@ -127,6 +127,19 @@
 #define CFG_POLICY_FILE "policy-file" /* declarative security policy file */
 #define CFG_OPERATION "operation"     /* operation for --explain-policy */
 #define CFG_ALGORITHM "algorithm"     /* algorithm for --explain-policy */
+/* --explain-policy subject descriptor attributes */
+#define CFG_KEY_BITS "key-bits"
+#define CFG_CURVE "curve"
+#define CFG_KEY_VERSION "key-version"
+#define CFG_STRENGTH "strength"
+#define CFG_PQC_CATEGORY "pqc-category"
+#define CFG_USAGE "usage"
+#define CFG_KEY_USAGE "key-usage"
+#define CFG_INTEGRITY "integrity"
+#define CFG_SEIPD_VERSION "seipd-version"
+#define CFG_S2K_TYPE "s2k-type"
+#define CFG_SUBJECT_S2K_ITERATIONS "subject-s2k-iterations"
+#define CFG_SUBJECT_CREATED "subject-created"
 
 /* rnp keyring setup variables */
 #define CFG_KR_PUB_FORMAT "kr-pub-format"

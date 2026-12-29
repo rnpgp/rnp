@@ -289,5 +289,29 @@
     "name": "explain_policy_invalid_algorithm",
     "description": "--explain-policy reports an unknown algorithm",
     "argv": ["--explain-policy", "--operation", "encrypt", "--algorithm", "BOGUS"]
+    },
+  {
+    "name": "explain_policy_subject_attributes",
+    "description": "--explain-policy accepts subject descriptor attributes (bits, strength)",
+    "argv": ["--explain-policy", "--operation", "encrypt", "--algorithm", "CAST5", "--key-bits", "64", "--strength", "64", "--current-time", "1800000000"]
+  },
+  {
+    "name": "explain_policy_integrity",
+    "description": "--explain-policy explains the built-in integrity rule for an unprotected encrypted message",
+    "argv": ["--explain-policy", "--operation", "decrypt", "--integrity", "none", "--current-time", "1800000000"]
+  },
+  {
+    "name": "explain_policy_profile_composed",
+    "description": "--security-profile accepts composable named policies such as default+no-pq",
+    "argv": ["--security-profile", "default+no-pq", "--explain-policy", "--operation", "sign", "--algorithm", "ML-DSA-65+ED25519", "--current-time", "1800000000"]
+  },
+  {
+    "name": "explain_policy_v2_warn",
+    "description": "A version 2 policy file with created_before and a warn verdict explains as allowed with a warn finding",
+    "files": {
+      "policy.json": "{\"version\":2,\"rules\":[{\"type\":\"hash\",\"algorithm\":\"SHA1\",\"action\":\"verify-data\",\"created_before\":1547856000,\"verdict\":\"warn\"}]}\n"
+    },
+    "argv": ["--policy-file", "policy.json", "--explain-policy", "--operation", "verify", "--algorithm", "SHA1", "--subject-created", "1500000000", "--current-time", "1800000000"]
   }
 ]
+

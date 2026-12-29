@@ -190,12 +190,93 @@ typedef uint32_t rnp_result_t;
  *  - RNP_SECURITY_ORIGIN_ADMIN_SET: rules added at runtime through the FFI.
  *  - RNP_SECURITY_ORIGIN_POLICY_FILE: rules loaded from a declarative
  *    policy file.
+ *  - RNP_SECURITY_ORIGIN_SYSTEM: rules loaded from the system-wide or
+ *    per-user policy file layer.
  */
 #define RNP_SECURITY_ORIGIN_BUILTIN (0U)
 #define RNP_SECURITY_ORIGIN_FIPS (1U)
 #define RNP_SECURITY_ORIGIN_ENVIRONMENT (2U)
 #define RNP_SECURITY_ORIGIN_ADMIN_SET (3U)
 #define RNP_SECURITY_ORIGIN_POLICY_FILE (4U)
+#define RNP_SECURITY_ORIGIN_SYSTEM (5U)
+
+/**
+ * Security rule verdicts.
+ *
+ *  - RNP_SECURITY_VERDICT_ALLOW: the subject is acceptable and silent.
+ *  - RNP_SECURITY_VERDICT_WARN: the subject is accepted and recorded as a
+ *    finding ("valid but weak"). Creation actions (sign, encrypt, generate)
+ *    refuse a warn verdict unless an override rule allows the subject.
+ *  - RNP_SECURITY_VERDICT_DENY: the subject is refused.
+ *
+ * The legacy security levels (RNP_SECURITY_PROHIBITED, RNP_SECURITY_INSECURE,
+ * RNP_SECURITY_DEFAULT) continue to work: Default maps to allow, Insecure and
+ * Prohibited map to deny. A rule can carry an explicit warn verdict in a
+ * version 2 policy file or inline policy JSON.
+ */
+#define RNP_SECURITY_VERDICT_ALLOW (0U)
+#define RNP_SECURITY_VERDICT_WARN (1U)
+#define RNP_SECURITY_VERDICT_DENY (2U)
+
+/**
+ * Evaluation time modes for `from`/`until` rule windows.
+ *
+ *  - RNP_SECURITY_EVAL_TIME_OPERATION (default): rule windows are evaluated at
+ *    the current operation time. The claimed signature creation time is
+ *    attacker-controlled and does not select the rule; historical exceptions
+ *    use the created_before/created_after subject attribute predicates.
+ *  - RNP_SECURITY_EVAL_TIME_CREATION: the caller vouches for the signature
+ *    creation time and rule windows are evaluated at that time.
+ */
+#define RNP_SECURITY_EVAL_TIME_OPERATION (0U)
+#define RNP_SECURITY_EVAL_TIME_CREATION (1U)
+
+/**
+ * Subject descriptor flags.
+ */
+#define RNP_SECURITY_SUBJECT_REVOCATION (1U << 0)
+
+/**
+ * A security policy subject descriptor.
+ *
+ * The policy decision is a pure function of the descriptor, the operation
+ * action and the evaluation time. Facets that matter for rules may be
+ * selected independently: the operation/action, the algorithm, key size or
+ * digest size, curve, key/packet version, derived security strength, PQC
+ * class/category, integrity mode, SEIPD version, S2K type and iteration
+ * count, hash use/purpose, key usage and the subject's creation time.
+ *
+ * All string fields are optional (NULL selects the wildcard/unspecified
+ * value). `strength` of 0 asks the library to derive the strength from the
+ * algorithm, bits and curve; a non-zero value uses the caller-supplied
+ * strength.
+ */
+#ifndef RNP_SECURITY_SUBJECT_T_DEFINED
+#define RNP_SECURITY_SUBJECT_T_DEFINED
+typedef struct rnp_security_subject_st {
+    const char *type;           /* "hash", "symmetric"/"cipher", "public-key",
+                                   "s2k", "integrity", "aead", "any" or NULL */
+    const char *algorithm;      /* algorithm name, or NULL */
+    const char *operation;      /* "sign", "verify", "encrypt", "decrypt",
+                                   "generate-key", specific actions, or NULL */
+    const char *curve;          /* curve name, or NULL */
+    const char *usage;          /* hash use/purpose: "signature-data",
+                                   "signature-key", "signature-v6", "fingerprint",
+                                   "ecdh-kdf", "s2k-kdf", "hmac",
+                                   "random-bit-generation", or NULL */
+    const char *key_usage;      /* "sign", "certify", "encrypt", "authenticate" or NULL */
+    const char *integrity;      /* "mdc", "aead", "none" or NULL */
+    const char *s2k_type;       /* "simple", "salted", "iterated", "argon2" or NULL */
+    uint32_t    bits;           /* key or digest size in bits, 0 = derive/unspecified */
+    uint32_t    version;        /* key/packet version (4 or 6), 0 = unspecified */
+    uint32_t    strength;       /* security strength in bits, 0 = derive */
+    uint32_t    pqc_category;   /* NIST PQC category, 0 = classical/unspecified */
+    uint32_t    seipd_version;  /* SEIPD version (1 or 2), 0 = unspecified */
+    uint64_t    s2k_iterations; /* S2K iteration count, 0 = unspecified */
+    uint64_t    created;        /* subject creation time, 0 = unspecified */
+    uint32_t    flags;          /* RNP_SECURITY_SUBJECT_* flags */
+} rnp_security_subject_t;
+#endif
 
 /**
  * Encryption flags
@@ -1172,8 +1253,11 @@ RNP_API rnp_result_t rnp_get_last_security_policy_error(char **error);
  *
  * With a NULL or empty algorithm, the report lists the rules in effect for
  * the operation with their origin. With an algorithm, the report gives the
- * decision for that operation and algorithm and names the firing rule and its
- * origin.
+ * decision for that operation and algorithm and names the firing rule,
+ * verdict and origin. Use rnp_explain_security_policy_subject() to supply the
+ * full subject descriptor (bits, curve, version, strength, PQC category,
+ * usage, key usage, integrity mode, SEIPD version, S2K parameters, creation
+ * time).
  *
  * @param ffi initialized FFI object, cannot be NULL.
  * @param operation one of "sign", "verify", "encrypt", "decrypt",
@@ -1285,6 +1369,228 @@ RNP_API rnp_result_t rnp_ffi_set_security_preset_with_origin(rnp_ffi_t   ffi,
                                                              uint32_t    preset,
                                                              uint32_t    origin,
                                                              const char *source);
+
+/**
+ * @brief Apply a composable named security policy.
+ *
+ * Named policies can be composed with '+', for example "default+no-pq".
+ * Supported terms are: default (the built-in defaults), hybrid (same as
+ * default for compatibility), classical and no-pq (post-quantum public-key
+ * algorithms disabled), pq-only (classical public-key algorithms disabled),
+ * and fips (the FIPS non-approved algorithm rows). Rules added by a previous
+ * named-policy call are replaced; rules added directly through the FFI are
+ * preserved.
+ *
+ * @param ffi initialized FFI object, cannot be NULL.
+ * @param profile policy name or '+' composed policy list, cannot be NULL.
+ * @param origin one of the RNP_SECURITY_ORIGIN_* runtime origins.
+ * @param source optional human-readable source; may be NULL.
+ * @param error optional; on failure receives a newly allocated diagnostic.
+ * @return RNP_SUCCESS, RNP_ERROR_NULL_POINTER, RNP_ERROR_BAD_PARAMETERS for an
+ *         unknown policy name or origin.
+ */
+RNP_API rnp_result_t rnp_ffi_apply_security_profile(
+  rnp_ffi_t ffi, const char *profile, uint32_t origin, const char *source, char **error);
+
+/**
+ * @brief Load security policy rules from an inline JSON policy document.
+ *
+ * Shares the policy file parser and schema with rnp_load_security_policy_file().
+ * The document is validated completely before any rule is added; profile-level
+ * options (default_verdict, evaluation_time) are applied when present.
+ *
+ * @param ffi initialized FFI object, cannot be NULL.
+ * @param json JSON policy document, cannot be NULL.
+ * @param origin one of the RNP_SECURITY_ORIGIN_* runtime origins.
+ * @param source optional source description; may be NULL.
+ * @param error optional; on failure receives a newly allocated diagnostic.
+ * @return RNP_SUCCESS on success, RNP_ERROR_BAD_FORMAT for invalid JSON,
+ *         RNP_ERROR_BAD_PARAMETERS for an invalid rule or option.
+ */
+RNP_API rnp_result_t rnp_load_security_policy_json(
+  rnp_ffi_t ffi, const char *json, uint32_t origin, const char *source, char **error);
+
+/**
+ * @brief Set the profile-level default verdict used when no rule matches.
+ *
+ * The default is RNP_SECURITY_VERDICT_ALLOW (the open-by-default denylist
+ * mode). RNP_SECURITY_VERDICT_DENY / WARN turn the profile into an allowlist:
+ * subjects without an allowing rule are denied or warned about.
+ *
+ * @param ffi initialized FFI object, cannot be NULL.
+ * @param verdict one of the RNP_SECURITY_VERDICT_* values.
+ * @return RNP_SUCCESS or RNP_ERROR_BAD_PARAMETERS for an unknown verdict.
+ */
+RNP_API rnp_result_t rnp_ffi_set_security_default_verdict(rnp_ffi_t ffi, uint32_t verdict);
+
+/**
+ * @brief Set the profile-level evaluation time mode for rule time windows.
+ *
+ * The default RNP_SECURITY_EVAL_TIME_OPERATION evaluates `from`/`until`
+ * windows at the current operation time. RNP_SECURITY_EVAL_TIME_CREATION
+ * evaluates them at the signature creation time, for callers that vouch for
+ * that time.
+ *
+ * @param ffi initialized FFI object, cannot be NULL.
+ * @param mode RNP_SECURITY_EVAL_TIME_OPERATION or RNP_SECURITY_EVAL_TIME_CREATION.
+ * @return RNP_SUCCESS or RNP_ERROR_BAD_PARAMETERS.
+ */
+RNP_API rnp_result_t rnp_ffi_set_security_evaluation_time(rnp_ffi_t ffi, uint32_t mode);
+
+/**
+ * @brief Evaluate the active security profile for a subject descriptor.
+ *
+ * The evaluation is a pure function of the descriptor, the operation action
+ * and the given time (0 selects the current operation time). The decision is
+ * recorded in the FFI security decision log.
+ *
+ * @param ffi initialized FFI object, cannot be NULL.
+ * @param subject subject descriptor, cannot be NULL.
+ * @param time evaluation timestamp, or 0 for the current operation time.
+ * @param verdict on success, RNP_SECURITY_VERDICT_ALLOW, _WARN or _DENY. May be NULL.
+ * @param level on success, the legacy effective security level
+ *              (RNP_SECURITY_DEFAULT, RNP_SECURITY_INSECURE or
+ *              RNP_SECURITY_PROHIBITED). May be NULL.
+ * @param rule on success receives the human-readable firing rule, or an empty
+ *             string when no rule matched. Free with rnp_buffer_destroy(). May be NULL.
+ * @param origin on success receives the firing rule origin name ("built-in",
+ *               "fips", "system", "environment", "admin-set", "policy-file"),
+ *               or "none" when no rule matched. Free with rnp_buffer_destroy().
+ *               May be NULL.
+ * @param source on success receives the firing rule source, or an empty string.
+ *               Free with rnp_buffer_destroy(). May be NULL.
+ * @return RNP_SUCCESS, RNP_ERROR_NULL_POINTER, RNP_ERROR_BAD_PARAMETERS for an
+ *         invalid descriptor field.
+ */
+RNP_API rnp_result_t rnp_security_evaluate_subject(rnp_ffi_t                     ffi,
+                                                   const rnp_security_subject_t *subject,
+                                                   uint64_t                      time,
+                                                   uint32_t *                    verdict,
+                                                   uint32_t *                    level,
+                                                   char **                       rule,
+                                                   char **                       origin,
+                                                   char **                       source);
+
+/**
+ * @brief Explain the active security policy for a full subject descriptor.
+ *
+ * Like rnp_explain_security_policy(), but accepts every descriptor facet
+ * (key bits, curve, version, strength, PQC category, usage, key usage,
+ * integrity mode, SEIPD version, S2K type and iterations, creation time).
+ *
+ * @param ffi initialized FFI object, cannot be NULL.
+ * @param operation one of "sign", "verify", "encrypt", "decrypt",
+ *                  "generate-key" or the specific actions.
+ * @param subject subject descriptor, cannot be NULL.
+ * @param report on success receives the report text; free with
+ *               rnp_buffer_destroy().
+ * @param error optional; on failure receives a newly allocated diagnostic.
+ * @return RNP_SUCCESS or RNP_ERROR_BAD_PARAMETERS for an invalid operation or
+ *         descriptor.
+ */
+RNP_API rnp_result_t rnp_explain_security_policy_subject(rnp_ffi_t   ffi,
+                                                         const char *operation,
+                                                         const rnp_security_subject_t *subject,
+                                                         char **                       report,
+                                                         char **                       error);
+
+/**
+ * @brief Get the verdict of a security rule by index.
+ *
+ * @param ffi initialized FFI object, cannot be NULL.
+ * @param idx rule index (0-based).
+ * @param verdict on success, RNP_SECURITY_VERDICT_ALLOW, _WARN or _DENY.
+ * @return RNP_SUCCESS or RNP_ERROR_BAD_PARAMETERS if idx is out of range.
+ */
+RNP_API rnp_result_t rnp_get_security_rule_verdict_at(rnp_ffi_t ffi,
+                                                      size_t    idx,
+                                                      uint32_t *verdict);
+
+/**
+ * @brief Get the verdict of a recorded security decision by index.
+ *
+ * @param ffi initialized FFI object, cannot be NULL.
+ * @param idx decision index (0-based), as for rnp_get_security_decision_at().
+ * @param verdict on success, the effective verdict
+ *                (RNP_SECURITY_VERDICT_ALLOW, _WARN or _DENY).
+ * @return RNP_SUCCESS or RNP_ERROR_BAD_PARAMETERS if idx is out of range.
+ */
+RNP_API rnp_result_t rnp_get_security_decision_verdict_at(rnp_ffi_t ffi,
+                                                          size_t    idx,
+                                                          uint32_t *verdict);
+
+/**
+ * @brief Get the number of security findings attached to a verification or
+ *        decryption result.
+ *
+ * Every subject evaluated during the operation is evaluated; subjects whose
+ * verdict is warn or deny produce a finding: the signature hash, the
+ * public-key algorithm and key strength (both components of a composite),
+ * the cipher, the integrity mode, the PKESK public key, the KDF hash and the
+ * S2K parameters. Allowed subjects are silent.
+ *
+ * @param op verification/decryption operation, cannot be NULL.
+ * @param count on success, number of findings.
+ * @return RNP_SUCCESS or RNP_ERROR_NULL_POINTER.
+ */
+RNP_API rnp_result_t rnp_op_verify_get_findings_count(rnp_op_verify_t op, size_t *count);
+
+/**
+ * @brief Get an operation-level security finding by index.
+ *
+ * String outputs are owned by the caller and freed with rnp_buffer_destroy().
+ *
+ * @param op verification/decryption operation, cannot be NULL.
+ * @param idx finding index (0-based).
+ * @param type on success, subject type name ("hash", "symmetric", "public-key",
+ *             "s2k", "integrity", "aead"). May be NULL.
+ * @param algorithm on success, subject algorithm name. May be NULL.
+ * @param operation on success, subject action name. May be NULL.
+ * @param verdict on success, "warn" or "deny". May be NULL.
+ * @param rule on success, the human-readable firing rule. May be NULL.
+ * @param origin on success, firing rule origin name. May be NULL.
+ * @param source on success, firing rule source. May be NULL.
+ * @return RNP_SUCCESS or RNP_ERROR_BAD_PARAMETERS for an out-of-range index.
+ */
+RNP_API rnp_result_t rnp_op_verify_get_finding_at(rnp_op_verify_t op,
+                                                  size_t          idx,
+                                                  char **         type,
+                                                  char **         algorithm,
+                                                  char **         operation,
+                                                  char **         verdict,
+                                                  char **         rule,
+                                                  char **         origin,
+                                                  char **         source);
+
+/**
+ * @brief Get the number of security findings attached to one signature of a
+ *        verification result.
+ *
+ * @param sig signature result, cannot be NULL.
+ * @param count on success, number of findings.
+ * @return RNP_SUCCESS or RNP_ERROR_NULL_POINTER.
+ */
+RNP_API rnp_result_t rnp_op_verify_signature_get_findings_count(rnp_op_verify_signature_t sig,
+                                                                size_t *count);
+
+/**
+ * @brief Get a per-signature security finding by index.
+ *
+ * Parameters and ownership match rnp_op_verify_get_finding_at().
+ *
+ * @param sig signature result, cannot be NULL.
+ * @param idx finding index (0-based).
+ * @return RNP_SUCCESS or RNP_ERROR_BAD_PARAMETERS for an out-of-range index.
+ */
+RNP_API rnp_result_t rnp_op_verify_signature_get_finding_at(rnp_op_verify_signature_t sig,
+                                                            size_t                    idx,
+                                                            char **                   type,
+                                                            char **algorithm,
+                                                            char **operation,
+                                                            char **verdict,
+                                                            char **rule,
+                                                            char **origin,
+                                                            char **source);
 
 /**
  * @brief Query whether the library was built with FIPS-compliant defaults.

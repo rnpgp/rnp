@@ -1,0 +1,18 @@
+{
+  "exit": 0,
+  "stdout": [
+    "operation: verify",
+    "time: 1800000000",
+    "subject: hash SHA1 bits=160 strength=79",
+    "algorithm: SHA1",
+    "type: hash",
+    "decision: allowed",
+    "verdict: warn",
+    "level: default",
+    "rule: hash SHA1 action=verify-data verdict=warn level=insecure from=0 override=no created_before=1547856000",
+    "origin: policy-file",
+    "source: policy.json",
+    ""
+  ],
+  "stderr": []
+}

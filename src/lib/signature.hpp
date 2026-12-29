@@ -30,12 +30,14 @@
 #include <vector>
 #include "librepgp/stream-sig.h"
 #include "rawpacket.hpp"
+#include "sec_profile.hpp"
 
 namespace rnp {
 
 class SigValidity {
-    std::vector<int> errors_; /* signature validation errors */
-    bool             validated_;
+    std::vector<int>             errors_;   /* signature validation errors */
+    std::vector<SecurityFinding> findings_; /* warn/deny policy findings */
+    bool                         validated_;
 
   public:
     SigValidity() : validated_(false){};
@@ -50,6 +52,18 @@ class SigValidity {
     add_error(int err)
     {
         errors_.push_back(err);
+    }
+
+    const std::vector<SecurityFinding> &
+    findings() const noexcept
+    {
+        return findings_;
+    }
+
+    void
+    add_finding(SecurityFinding finding)
+    {
+        findings_.push_back(std::move(finding));
     }
 
     /* signature doesn't have any validation problems and is validated */
@@ -78,6 +92,7 @@ class SigValidity {
     reset(bool mark_valid = false)
     {
         errors_.clear();
+        findings_.clear();
         validated_ = mark_valid;
     }
 

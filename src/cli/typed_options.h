@@ -256,6 +256,19 @@ struct RnpOptions {
     Optional<std::string> policy_file;
     Optional<std::string> operation;
     Optional<std::string> algorithm;
+    /* --explain-policy subject descriptor attributes */
+    Optional<int>         key_bits;
+    Optional<std::string> curve;
+    Optional<int>         key_version;
+    Optional<int>         strength;
+    Optional<int>         pqc_category;
+    Optional<std::string> usage;
+    Optional<std::string> key_usage;
+    Optional<std::string> integrity;
+    Optional<int>         seipd_version;
+    Optional<std::string> s2k_type;
+    Optional<int>         subject_s2k_iterations;
+    Optional<int>         subject_created;
 };
 
 /* Typed options for the rnpsop command, shared by all subcommands. */

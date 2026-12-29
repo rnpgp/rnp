@@ -336,14 +336,18 @@ scan_signature(rnp_ffi_t              ffi,
     if (signature_is_self(sig, primary_fp, primary_keyid)) {
         char *hash = NULL;
         if (!rnp_signature_get_hash_alg(sig, &hash) && hash) {
-            uint32_t ctime = 0;
-            uint32_t flags = RNP_SECURITY_VERIFY_KEY;
-            uint64_t from = 0;
-            uint32_t level = RNP_SECURITY_DEFAULT;
+            uint32_t               ctime = 0;
+            rnp_security_subject_t subject{};
+            uint32_t               verdict = RNP_SECURITY_VERDICT_ALLOW;
+            uint32_t               level = RNP_SECURITY_DEFAULT;
             (void) rnp_signature_get_creation(sig, &ctime);
-            if (!rnp_get_security_rule(
-                  ffi, RNP_FEATURE_HASH_ALG, hash, ctime, &flags, &from, &level) &&
-                (level != RNP_SECURITY_DEFAULT)) {
+            subject.type = "hash";
+            subject.algorithm = hash;
+            subject.operation = "verify-key";
+            subject.usage = "signature-key";
+            if (!rnp_security_evaluate_subject(
+                  ffi, &subject, ctime, &verdict, &level, NULL, NULL, NULL) &&
+                (verdict != RNP_SECURITY_VERDICT_ALLOW)) {
                 std::string name = hash;
                 std::string level_name =
                   (level == RNP_SECURITY_PROHIBITED) ? "prohibited" : "insecure";
@@ -454,77 +458,105 @@ add_finding(KeyReport &        report,
     report.findings.push_back(finding);
 }
 
-static uint32_t
-profile_level_rank(uint32_t level)
+struct AuditAction {
+    const char *operation;
+    const char *key_usage;
+    const char *name;
+};
+
+static bool
+evaluate_audit_subject(rnp_ffi_t               ffi,
+                       rnp_security_subject_t &subject,
+                       uint64_t                now,
+                       uint32_t &              verdict,
+                       uint32_t &              level)
 {
-    switch (level) {
-    case RNP_SECURITY_PROHIBITED:
-        return 2;
-    case RNP_SECURITY_INSECURE:
-        return 1;
-    default:
-        return 0;
-    }
+    verdict = RNP_SECURITY_VERDICT_ALLOW;
+    level = RNP_SECURITY_DEFAULT;
+    return !rnp_security_evaluate_subject(
+      ffi, &subject, now, &verdict, &level, NULL, NULL, NULL);
 }
 
 static void
 check_profile_algorithm(rnp_ffi_t ffi, const NodeStats &node, uint64_t now, KeyReport &report)
 {
-    uint32_t                                      flags = node.key_flags & KEY_FLAG_USAGE_MASK;
-    std::vector<std::pair<uint32_t, std::string>> actions;
+    uint32_t                 flags = node.key_flags & KEY_FLAG_USAGE_MASK;
+    std::vector<AuditAction> actions;
     if (flags & PGP_KF_CERTIFY) {
-        actions.push_back(std::make_pair(RNP_SECURITY_SIGN_KEY, std::string("certify")));
+        actions.push_back({"sign-key", "certify", "certify"});
     }
     if (flags & PGP_KF_SIGN) {
-        actions.push_back(std::make_pair(RNP_SECURITY_SIGN_DATA, std::string("sign")));
+        actions.push_back({"sign-data", "sign", "sign"});
     }
     if (flags & PGP_KF_ENCRYPT) {
-        actions.push_back(std::make_pair(RNP_SECURITY_ENCRYPT, std::string("encrypt")));
+        actions.push_back({"encrypt", "encrypt", "encrypt"});
     }
     if ((flags & PGP_KF_AUTH) && !(flags & PGP_KF_SIGN)) {
-        actions.push_back(std::make_pair(RNP_SECURITY_SIGN_DATA, std::string("authenticate")));
+        actions.push_back({"sign-data", "authenticate", "authenticate"});
     }
 
-    uint32_t              worst_level = RNP_SECURITY_DEFAULT;
+    Severity              worst = Severity::Clean;
+    std::string           worst_level_name;
     std::set<std::string> action_names;
-    if (actions.empty()) {
-        uint64_t from = 0;
-        uint32_t level = RNP_SECURITY_DEFAULT;
-        if (!rnp_get_security_rule(
-              ffi, RNP_FEATURE_PK_ALG, node.alg.c_str(), now, NULL, &from, &level)) {
-            worst_level = level;
+    auto                  evaluate_one = [&](const char *operation, const char *key_usage) {
+        rnp_security_subject_t subject{};
+        uint32_t               verdict = RNP_SECURITY_VERDICT_ALLOW;
+        uint32_t               level = RNP_SECURITY_DEFAULT;
+        subject.type = "public-key";
+        subject.algorithm = node.alg.c_str();
+        subject.operation = operation;
+        subject.key_usage = key_usage;
+        if (!evaluate_audit_subject(ffi, subject, now, verdict, level) ||
+            (verdict == RNP_SECURITY_VERDICT_ALLOW)) {
+            return;
         }
+        Severity sev =
+          (verdict == RNP_SECURITY_VERDICT_DENY) ? Severity::Failure : Severity::Warning;
+        if (sev > worst) {
+            worst = sev;
+            worst_level_name = (level == RNP_SECURITY_PROHIBITED) ? "prohibited" : "insecure";
+        }
+    };
+    if (actions.empty()) {
+        evaluate_one(NULL, NULL);
     } else {
         for (const auto &action : actions) {
-            uint32_t out_flags = action.first;
-            uint64_t from = 0;
-            uint32_t level = RNP_SECURITY_DEFAULT;
-            if (rnp_get_security_rule(
-                  ffi, RNP_FEATURE_PK_ALG, node.alg.c_str(), now, &out_flags, &from, &level)) {
+            rnp_security_subject_t subject{};
+            uint32_t               verdict = RNP_SECURITY_VERDICT_ALLOW;
+            uint32_t               level = RNP_SECURITY_DEFAULT;
+            subject.type = "public-key";
+            subject.algorithm = node.alg.c_str();
+            subject.operation = action.operation;
+            subject.key_usage = action.key_usage;
+            if (!evaluate_audit_subject(ffi, subject, now, verdict, level) ||
+                (verdict == RNP_SECURITY_VERDICT_ALLOW)) {
                 continue;
             }
-            if (profile_level_rank(level) > profile_level_rank(worst_level)) {
-                worst_level = level;
+            Severity sev =
+              (verdict == RNP_SECURITY_VERDICT_DENY) ? Severity::Failure : Severity::Warning;
+            if (sev > worst) {
+                worst = sev;
+                worst_level_name =
+                  (level == RNP_SECURITY_PROHIBITED) ? "prohibited" : "insecure";
             }
-            if (level != RNP_SECURITY_DEFAULT) {
-                action_names.insert(action.second);
-            }
+            action_names.insert(action.name);
         }
     }
 
-    if (worst_level == RNP_SECURITY_DEFAULT) {
+    if (worst == Severity::Clean) {
         return;
     }
-    std::string level_name =
-      (worst_level == RNP_SECURITY_PROHIBITED) ? "prohibited" : "insecure";
-    std::string message =
-      "key algorithm " + node.alg + " is marked " + level_name + " by the security profile";
+    if (worst_level_name.empty()) {
+        worst_level_name = "insecure";
+    }
+    std::string message = "key algorithm " + node.alg + " is marked " + worst_level_name +
+                          " by the security profile";
     if (!action_names.empty()) {
         message += " for " + join_sorted(action_names, ", ");
     }
     add_finding(report,
                 "weak_algorithm",
-                Severity::Failure,
+                worst,
                 node.fp,
                 message,
                 "Replace the key with an algorithm allowed by the security profile, "
@@ -532,66 +564,70 @@ check_profile_algorithm(rnp_ffi_t ffi, const NodeStats &node, uint64_t now, KeyR
 }
 
 static void
-check_key_strength(const NodeStats &node, KeyReport &report)
+check_key_strength(rnp_ffi_t ffi, const NodeStats &node, uint64_t now, KeyReport &report)
 {
     if (!node.has_bits) {
         return;
     }
-    if (rnp::str_case_eq(node.alg, RNP_ALGNAME_RSA) ||
-        rnp::str_case_eq(node.alg, RNP_ALGNAME_DSA) ||
-        rnp::str_case_eq(node.alg, RNP_ALGNAME_ELGAMAL)) {
-        if (node.bits < 2048) {
-            add_finding(report,
-                        "weak_key_size",
-                        Severity::Failure,
-                        node.fp,
-                        node.alg + " key size " + std::to_string(node.bits) +
-                          " bits is below the 2048-bit minimum",
-                        "Use a key of at least 3072 bits, or migrate to Ed25519 or "
-                        "ML-DSA-65+Ed25519.");
-        } else if (node.bits < 3072) {
-            add_finding(report,
-                        "weak_key_size",
-                        Severity::Warning,
-                        node.fp,
-                        node.alg + " key size " + std::to_string(node.bits) +
-                          " bits is below the recommended 3072 bits",
-                        "Use a key of at least 3072 bits, or migrate to Ed25519 or "
-                        "ML-DSA-65+Ed25519.");
-        }
+    if (!(rnp::str_case_eq(node.alg, RNP_ALGNAME_RSA) ||
+          rnp::str_case_eq(node.alg, RNP_ALGNAME_DSA) ||
+          rnp::str_case_eq(node.alg, RNP_ALGNAME_ELGAMAL))) {
+        return;
     }
-}
-
-static bool
-curve_is_recommended(const std::string &curve)
-{
-    static const char *const RECOMMENDED[] = {"NIST P-256",
-                                              "NIST P-384",
-                                              "NIST P-521",
-                                              "Ed25519",
-                                              "Ed448",
-                                              "Curve25519",
-                                              "Curve448",
-                                              "brainpoolP384r1",
-                                              "brainpoolP512r1",
-                                              NULL};
-    for (const char *const *name = RECOMMENDED; *name; name++) {
-        if (rnp::str_case_eq(curve, *name)) {
-            return true;
-        }
+    rnp_security_subject_t subject{};
+    uint32_t               verdict = RNP_SECURITY_VERDICT_ALLOW;
+    uint32_t               level = RNP_SECURITY_DEFAULT;
+    subject.type = "public-key";
+    subject.key_usage = "audit";
+    subject.bits = node.bits;
+    if (!evaluate_audit_subject(ffi, subject, now, verdict, level) ||
+        (verdict == RNP_SECURITY_VERDICT_ALLOW)) {
+        return;
     }
-    return false;
+    Severity sev =
+      (verdict == RNP_SECURITY_VERDICT_DENY) ? Severity::Failure : Severity::Warning;
+    if (node.bits < 2048) {
+        add_finding(report,
+                    "weak_key_size",
+                    sev,
+                    node.fp,
+                    node.alg + " key size " + std::to_string(node.bits) +
+                      " bits is below the 2048-bit minimum",
+                    "Use a key of at least 3072 bits, or migrate to Ed25519 or "
+                    "ML-DSA-65+Ed25519.");
+    } else if (node.bits < 3072) {
+        add_finding(report,
+                    "weak_key_size",
+                    sev,
+                    node.fp,
+                    node.alg + " key size " + std::to_string(node.bits) +
+                      " bits is below the recommended 3072 bits",
+                    "Use a key of at least 3072 bits, or migrate to Ed25519 or "
+                    "ML-DSA-65+Ed25519.");
+    }
 }
 
 static void
-check_key_curve(const NodeStats &node, KeyReport &report)
+check_key_curve(rnp_ffi_t ffi, const NodeStats &node, uint64_t now, KeyReport &report)
 {
-    if (!node.has_curve || curve_is_recommended(node.curve)) {
+    if (!node.has_curve) {
         return;
     }
+    rnp_security_subject_t subject{};
+    uint32_t               verdict = RNP_SECURITY_VERDICT_ALLOW;
+    uint32_t               level = RNP_SECURITY_DEFAULT;
+    subject.type = "public-key";
+    subject.key_usage = "audit";
+    subject.curve = node.curve.c_str();
+    if (!evaluate_audit_subject(ffi, subject, now, verdict, level) ||
+        (verdict == RNP_SECURITY_VERDICT_ALLOW)) {
+        return;
+    }
+    Severity sev =
+      (verdict == RNP_SECURITY_VERDICT_DENY) ? Severity::Failure : Severity::Warning;
     add_finding(report,
                 "weak_curve",
-                Severity::Warning,
+                sev,
                 node.fp,
                 "curve " + node.curve + " is not in the recommended curve set",
                 "Use NIST P-256, NIST P-384, NIST P-521, brainpoolP384r1, brainpoolP512r1, "
@@ -759,8 +795,8 @@ evaluate_node(rnp_ffi_t          ffi,
               KeyReport &        report)
 {
     check_profile_algorithm(ffi, node, now, report);
-    check_key_strength(node, report);
-    check_key_curve(node, report);
+    check_key_strength(ffi, node, now, report);
+    check_key_curve(ffi, node, now, report);
     check_expiration(node, !node.is_primary, primary_expiration, report);
     check_key_state(handle, node, now, report);
     check_key_flags(node, report);

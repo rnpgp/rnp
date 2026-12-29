@@ -91,10 +91,11 @@ typedef std::list<rnp_op_sign_signature_st> rnp_op_sign_signatures_t;
 
 /* Result value for a single signature produced by verification/decryption. */
 struct rnp_op_verify_signature_st {
-    rnp_ffi_t           ffi{};
-    rnp_result_t        verify_status{RNP_SUCCESS};
-    rnp::SigValidity    validity;
-    pgp::pkt::Signature sig_pkt{};
+    rnp_ffi_t                         ffi{};
+    rnp_result_t                      verify_status{RNP_SUCCESS};
+    rnp::SigValidity                  validity;
+    pgp::pkt::Signature               sig_pkt{};
+    std::vector<rnp::SecurityFinding> findings;
 };
 
 struct rnp_recipient_handle_st {
@@ -468,6 +469,7 @@ struct VerifyResult {
     size_t                                  encrypted_layers{0};
     pgp_symm_alg_t                          session_key_alg{PGP_SA_UNKNOWN};
     rnp::secure_bytes                       session_key;
+    std::vector<rnp::SecurityFinding>       findings;
     rnp_result_t                            status{RNP_SUCCESS};
     OperationReceipt                        receipt;
     Digest                                  input_digest;

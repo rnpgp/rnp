@@ -1,0 +1,18 @@
+{
+  "exit": 0,
+  "stdout": [
+    "operation: encrypt",
+    "time: 1800000000",
+    "subject: cipher CAST5 bits=64 strength=64",
+    "algorithm: CAST5",
+    "type: cipher",
+    "decision: rejected",
+    "verdict: deny",
+    "level: insecure",
+    "rule: cipher CAST5 action=encrypt verdict=deny level=insecure from=1727730000 override=no",
+    "origin: built-in",
+    "source: default",
+    ""
+  ],
+  "stderr": []
+}

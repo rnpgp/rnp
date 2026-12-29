@@ -77,6 +77,7 @@
 #include "ffi-priv-types.h"
 #include "file-utils.h"
 #include "sec_policy.hpp"
+#include "sec_strength.hpp"
 #include "librekey/key_store_cache.h"
 
 using rnp::ffi::extract_flag;
@@ -1343,6 +1344,9 @@ get_runtime_security_origin(uint32_t value, rnp::RuleOrigin &origin)
     case RNP_SECURITY_ORIGIN_POLICY_FILE:
         origin = rnp::RuleOrigin::PolicyFile;
         return true;
+    case RNP_SECURITY_ORIGIN_SYSTEM:
+        origin = rnp::RuleOrigin::System;
+        return true;
     default:
         return false;
     }
@@ -1501,6 +1505,65 @@ security_action_flag(rnp::SecurityAction action) noexcept
     default:
         return 0;
     }
+}
+
+static const char *
+security_feature_type_type_str(rnp::FeatureType type) noexcept
+{
+    switch (type) {
+    case rnp::FeatureType::Hash:
+        return "hash";
+    case rnp::FeatureType::Cipher:
+        return "symmetric";
+    case rnp::FeatureType::PublicKey:
+        return "public-key";
+    case rnp::FeatureType::S2k:
+        return "s2k";
+    case rnp::FeatureType::Integrity:
+        return "integrity";
+    case rnp::FeatureType::Aead:
+        return "aead";
+    case rnp::FeatureType::Any:
+        return "any";
+    }
+    return "unknown";
+}
+
+static const char *
+security_feature_algorithm_name(rnp::FeatureType type, int feature) noexcept
+{
+    const char *name = NULL;
+    switch (type) {
+    case rnp::FeatureType::Hash:
+        name = alg_name_by_id(rnp::registry::AlgType::Hash, feature);
+        break;
+    case rnp::FeatureType::Cipher:
+        name = alg_name_by_id(rnp::registry::AlgType::SymmetricCipher, feature);
+        break;
+    case rnp::FeatureType::PublicKey:
+        name = pk_alg_name_by_id(feature);
+        break;
+    case rnp::FeatureType::Aead:
+        name = alg_name_by_id(rnp::registry::AlgType::Aead, feature);
+        break;
+    default:
+        break;
+    }
+    return name ? name : "unknown";
+}
+
+static uint32_t
+security_verdict_code(rnp::SecurityVerdict verdict) noexcept
+{
+    switch (verdict) {
+    case rnp::SecurityVerdict::Allow:
+        return RNP_SECURITY_VERDICT_ALLOW;
+    case rnp::SecurityVerdict::Warn:
+        return RNP_SECURITY_VERDICT_WARN;
+    case rnp::SecurityVerdict::Deny:
+        return RNP_SECURITY_VERDICT_DENY;
+    }
+    return RNP_SECURITY_VERDICT_DENY;
 }
 
 rnp_result_t
@@ -1681,33 +1744,17 @@ try {
     const auto &rule = rules[idx];
 
     /* Feature type -> documented short string (see rnp_get_security_rule_at). */
-    static const char *type_str[] = {"hash", "symmetric", "public-key"};
-    int                ti = static_cast<int>(rule.type);
-    if (ti < 0 || ti > 2) {
-        return RNP_ERROR_BAD_STATE;
-    }
     if (type) {
-        rnp_result_t ret = ret_str_value(type_str[ti], type);
+        rnp_result_t ret = ret_str_value(security_feature_type_type_str(rule.type), type);
         if (ret) {
             return ret;
         }
     }
 
     /* Feature int → name string */
-    const char *alg_name = NULL;
-    switch (rule.type) {
-    case rnp::FeatureType::Hash:
-        alg_name = alg_name_by_id(rnp::registry::AlgType::Hash, rule.feature);
-        break;
-    case rnp::FeatureType::Cipher:
-        alg_name = alg_name_by_id(rnp::registry::AlgType::SymmetricCipher, rule.feature);
-        break;
-    case rnp::FeatureType::PublicKey:
-        alg_name = pk_alg_name_by_id(rule.feature);
-        break;
-    }
+    const char *alg_name = security_feature_algorithm_name(rule.type, rule.feature);
     if (name) {
-        rnp_result_t ret = ret_str_value(alg_name ? alg_name : "unknown", name);
+        rnp_result_t ret = ret_str_value(alg_name, name);
         if (ret) {
             return ret;
         }
@@ -1832,10 +1879,10 @@ try {
     if (!ffi || !path) {
         return RNP_ERROR_NULL_POINTER;
     }
-    std::vector<rnp::SecurityRule> rules;
-    std::string                    err;
-    rnp_result_t                   ret =
-      rnp::load_security_policy_file(path, rnp::RuleOrigin::PolicyFile, rules, err);
+    rnp::ParsedSecurityPolicy parsed;
+    std::string               err;
+    rnp_result_t              ret =
+      rnp::load_security_policy_file(path, rnp::RuleOrigin::PolicyFile, parsed, err);
     if (ret) {
         FFI_LOG(ffi, "%s", err.c_str());
         if (error) {
@@ -1845,9 +1892,7 @@ try {
         }
         return ret;
     }
-    for (const auto &rule : rules) {
-        ffi->profile().add_rule(rule);
-    }
+    rnp::apply_parsed_security_policy(ffi->profile(), parsed);
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -1935,31 +1980,15 @@ try {
         }
     }
     if (type) {
-        static const char *type_str[] = {"hash", "symmetric", "public-key"};
-        int                ti = static_cast<int>(decision.type);
-        if ((ti < 0) || (ti > 2)) {
-            return RNP_ERROR_BAD_STATE;
-        }
-        rnp_result_t ret = ret_str_value(type_str[ti], type);
+        rnp_result_t ret = ret_str_value(security_feature_type_type_str(decision.type), type);
         if (ret) {
             return ret;
         }
     }
     if (algorithm) {
-        const char *alg_name = NULL;
-        switch (decision.type) {
-        case rnp::FeatureType::Hash:
-            alg_name = alg_name_by_id(rnp::registry::AlgType::Hash, decision.feature);
-            break;
-        case rnp::FeatureType::Cipher:
-            alg_name =
-              alg_name_by_id(rnp::registry::AlgType::SymmetricCipher, decision.feature);
-            break;
-        case rnp::FeatureType::PublicKey:
-            alg_name = pk_alg_name_by_id(decision.feature);
-            break;
-        }
-        rnp_result_t ret = ret_str_value(alg_name ? alg_name : "unknown", algorithm);
+        const char *alg_name =
+          security_feature_algorithm_name(decision.type, decision.feature);
+        rnp_result_t ret = ret_str_value(alg_name, algorithm);
         if (ret) {
             return ret;
         }
@@ -2005,6 +2034,365 @@ try {
         }
     }
     return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_get_security_rule_verdict_at(rnp_ffi_t ffi, size_t idx, uint32_t *verdict)
+try {
+    if (!ffi) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    const auto &rules = ffi->profile().rules();
+    if (idx >= rules.size()) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    if (verdict) {
+        *verdict = security_verdict_code(rules[idx].verdict);
+    }
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_get_security_decision_verdict_at(rnp_ffi_t ffi, size_t idx, uint32_t *verdict)
+try {
+    if (!ffi) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    const auto &decisions = ffi->profile().decisions();
+    if (idx >= decisions.size()) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    if (verdict) {
+        *verdict = security_verdict_code(decisions[idx].verdict);
+    }
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+static bool
+build_security_subject(const rnp_security_subject_t *desc,
+                       rnp::SecuritySubject &        subject,
+                       std::string &                 error)
+{
+    if (!desc) {
+        error = "subject descriptor is NULL";
+        return false;
+    }
+    subject = rnp::SecuritySubject();
+    rnp::FeatureType declared_type = rnp::FeatureType::Any;
+    bool             has_type = false;
+    if (desc->type) {
+        if (!rnp::parse_feature_type(desc->type, declared_type)) {
+            error = std::string("unknown subject type '") + desc->type + "'";
+            return false;
+        }
+        has_type = true;
+    }
+    if (desc->algorithm) {
+        std::string          canonical;
+        rnp::SecuritySubject resolved;
+        if (!rnp::resolve_policy_subject_algorithm(desc->algorithm, resolved, canonical)) {
+            error = std::string("unknown algorithm '") + desc->algorithm + "'";
+            return false;
+        }
+        if (has_type && (declared_type != rnp::FeatureType::Any) &&
+            (declared_type != resolved.type)) {
+            error = std::string("type '") + desc->type + "' does not match algorithm '" +
+                    desc->algorithm + "'";
+            return false;
+        }
+        subject.type =
+          has_type && (declared_type != rnp::FeatureType::Any) ? declared_type : resolved.type;
+        subject.feature = resolved.feature;
+        subject.algorithm_name = resolved.algorithm_name;
+    } else if (has_type) {
+        subject.type = declared_type;
+    }
+    if (desc->operation) {
+        rnp::SecurityAction action;
+        std::string         canonical;
+        if (!rnp::parse_policy_operation(desc->operation, action, canonical)) {
+            error = std::string("unknown operation '") + desc->operation + "'";
+            return false;
+        }
+        subject.action = action;
+    }
+    if (desc->curve) {
+        int curve = 0;
+        if (!rnp::parse_policy_curve_name(desc->curve, curve)) {
+            error = std::string("unknown curve '") + desc->curve + "'";
+            return false;
+        }
+        subject.curve = static_cast<int16_t>(curve);
+    }
+    if (desc->usage) {
+        if (!rnp::parse_security_usage(desc->usage, subject.usage)) {
+            error = std::string("unknown usage '") + desc->usage + "'";
+            return false;
+        }
+    }
+    if (desc->key_usage) {
+        if (!rnp::parse_key_usage(desc->key_usage, subject.key_usage)) {
+            error = std::string("unknown key_usage '") + desc->key_usage + "'";
+            return false;
+        }
+    }
+    if (desc->integrity) {
+        if (!rnp::parse_integrity_mode(desc->integrity, subject.integrity) ||
+            (subject.integrity == rnp::IntegrityMode::Any)) {
+            error = std::string("unknown integrity mode '") + desc->integrity + "'";
+            return false;
+        }
+    }
+    if (desc->s2k_type) {
+        int s2k = 0;
+        if (!rnp::parse_s2k_type(desc->s2k_type, s2k)) {
+            error = std::string("unknown s2k_type '") + desc->s2k_type + "'";
+            return false;
+        }
+        subject.s2k_type = static_cast<uint8_t>(s2k);
+    }
+    subject.bits = desc->bits;
+    subject.key_version = static_cast<uint8_t>(desc->version);
+    subject.pqc_category = static_cast<uint8_t>(desc->pqc_category);
+    subject.seipd_version = static_cast<uint8_t>(desc->seipd_version);
+    subject.s2k_iterations = desc->s2k_iterations;
+    subject.created = desc->created;
+    if (desc->strength) {
+        subject.strength = desc->strength;
+        subject.strength_set = true;
+    }
+    if (desc->flags & RNP_SECURITY_SUBJECT_REVOCATION) {
+        subject.revocation = true;
+    }
+    /* Infer the subject kind from the supplied facet when no type/algorithm
+     * was named. */
+    if ((subject.type == rnp::FeatureType::Any) && (subject.feature < 0)) {
+        if (subject.integrity != rnp::IntegrityMode::Any) {
+            subject.type = rnp::FeatureType::Integrity;
+        } else if (subject.s2k_type != 0xFF) {
+            subject.type = rnp::FeatureType::S2k;
+        } else if (subject.curve || subject.bits || subject.key_version ||
+                   (subject.key_usage != rnp::KeyUsage::Any) || subject.pqc_category) {
+            subject.type = rnp::FeatureType::PublicKey;
+        } else if (subject.usage != rnp::SecurityUsage::Any) {
+            subject.type = rnp::FeatureType::Hash;
+        }
+    }
+    return true;
+}
+
+rnp_result_t
+rnp_load_security_policy_json(
+  rnp_ffi_t ffi, const char *json, uint32_t origin, const char *source, char **error)
+try {
+    if (error) {
+        *error = NULL;
+    }
+    if (!ffi || !json) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    rnp::RuleOrigin rule_origin;
+    if (!get_runtime_security_origin(origin, rule_origin)) {
+        FFI_LOG(ffi, "Invalid security rule origin: %" PRIu32, origin);
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    rnp::ParsedSecurityPolicy parsed;
+    std::string               err;
+    rnp_result_t              ret = rnp::parse_security_policy_json(
+      json, rule_origin, source ? source : "inline", parsed, err);
+    if (ret) {
+        FFI_LOG(ffi, "%s", err.c_str());
+        if (error) {
+            if (ret_str_value(err.c_str(), error)) {
+                *error = NULL;
+            }
+        }
+        return ret;
+    }
+    rnp::apply_parsed_security_policy(ffi->profile(), parsed);
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_ffi_apply_security_profile(
+  rnp_ffi_t ffi, const char *profile, uint32_t origin, const char *source, char **error)
+try {
+    if (error) {
+        *error = NULL;
+    }
+    if (!ffi || !profile) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    rnp::RuleOrigin rule_origin;
+    if (!get_runtime_security_origin(origin, rule_origin)) {
+        FFI_LOG(ffi, "Invalid security rule origin: %" PRIu32, origin);
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    std::string err;
+    if (!ffi->profile().apply_named_policy(profile, rule_origin, source, err)) {
+        FFI_LOG(ffi, "%s", err.c_str());
+        if (error) {
+            if (ret_str_value(err.c_str(), error)) {
+                *error = NULL;
+            }
+        }
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_ffi_set_security_default_verdict(rnp_ffi_t ffi, uint32_t verdict)
+try {
+    if (!ffi) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    switch (verdict) {
+    case RNP_SECURITY_VERDICT_ALLOW:
+        ffi->profile().set_default_verdict(rnp::SecurityVerdict::Allow);
+        break;
+    case RNP_SECURITY_VERDICT_WARN:
+        ffi->profile().set_default_verdict(rnp::SecurityVerdict::Warn);
+        break;
+    case RNP_SECURITY_VERDICT_DENY:
+        ffi->profile().set_default_verdict(rnp::SecurityVerdict::Deny);
+        break;
+    default:
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_ffi_set_security_evaluation_time(rnp_ffi_t ffi, uint32_t mode)
+try {
+    if (!ffi) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    switch (mode) {
+    case RNP_SECURITY_EVAL_TIME_OPERATION:
+        ffi->profile().set_evaluation_time(rnp::SecurityEvaluationTime::OperationTime);
+        break;
+    case RNP_SECURITY_EVAL_TIME_CREATION:
+        ffi->profile().set_evaluation_time(rnp::SecurityEvaluationTime::TrustedCreationTime);
+        break;
+    default:
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_security_evaluate_subject(rnp_ffi_t                     ffi,
+                              const rnp_security_subject_t *subject_desc,
+                              uint64_t                      time,
+                              uint32_t *                    verdict,
+                              uint32_t *                    level,
+                              char **                       rule,
+                              char **                       origin,
+                              char **                       source)
+try {
+    if (!ffi || !subject_desc) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    rnp::SecuritySubject subject;
+    std::string          error;
+    if (!build_security_subject(subject_desc, subject, error)) {
+        FFI_LOG(ffi, "%s", error.c_str());
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    rnp::normalize_security_subject(subject);
+    uint64_t              at = time ? time : ffi->context.time();
+    rnp::SecurityDecision decision = ffi->profile().check(subject, at);
+    if (verdict) {
+        *verdict = security_verdict_code(decision.verdict);
+    }
+    if (level) {
+        switch (decision.level) {
+        case rnp::SecurityLevel::Disabled:
+            *level = RNP_SECURITY_PROHIBITED;
+            break;
+        case rnp::SecurityLevel::Insecure:
+            *level = RNP_SECURITY_INSECURE;
+            break;
+        default:
+            *level = RNP_SECURITY_DEFAULT;
+            break;
+        }
+    }
+    const rnp::SecurityRule *matched =
+      decision.matched ? ffi->profile().find_rule(subject, at) : nullptr;
+    if (rule) {
+        std::string  text = matched ? rnp::security_rule_summary(*matched) : "";
+        rnp_result_t ret = ret_str_value(text.c_str(), rule);
+        if (ret) {
+            return ret;
+        }
+    }
+    if (origin) {
+        rnp_result_t ret = ret_str_value(
+          decision.matched ? rnp::rule_origin_name(decision.origin) : "none", origin);
+        if (ret) {
+            return ret;
+        }
+    }
+    if (source) {
+        rnp_result_t ret =
+          ret_str_value(decision.matched ? decision.source.c_str() : "", source);
+        if (ret) {
+            return ret;
+        }
+    }
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_explain_security_policy_subject(rnp_ffi_t                     ffi,
+                                    const char *                  operation,
+                                    const rnp_security_subject_t *subject_desc,
+                                    char **                       report,
+                                    char **                       error)
+try {
+    if (report) {
+        *report = NULL;
+    }
+    if (error) {
+        *error = NULL;
+    }
+    if (!ffi || !operation || !subject_desc || !report) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    rnp::SecuritySubject subject;
+    std::string          err;
+    if (!build_security_subject(subject_desc, subject, err)) {
+        FFI_LOG(ffi, "%s", err.c_str());
+        if (error) {
+            if (ret_str_value(err.c_str(), error)) {
+                *error = NULL;
+            }
+        }
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    std::string out;
+    if (!rnp::explain_security_policy_subject(
+          ffi->profile(), ffi->context.time(), operation, subject, out, err)) {
+        FFI_LOG(ffi, "%s", err.c_str());
+        if (error) {
+            if (ret_str_value(err.c_str(), error)) {
+                *error = NULL;
+            }
+        }
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    return ret_str_value(out.c_str(), report);
 }
 FFI_GUARD
 
@@ -3745,17 +4133,20 @@ try {
         FFI_LOG(op->ffi, "Invalid cipher: %s", s2k_cipher);
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    if (op->ffi->context.profile.level(rnp::FeatureType::Cipher,
-                                       symm_alg,
-                                       op->ffi->context.time(),
-                                       rnp::SecurityAction::Encrypt) <
-        rnp::SecurityLevel::Default) {
+    if (rnp::check_cipher_subject(op->ffi->context.profile,
+                                  symm_alg,
+                                  rnp::SecurityAction::Encrypt,
+                                  op->ffi->context.time())
+          .verdict != rnp::SecurityVerdict::Allow) {
         FFI_LOG(op->ffi, "Refusing to encrypt SKESK with deprecated/disallowed cipher");
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    if (op->ffi->context.profile.hash_level(
-          hash_alg, op->ffi->context.time(), rnp::SecurityAction::Encrypt) <
-        rnp::SecurityLevel::Default) {
+    if (rnp::check_hash_subject(op->ffi->context.profile,
+                                hash_alg,
+                                rnp::SecurityAction::Encrypt,
+                                rnp::SecurityUsage::S2kKdf,
+                                op->ffi->context.time())
+          .verdict != rnp::SecurityVerdict::Allow) {
         FFI_LOG(op->ffi, "Refusing to encrypt SKESK with deprecated/disallowed hash");
         return RNP_ERROR_BAD_PARAMETERS;
     }
@@ -3786,25 +4177,17 @@ FFI_GUARD
 static bool
 rnp_check_old_ciphers(rnp_ffi_t ffi, const char *cipher)
 {
-    uint32_t security_level = 0;
-    uint32_t flags = RNP_SECURITY_ENCRYPT;
-
-    if (rnp_get_security_rule(ffi,
-                              RNP_FEATURE_SYMM_ALG,
-                              cipher,
-                              ffi->context.time(),
-                              &flags,
-                              NULL,
-                              &security_level)) {
-        FFI_LOG(ffi, "Failed to get security rules for cipher algorithm \'%s\'!", cipher);
+    pgp_symm_alg_t ealg = PGP_SA_UNKNOWN;
+    if (!str_to_cipher(cipher, &ealg)) {
+        FFI_LOG(ffi, "Invalid cipher: %s", cipher);
         return false;
     }
-
-    if (security_level < RNP_SECURITY_DEFAULT) {
-        FFI_LOG(ffi, "Cipher algorithm \'%s\' is cryptographically weak!", cipher);
+    if (rnp::check_cipher_subject(
+          ffi->context.profile, ealg, rnp::SecurityAction::Encrypt, ffi->context.time())
+          .verdict != rnp::SecurityVerdict::Allow) {
+        FFI_LOG(ffi, "Cipher algorithm '%s' is cryptographically weak!", cipher);
         return false;
     }
-    /* TODO: check other weak algorithms and key sizes */
     return true;
 }
 
@@ -4327,6 +4710,9 @@ rnp_op_verify_on_signatures(const std::vector<rnp::SignatureInfo> &sigs, void *p
                 res.sig_pkt = *sinfo.sig;
             }
             res.validity = sinfo.validity;
+            res.findings = sinfo.validity.findings();
+            op->result().findings.insert(
+              op->result().findings.end(), res.findings.begin(), res.findings.end());
             res.ffi = op->ffi;
 
             /* signature is valid */
@@ -4735,6 +5121,7 @@ try {
     handler.param = op;
     handler.ctx = &ctx;
 
+    result.findings.clear();
     rnp::DigestSource input_src;
     rnp::DigestSource detached_src;
     rnp::DigestDest   output_dst;
@@ -4751,6 +5138,8 @@ try {
         op->digest_source = op->detached_input ? &detached_src : nullptr;
         op->digest_dest = op->output ? &output_dst : nullptr;
         ret = process_pgp_source(&handler, input_src.get());
+        result.findings.insert(
+          result.findings.end(), ctx.security_findings.begin(), ctx.security_findings.end());
         op->decrypt_kparam = nullptr;
         op->digest_source = nullptr;
         op->digest_dest = nullptr;
@@ -5103,6 +5492,131 @@ try {
         return RNP_ERROR_NULL_POINTER;
     }
     return sig->verify_status;
+}
+FFI_GUARD
+
+static rnp_result_t
+fill_security_finding(const rnp::SecurityFinding &finding,
+                      char **                     type,
+                      char **                     algorithm,
+                      char **                     operation,
+                      char **                     verdict,
+                      char **                     rule,
+                      char **                     origin,
+                      char **                     source)
+{
+    if (type) {
+        rnp_result_t ret = ret_str_value(security_feature_type_type_str(finding.type), type);
+        if (ret) {
+            return ret;
+        }
+    }
+    if (algorithm) {
+        std::string alg = finding.algorithm;
+        if (alg.empty()) {
+            alg = security_feature_algorithm_name(finding.type, finding.feature);
+        }
+        rnp_result_t ret = ret_str_value(alg.c_str(), algorithm);
+        if (ret) {
+            return ret;
+        }
+    }
+    if (operation) {
+        rnp_result_t ret = ret_str_value(rnp::security_action_name(finding.action), operation);
+        if (ret) {
+            return ret;
+        }
+    }
+    if (verdict) {
+        rnp_result_t ret = ret_str_value(rnp::security_verdict_name(finding.verdict), verdict);
+        if (ret) {
+            return ret;
+        }
+    }
+    if (rule) {
+        rnp_result_t ret = ret_str_value(finding.rule.c_str(), rule);
+        if (ret) {
+            return ret;
+        }
+    }
+    if (origin) {
+        rnp_result_t ret = ret_str_value(rnp::rule_origin_name(finding.origin), origin);
+        if (ret) {
+            return ret;
+        }
+    }
+    if (source) {
+        rnp_result_t ret = ret_str_value(finding.source.c_str(), source);
+        if (ret) {
+            return ret;
+        }
+    }
+    return RNP_SUCCESS;
+}
+
+rnp_result_t
+rnp_op_verify_get_findings_count(rnp_op_verify_t op, size_t *count)
+try {
+    if (!op || !count) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    *count = op->result().findings.size();
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_op_verify_get_finding_at(rnp_op_verify_t op,
+                             size_t          idx,
+                             char **         type,
+                             char **         algorithm,
+                             char **         operation,
+                             char **         verdict,
+                             char **         rule,
+                             char **         origin,
+                             char **         source)
+try {
+    if (!op) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    if (idx >= op->result().findings.size()) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    return fill_security_finding(
+      op->result().findings[idx], type, algorithm, operation, verdict, rule, origin, source);
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_op_verify_signature_get_findings_count(rnp_op_verify_signature_t sig, size_t *count)
+try {
+    if (!sig || !count) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    *count = sig->findings.size();
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_op_verify_signature_get_finding_at(rnp_op_verify_signature_t sig,
+                                       size_t                    idx,
+                                       char **                   type,
+                                       char **                   algorithm,
+                                       char **                   operation,
+                                       char **                   verdict,
+                                       char **                   rule,
+                                       char **                   origin,
+                                       char **                   source)
+try {
+    if (!sig) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    if (idx >= sig->findings.size()) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    return fill_security_finding(
+      sig->findings[idx], type, algorithm, operation, verdict, rule, origin, source);
 }
 FFI_GUARD
 
@@ -5957,17 +6471,35 @@ parse_preferences(nlohmann::ordered_json &jso, rnp::UserPrefs &prefs)
 }
 
 static rnp_result_t
-check_generate_key_policy(rnp_ffi_t ffi, pgp_pubkey_alg_t alg)
+check_generate_key_policy(rnp_ffi_t        ffi,
+                          pgp_pubkey_alg_t alg,
+                          uint32_t         bits = 0,
+                          pgp_curve_t      curve = PGP_CURVE_UNKNOWN,
+                          uint8_t          version = 0)
 {
-    if (ffi->context.profile.level(rnp::FeatureType::PublicKey,
-                                   alg,
-                                   ffi->context.time(),
-                                   rnp::SecurityAction::GenerateKey) <
-        rnp::SecurityLevel::Default) {
+    if (rnp::check_public_key_subject(ffi->context.profile,
+                                      alg,
+                                      bits,
+                                      curve,
+                                      version,
+                                      rnp::SecurityAction::GenerateKey,
+                                      ffi->context.time()) != rnp::SecurityVerdict::Allow) {
         FFI_LOG(ffi, "Refusing to generate key with deprecated/disallowed algorithm");
         return RNP_ERROR_DEPRECATED_ALGORITHM;
     }
     return RNP_SUCCESS;
+}
+
+static rnp_result_t
+check_generate_key_policy(rnp_ffi_t ffi, rnp::KeygenParams &keygen)
+{
+    uint32_t    bits = static_cast<uint32_t>(keygen.key_params().bits());
+    pgp_curve_t curve = PGP_CURVE_UNKNOWN;
+    if (auto *ecc = dynamic_cast<pgp::ECCKeyParams *>(&keygen.key_params())) {
+        curve = ecc->curve();
+    }
+    return check_generate_key_policy(
+      ffi, keygen.alg(), bits, curve, static_cast<uint8_t>(keygen.version()));
 }
 
 static std::unique_ptr<rnp::KeygenParams>
@@ -6348,7 +6880,7 @@ try {
             if (!params) {
                 return RNP_ERROR_BAD_PARAMETERS;
             }
-            if (rnp_result_t ret = check_generate_key_policy(ffi, params->alg())) {
+            if (rnp_result_t ret = check_generate_key_policy(ffi, *params)) {
                 return ret;
             }
             pgp_key_pkt_t secpkt;
@@ -6440,12 +6972,12 @@ try {
     }
 
     if (prim_keygen) {
-        if (rnp_result_t policy_ret = check_generate_key_policy(ffi, prim_keygen->alg())) {
+        if (rnp_result_t policy_ret = check_generate_key_policy(ffi, *prim_keygen)) {
             return policy_ret;
         }
     }
     if (sub_keygen) {
-        if (rnp_result_t policy_ret = check_generate_key_policy(ffi, sub_keygen->alg())) {
+        if (rnp_result_t policy_ret = check_generate_key_policy(ffi, *sub_keygen)) {
             return policy_ret;
         }
     }
@@ -7249,11 +7781,20 @@ try {
         return ret;
     }
 
-    if (op->ffi->context.profile.level(rnp::FeatureType::PublicKey,
-                                       op->request().keygen.alg(),
-                                       op->ffi->context.time(),
-                                       rnp::SecurityAction::GenerateKey) <
-        rnp::SecurityLevel::Default) {
+    if (rnp::check_public_key_subject(
+          op->ffi->context.profile,
+          op->request().keygen.alg(),
+          static_cast<uint32_t>(op->request().keygen.key_params().bits()),
+          [&]() {
+              if (auto *ecc =
+                    dynamic_cast<pgp::ECCKeyParams *>(&op->request().keygen.key_params())) {
+                  return ecc->curve();
+              }
+              return (pgp_curve_t) PGP_CURVE_UNKNOWN;
+          }(),
+          static_cast<uint8_t>(op->request().keygen.version()),
+          rnp::SecurityAction::GenerateKey,
+          op->ffi->context.time()) != rnp::SecurityVerdict::Allow) {
         FFI_LOG(op->ffi, "Refusing to generate key with deprecated/disallowed algorithm");
         op->abort_execution();
         return RNP_ERROR_DEPRECATED_ALGORITHM;
@@ -7534,19 +8075,32 @@ try {
         return RNP_ERROR_BAD_PASSWORD;
     }
     /* add and certify userid */
-    if (handle->ffi->context.profile.hash_level(
-          hash_alg, handle->ffi->context.time(), rnp::SecurityAction::SignKey) <
-        rnp::SecurityLevel::Default) {
+    if (rnp::check_hash_subject(handle->ffi->context.profile,
+                                hash_alg,
+                                rnp::SecurityAction::SignKey,
+                                rnp::SecurityUsage::SignatureKey,
+                                handle->ffi->context.time())
+          .verdict != rnp::SecurityVerdict::Allow) {
         FFI_LOG(handle->ffi, "Refusing to certify userid with weak hash algorithm");
         return RNP_ERROR_SIG_WEAK_HASH;
     }
-    if (handle->ffi->context.profile.level(rnp::FeatureType::PublicKey,
-                                           secret_key->alg(),
-                                           handle->ffi->context.time(),
-                                           rnp::SecurityAction::SignKey) <
-        rnp::SecurityLevel::Default) {
-        FFI_LOG(handle->ffi, "Refusing to certify userid with deprecated/disallowed key alg");
-        return RNP_ERROR_DEPRECATED_ALGORITHM;
+    {
+        uint32_t bits = 0;
+        if (secret_key->material()) {
+            bits = static_cast<uint32_t>(secret_key->material()->bits());
+        }
+        if (rnp::check_public_key_subject(handle->ffi->context.profile,
+                                          secret_key->alg(),
+                                          bits,
+                                          secret_key->curve(),
+                                          static_cast<uint8_t>(secret_key->version()),
+                                          rnp::SecurityAction::SignKey,
+                                          handle->ffi->context.time()) !=
+            rnp::SecurityVerdict::Allow) {
+            FFI_LOG(handle->ffi,
+                    "Refusing to certify userid with deprecated/disallowed key alg");
+            return RNP_ERROR_DEPRECATED_ALGORITHM;
+        }
     }
     secret_key->add_uid_cert(
       info, hash_alg, handle->ffi->context, public_key, &handle->ffi->pass_provider);
@@ -8230,15 +8784,29 @@ try {
     }
     auto &profile = sig->ffi->context.profile;
     auto  now = sig->ffi->context.time();
-    if (profile.level(
-          rnp::FeatureType::PublicKey, signer->alg(), now, rnp::SecurityAction::SignKey) <
-        rnp::SecurityLevel::Default) {
-        FFI_LOG(sig->ffi,
-                "Refusing to create key signature with deprecated/disallowed key alg");
-        return RNP_ERROR_DEPRECATED_ALGORITHM;
+    {
+        uint32_t bits = 0;
+        if (signer->material()) {
+            bits = static_cast<uint32_t>(signer->material()->bits());
+        }
+        if (rnp::check_public_key_subject(profile,
+                                          signer->alg(),
+                                          bits,
+                                          signer->curve(),
+                                          static_cast<uint8_t>(signer->version()),
+                                          rnp::SecurityAction::SignKey,
+                                          now) != rnp::SecurityVerdict::Allow) {
+            FFI_LOG(sig->ffi,
+                    "Refusing to create key signature with deprecated/disallowed key alg");
+            return RNP_ERROR_DEPRECATED_ALGORITHM;
+        }
     }
-    if (profile.hash_level(sigpkt.halg, now, rnp::SecurityAction::SignKey) <
-        rnp::SecurityLevel::Default) {
+    if (rnp::check_hash_subject(profile,
+                                sigpkt.halg,
+                                rnp::SecurityAction::SignKey,
+                                rnp::SecurityUsage::SignatureKey,
+                                now)
+          .verdict != rnp::SecurityVerdict::Allow) {
         FFI_LOG(sig->ffi, "Refusing to create key signature with weak hash algorithm");
         return RNP_ERROR_SIG_WEAK_HASH;
     }

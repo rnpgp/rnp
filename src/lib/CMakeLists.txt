@@ -684,6 +684,7 @@ add_library(librnp-obj OBJECT
   # other sources
   sec_profile.cpp
   sec_policy.cpp
+  sec_strength.cpp
   fingerprint.cpp
   key-provider.cpp
   logging.cpp

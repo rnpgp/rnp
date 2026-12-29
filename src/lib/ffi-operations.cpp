@@ -30,6 +30,7 @@
 #include "ffi-priv-types.h"
 #include "crypto/alg_registry.h"
 #include "logging.h"
+#include "key_material.hpp"
 #include "utils.h"
 
 #define FFI_LOG(ffi, ...)                       \
@@ -100,12 +101,23 @@ resolve_signers(rnp_ffi_t                                  ffi,
             return RNP_ERROR_SIGNING_FAILED;
         }
         /* Re-check the signer key algorithm at execute time so rules added
-         * after add_signature cannot bypass the active profile. */
-        if (ffi->context.profile.level(rnp::FeatureType::PublicKey,
-                                       sinfo.key->alg(),
-                                       ffi->context.time(),
-                                       rnp::SecurityAction::SignData) <
-            rnp::SecurityLevel::Default) {
+         * after add_signature cannot bypass the active profile. Creation
+         * actions refuse both warn and deny unless an override allows the
+         * subject (RFC 9580: do not emit weak output because a peer asked). */
+        const uint64_t now = ffi->context.time();
+        uint32_t       bits = 0;
+        if (sinfo.key->material()) {
+            bits = static_cast<uint32_t>(sinfo.key->material()->bits());
+        }
+        rnp::SecurityVerdict pk_verdict =
+          rnp::check_public_key_subject(ffi->context.profile,
+                                        sinfo.key->alg(),
+                                        bits,
+                                        sinfo.key->curve(),
+                                        static_cast<uint8_t>(sinfo.key->version()),
+                                        rnp::SecurityAction::SignData,
+                                        now);
+        if (pk_verdict != rnp::SecurityVerdict::Allow) {
             const char *alg_name = rnp::registry::pk_name_by_id(sinfo.key->alg());
             FFI_LOG(
               sigffi,
@@ -114,9 +126,12 @@ resolve_signers(rnp_ffi_t                                  ffi,
             return RNP_ERROR_DEPRECATED_ALGORITHM;
         }
         /* Refuse weak hash algorithms unless enabled by the security profile. */
-        if (ffi->context.profile.hash_level(
-              sinfo.halg, ffi->context.time(), rnp::SecurityAction::SignData) <
-            rnp::SecurityLevel::Default) {
+        rnp::SecurityDecision hd = rnp::check_hash_subject(ffi->context.profile,
+                                                           sinfo.halg,
+                                                           rnp::SecurityAction::SignData,
+                                                           rnp::SecurityUsage::SignatureData,
+                                                           now);
+        if (hd.verdict != rnp::SecurityVerdict::Allow) {
             const char *hash_name =
               rnp::registry::display_name(rnp::registry::AlgType::Hash, (unsigned) sinfo.halg);
             FFI_LOG(sigffi,
@@ -201,39 +216,103 @@ EncryptRequest::prepare(rnp_ffi_t ffi, rnp_ctx_t &ctx)
     if (!ealg_explicit) {
         ctx.derive_ealg();
     }
-    if (ffi->context.profile.level(rnp::FeatureType::Cipher,
-                                   ctx.ealg,
-                                   ffi->context.time(),
-                                   rnp::SecurityAction::Encrypt) <
-        rnp::SecurityLevel::Default) {
+    const uint64_t now = ffi->context.time();
+    if (rnp::check_cipher_subject(
+          ffi->context.profile, ctx.ealg, rnp::SecurityAction::Encrypt, now)
+          .verdict != rnp::SecurityVerdict::Allow) {
         FFI_LOG(ffi, "Refusing to encrypt with deprecated/disallowed cipher");
         return RNP_ERROR_BAD_PARAMETERS;
     }
     for (const auto &pass : ctx.passwords) {
-        if (ffi->context.profile.level(rnp::FeatureType::Cipher,
-                                       pass.s2k_cipher,
-                                       ffi->context.time(),
-                                       rnp::SecurityAction::Encrypt) <
-            rnp::SecurityLevel::Default) {
+        if (rnp::check_cipher_subject(
+              ffi->context.profile, pass.s2k_cipher, rnp::SecurityAction::Encrypt, now)
+              .verdict != rnp::SecurityVerdict::Allow) {
             FFI_LOG(ffi, "Refusing to encrypt SKESK with deprecated/disallowed cipher");
             return RNP_ERROR_BAD_PARAMETERS;
         }
-        if (ffi->context.profile.hash_level(
-              pass.s2k.hash_alg, ffi->context.time(), rnp::SecurityAction::Encrypt) <
-            rnp::SecurityLevel::Default) {
+        if (rnp::check_hash_subject(ffi->context.profile,
+                                    pass.s2k.hash_alg,
+                                    rnp::SecurityAction::Encrypt,
+                                    rnp::SecurityUsage::S2kKdf,
+                                    now)
+              .verdict != rnp::SecurityVerdict::Allow) {
             FFI_LOG(ffi, "Refusing to encrypt SKESK with deprecated/disallowed hash");
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+        /* Evaluate the S2K parameters as a subject too (type, iterations). */
+        rnp::SecuritySubject s2k_subject;
+        s2k_subject.type = rnp::FeatureType::S2k;
+        s2k_subject.action = rnp::SecurityAction::Encrypt;
+        s2k_subject.s2k_type = static_cast<uint8_t>(pass.s2k.specifier);
+        if (pass.s2k.specifier == PGP_S2KS_ITERATED_AND_SALTED) {
+            s2k_subject.s2k_iterations = pgp_s2k_decode_iterations(pass.s2k.iterations);
+        }
+        if (ffi->context.profile.check(s2k_subject, now).verdict !=
+            rnp::SecurityVerdict::Allow) {
+            FFI_LOG(ffi, "Refusing to encrypt SKESK with disallowed S2K parameters");
             return RNP_ERROR_BAD_PARAMETERS;
         }
     }
     /* Validate all recipients before any output is produced. */
     for (auto *recipient : ctx.recipients) {
-        if (ffi->context.profile.level(rnp::FeatureType::PublicKey,
-                                       recipient->alg(),
-                                       ffi->context.time(),
-                                       rnp::SecurityAction::Encrypt) <
-            rnp::SecurityLevel::Default) {
+        uint32_t bits = 0;
+        if (recipient->material()) {
+            bits = static_cast<uint32_t>(recipient->material()->bits());
+        }
+        rnp::SecurityVerdict rv =
+          rnp::check_public_key_subject(ffi->context.profile,
+                                        recipient->alg(),
+                                        bits,
+                                        recipient->curve(),
+                                        static_cast<uint8_t>(recipient->version()),
+                                        rnp::SecurityAction::Encrypt,
+                                        now);
+        if (rv != rnp::SecurityVerdict::Allow) {
             FFI_LOG(ffi, "Refusing to encrypt to deprecated/disallowed recipient key");
             return RNP_ERROR_DEPRECATED_ALGORITHM;
+        }
+        /* ECDH KDF hash use. */
+        if (recipient->alg() == PGP_PKA_ECDH) {
+            auto *ecdh = dynamic_cast<pgp::ECDHKeyMaterial *>(recipient->material());
+            if (ecdh && ecdh->kdf_hash_alg()) {
+                rnp::SecuritySubject kdf_subject;
+                kdf_subject.type = rnp::FeatureType::Hash;
+                kdf_subject.feature = static_cast<int>(ecdh->kdf_hash_alg());
+                kdf_subject.usage = rnp::SecurityUsage::EcdhKdf;
+                kdf_subject.action = rnp::SecurityAction::Encrypt;
+                if (ffi->context.profile.check(kdf_subject, now).verdict !=
+                    rnp::SecurityVerdict::Allow) {
+                    FFI_LOG(ffi, "Refusing to encrypt with a disallowed ECDH KDF hash");
+                    return RNP_ERROR_DEPRECATED_ALGORITHM;
+                }
+            }
+        }
+    }
+    /* Container/integrity subjects for creation. */
+    {
+        rnp::SecuritySubject integrity_subject;
+        integrity_subject.type = rnp::FeatureType::Integrity;
+        integrity_subject.action = rnp::SecurityAction::Encrypt;
+        if (ctx.aalg != PGP_AEAD_NONE) {
+            rnp::SecuritySubject aead_subject;
+            aead_subject.type = rnp::FeatureType::Aead;
+            aead_subject.feature = static_cast<int>(ctx.aalg);
+            aead_subject.action = rnp::SecurityAction::Encrypt;
+            if (ffi->context.profile.check(aead_subject, now).verdict !=
+                rnp::SecurityVerdict::Allow) {
+                FFI_LOG(ffi, "Refusing to encrypt with a disallowed AEAD mode");
+                return RNP_ERROR_BAD_PARAMETERS;
+            }
+            integrity_subject.integrity = rnp::IntegrityMode::Aead;
+            integrity_subject.seipd_version = 2;
+        } else {
+            integrity_subject.integrity = rnp::IntegrityMode::Mdc;
+            integrity_subject.seipd_version = 1;
+        }
+        if (ffi->context.profile.check(integrity_subject, now).verdict !=
+            rnp::SecurityVerdict::Allow) {
+            FFI_LOG(ffi, "Refusing to encrypt with a disallowed integrity mode");
+            return RNP_ERROR_BAD_PARAMETERS;
         }
     }
     ctx.external_signer.cb = ffi->external_signer_cb;
@@ -275,6 +354,21 @@ VerifyRequest::apply(rnp_ctx_t &ctx) const
 {
     ctx.detached = detached;
     ctx.allow_unprotected = allow_unprotected;
+    if (allow_unprotected) {
+        /* Compile the allow_unprotected flag into an operation-scoped
+         * override rule so the same policy engine decides. */
+        rnp::SecurityRule rule(rnp::FeatureType::Integrity,
+                               -1,
+                               rnp::SecurityLevel::Default,
+                               0,
+                               rnp::SecurityAction::Decrypt);
+        rule.verdict = rnp::SecurityVerdict::Allow;
+        rule.override = true;
+        rule.integrity = rnp::IntegrityMode::None;
+        rule.origin = rnp::RuleOrigin::Environment;
+        rule.source = "RNP_VERIFY_ALLOW_UNPROTECTED";
+        ctx.security_extra_rules.push_back(rule);
+    }
     ctx.authenticated_output = authenticated_output;
     ctx.max_decompressed = max_decompressed;
     ctx.max_auth_output = max_auth_output;
