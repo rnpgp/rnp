@@ -314,4 +314,3 @@
     "argv": ["--policy-file", "policy.json", "--explain-policy", "--operation", "verify", "--algorithm", "SHA1", "--subject-created", "1500000000", "--current-time", "1800000000"]
   }
 ]
-
