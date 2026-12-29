@@ -25,8 +25,8 @@
  */
 
 #include <rnp/rnp.h>
-#include "rnp_tests.h"
-#include "support.h"
+#include "../rnp_tests.h"
+#include "../support.h"
 #include "librepgp/stream-common.h"
 #include "librepgp/stream-packet.h"
 
