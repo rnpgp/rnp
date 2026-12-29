@@ -1103,21 +1103,26 @@ load_environment_security_policies(SecurityProfile &profile)
 {
     last_policy_error.clear();
 
-    auto load_file_layer = [&](const std::string &raw_path, RuleOrigin origin) {
-        std::string path = trim_copy(raw_path);
-        if (path.empty()) {
-            return;
-        }
-        ParsedSecurityPolicy parsed;
-        std::string          error;
-        rnp_result_t         ret = load_security_policy_file(path, origin, parsed, error);
-        if (ret) {
-            last_policy_error = error;
-            RNP_LOG("%s", error.c_str());
-            throw rnp_exception(static_cast<rnp_result_t>(ret), error);
-        }
-        apply_parsed_security_policy(profile, parsed);
-    };
+    auto load_file_layer =
+      [&](const std::string &raw_path, RuleOrigin origin, bool optional = false) {
+          std::string path = trim_copy(raw_path);
+          if (path.empty()) {
+              return;
+          }
+          ParsedSecurityPolicy parsed;
+          std::string          error;
+          rnp_result_t         ret = load_security_policy_file(path, origin, parsed, error);
+          if (ret) {
+              if (optional && (ret == RNP_ERROR_READ) &&
+                  (error.rfind("cannot open policy file", 0) == 0)) {
+                  return;
+              }
+              last_policy_error = error;
+              RNP_LOG("%s", error.c_str());
+              throw rnp_exception(static_cast<rnp_result_t>(ret), error);
+          }
+          apply_parsed_security_policy(profile, parsed);
+      };
 
     /* Layer 1: system-wide policy file. RNP_SYSTEM_SECURITY_POLICY_FILE
      * overrides the compiled default path for tests and non-standard
@@ -1126,9 +1131,8 @@ load_environment_security_policies(SecurityProfile &profile)
     if (getenv_utf8("RNP_SYSTEM_SECURITY_POLICY_FILE", system_path) &&
         !trim_copy(system_path).empty()) {
         load_file_layer(system_path, RuleOrigin::System);
-    } else if (FILE *fp = rnp_fopen("/etc/rnp/security-policy.json", "rb")) {
-        fclose(fp);
-        load_file_layer("/etc/rnp/security-policy.json", RuleOrigin::System);
+    } else {
+        load_file_layer("/etc/rnp/security-policy.json", RuleOrigin::System, true);
     }
 
     /* Layer 2: per-user policy file. */
@@ -1147,14 +1151,7 @@ load_environment_security_policies(SecurityProfile &profile)
             }
         }
         if (!user_path.empty()) {
-            /* The path comes from the user's configuration environment
-             * variables: it is configuration, not untrusted message data; the
-             * warning is suppressed. */
-            // codeql[cpp/path-injection]
-            if (FILE *fp = rnp_fopen(user_path.c_str(), "rb")) {
-                fclose(fp);
-                load_file_layer(user_path, RuleOrigin::System);
-            }
+            load_file_layer(user_path, RuleOrigin::System, true);
         }
     }
 
