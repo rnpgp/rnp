@@ -553,6 +553,7 @@ rnp_ffi_st::rnp_ffi_st(rnp::KeyFormat pub_fmt, rnp::KeyFormat sec_fmt)
     key_provider.userdata = this;
     pass_provider.callback = rnp_password_cb_bounce;
     pass_provider.userdata = this;
+    max_threads = rnp::default_max_threads();
 }
 
 rnp::RNG &
@@ -616,6 +617,28 @@ try {
     if (ffi) {
         delete ffi;
     }
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_ffi_set_max_threads(rnp_ffi_t ffi, size_t max_threads)
+try {
+    if (!ffi) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    ffi->max_threads = rnp::normalize_max_threads(max_threads);
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_ffi_get_max_threads(rnp_ffi_t ffi, size_t *max_threads)
+try {
+    if (!ffi || !max_threads) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    *max_threads = ffi->max_threads;
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -3921,6 +3944,7 @@ try {
     result.receipt.reset();
 
     rnp_ctx_t ctx(op->ffi->context, op->ffi->key_provider, op->ffi->pass_provider);
+    ctx.max_threads = op->ffi->max_threads;
     ret = op->request().prepare(op->ffi, ctx);
     if (ret) {
         /* Validation failed before execution consumed the streams, so the
@@ -4226,6 +4250,7 @@ try {
     result.receipt.reset();
 
     rnp_ctx_t ctx(op->ffi->context, op->ffi->key_provider, op->ffi->pass_provider);
+    ctx.max_threads = op->ffi->max_threads;
     ret = op->request().prepare(op->ffi, ctx);
     if (ret) {
         /* Validation failed before execution consumed the streams, so the
@@ -4412,9 +4437,15 @@ rnp_verify_on_recipients(const std::vector<pgp_pk_sesskey_t> &recipients,
 }
 
 static void
-rnp_verify_on_decryption_start(pgp_pk_sesskey_t *pubenc, pgp_sk_sesskey_t *symenc, void *param)
+rnp_verify_on_decryption_start(pgp_pk_sesskey_t *pubenc,
+                               pgp_sk_sesskey_t *symenc,
+                               rnp::Key *        key,
+                               void *            param)
 {
     rnp_op_verify_t op = (rnp_op_verify_t) param;
+    if (key && op->decrypt_kparam) {
+        op->decrypt_kparam->last = key;
+    }
     /* store only top-level encrypted stream info */
     if (op->result().encrypted_layers > 1) {
         return;
@@ -4675,6 +4706,7 @@ try {
     result.receipt.reset();
 
     rnp_ctx_t ctx(op->ffi->context, op->ffi->key_provider, op->ffi->pass_provider);
+    ctx.max_threads = op->ffi->max_threads;
     op->request().apply(ctx);
     ctx.external_decryptor.cb = op->ffi->external_decryptor_cb;
     ctx.external_decryptor.app_ctx = op->ffi->external_decryptor_ctx;
@@ -4686,6 +4718,7 @@ try {
     rnp_decryption_kp_param_t kparam(op);
     rnp::KeyProvider          kprov(
       ffi_decrypt_key_provider, &kparam, ffi_decrypt_hidden_search_finished);
+    op->decrypt_kparam = &kparam;
 
     handler.key_provider = &kprov;
     handler.on_signatures = rnp_op_verify_on_signatures;
@@ -4714,6 +4747,7 @@ try {
         op->digest_source = op->detached_input ? &detached_src : nullptr;
         op->digest_dest = op->output ? &output_dst : nullptr;
         ret = process_pgp_source(&handler, input_src.get());
+        op->decrypt_kparam = nullptr;
         op->digest_source = nullptr;
         op->digest_dest = nullptr;
         output_dst.flush();

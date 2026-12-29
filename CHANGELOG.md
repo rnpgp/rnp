@@ -305,6 +305,17 @@
   librnp's link interface (`find_dependency(Threads)` in the CMake package
   config); where threads are unavailable the packets are prepared serially as
   before. (#2834)
+* Decrypting a message with a hidden recipient (an all-zero key ID or an
+  anonymous v6 PKESK) tries the candidate secret keys concurrently on worker
+  threads, committing the results in key ring order and stopping at the first
+  success; candidate keys that are external, on a smartcard or on a PKCS#11
+  token keep the serial path, and key unlocking and the password provider stay
+  on the calling thread. The thread pool size is configurable with the new
+  `rnp_ffi_set_max_threads()` and `rnp_ffi_get_max_threads()` FFI calls or the
+  `RNP_THREADS` environment variable: the default is one thread per available
+  hardware core, capped at `RNP_MAX_THREADS_LIMIT` (16), values of 0 and 1 run
+  serially, and invalid environment values are ignored. The setting also
+  bounds the multi-recipient encryption path. (#2834)
 * Size the AES key-wrap algorithm name buffers so that GCC
   `-Wformat-truncation` does not warn on the `AES-%zu` formatting in the Botan
   backend code.

@@ -113,6 +113,7 @@ struct rnp_ffi_st {
     rnp::KeyProvider          key_provider;
     pgp_password_provider_t   pass_provider;
     rnp::SecurityContext      context;
+    size_t                    max_threads; /* effective thread count, 1 = serial */
 
     rnp_ffi_st(rnp::KeyFormat pub_fmt, rnp::KeyFormat sec_fmt);
     ~rnp_ffi_st();

@@ -27,12 +27,75 @@
 #include <string.h>
 #include <assert.h>
 #include <algorithm>
+#include <cctype>
+#include <thread>
 #include <tuple>
 #include <vector>
 #include "defaults.h"
 #include "utils.h"
 #include "stream-ctx.h"
 #include "crypto/symmetric.h"
+
+namespace rnp {
+
+/* Parse a decimal RNP_THREADS value. Leading and trailing whitespace is ignored;
+ * an empty value or anything which is not a sequence of decimal digits is
+ * rejected. Values larger than MAX_THREADS_CAP are kept as > cap so the caller
+ * clamps them without overflowing. */
+static bool
+parse_max_threads(const std::string &value, size_t &threads)
+{
+    size_t start = 0;
+    size_t end = value.size();
+    while ((start < end) && std::isspace((unsigned char) value[start])) {
+        start++;
+    }
+    while ((end > start) && std::isspace((unsigned char) value[end - 1])) {
+        end--;
+    }
+    if (start == end) {
+        return false;
+    }
+    size_t result = 0;
+    for (size_t i = start; i < end; i++) {
+        unsigned char c = value[i];
+        if (!std::isdigit(c)) {
+            return false;
+        }
+        if (result <= MAX_THREADS_CAP) {
+            result = result * 10 + (c - '0');
+        }
+    }
+    threads = result;
+    return true;
+}
+
+size_t
+normalize_max_threads(size_t requested)
+{
+    if (requested <= 1) {
+        return 1;
+    }
+    return std::min(requested, MAX_THREADS_CAP);
+}
+
+size_t
+default_max_threads()
+{
+    std::string value;
+    if (getenv_utf8("RNP_THREADS", value)) {
+        size_t threads = 0;
+        if (parse_max_threads(value, threads)) {
+            return normalize_max_threads(threads);
+        }
+        if (!value.empty()) {
+            RNP_LOG("invalid RNP_THREADS value '%s', using the default", value.c_str());
+        }
+    }
+    return normalize_max_threads(std::thread::hardware_concurrency());
+}
+
+} // namespace rnp
 
 rnp_result_t
 rnp_ctx_t::add_encryption_password(const std::string &password,

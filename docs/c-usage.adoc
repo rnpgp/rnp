@@ -141,6 +141,21 @@ created from a context, refer to objects owned by that context, so they must als
 from one thread at a time or protected by external synchronization. Applications that
 process data in parallel should create one `rnp_ffi_t` per worker thread.
 
+Within one operation, librnp may use a bounded pool of worker threads: encrypting to
+multiple recipients prepares the recipients' public-key encrypted session key packets
+concurrently, and decrypting a hidden recipient (an all-zero key ID or an anonymous v6
+PKESK) tries the candidate secret keys concurrently. The pool size is configured per
+context with `rnp_ffi_set_max_threads()` and read back with
+`rnp_ffi_get_max_threads()`. Key unlocking, the password provider, and token, PKCS#11 and
+external-key operations always stay on the calling thread.
+
+When the context is created, the initial pool size comes from the `RNP_THREADS`
+environment variable if it holds a decimal number, otherwise it is one thread per
+available hardware core capped at `RNP_MAX_THREADS_LIMIT` (16). Values of `0` and `1`
+run all operations serially on the calling thread, values above the cap are clamped, and
+an invalid value is ignored. `rnp_ffi_set_max_threads()` overrides the environment value
+for that context.
+
 == Logging
 
 Library diagnostic messages go to `stderr` by default. An application can redirect them

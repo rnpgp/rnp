@@ -11,6 +11,7 @@
 
 #include "bench-utils.hpp"
 
+#include <algorithm>
 #include <cstring>
 
 namespace rnp_bench {
@@ -271,6 +272,143 @@ BENCHMARK_DEFINE_F(MultiRecipientBench, Encrypt)
 
 static const bool multi_registered = [] {
     BENCHMARK_REGISTER_F(MultiRecipientBench, Encrypt)->Arg(1)->Arg(16)->Arg(64)->Arg(256);
+    return true;
+}();
+
+/* Key ID of the encryption subkey selected for a generated primary key, as
+ * raw bytes. */
+static std::vector<uint8_t>
+encryption_subkey_keyid(rnp_key_handle_t primary)
+{
+    rnp_key_handle_t sub = NULL;
+    check(rnp_key_get_subkey_at(primary, 0, &sub), "rnp_key_get_subkey_at");
+    char *hex = NULL;
+    check(rnp_key_get_keyid(sub, &hex), "rnp_key_get_keyid");
+    std::vector<uint8_t> keyid;
+    for (size_t i = 0; hex[i] && hex[i + 1]; i += 2) {
+        auto nibble = [](char c) -> uint8_t {
+            if ((c >= '0') && (c <= '9')) {
+                return static_cast<uint8_t>(c - '0');
+            }
+            if ((c >= 'a') && (c <= 'f')) {
+                return static_cast<uint8_t>(c - 'a' + 10);
+            }
+            if ((c >= 'A') && (c <= 'F')) {
+                return static_cast<uint8_t>(c - 'A' + 10);
+            }
+            throw std::runtime_error("invalid key id");
+        };
+        keyid.push_back(static_cast<uint8_t>((nibble(hex[i]) << 4) | nibble(hex[i + 1])));
+    }
+    rnp_buffer_destroy(hex);
+    check(rnp_key_handle_destroy(sub), "rnp_key_handle_destroy");
+    return keyid;
+}
+
+/* Turn the first PKESK of a single-recipient message into a hidden-recipient
+ * PKESK by zeroing the stored recipient key ID. The key ID appears only in the
+ * leading PKESK packet of a message we just generated. */
+static void
+make_hidden_recipient(std::vector<uint8_t> &msg, const std::vector<uint8_t> &keyid)
+{
+    const size_t limit = std::min<size_t>(msg.size(), 512);
+    for (size_t i = 0; i + keyid.size() <= limit; i++) {
+        if (std::equal(keyid.begin(), keyid.end(), msg.begin() + i)) {
+            std::fill(msg.begin() + i, msg.begin() + i + keyid.size(), 0);
+            return;
+        }
+    }
+    throw std::runtime_error("recipient key id not found in the PKESK");
+}
+
+/* Decrypt a 1 MiB message whose single recipient is hidden, with N secret keys
+ * loaded: the hidden search tries the candidate keys before the payload is
+ * decrypted, and the matching key is the last one in the key ring. */
+class HiddenRecipientBench : public benchmark::Fixture {
+  public:
+    void
+    SetUp(const benchmark::State &state)
+    {
+        ffi_.reset(new Ffi());
+        count_ = state.range(0);
+        const auto &payload = payload_1mib();
+        for (int i = 0; i < count_; i++) {
+            rnp_key_handle_t key = generate_primary(ffi_->handle, "ECDSA", 0, "NIST P-256");
+            generate_subkey(ffi_->handle, key, "ECDH", "NIST P-256");
+            keys_.push_back(key);
+        }
+        std::vector<uint8_t> keyid = encryption_subkey_keyid(keys_.back());
+
+        rnp_input_t      input = memory_input(payload.data(), payload.size());
+        rnp_output_t     output = memory_output();
+        rnp_op_encrypt_t op = NULL;
+        check(rnp_op_encrypt_create(&op, ffi_->handle, input, output),
+              "rnp_op_encrypt_create");
+        check(rnp_op_encrypt_add_recipient(op, keys_.back()), "rnp_op_encrypt_add_recipient");
+        check(rnp_op_encrypt_execute(op), "rnp_op_encrypt_execute");
+        check(rnp_op_encrypt_destroy(op), "rnp_op_encrypt_destroy");
+        check(rnp_input_destroy(input), "rnp_input_destroy");
+
+        uint8_t *buf = NULL;
+        size_t   len = 0;
+        check(rnp_output_memory_get_buf(output, &buf, &len, true),
+              "rnp_output_memory_get_buf");
+        cipher_.assign(buf, buf + len);
+        rnp_buffer_destroy(buf);
+        check(rnp_output_destroy(output), "rnp_output_destroy");
+        make_hidden_recipient(cipher_, keyid);
+    }
+
+    void
+    TearDown(const benchmark::State &)
+    {
+        for (auto *key : keys_) {
+            rnp_key_handle_destroy(key);
+        }
+        keys_.clear();
+        cipher_.clear();
+        ffi_.reset();
+    }
+
+    Ffi *
+    ffi() const
+    {
+        return ffi_.get();
+    }
+    const std::vector<uint8_t> &
+    cipher() const
+    {
+        return cipher_;
+    }
+
+  private:
+    std::unique_ptr<Ffi>          ffi_;
+    std::vector<rnp_key_handle_t> keys_;
+    std::vector<uint8_t>          cipher_;
+    int                           count_{0};
+};
+
+BENCHMARK_DEFINE_F(HiddenRecipientBench, Decrypt)
+(benchmark::State &state)
+{
+    state.SetLabel(std::to_string(state.range(0)) + " ECDH keys");
+    for (auto _ : state) {
+        rnp_input_t     input = memory_input(cipher().data(), cipher().size());
+        rnp_output_t    output = memory_output();
+        rnp_op_verify_t verify = NULL;
+        check(rnp_op_verify_create(&verify, ffi()->handle, input, output),
+              "rnp_op_verify_create");
+        check(rnp_op_verify_set_flags(verify, RNP_VERIFY_ALLOW_HIDDEN_RECIPIENT),
+              "rnp_op_verify_set_flags");
+        check(rnp_op_verify_execute(verify), "rnp_op_verify_execute");
+        check(rnp_op_verify_destroy(verify), "rnp_op_verify_destroy");
+        check(rnp_input_destroy(input), "rnp_input_destroy");
+        check(rnp_output_destroy(output), "rnp_output_destroy");
+    }
+}
+
+static const bool hidden_registered = [] {
+    BENCHMARK_REGISTER_F(HiddenRecipientBench, Decrypt)->Arg(1)->Arg(16)->Arg(64);
     return true;
 }();
 

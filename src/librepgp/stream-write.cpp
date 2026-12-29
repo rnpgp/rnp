@@ -823,8 +823,8 @@ encrypted_prepare_pkesks(rnp_ctx_t &                    ctx,
         }
     }
 #endif
-    unsigned hw = std::thread::hardware_concurrency();
-    size_t   nthreads = serial ? 1 : std::min<size_t>(count, hw ? hw : 1);
+    size_t max_threads = rnp::normalize_max_threads(ctx.max_threads);
+    size_t nthreads = serial ? 1 : std::min(count, max_threads);
     /* below a handful of recipients the thread start-up costs more than it saves */
     if ((count < 4) || (nthreads < 2)) {
         nthreads = 1;

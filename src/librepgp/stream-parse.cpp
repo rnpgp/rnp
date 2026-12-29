@@ -32,6 +32,13 @@
 #include <string>
 #include <vector>
 #include <iterator>
+#include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <exception>
+#include <mutex>
+#include <system_error>
+#include <thread>
 #include <time.h>
 #include <cinttypes>
 #include <cassert>
@@ -2244,29 +2251,81 @@ encrypted_decrypt_external(const rnp::Key &                seckey,
     return RNP_SUCCESS;
 }
 
-static bool
-encrypted_try_key(pgp_source_encrypted_param_t *  param,
-                  pgp_pk_sesskey_t &              sesskey,
-                  rnp::Key &                      seckey,
-                  rnp::SecurityContext &          ctx,
-                  const rnp_external_decryptor_t &decryptor,
-                  const pgp_password_provider_t & password_provider,
-                  rnp_result_t *                  keyerr)
+/* Everything a session-key decryption attempt needs besides the candidate key and
+ * the PKESK: the values which would otherwise be read from the shared encrypted
+ * source state. Copied before worker threads start, so the concurrent trial only
+ * touches its own PKESK copy, the key material and thread-safe process state. */
+struct encrypted_key_try_env {
+    rnp::SecurityContext &          sec_ctx;
+    const rnp_external_decryptor_t &decryptor;
+    const pgp_password_provider_t & password_provider;
+    rnp::AuthType                   auth_type;
+    pgp_symm_alg_t                  aead_ealg;
+    bool                            v2_seipd;
+
+    encrypted_key_try_env(rnp::SecurityContext &          sctx,
+                          const rnp_external_decryptor_t &decryptor,
+                          const pgp_password_provider_t & password_provider,
+                          rnp::AuthType                   auth_type,
+                          pgp_symm_alg_t                  aead_ealg,
+                          bool                            v2_seipd)
+        : sec_ctx(sctx), decryptor(decryptor), password_provider(password_provider),
+          auth_type(auth_type), aead_ealg(aead_ealg), v2_seipd(v2_seipd)
+    {
+    }
+};
+
+static encrypted_key_try_env
+encrypted_key_env_from_param(pgp_source_encrypted_param_t &  param,
+                             rnp::SecurityContext &          ctx,
+                             const rnp_external_decryptor_t &decryptor,
+                             const pgp_password_provider_t & password_provider)
 {
+#if defined(ENABLE_CRYPTO_REFRESH)
+    bool v2_seipd = param.is_v2_seipd();
+#else
+    bool v2_seipd = false;
+#endif
+    return encrypted_key_try_env(
+      ctx, decryptor, password_provider, param.auth_type, param.aead_hdr.ealg, v2_seipd);
+}
+
+/* Outcome of decrypting one PKESK with one candidate key. `key` and `salg` are
+ * only valid when `decrypted` is set; starting the stream cipher in `param` is
+ * done separately by encrypted_commit_session_key() on the calling thread. */
+struct encrypted_key_trial_t {
+    rnp::secure_bytes  key;                  /* decrypted session key */
+    pgp_symm_alg_t     salg{PGP_SA_UNKNOWN}; /* session key cipher algorithm */
+    rnp_result_t       keyerr{RNP_SUCCESS};  /* BAD_PASSWORD or KEY_ON_TOKEN */
+    bool               decrypted{false};     /* key decrypted, checksum matched */
+    bool               done{false};          /* result is available (worker pool) */
+    std::exception_ptr exception;            /* error thrown by the trial */
+};
+
+static bool
+encrypted_decrypt_session_key(const encrypted_key_try_env &env,
+                              pgp_pk_sesskey_t             sesskey,
+                              rnp::Key &                   seckey,
+                              encrypted_key_trial_t &      trial)
+{
+    trial.keyerr = RNP_SUCCESS;
+    trial.decrypted = false;
     auto encmaterial = sesskey.parse_material();
     if (!encmaterial || !seckey.material()) {
         RNP_LOG("Decryption failed");
         return false;
     }
-    seckey.material()->validate(ctx, false);
+    seckey.material()->validate(env.sec_ctx, false);
     if (!seckey.material()->valid()) {
         /* LCOV_EXCL_START */
         RNP_LOG("Attempt to decrypt using the key with invalid material.");
         return false;
         /* LCOV_EXCL_END */
     }
-    if (ctx.profile.level(
-          rnp::FeatureType::PublicKey, sesskey.alg, ctx.time(), rnp::SecurityAction::Decrypt) <
+    if (env.sec_ctx.profile.level(rnp::FeatureType::PublicKey,
+                                  sesskey.alg,
+                                  env.sec_ctx.time(),
+                                  rnp::SecurityAction::Decrypt) <
         rnp::SecurityLevel::Default) {
         RNP_LOG("Public key algorithm is disallowed for decryption by the security profile");
         return false;
@@ -2277,8 +2336,8 @@ encrypted_try_key(pgp_source_encrypted_param_t *  param,
         - The payload following any v6 PKESK or v6 SKESK packet MUST be a v2 SEIPD.
         - implementations MUST NOT precede a v2 SEIPD payload with either v3 PKESK or v4
        SKESK packets. */
-    if ((param->is_v2_seipd() && (sesskey.version != PGP_PKSK_V6)) ||
-        (param->auth_type == rnp::AuthType::MDC && (sesskey.version != PGP_PKSK_V3))) {
+    if ((env.v2_seipd && (sesskey.version != PGP_PKSK_V6)) ||
+        (env.auth_type == rnp::AuthType::MDC && (sesskey.version != PGP_PKSK_V3))) {
         RNP_LOG("Attempt to mix SEIPD v1 with PKESK v6 or SEIPD v2 with PKESK v3");
         return false;
     }
@@ -2305,21 +2364,21 @@ encrypted_try_key(pgp_source_encrypted_param_t *  param,
     rnp_result_t err;
     if (seckey.external()) {
         /* the private-key operation is delegated to the external decryptor callback */
-        err = encrypted_decrypt_external(seckey, sesskey, *encmaterial, decryptor, decbuf);
+        err = encrypted_decrypt_external(seckey, sesskey, *encmaterial, env.decryptor, decbuf);
     } else if (seckey.is_on_token()) {
         /* the private-key operation is performed by the PC/SC smartcard driver */
         err = rnp::smartcard::decrypt_session_key(
-          seckey, sesskey, *encmaterial, password_provider, decbuf);
+          seckey, sesskey, *encmaterial, env.password_provider, decbuf);
     } else if (seckey.has_pkcs11()) {
         /* the private-key operation is performed by the PKCS#11 token */
         err = rnp::pkcs11::decrypt_session_key(
-          seckey, sesskey, *encmaterial, password_provider, decbuf);
+          seckey, sesskey, *encmaterial, env.password_provider, decbuf);
     } else {
-        err = seckey.material()->decrypt(ctx, decbuf, *encmaterial);
+        err = seckey.material()->decrypt(env.sec_ctx, decbuf, *encmaterial);
     }
     if (err) {
-        if (keyerr && ((err == RNP_ERROR_BAD_PASSWORD) || (err == RNP_ERROR_KEY_ON_TOKEN))) {
-            *keyerr = err;
+        if ((err == RNP_ERROR_BAD_PASSWORD) || (err == RNP_ERROR_KEY_ON_TOKEN)) {
+            trial.keyerr = err;
         }
         return false;
     }
@@ -2345,7 +2404,7 @@ encrypted_try_key(pgp_source_encrypted_param_t *  param,
     }
 #if defined(ENABLE_CRYPTO_REFRESH)
     else if (sesskey.version == PGP_PKSK_V6) { // V6 PKESK
-        keylen = pgp_key_size(param->aead_hdr.ealg);
+        keylen = pgp_key_size(env.aead_ealg);
     }
 #endif
     /* Check checksum if there is one */
@@ -2361,11 +2420,32 @@ encrypted_try_key(pgp_source_encrypted_param_t *  param,
 #if defined(ENABLE_CRYPTO_REFRESH)
     if (sesskey.version == PGP_PKSK_V6) { // PGP_PKSK_V6
         /* The cipher id is not inside the v6 PKESK. It comes from the v2 SEIPD. */
-        if (!encrypted_start_aead(param, param->aead_hdr.ealg, decbuf.data())) {
+        trial.salg = env.aead_ealg;
+    } else
+#endif
+    {
+        trial.salg = sesskey.salg;
+    }
+    trial.key = std::move(decbuf);
+    trial.decrypted = true;
+    return true;
+}
+
+/* Initialize the stream cipher in `param` with the decrypted session key and record
+ * it in the operation context. Runs on the calling thread. */
+static bool
+encrypted_commit_session_key(pgp_source_encrypted_param_t *param,
+                             const pgp_pk_sesskey_t &      sesskey,
+                             encrypted_key_trial_t &       trial)
+{
+#if defined(ENABLE_CRYPTO_REFRESH)
+    if (sesskey.version == PGP_PKSK_V6) { // PGP_PKSK_V6
+        /* The cipher id is not inside the v6 PKESK. It comes from the v2 SEIPD. */
+        if (!encrypted_start_aead(param, param->aead_hdr.ealg, trial.key.data())) {
             return false;
         }
         param->salg = param->aead_hdr.ealg;
-        record_session_key(param, param->aead_hdr.ealg, decbuf.data(), keylen);
+        record_session_key(param, param->aead_hdr.ealg, trial.key.data(), trial.key.size());
         return true;
     }
 #endif
@@ -2374,16 +2454,36 @@ encrypted_try_key(pgp_source_encrypted_param_t *  param,
     if (param->use_cfb()) {
         /* Decrypt header */
         res = encrypted_decrypt_cfb_header(
-          param, sesskey.salg, decbuf.data(), param->auth_type != rnp::AuthType::MDC);
+          param, trial.salg, trial.key.data(), param->auth_type != rnp::AuthType::MDC);
     } else {
         /* Start AEAD decrypting, assuming we have correct key */
-        res = encrypted_start_aead(param, sesskey.salg, decbuf.data());
+        res = encrypted_start_aead(param, trial.salg, trial.key.data());
     }
     if (res) {
-        param->salg = sesskey.salg;
-        record_session_key(param, sesskey.salg, decbuf.data(), keylen);
+        param->salg = trial.salg;
+        record_session_key(param, trial.salg, trial.key.data(), trial.key.size());
     }
     return res;
+}
+
+static bool
+encrypted_try_key(pgp_source_encrypted_param_t *  param,
+                  pgp_pk_sesskey_t &              sesskey,
+                  rnp::Key &                      seckey,
+                  rnp::SecurityContext &          ctx,
+                  const rnp_external_decryptor_t &decryptor,
+                  const pgp_password_provider_t & password_provider,
+                  rnp_result_t *                  keyerr)
+{
+    auto env = encrypted_key_env_from_param(*param, ctx, decryptor, password_provider);
+    encrypted_key_trial_t trial;
+    if (!encrypted_decrypt_session_key(env, sesskey, seckey, trial)) {
+        if (keyerr && (trial.keyerr != RNP_SUCCESS)) {
+            *keyerr = trial.keyerr;
+        }
+        return false;
+    }
+    return encrypted_commit_session_key(param, sesskey, trial);
 }
 
 /* Total number of S2K derivations which may be spent on the symmetric (password-based)
@@ -2541,7 +2641,7 @@ encrypted_try_password(pgp_source_encrypted_param_t *param, const char *password
         record_session_key(param, param->salg, keybuf.data(), pgp_key_size(param->salg));
         /* inform handler that we used this symenc */
         if (param->handler->on_decryption_start) {
-            param->handler->on_decryption_start(NULL, &skey, param->handler->param);
+            param->handler->on_decryption_start(NULL, &skey, NULL, param->handler->param);
         }
         return 1;
     }
@@ -3039,10 +3139,389 @@ encrypted_read_packet_data(pgp_source_encrypted_param_t *param)
  * PKESK. The FFI decryption key provider additionally bounds the number of keys tried for
  * all the hidden recipients of the operation, as every try costs an S2K derivation. */
 #define MAX_HIDDEN_TRIES 64
+/* Below this many candidate keys the thread start-up costs more than the concurrent
+ * trial saves; mirrors the threshold of the encryption path. */
+#define MIN_HIDDEN_PARALLEL_KEYS 4
 /* Number of password attempts before giving up on a wrong password during
  * symmetric (password-only) decryption. A password provider that returns
  * false (user cancellation) exits the retry loop immediately. */
 #define RNP_PASSWORD_MAX_ATTEMPTS 3
+
+struct hidden_key_entry_t {
+    rnp::Key *   key{};
+    bool         skip{false};
+    bool         special{false}; /* external, smartcard or PKCS#11 key */
+    bool         local{false};   /* local secret key, can be tried concurrently */
+    bool         unlocked{false};
+    bool         unlock_failed{false};
+    bool         tried{false};
+    rnp_result_t keyerr{RNP_SUCCESS};
+    std::unique_ptr<rnp::KeyLocker> locker;
+};
+
+/* Process the collected candidate keys of one hidden PKESK in provider order. When
+ * pre_unlocked is set the local keys were unlocked before the concurrent trial and
+ * must not be unlocked (and prompted for) a second time. */
+static bool
+encrypted_try_hidden_entries(pgp_parse_handler_t *            handler,
+                             pgp_source_encrypted_param_t *   param,
+                             pgp_pk_sesskey_t &               pubenc,
+                             std::vector<hidden_key_entry_t> &entries,
+                             bool                             pre_unlocked,
+                             bool &                           pub_decrypt_tried,
+                             bool &                           token_seen,
+                             rnp_result_t &                   errcode)
+{
+    for (auto &e : entries) {
+        auto *seckey = e.key;
+        if (pre_unlocked) {
+            if (e.skip) {
+                continue;
+            }
+            if (e.unlock_failed) {
+                errcode = RNP_ERROR_BAD_PASSWORD;
+                continue;
+            }
+            if (!e.unlocked) {
+                continue;
+            }
+        } else {
+            if (!seckey->can_encrypt()) {
+                continue;
+            }
+            if (seckey->alg() != pubenc.alg) {
+                continue;
+            }
+            if (!seckey->has_secret() && !seckey->external() && !seckey->is_on_token() &&
+                !seckey->has_pkcs11()) {
+                continue;
+            }
+            if (seckey->is_on_token() && !seckey->external() &&
+                !rnp::smartcard::key_available(*seckey, PGP_OP_DECRYPT)) {
+                token_seen = true;
+                continue;
+            }
+            /* Decrypt key, unless the private-key operation is delegated externally or
+             * performed by a smartcard or PKCS#11 token */
+            if (!seckey->external() && !seckey->is_on_token() && !seckey->has_pkcs11()) {
+                e.locker.reset(new rnp::KeyLocker(*seckey));
+                if (!seckey->unlock(*handler->password_provider, PGP_OP_DECRYPT)) {
+                    errcode = RNP_ERROR_BAD_PASSWORD;
+                    continue;
+                }
+                e.unlocked = true;
+            }
+        }
+        /* Try to initialize the decryption */
+        rnp::LogStop logstop(true);
+        rnp_result_t keyerr = RNP_SUCCESS;
+        pub_decrypt_tried = true;
+        if (encrypted_try_key(param,
+                              pubenc,
+                              *seckey,
+                              handler->ctx->sec_ctx,
+                              handler->ctx->external_decryptor,
+                              *handler->password_provider,
+                              &keyerr)) {
+            if (handler->on_decryption_start) {
+                handler->on_decryption_start(&pubenc, NULL, seckey, handler->param);
+            }
+            return true;
+        }
+        if (keyerr != RNP_SUCCESS) {
+            errcode = keyerr;
+        }
+    }
+    return false;
+}
+
+/* Try the available secret keys against a hidden-recipient PKESK. Candidate keys are
+ * requested from the provider and unlocked on the calling thread, because the password
+ * provider must never be invoked from a worker thread; the unlocked local keys are then
+ * trial-decrypted concurrently, committing the results in provider order so the outcome
+ * matches a serial sweep. Keys that are external, on a smartcard or on a PKCS#11 token
+ * keep the serial path. Guarantees of the caller's hidden-recipient gates (the key
+ * provider's allow_hidden flag and try budgets) are preserved because the keys are
+ * still requested through the provider. */
+static bool
+encrypted_try_hidden_concurrent(pgp_parse_handler_t *         handler,
+                                pgp_source_encrypted_param_t *param,
+                                pgp_pk_sesskey_t &            pubenc,
+                                const rnp::KeySearch &        search,
+                                size_t &                      pubidx,
+                                size_t &                      hidden_tries,
+                                bool &                        hidden_cutoff,
+                                bool &                        pub_decrypt_tried,
+                                bool &                        token_seen,
+                                rnp_result_t &                errcode)
+{
+    std::vector<hidden_key_entry_t> entries;
+    entries.reserve(MAX_HIDDEN_TRIES + 1);
+
+    bool limit_hit = false;
+    for (;;) {
+        auto seckey = handler->key_provider->request_key(search, PGP_OP_DECRYPT, true);
+        if (!seckey) {
+            /* The provider exhausted its keys (or its total try budget) for this PKESK. */
+            break;
+        }
+        entries.emplace_back();
+        entries.back().key = seckey;
+        hidden_tries++;
+        if (hidden_tries >= MAX_HIDDEN_TRIES) {
+            limit_hit = true;
+            break;
+        }
+    }
+
+    size_t local_count = 0;
+    bool   has_special = false;
+    for (auto &e : entries) {
+        auto *key = e.key;
+        if (!key->can_encrypt()) {
+            e.skip = true;
+            continue;
+        }
+        if (key->alg() != pubenc.alg) {
+            e.skip = true;
+            continue;
+        }
+        bool external = key->external();
+        bool token = key->is_on_token();
+        bool pkcs11 = key->has_pkcs11();
+        if (!key->has_secret() && !external && !token && !pkcs11) {
+            e.skip = true;
+            continue;
+        }
+        if (external || token || pkcs11) {
+            e.special = true;
+            has_special = true;
+            continue;
+        }
+        e.local = true;
+        local_count++;
+    }
+
+    size_t max_threads =
+      handler->ctx ? rnp::normalize_max_threads(handler->ctx->max_threads) : 1;
+    auto finish_without_match = [&]() -> bool {
+        if (limit_hit) {
+            pubidx++;
+            hidden_cutoff = true;
+        } else {
+            pubidx++;
+            hidden_tries = 0;
+        }
+        return false;
+    };
+    if ((max_threads < 2) || (local_count < MIN_HIDDEN_PARALLEL_KEYS) || has_special) {
+        if (encrypted_try_hidden_entries(handler,
+                                         param,
+                                         pubenc,
+                                         entries,
+                                         false,
+                                         pub_decrypt_tried,
+                                         token_seen,
+                                         errcode)) {
+            return true;
+        }
+        return finish_without_match();
+    }
+
+    /* Unlock every local candidate on the calling thread, in provider order, so the
+     * password provider and any user prompts stay on this thread. */
+    for (auto &e : entries) {
+        if (!e.local) {
+            continue;
+        }
+        e.locker.reset(new rnp::KeyLocker(*e.key));
+        if (!e.key->unlock(*handler->password_provider, PGP_OP_DECRYPT)) {
+            e.unlock_failed = true;
+            e.locker.reset();
+            continue;
+        }
+        e.unlocked = true;
+    }
+
+    struct hidden_trial_t {
+        size_t           entry{};
+        pgp_pk_sesskey_t sesskey;
+        rnp::Key *       key{};
+    };
+    std::vector<hidden_trial_t> trials;
+    trials.reserve(local_count);
+    for (size_t i = 0; i < entries.size(); i++) {
+        if (!entries[i].unlocked) {
+            continue;
+        }
+        hidden_trial_t trial;
+        trial.entry = i;
+        trial.sesskey = pubenc;
+        trial.key = entries[i].key;
+        trials.push_back(std::move(trial));
+    }
+
+    const size_t                       m = trials.size();
+    std::vector<encrypted_key_trial_t> results(m);
+    std::mutex                         mtx;
+    std::condition_variable            cv;
+    size_t                             next_idx = 0;
+    bool                               stop = false;
+    auto                               env = encrypted_key_env_from_param(*param,
+                                            handler->ctx->sec_ctx,
+                                            handler->ctx->external_decryptor,
+                                            *handler->password_provider);
+
+    auto compute = [&](size_t idx) {
+        encrypted_key_trial_t res;
+        try {
+            rnp::LogStop logstop(true);
+            encrypted_decrypt_session_key(env, trials[idx].sesskey, *trials[idx].key, res);
+        } catch (...) {
+            res = encrypted_key_trial_t();
+            res.exception = std::current_exception();
+        }
+        res.done = true;
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            results[idx] = std::move(res);
+        }
+        cv.notify_all();
+    };
+    auto worker = [&]() {
+        for (;;) {
+            size_t idx;
+            {
+                std::lock_guard<std::mutex> lock(mtx);
+                if (stop || (next_idx >= m)) {
+                    return;
+                }
+                idx = next_idx++;
+            }
+            compute(idx);
+        }
+    };
+
+    std::vector<std::thread> threads;
+    if (m > 1) {
+        size_t workers = std::min(m - 1, max_threads - 1);
+        threads.reserve(workers);
+        for (size_t t = 0; t < workers; t++) {
+            try {
+                threads.emplace_back(worker);
+            } catch (const std::system_error &) {
+                /* Threads are unavailable (for example in a build without thread
+                 * support): fall back to the serial path below. */
+                break;
+            } catch (const std::exception &e) {
+                RNP_LOG("failed to start decryption worker: %s", e.what());
+                break;
+            }
+        }
+    }
+    if (threads.empty()) {
+        /* No worker could be started (or there was only one candidate): finish the
+         * candidates serially in provider order on the calling thread. */
+        if (encrypted_try_hidden_entries(
+              handler, param, pubenc, entries, true, pub_decrypt_tried, token_seen, errcode)) {
+            return true;
+        }
+        return finish_without_match();
+    }
+
+    bool      matched = false;
+    rnp::Key *winner = nullptr;
+    size_t    commit_idx = 0;
+    while (!matched && (commit_idx < m)) {
+        /* Commit completed trials in candidate order; starting the cipher and
+         * recording the session key only happen here on the calling thread. */
+        while (commit_idx < m) {
+            encrypted_key_trial_t res;
+            {
+                std::lock_guard<std::mutex> lock(mtx);
+                if (!results[commit_idx].done) {
+                    break;
+                }
+                res = std::move(results[commit_idx]);
+            }
+            if (res.exception) {
+                {
+                    std::lock_guard<std::mutex> lock(mtx);
+                    stop = true;
+                }
+                cv.notify_all();
+                for (auto &thread : threads) {
+                    thread.join();
+                }
+                std::rethrow_exception(res.exception);
+            }
+            entries[trials[commit_idx].entry].tried = true;
+            entries[trials[commit_idx].entry].keyerr = res.keyerr;
+            pub_decrypt_tried = true;
+            if (res.decrypted) {
+                bool committed = false;
+                {
+                    rnp::LogStop logstop(true);
+                    committed =
+                      encrypted_commit_session_key(param, trials[commit_idx].sesskey, res);
+                }
+                if (committed) {
+                    matched = true;
+                    winner = trials[commit_idx].key;
+                    break;
+                }
+            }
+            commit_idx++;
+        }
+        if (matched || (commit_idx >= m)) {
+            break;
+        }
+        /* Help with the trials on this thread when the workers are busy, otherwise
+         * wait for the next candidate in order to complete. */
+        size_t idx = m;
+        {
+            std::unique_lock<std::mutex> lock(mtx);
+            if (!stop && (next_idx < m)) {
+                idx = next_idx++;
+            } else {
+                cv.wait(lock, [&] { return stop || results[commit_idx].done; });
+                continue;
+            }
+        }
+        if (idx < m) {
+            compute(idx);
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(mtx);
+        stop = true;
+    }
+    cv.notify_all();
+    for (auto &thread : threads) {
+        if (thread.joinable()) {
+            thread.join();
+        }
+    }
+    if (matched) {
+        if (handler->on_decryption_start) {
+            handler->on_decryption_start(&pubenc, NULL, winner, handler->param);
+        }
+        return true;
+    }
+
+    /* Replay the outcomes in candidate order so the reported error matches the serial
+     * loop when key unlocking and session-key decryption both failed. */
+    for (auto &e : entries) {
+        if (e.unlock_failed) {
+            errcode = RNP_ERROR_BAD_PASSWORD;
+            continue;
+        }
+        if (e.unlocked && e.tried && (e.keyerr != RNP_SUCCESS)) {
+            errcode = e.keyerr;
+        }
+    }
+    return finish_without_match();
+}
 
 rnp_result_t
 init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *readsrc)
@@ -3190,6 +3669,26 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
             }
 #endif
 
+            /* Hidden recipients: discover and unlock candidate keys on this thread, then
+             * trial-decrypt them concurrently when a thread pool is configured. */
+            if (hidden && handler->ctx &&
+                (rnp::normalize_max_threads(handler->ctx->max_threads) >= 2)) {
+                if (encrypted_try_hidden_concurrent(handler,
+                                                    param,
+                                                    pubenc,
+                                                    *search,
+                                                    pubidx,
+                                                    hidden_tries,
+                                                    hidden_cutoff,
+                                                    pub_decrypt_tried,
+                                                    token_seen,
+                                                    errcode)) {
+                    have_key = true;
+                    break;
+                }
+                continue;
+            }
+
             /* Get the key if any */
             auto seckey = handler->key_provider->request_key(*search, PGP_OP_DECRYPT, true);
             if (!seckey && !hidden) {
@@ -3257,7 +3756,7 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
                 have_key = true;
                 /* inform handler that we used this pubenc */
                 if (handler->on_decryption_start) {
-                    handler->on_decryption_start(&pubenc, NULL, handler->param);
+                    handler->on_decryption_start(&pubenc, NULL, seckey, handler->param);
                 }
                 break;
             }

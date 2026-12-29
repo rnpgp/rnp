@@ -87,6 +87,12 @@ before the measured load.
 |Encrypt 1 MiB to 1, 16, 64 or 256 ECDH recipients (ECDSA P-256 primary with
 an ECDH subkey): the per-recipient session key wraps dominate beyond a
 handful of recipients, and are prepared concurrently.
+
+|`HiddenRecipientBench/Decrypt/*`
+|Decrypt a 1 MiB message whose first PKESK is a hidden recipient (all-zero
+key ID), with 1, 16 or 64 ECDH secret keys loaded and the matching key last
+in the key ring: the candidate secret keys are tried concurrently before the
+payload is decrypted.
 |===
 
 All data-processing benchmarks other than `SigBench/ShortVerify` use a fixed
