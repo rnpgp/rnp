@@ -87,7 +87,8 @@ history of `main`, depending on how they are merged.
 
 Github actions are used for continuously testing new commits and pull requests.
 Those include testing for different operating systems, linting via clang-format and shellcheck,
-and code coverage and quality checks via `Codecov` and `CodeQL`.
+and code coverage via `Codecov` and static security analysis via `CodeQL`
+(the `security-extended` query suite).
 
 For Github workflows sources see `.github/workflows/` folder and scripts from the `ci/` folder.
 Also there is a Cirrus CI runner, configuration for which is stored in `.cirrus.yml`.

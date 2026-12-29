@@ -65,7 +65,10 @@ jobs:
         uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
-          queries: +security-and-quality
+          # The maintainability queries of security-and-quality are not tracked
+          # here (they produced a large, non-actionable note backlog);
+          # security-extended keeps the full security query set.
+          queries: security-extended
 
       - name: Autobuild
         uses: github/codeql-action/autobuild@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
