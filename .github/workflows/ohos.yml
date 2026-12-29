@@ -121,7 +121,7 @@ jobs:
       # the released SDKs as GitHub release assets and ships an installer
       # action with caching; the Rust-for-OHOS ecosystem uses this in CI.
       - name: Set up OHOS SDK (native NDK component)
-        uses: openharmony-rs/setup-ohos-sdk@eb82b94ef522b07269679195c2512f22e922ef3b # v1.0.0
+        uses: openharmony-rs/setup-ohos-sdk@b312caf8a43bb836aa24c08f65f97e1f09a89cad # v1.0.1
         with:
           version: ${{ env.OHOS_SDK_VERSION }}
           components: 'native'
