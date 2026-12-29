@@ -733,6 +733,17 @@ def retry_transient(func):
             remove_dir(keyrings)
     return wrapper
 
+def check_entity_result(ok, expected, entity, what):
+    ''' Check the boolean result of a Rnp/GnuPG wrapper call. On mismatch
+        raise CLIError carrying the captured output, so that retry_transient()
+        can recognize the transient gpg-agent failures (issues #2457, #2859)
+        instead of seeing a bare assertion error. '''
+    if ok == expected:
+        return
+    if expected:
+        raise_err('%s failed' % what, getattr(entity, 'log', ''))
+    raise_err('%s unexpectedly succeeded' % what, getattr(entity, 'log', ''))
+
 def rerun_transient_gpg_tests():
     for name, obj in list(globals().items()):
         if not isinstance(obj, type) or not issubclass(obj, unittest.TestCase):
@@ -7490,15 +7501,18 @@ class Encrypt(unittest.TestCase, TestIdMixin, KeyLocationChooserMixin):
             raise RuntimeError("key not found")
 
         if self.operation_key_location:
-            self.assertTrue(e1.import_key(self.operation_key_location[0]))
-            self.assertTrue(e1.import_key(self.operation_key_location[1], True))
+            check_entity_result(e1.import_key(self.operation_key_location[0]), True, e1,
+                                'key import')
+            check_entity_result(e1.import_key(self.operation_key_location[1], True), True, e1,
+                                'secret key import')
         else:
-            self.assertTrue(e1.generate_key_batch(self.operation_key_gencmd))
+            check_entity_result(e1.generate_key_batch(self.operation_key_gencmd), True, e1,
+                                'key generation')
 
-        self.assertTrue(e1.export_key(keyfile, False))
-        self.assertTrue(e2.import_key(keyfile))
-        self.assertEqual(e2.encrypt(e1.userid, enc_out, src), not failenc)
-        self.assertEqual(e1.decrypt(dec_out, enc_out), not faildec)
+        check_entity_result(e1.export_key(keyfile, False), True, e1, 'key export')
+        check_entity_result(e2.import_key(keyfile), True, e2, 'key import')
+        check_entity_result(e2.encrypt(e1.userid, enc_out, src), not failenc, e2, 'encryption')
+        check_entity_result(e1.decrypt(dec_out, enc_out), not faildec, e1, 'decryption')
         clear_workfiles()
 
     def setUp(self):
@@ -7649,14 +7663,17 @@ class Sign(unittest.TestCase, TestIdMixin, KeyLocationChooserMixin):
             raise RuntimeError("key not found")
 
         if self.operation_key_location:
-            self.assertTrue(e1.import_key(self.operation_key_location[0]))
-            self.assertTrue(e1.import_key(self.operation_key_location[1], True))
+            check_entity_result(e1.import_key(self.operation_key_location[0]), True, e1,
+                                'key import')
+            check_entity_result(e1.import_key(self.operation_key_location[1], True), True, e1,
+                                'secret key import')
         else:
-            self.assertTrue(e1.generate_key_batch(self.operation_key_gencmd))
-        self.assertTrue(e1.export_key(keyfile, False))
-        self.assertTrue(e2.import_key(keyfile))
-        self.assertEqual(e1.sign(output, src), not failsign)
-        self.assertEqual(e2.verify(output), not failver)
+            check_entity_result(e1.generate_key_batch(self.operation_key_gencmd), True, e1,
+                                'key generation')
+        check_entity_result(e1.export_key(keyfile, False), True, e1, 'key export')
+        check_entity_result(e2.import_key(keyfile), True, e2, 'key import')
+        check_entity_result(e1.sign(output, src), not failsign, e1, 'signing')
+        check_entity_result(e2.verify(output), not failver, e2, 'verification')
         clear_workfiles()
 
     def setUp(self):
@@ -9900,6 +9917,50 @@ class KeyringAudit(unittest.TestCase):
         self.assertEqual(ret, 1, err)
         checks = [f['check'] for f in json.loads(out)['keys'][0]['findings']]
         self.assertEqual(checks, ['no_post_quantum_path'])
+
+
+class GpgTransientRetry(unittest.TestCase):
+    ''' The transient gpg-agent failures (issues #2457, #2859) are recognized
+        from the gpg output. The Rnp/GnuPG wrappers used by the Encrypt and
+        Sign suites must expose that output and report it through CLIError,
+        otherwise retry_transient() cannot see and retry such a failure. '''
+
+    def test_wrapper_failure_carries_output(self):
+        gpg = GnuPG(GPGHOME, GPG)
+        gpg.password = PASSWORD
+        gpg.userid = 'nonexistent@example.com'
+        missing = os.path.join(WORKDIR, 'gpg-transient-missing.enc')
+        self.assertFalse(gpg.decrypt(os.path.join(WORKDIR, 'gpg-transient-missing.dec'),
+                                     missing))
+        self.assertTrue(gpg.log.strip())
+        with self.assertRaises(CLIError) as ctx:
+            check_entity_result(False, True, gpg, 'decryption')
+        self.assertEqual(ctx.exception.log, gpg.log)
+
+    def test_transient_failure_retried(self):
+        attempts = []
+
+        def flaky():
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise CLIError('decryption failed',
+                               'gpg: public key decryption failed: Corrupted protection\n')
+            return 'done'
+
+        self.assertEqual(retry_transient(flaky)(), 'done')
+        self.assertEqual(len(attempts), 2)
+
+    def test_permanent_failure_not_retried(self):
+        attempts = []
+
+        def failing():
+            attempts.append(1)
+            raise CLIError('decryption failed',
+                           'gpg: public key decryption failed: Wrong secret key\n')
+
+        with self.assertRaises(CLIError):
+            retry_transient(failing)()
+        self.assertEqual(len(attempts), 1)
 
 
 def test_suites(tests):

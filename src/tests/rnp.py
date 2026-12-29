@@ -13,10 +13,16 @@ class Rnp(object):
         self.__password = None
         self.__userid = None
         self.__hash = None
+        self.__log = ''
 
     @property
     def key_mgm_bin(self):
         return self.__key_mgm_bin
+
+    @property
+    def log(self):
+        ''' Output of the last rnp or rnpkeys invocation '''
+        return self.__log
 
     @property
     def rnp_bin(self):
@@ -54,7 +60,8 @@ class Rnp(object):
         return copy.deepcopy(self)
 
     def _run(self, cmd, params, batch_input = None):
-        retcode, _, _ = run_proc(cmd, params, batch_input)
+        retcode, out, err = run_proc(cmd, params, batch_input)
+        self.__log = (err or '') + (out or '')
         return retcode == 0
 
     def list_keys(self, secret = False):
