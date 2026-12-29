@@ -744,7 +744,7 @@ setup_rbenv() {
   prepare_rbenv_env
 
   # Verify rbenv is set up correctly
-  curl -fsSL https://github.com/rbenv/rbenv-installer/raw/master/bin/rbenv-doctor | bash
+  curl -fsSL https://raw.githubusercontent.com/rbenv/rbenv-installer/a5350919f70fd398f327b2efcd072500ab7f29ce/bin/rbenv-doctor | bash
   popd || return 1
 }
 
