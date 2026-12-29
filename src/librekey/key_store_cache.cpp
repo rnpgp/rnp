@@ -280,7 +280,7 @@ class Writer {
     void
     vec(const uint8_t *data, size_t size)
     {
-        if (size > std::numeric_limits<uint32_t>::max()) {
+        if (size > (std::numeric_limits<uint32_t>::max)()) {
             ok_ = false;
             return;
         }
@@ -707,7 +707,7 @@ write_signature(Writer &w, const Signature &sig)
 #else
     w.vec(nullptr, 0);
 #endif
-    if (spkt.subpkts.items.size() > std::numeric_limits<uint32_t>::max()) {
+    if (spkt.subpkts.items.size() > (std::numeric_limits<uint32_t>::max)()) {
         return false;
     }
     w.u32((uint32_t) spkt.subpkts.items.size());
@@ -817,7 +817,7 @@ write_key(Writer &w, const Key &key)
         return false;
     }
     const auto &uids = KeyStoreCacheAccess::uids(key);
-    if (uids.size() > std::numeric_limits<uint32_t>::max()) {
+    if (uids.size() > (std::numeric_limits<uint32_t>::max)()) {
         return false;
     }
     w.u32((uint32_t) uids.size());
@@ -828,7 +828,7 @@ write_key(Writer &w, const Key &key)
     const auto &                             sigs_map = KeyStoreCacheAccess::sigs_map(key);
     const auto &                             sigs = KeyStoreCacheAccess::sigs(key);
     std::unordered_map<pgp::SigID, uint32_t> index;
-    if (sigs.size() > std::numeric_limits<uint32_t>::max()) {
+    if (sigs.size() > (std::numeric_limits<uint32_t>::max)()) {
         return false;
     }
     for (uint32_t idx = 0; idx < sigs.size(); idx++) {
@@ -845,7 +845,7 @@ write_key(Writer &w, const Key &key)
         }
     }
     auto write_indices = [&](const pgp::SigIDs &ids) -> bool {
-        if (ids.size() > std::numeric_limits<uint32_t>::max()) {
+        if (ids.size() > (std::numeric_limits<uint32_t>::max)()) {
             return false;
         }
         w.u32((uint32_t) ids.size());
@@ -871,7 +871,7 @@ write_key(Writer &w, const Key &key)
         write_fp(w, KeyStoreCacheAccess::primary_fp(key));
     }
     const auto &subkeys = KeyStoreCacheAccess::subkey_fps(key);
-    if (subkeys.size() > std::numeric_limits<uint32_t>::max()) {
+    if (subkeys.size() > (std::numeric_limits<uint32_t>::max)()) {
         return false;
     }
     w.u32((uint32_t) subkeys.size());
@@ -1038,7 +1038,7 @@ write_payload(Writer &w, const KeyStore &store)
         return false;
     }
     w.u8((uint8_t) store.format);
-    if (store.blobs.size() > std::numeric_limits<uint32_t>::max()) {
+    if (store.blobs.size() > (std::numeric_limits<uint32_t>::max)()) {
         return false;
     }
     w.u32((uint32_t) store.blobs.size());
@@ -1048,7 +1048,7 @@ write_payload(Writer &w, const KeyStore &store)
         }
         w.vec(blob->image());
     }
-    if (store.keys.size() > std::numeric_limits<uint32_t>::max()) {
+    if (store.keys.size() > (std::numeric_limits<uint32_t>::max)()) {
         return false;
     }
     w.u32((uint32_t) store.keys.size());
