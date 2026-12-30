@@ -40,7 +40,7 @@ Depending on the input, output may be written:
 
 Without the *--armor* option, output will be in binary.
 
-If _COMMAND_ requires public or private keys, *rnp* will look for the keyrings in *~/.rnp*. The options *--homedir* and *--keyfile* override this (see below).
+If _COMMAND_ requires public or private keys, *rnpkeys* will look for the keyrings in *~/.rnp*. When the keystore format is not specified explicitly, RNP detects the layout in the homedir: *pubring.kbx* together with the *private-keys-v1.d* directory selects KBX public keys and G10 secret keys; otherwise *pubring.gpg* together with *secring.gpg* selects the GPG format for both. The options *--homedir*, *--keyfile* and *--keystore-format* override the directory, file and format respectively (see below).
 
 If _COMMAND_ needs a password, *rnp* will ask for it via *stdin* or *tty*,
 unless the *--password* or *--pass-fd* option was specified.

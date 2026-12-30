@@ -145,16 +145,16 @@ jobs:
               "openssl": "libssl-dev",
           }
 
-          def leg(os_, shared, backend, cc, cxx):
+          def leg(os_, shared, backend, cc, cxx, tz="UTC"):
               return {"os": os_, "shared_libs": shared,
                       "backend_name": backend, "backend_package": backends[backend],
-                      "cc": cc, "cxx": cxx}
+                      "cc": cc, "cxx": cxx, "tz": tz}
 
           # Keep in sync with the historical static matrix (Tier 2).
           legs = [
               leg("ubuntu-24.04", "on", "botan", "gcc", "g++"),
               leg("ubuntu-24.04", "on", "botan", "clang", "clang++"),
-              leg("ubuntu-24.04", "on", "openssl", "gcc", "g++"),
+              leg("ubuntu-24.04", "on", "openssl", "gcc", "g++", "Pacific/Auckland"),
               leg("ubuntu-24.04", "on", "openssl", "clang", "clang++"),
               # Ubuntu 26.04 LTS: GA runner image; botan3 leg covers Botan 3.
               leg("ubuntu-26.04", "on", "botan3", "gcc", "g++"),
@@ -202,6 +202,7 @@ jobs:
     env:
       CC: ${{ matrix.cc }}
       CXX: ${{ matrix.cxx }}
+      TZ: ${{ matrix.tz }}
     timeout-minutes: 50
     steps:
       - name: Checkout

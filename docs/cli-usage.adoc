@@ -1,5 +1,15 @@
 = Using the RNP command-line interface
 
+== Keyring location and format detection
+
+By default, *rnp* and *rnpkeys* look for keyrings in `~/.rnp`. Use `--homedir DIR` to choose a different directory, `--keyfile FILE` to read keys from a single file, or `--keystore-format` (`GPG`, `KBX`, `G10`, or `G21`) to force a keystore format.
+
+When no format is specified, RNP inspects the homedir and selects the following layout:
+
+* if `pubring.kbx` and the `private-keys-v1.d` directory both exist, public keys are loaded from `pubring.kbx` in KBX format and secret keys from `private-keys-v1.d` in G10 format;
+* otherwise, if `pubring.gpg` and `secring.gpg` both exist, both are loaded in GPG format;
+* if neither layout is present, the format is not detected and the explicit options above can be used.
+
 == Generating an RSA private key
 
 By default, `rnpkeys  --generate-key` generates a 3072-bit RSA key.
