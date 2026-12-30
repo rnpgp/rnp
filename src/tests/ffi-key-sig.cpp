@@ -2807,6 +2807,41 @@ TEST_F(rnp_tests, test_ffi_key_revocation_nondesignated_signer)
     rnp_ffi_destroy(ffi);
 }
 
+TEST_F(rnp_tests, test_ffi_certification_revocation_create)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_true(
+      load_keys_gpg(ffi, "data/keyrings/1/pubring.gpg", "data/keyrings/1/secring.gpg"));
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password"));
+
+    rnp_key_handle_t key = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "keyid", "7bc6709b15c23a4a", &key));
+    assert_non_null(key);
+    rnp_uid_handle_t uid = NULL;
+    assert_rnp_success(rnp_key_get_uid_handle_at(key, 0, &uid));
+    assert_non_null(uid);
+    bool revoked = true;
+    assert_rnp_success(rnp_uid_is_revoked(uid, &revoked));
+    assert_false(revoked);
+
+    rnp_signature_handle_t sig = NULL;
+    assert_rnp_failure(rnp_key_certification_revocation_create(NULL, uid, &sig));
+    assert_rnp_failure(rnp_key_certification_revocation_create(key, NULL, &sig));
+    assert_rnp_failure(rnp_key_certification_revocation_create(key, uid, NULL));
+    assert_rnp_success(rnp_key_certification_revocation_create(key, uid, &sig));
+    assert_non_null(sig);
+    assert_rnp_success(rnp_key_signature_sign(sig));
+    assert_rnp_success(rnp_signature_handle_destroy(sig));
+
+    assert_rnp_success(rnp_uid_is_revoked(uid, &revoked));
+    assert_true(revoked);
+    assert_rnp_success(rnp_uid_handle_destroy(uid));
+    assert_rnp_success(rnp_key_handle_destroy(key));
+    rnp_ffi_destroy(ffi);
+}
+
 TEST_F(rnp_tests, test_ffi_uid_revocation_nonself_signer)
 {
     rnp_ffi_t ffi = NULL;

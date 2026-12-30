@@ -370,6 +370,9 @@
 
 #### Changed
 
+* Add `rnp_key_certification_revocation_create()` to create an editable
+  certification revocation signature for a user ID, which can be customized and
+  signed with `rnp_key_signature_sign()` like other key signatures. (#1215)
 * Honor `--numtries` in the CLI and add `rnp_ffi_set_password_tries()` to set the
   password provider attempt limit. Wrong key passwords are retried up to the
   limit, symmetric decryption attempts follow it, and `unlimited` keeps asking

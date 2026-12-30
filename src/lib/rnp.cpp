@@ -8488,6 +8488,7 @@ create_key_signature(rnp_ffi_t               ffi,
     case PGP_CERT_CASUAL:
     case PGP_CERT_PERSONA:
     case PGP_CERT_GENERIC:
+    case PGP_SIG_REV_CERT:
         assert(uid != rnp::UserID::None);
         if (!sigkey.is_primary() || !tgkey.is_primary()) {
             return RNP_ERROR_BAD_PARAMETERS;
@@ -8572,6 +8573,24 @@ try {
         return RNP_ERROR_BAD_PARAMETERS;
     }
     return create_key_signature(signer->ffi, *sigkey, *tgkey, uid->idx, *sig, sigtype);
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_key_certification_revocation_create(rnp_key_handle_t        signer,
+                                        rnp_uid_handle_t        uid,
+                                        rnp_signature_handle_t *sig)
+try {
+    if (!signer || !uid || !sig) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    auto *sigkey = get_key_require_secret(signer);
+    auto *tgkey = uid->key;
+    if (!sigkey || !tgkey) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    return create_key_signature(
+      signer->ffi, *sigkey, *tgkey, uid->idx, *sig, PGP_SIG_REV_CERT);
 }
 FFI_GUARD
 
@@ -8898,7 +8917,8 @@ try {
     case PGP_CERT_POSITIVE:
     case PGP_CERT_CASUAL:
     case PGP_CERT_PERSONA:
-    case PGP_CERT_GENERIC: {
+    case PGP_CERT_GENERIC:
+    case PGP_SIG_REV_CERT: {
         assert(sig->sig->uid != rnp::UserID::None);
         assert(sig->sig->uid < sig->key->uid_count());
         if (sig->sig->uid >= sig->key->uid_count()) {
