@@ -2744,6 +2744,23 @@ RNP_API rnp_result_t rnp_key_certification_create(rnp_key_handle_t        signer
                                                   rnp_signature_handle_t *sig);
 
 /**
+ * @brief Create a certification revocation signature over a user ID certification, issued
+ *        by the signer. The returned editable signature can be customized via the
+ *        rnp_signature_set_* calls and finalized via rnp_key_signature_sign(), which adds
+ *        it to the keyring and revokes the certification.
+ *
+ * @param signer signing key, must have secret key material and remain in the keyring
+ *               until rnp_key_signature_sign() is called. Cannot be NULL.
+ * @param uid user ID whose certification is being revoked. Cannot be NULL.
+ * @param sig on success signature handle will be stored here. It is initialized with current
+ *            creation time, default hash algorithm and version. Cannot be NULL.
+ * @return RNP_SUCCESS or error code if failed.
+ */
+RNP_API rnp_result_t rnp_key_certification_revocation_create(rnp_key_handle_t        signer,
+                                                             rnp_uid_handle_t        uid,
+                                                             rnp_signature_handle_t *sig);
+
+/**
  * @brief Create new key or subkey revocation signature. It may be
  *        customized via the rnp_signature_set_* calls, and finalized via the
  *        rnp_key_signature_sign() call.
