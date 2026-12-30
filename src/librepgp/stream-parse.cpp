@@ -4496,6 +4496,17 @@ init_packet_sequence(pgp_processing_ctx_t &ctx, pgp_source_t &src)
                 return RNP_SUCCESS;
             }
         }
+        if (ctx.handler.ctx && ctx.handler.ctx->unwrap) {
+            /* In unwrap mode, stop after removing the outermost stream layer,
+             * unless the next packet is literal data, which is still unwrapped
+             * to its contents rather than emitted as an OpenPGP packet. */
+            uint8_t next_tag = 0;
+            if (!lsrc->peek_eq(&next_tag, 1) ||
+                (get_packet_type(next_tag) != PGP_PKT_LITDATA)) {
+                ctx.msg_type = PGP_MESSAGE_NORMAL;
+                return RNP_SUCCESS;
+            }
+        }
     }
 }
 

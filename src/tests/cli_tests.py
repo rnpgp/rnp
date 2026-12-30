@@ -7254,6 +7254,40 @@ class Encryption(unittest.TestCase):
         self.assertRegex(err, r'(?s)^.*Wrong argument value 5banana for aead-chunk-bits, must be 0..16.*')
         clear_workfiles()
 
+    def test_unwrap_stream_layers(self):
+        src, signed, enc, layer1, layer2, dec = reg_workfiles(
+            'unwrap', '.txt', '.signed', '.pgp', '.comp', '.signed2', '.out')
+        with open(src, 'w+') as f:
+            f.write('Nested OpenPGP layers')
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--password', PASSWORD,
+                                     '--sign', '-z', '0', src, '--output', signed])
+        self.assertEqual(ret, 0, err)
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--no-wrap', '-z', '1',
+                                     '--encrypt', '-r', KEY_ENCRYPT, signed, '--output', enc])
+        self.assertEqual(ret, 0, err)
+        # First unwrap decrypts only, leaving the compressed packet stream
+        ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--password', PASSWORD,
+                                     '--decrypt', '--unwrap', enc, '--output', layer1])
+        self.assertEqual(ret, 0, err)
+        ret, out, err = run_proc(RNP, ['--list-packets', layer1])
+        self.assertEqual(ret, 0, err)
+        self.assertRegex(out, r'^:off 0: packet header 0x[0-9a-f]+ \(tag 8,')
+        # Second unwrap decompresses only, leaving the signed packet stream
+        ret, _, err = run_proc(RNP, ['--decrypt', '--unwrap', layer1, '--output', layer2])
+        self.assertEqual(ret, 0, err)
+        ret, out, err = run_proc(RNP, ['--list-packets', layer2])
+        self.assertEqual(ret, 0, err)
+        self.assertRegex(out, r'^:off 0: packet header 0x[0-9a-f]+ \(tag 4,')
+        self.assertRegex(out, r'One-pass signature packet')
+        self.assertRegex(out, r'Literal data packet')
+        # Third unwrap verifies the signature and outputs the literal contents
+        ret, out, err = run_proc(RNP, ['--homedir', RNPDIR, '--decrypt', '--unwrap',
+                                       layer2, '--output', dec])
+        self.assertEqual(ret, 0, err)
+        self.assertRegex(err, RE_RNP_GOOD_SIGNATURE)
+        self.assertEqual(file_text(dec), file_text(src))
+        clear_workfiles()
+
     def test_encryption_no_wrap(self):
         src, sig, enc, dec = reg_workfiles('cleartext', '.txt', '.sig', '.enc', '.dec')
         random_text(src, 2000)

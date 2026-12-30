@@ -298,6 +298,7 @@ typedef struct rnp_security_subject_st {
 #define RNP_VERIFY_ALLOW_HIDDEN_RECIPIENT (1U << 2)
 #define RNP_VERIFY_ALLOW_UNPROTECTED (1U << 3)
 #define RNP_VERIFY_AUTHENTICATED_OUTPUT (1U << 4)
+#define RNP_VERIFY_UNWRAP (1U << 5)
 
 /**
  * Revocation key flags.
@@ -5318,6 +5319,12 @@ RNP_API rnp_result_t rnp_op_verify_detached_create(rnp_op_verify_t *op,
  *                whose plaintext exceeds the bound fails with
  *                RNP_ERROR_OUTPUT_LIMIT_EXCEEDED and produces no output. A message without
  *                integrity protection is refused with RNP_ERROR_DECRYPT_FAILED.
+ *              RNP_VERIFY_UNWRAP - process only the outermost OpenPGP stream layer instead
+ *                of fully unwrapping the message. For example, an encrypted compressed
+ *                signed message produces the compressed packet stream on the first
+ *                verification, which can then be unwrapped again. A literal data packet
+ *                directly inside the layer being unwrapped is still unwrapped to its
+ *                contents.
  *
  *              Note: all flags are set at once, if some flag is not present in the subsequent
  *              call then it will be unset.
