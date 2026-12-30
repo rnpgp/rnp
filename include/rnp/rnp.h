@@ -2275,15 +2275,23 @@ RNP_API rnp_result_t rnp_op_generate_set_pref_keyserver(rnp_op_generate_t op,
  *    version 6;
  *  - "rfc9980" (alias "security"): ML-DSA-65+Ed25519 primary and
  *    ML-KEM-768+X25519 subkey, version 6 (the RFC 9980 post-quantum
- *    profile).
+ *    profile);
+ *  - "draft-dkg-openpgp-compat-2026-02": version 4 NIST P-384 ECDSA
+ *    primary and NIST P-384 ECDH encryption subkey, SHA-384 self-signatures,
+ *    AES-256 and AES-256+OCB preferences, SEIPDv1/v2 features, and an
+ *    expiration of two years or the end of 2029, whichever is earlier. The
+ *    rnpsop generate-key profile also adds an ML-KEM-768+X25519 encryption
+ *    subkey.
  *
  *  For a primary key operation the profile selects the profile's primary
  *  algorithm; for a subkey operation it selects the profile's subkey
  *  algorithm, and the operation keeps the version of its primary key. A
  *  version 6 profile cannot be selected for a subkey of a version 4
- *  certificate. When the operation still has the default key usage flags of
- *  its previous algorithm they are updated to the new algorithm's defaults;
- *  explicitly configured usages and other parameters are kept.
+ *  certificate. The profile also applies its curve, hash, preferences, key
+ *  features and expiration limit where the profile defines them. When the
+ *  operation still has the default key usage flags of its previous algorithm
+ *  they are updated to the new algorithm's defaults; explicitly configured
+ *  usages and other parameters are kept.
  *
  *  @param op pointer to opaque key generation context.
  *  @param profile profile name or alias.

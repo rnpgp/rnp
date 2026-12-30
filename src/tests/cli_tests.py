@@ -8105,6 +8105,12 @@ class RnpSop(unittest.TestCase):
             self.assertIn('rfc9980:', out)
         else:
             self.assertNotIn('rfc9980:', out)
+        have_compat = (RNP_CRYPTO_REFRESH and RNP_PQC and
+                       ('ML-KEM-768+X25519' in pk_algs))
+        if have_compat:
+            self.assertIn('draft-dkg-openpgp-compat-2026-02:', out)
+        else:
+            self.assertNotIn('draft-dkg-openpgp-compat-2026-02:', out)
         ret, out, err = self.sop_run(['list-profiles', 'encrypt'])
         self.assertEqual(ret, 0, err)
         self.assertTrue(out.startswith('default:'))
@@ -8689,6 +8695,107 @@ class RnpSop(unittest.TestCase):
                     ['generate-key', '--profile=' + prof, 'X <x@rnp>'])
                 self.assertEqual(ret, 89)
                 self.assertEqual(out, b'')
+        # draft-dkg-openpgp-compat-2026-02 profile
+        have_compat = (RNP_CRYPTO_REFRESH and RNP_PQC and
+                       ('ML-KEM-768+X25519' in pk_algs))
+        if have_compat:
+            compat_tsk = os.path.join(WORKDIR, 'gprofcompat.tsk')
+            ret, out, err = self.sop_run_bytes(
+                ['generate-key', '--profile=draft-dkg-openpgp-compat-2026-02',
+                 'Compat 2026 <compat@rnp>'])
+            self.assertEqual(ret, 0, err)
+            with open(compat_tsk, 'wb') as f:
+                f.write(out)
+            ret, dump, _ = run_proc(
+                RNP, ['--homedir', RNPDIR, '--list-packets', compat_tsk])
+            self.assertEqual(ret, 0)
+            self.assertIn('version: 4', dump)
+            self.assertNotIn('version: 6', dump)
+            self.assertIn('public key algorithm: 19 (ECDSA)', dump)
+            self.assertIn('ecc curve: NIST P-384', dump)
+            self.assertIn('public key algorithm: 18 (ECDH)', dump)
+            self.assertIn('ecdh curve: NIST P-384', dump)
+            self.assertIn('ecdh hash algorithm: 9 (SHA384)', dump)
+            self.assertIn('ecdh key wrap algorithm: 8', dump)
+            self.assertIn('public key algorithm: 35 (ML-KEM-768 + X25519)', dump)
+            self.assertIn('preferred symmetric algorithms: AES-256 (9)', dump)
+            self.assertIn(':type 39, len 2', dump)
+            self.assertIn('features: 0x09 ( mdc SEIPD v2 )', dump)
+            self.assertIn('key flags: 0x03 ( certify sign )', dump)
+            self.assertIn('key flags: 0x0c ( encrypt_comm encrypt_storage )', dump)
+            self.assertGreaterEqual(dump.count('hash algorithm: 9 (SHA384)'), 3)
+            self.assertGreaterEqual(
+                dump.count('key expiration time: 63072000 seconds (730 days)'), 3)
+            self.assertIn('Compat 2026 <compat@rnp>', dump)
+            # signing-only keeps the ECDSA primary without encryption subkeys
+            ret, so_out, err = self.sop_run_bytes(
+                ['generate-key', '--profile=draft-dkg-openpgp-compat-2026-02',
+                 '--signing-only', 'Sign Only <signonly@rnp>'])
+            self.assertEqual(ret, 0, err)
+            so_path = os.path.join(WORKDIR, 'gprofcompatso.tsk')
+            with open(so_path, 'wb') as f:
+                f.write(so_out)
+            ret, so_dump, _ = run_proc(
+                RNP, ['--homedir', RNPDIR, '--list-packets', so_path])
+            self.assertEqual(ret, 0)
+            self.assertIn('public key algorithm: 19 (ECDSA)', so_dump)
+            self.assertNotIn('Secret subkey', so_dump)
+            # sign/verify and encrypt/decrypt roundtrip
+            payload = b'compat 2026 profile test\n'
+            ret, sig, err = self.sop_run_bytes(['sign', compat_tsk], payload)
+            self.assertEqual(ret, 0, err)
+            sig_path = os.path.join(WORKDIR, 'gprofcompat.sig')
+            with open(sig_path, 'wb') as f:
+                f.write(sig)
+            ret, cert, err = self.sop_run(['extract-cert', compat_tsk])
+            self.assertEqual(ret, 0, err)
+            cert_path = os.path.join(WORKDIR, 'gprofcompat.cert')
+            with open(cert_path, 'w') as f:
+                f.write(cert)
+            ret, _, err = self.sop_run(['verify', sig_path, cert_path], payload)
+            self.assertEqual(ret, 0, err)
+            ret, enc, err = self.sop_run_bytes(['encrypt', '--', cert_path], payload)
+            self.assertEqual(ret, 0, err)
+            ret, dec, err = self.sop_run_bytes(['decrypt', compat_tsk], enc)
+            self.assertEqual(ret, 0, err)
+            self.assertEqual(dec, payload)
+            # multiple user IDs stay valid
+            ret, multi_out, err = self.sop_run_bytes(
+                ['generate-key', '--profile=draft-dkg-openpgp-compat-2026-02',
+                 'Compat One <c1@rnp>', 'Compat Two <c2@rnp>'])
+            self.assertEqual(ret, 0, err)
+            multi_path = os.path.join(WORKDIR, 'gprofcompatmulti.tsk')
+            with open(multi_path, 'wb') as f:
+                f.write(multi_out)
+            ret, multi_cert, err = self.sop_run(['extract-cert', multi_path])
+            self.assertEqual(ret, 0, err)
+            multi_cert_path = os.path.join(WORKDIR, 'gprofcompatmulti.cert')
+            with open(multi_cert_path, 'w') as f:
+                f.write(multi_cert)
+            for uid in ['Compat One <c1@rnp>', 'Compat Two <c2@rnp>']:
+                ret, _, err = self.sop_run(
+                    ['validate-userid', '--', uid, multi_cert_path], multi_cert)
+                self.assertEqual(ret, 0, err)
+            # password protection
+            pw = reg_workfiles('gprof', '.pw')[0]
+            write_fixture_file(pw)
+            ret, pw_out, err = self.sop_run_bytes(
+                ['generate-key', '--profile=draft-dkg-openpgp-compat-2026-02',
+                 '--with-key-password=' + pw, 'Locked Compat <lockcompat@rnp>'])
+            self.assertEqual(ret, 0, err)
+            pw_path = os.path.join(WORKDIR, 'gprofcompatpw.tsk')
+            with open(pw_path, 'wb') as f:
+                f.write(pw_out)
+            ret, _, _ = self.sop_run_bytes(['sign', pw_path], payload)
+            self.assertEqual(ret, 67)
+            ret, _, err = self.sop_run_bytes(
+                ['sign', '--with-key-password=' + pw, pw_path], payload)
+            self.assertEqual(ret, 0, err)
+        else:
+            ret, out, _ = self.sop_run_bytes(
+                ['generate-key', '--profile=draft-dkg-openpgp-compat-2026-02', 'X <x@rnp>'])
+            self.assertEqual(ret, 89)
+            self.assertEqual(out, b'')
 
     def test_revoke_key(self):
         tsk = self.write_keyfile('rev.tsk', self.UID1, secret=True)

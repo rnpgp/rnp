@@ -6,8 +6,10 @@
 The built-in security profiles are defined from one shared rule set
 (`src/lib/sec_profile_defs.hpp`): `default`, `fips`, `rfc4880` (alias
 `compatibility`), `rfc9580` (alias `performance`), `rfc9980` (alias
-`security`), and `librepgp` (LibrePGP compatibility; aliases
-`librepgp-compatibility` and `v5`). Each rule names an algorithm from the
+`security`), `librepgp` (LibrePGP compatibility; aliases
+`librepgp-compatibility` and `v5`), and `draft-dkg-openpgp-compat-2026-02`
+(generation-only v4 compatibility profile for `rnpsop generate-key` and
+`rnp_op_generate_set_profile()`). Each rule names an algorithm from the
 algorithm registry and carries its feature type, action, security level
 (or verdict), effective time, and override flag. The same definition compiles
 into the active `SecurityProfile`, drives the named `rnpsop` profiles, and

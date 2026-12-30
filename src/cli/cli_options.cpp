@@ -2162,7 +2162,8 @@ build_rnpsop_options()
                               "rfc9980",
                               "librepgp",
                               "librepgp-compatibility",
-                              "v5"}));
+                              "v5",
+                              "draft-dkg-openpgp-compat-2026-02"}));
     t.back().value.error_format = "unsupported profile '%s'";
     t.back().value.invalid_error_code = 89;
     t.back().subcommands = sop_bits({SOP_CMD_ENCRYPT, SOP_CMD_GENERATE_KEY});

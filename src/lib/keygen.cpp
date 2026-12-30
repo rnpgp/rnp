@@ -537,12 +537,20 @@ CertParams::populate(pgp::pkt::Signature &sig) const
             sig.set_key_flags(flags);
         }
         return;
-    } else if ((sig.version == PGP_V6) && (sig.type() == PGP_SIG_DIRECT)) {
+    }
+    const bool v6_direct = (sig.version == PGP_V6) && (sig.type() == PGP_SIG_DIRECT);
+    if (key_features) {
+        sig.set_key_features(key_features);
+    } else if (v6_direct) {
         /* set some additional packets for v6 direct-key self signatures */
         sig.set_key_features(PGP_KEY_FEATURE_MDC | PGP_KEY_FEATURE_SEIPDV2);
-        if (!prefs.aead_prefs.empty()) {
-            sig.set_preferred_aead_algs(prefs.aead_prefs);
-        }
+    }
+    if (!prefs.aead_prefs.empty() && (key_features || v6_direct)) {
+        sig.set_preferred_aead_algs(prefs.aead_prefs);
+    }
+#else
+    if (key_features) {
+        sig.set_key_features(key_features);
     }
 #endif
     if (flags) {

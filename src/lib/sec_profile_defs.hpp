@@ -667,6 +667,7 @@ enum class BuiltinProfile : uint8_t {
     Rfc9580,
     Rfc9980,
     LibrePgp,
+    Compat2026,
     Count,
 };
 
@@ -693,6 +694,7 @@ enum ProfileUsage : uint32_t {
  *  NIST deprecation date. */
 constexpr uint64_t SEC_TIME_2021_01_01 = 1609459200ULL; /* after 2020 */
 constexpr uint64_t SEC_TIME_2024_01_01 = 1704067200ULL; /* after 2023 */
+constexpr uint64_t SEC_TIME_2030_01_01 = 1893456000ULL; /* end of 2029 */
 constexpr uint64_t SEC_TIME_2031_01_01 = 1924992000ULL; /* after 2030 */
 constexpr uint64_t SEC_TIME_2036_01_01 = 2082758400ULL; /* after 2035 */
 
@@ -768,6 +770,16 @@ struct BuiltinProfileSpec {
     bool        generate_requires_userid;
     const char *generate_summary;
     const char *encrypt_summary;
+    /* Optional profile-specific key generation details. */
+    const char *generate_primary_curve;
+    const char *generate_subkey_curve;
+    const char *generate_extra_subkey;
+    const char *generate_hash;
+    const char *generate_pref_cipher;
+    const char *generate_pref_aead;
+    bool        generate_seipdv2;
+    uint32_t    generate_expiration; /* maximum lifetime in seconds */
+    uint64_t    generate_expire_by;  /* latest expiration timestamp, 0 = none */
 };
 
 /** All built-in profile rule rows, in evaluation-independent table order. */
@@ -1505,6 +1517,27 @@ builtin_profile_rules(size_t *count = nullptr)
     return RULES;
 }
 
+/** Latest key expiration allowed by a generation profile at time `now`.
+ *
+ *  A profile may specify both a maximum lifetime and an absolute cap; the
+ *  earlier of the two applies. Returns 0 when the profile sets no expiration.
+ */
+inline uint32_t
+builtin_profile_generate_expiration(const BuiltinProfileSpec &spec, uint64_t now)
+{
+    if (!spec.generate_expiration && !spec.generate_expire_by) {
+        return 0;
+    }
+    uint64_t expiration = spec.generate_expiration;
+    if (spec.generate_expire_by) {
+        uint64_t cap = (now < spec.generate_expire_by) ? (spec.generate_expire_by - now) : 0;
+        if (!expiration || (cap && (cap < expiration))) {
+            expiration = cap;
+        }
+    }
+    return static_cast<uint32_t>(expiration);
+}
+
 /** All built-in profile definitions. */
 inline const BuiltinProfileSpec *
 builtin_profiles(size_t *count = nullptr)
@@ -1524,7 +1557,16 @@ builtin_profiles(size_t *count = nullptr)
        false,
        NULL,
        "SEIPDv2 when all recipient certificates support it, otherwise SEIPDv1; "
-       "passwords use iterated-and-salted S2K with maximum iterations"},
+       "passwords use iterated-and-salted S2K with maximum iterations",
+       NULL,
+       NULL,
+       NULL,
+       NULL,
+       NULL,
+       NULL,
+       false,
+       0,
+       0},
       {BuiltinProfile::Fips,
        "fips",
        {NULL},
@@ -1538,7 +1580,16 @@ builtin_profiles(size_t *count = nullptr)
        false,
        false,
        NULL,
-       NULL},
+       NULL,
+       NULL,
+       NULL,
+       NULL,
+       NULL,
+       NULL,
+       NULL,
+       false,
+       0,
+       0},
       {BuiltinProfile::Rfc4880,
        "rfc4880",
        {"compatibility", NULL},
@@ -1552,7 +1603,16 @@ builtin_profiles(size_t *count = nullptr)
        false,
        true,
        "RSA 4096 primary (certify, sign) and RSA 4096 encryption subkey",
-       "RFC 4880 compatibility profile"},
+       "RFC 4880 compatibility profile",
+       NULL,
+       NULL,
+       NULL,
+       NULL,
+       NULL,
+       NULL,
+       false,
+       0,
+       0},
       {BuiltinProfile::Rfc9580,
        "rfc9580",
        {"performance", NULL},
@@ -1566,7 +1626,16 @@ builtin_profiles(size_t *count = nullptr)
        true,
        false,
        "v6 certificate with ED448 primary (certify, sign) and X448 encryption subkey",
-       "RFC 9580 profile"},
+       "RFC 9580 profile",
+       NULL,
+       NULL,
+       NULL,
+       NULL,
+       NULL,
+       NULL,
+       false,
+       0,
+       0},
       {BuiltinProfile::Rfc9980,
        "rfc9980",
        {"security", NULL},
@@ -1581,7 +1650,16 @@ builtin_profiles(size_t *count = nullptr)
        false,
        "v6 certificate with ML-DSA-65+Ed25519 primary (certify, sign) and "
        "ML-KEM-768+X25519 encryption subkey",
-       "RFC 9980 security profile"},
+       "RFC 9980 security profile",
+       NULL,
+       NULL,
+       NULL,
+       NULL,
+       NULL,
+       NULL,
+       false,
+       0,
+       0},
       {BuiltinProfile::LibrePgp,
        "librepgp",
        {"librepgp-compatibility", "v5", NULL},
@@ -1595,7 +1673,40 @@ builtin_profiles(size_t *count = nullptr)
        false,
        false,
        NULL,
-       "LibrePGP compatibility profile"},
+       "LibrePGP compatibility profile",
+       NULL,
+       NULL,
+       NULL,
+       NULL,
+       NULL,
+       NULL,
+       false,
+       0,
+       0},
+      {BuiltinProfile::Compat2026,
+       "draft-dkg-openpgp-compat-2026-02",
+       {NULL},
+       {NULL},
+       BuiltinProfile::Default,
+       ProfileUsageGenerateKey,
+       RNP_ALGNAME_ECDSA,
+       RNP_ALGNAME_ECDH,
+       0,
+       0,
+       false,
+       true,
+       "v4 certificate with NIST P-384 ECDSA primary (certify, sign), "
+       "NIST P-384 ECDH and ML-KEM-768+X25519 encryption subkeys",
+       NULL,
+       "NIST P-384",
+       "NIST P-384",
+       RNP_ALGNAME_KYBER768_X25519,
+       "SHA384",
+       "AES256",
+       "OCB",
+       true,
+       730u * 86400u,
+       SEC_TIME_2030_01_01},
     };
     if (count) {
         *count = sizeof(PROFILES) / sizeof(PROFILES[0]);
