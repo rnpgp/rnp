@@ -55,7 +55,9 @@ CASE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 FEATURE_GATED_HELP_RE = re.compile(
     r"^\s+--(?:v3-pkesk-only|no-pqc-sign-subkey|enable-v6-skesk)(?:\s|$)"
 )
-PROFILE_LINE_RE = re.compile(r"^rfc(?:9580|9980): ")
+PROFILE_LINE_RE = re.compile(
+    r"^(?:rfc(?:9580|9980)|draft-dkg-openpgp-compat-2026-02): "
+)
 
 # RNP_LOG output (debug builds): "[func() file:line] message".
 DEBUG_LOG_RE = re.compile(r"^\[[^\]\n]*\(\) [^\]\n]*:\d+\] ")

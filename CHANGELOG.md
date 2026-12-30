@@ -4,6 +4,13 @@
 
 #### Added
 
+* Add the `draft-dkg-openpgp-compat-2026-02` key generation profile to
+  `rnpsop generate-key` and `rnp_op_generate_set_profile()`. It generates a
+  version 4 certificate with a NIST P-384 ECDSA primary key (certify, sign),
+  a NIST P-384 ECDH encryption subkey, SHA-384 internal signatures, AES-256
+  SEIPDv1 and AES-256+OCB SEIPDv2 preferences and features, and a two-year
+  expiration capped at the end of 2029; `rnpsop` also adds the
+  ML-KEM-768+X25519 encryption subkey. (#2898)
 * Add an optional hardware-in-the-loop CI lane for the OpenPGP card live
   tests (`.github/workflows/smartcard-hitl.yml`): it runs on a self-hosted
   runner with a PC/SC reader and a dedicated OpenPGP card, is opt-in via

@@ -2598,8 +2598,14 @@ generate_profile_supported(const rnp::BuiltinProfileSpec *profile)
     if (!profile || !profile->generate_primary) {
         return false;
     }
+#if !defined(RNPSOP_HAVE_CRYPTO_REFRESH)
+    if (profile->generate_v6 || profile->generate_pref_aead || profile->generate_seipdv2) {
+        return false;
+    }
+#endif
     return profile_alg_supported(profile->generate_primary) &&
-           profile_alg_supported(profile->generate_subkey);
+           profile_alg_supported(profile->generate_subkey) &&
+           profile_alg_supported(profile->generate_extra_subkey);
 }
 
 static bool
@@ -3962,8 +3968,11 @@ generate_profile_key(rnp_ffi_t                       ffi,
                      RnpKey &                        primary)
 {
 #if defined(RNPSOP_HAVE_CRYPTO_REFRESH)
-    const char *      primary_alg = profile.generate_primary;
-    const char *      subkey_alg = profile.generate_subkey;
+    const char *primary_alg = profile.generate_primary;
+    const char *subkey_alg = profile.generate_subkey;
+    const char *sig_hash = profile.generate_hash;
+    uint32_t    expiration =
+      rnp::builtin_profile_generate_expiration(profile, static_cast<uint64_t>(time(NULL)));
     rnp_op_generate_t op = NULL;
     rnp_op_generate_t subop = NULL;
     int               err = SOP_UNSPECIFIED_FAILURE;
@@ -3972,6 +3981,7 @@ generate_profile_key(rnp_ffi_t                       ffi,
         (profile.generate_primary_bits &&
          rnp_op_generate_set_bits(op, profile.generate_primary_bits)) ||
         (profile.generate_v6 && rnp_op_generate_set_v6_key(op)) ||
+        rnp_op_generate_set_profile(op, profile.name) ||
         (!userids.empty() && rnp_op_generate_set_userid(op, userids[0].c_str())) ||
         rnp_op_generate_add_usage(op, "certify") || rnp_op_generate_add_usage(op, "sign")) {
         warn_msg("failed to initialize primary key generation");
@@ -3986,6 +3996,7 @@ generate_profile_key(rnp_ffi_t                       ffi,
         if (rnp_op_generate_subkey_create(&subop, ffi, primary.key, subkey_alg) ||
             (profile.generate_subkey_bits &&
              rnp_op_generate_set_bits(subop, profile.generate_subkey_bits)) ||
+            rnp_op_generate_set_profile(subop, profile.name) ||
             rnp_op_generate_add_usage(subop, "encrypt")) {
             warn_msg("failed to initialize subkey generation");
             goto done;
@@ -3999,11 +4010,35 @@ generate_profile_key(rnp_ffi_t                       ffi,
             goto done;
         }
     }
+    if (!signing_only && profile.generate_extra_subkey) {
+        rnp_op_generate_t extraop = NULL;
+        if (rnp_op_generate_subkey_create(
+              &extraop, ffi, primary.key, profile.generate_extra_subkey) ||
+            (sig_hash && rnp_op_generate_set_hash(extraop, sig_hash)) ||
+            (expiration && rnp_op_generate_set_expiration(extraop, expiration)) ||
+            rnp_op_generate_add_usage(extraop, "encrypt")) {
+            warn_msg("failed to initialize extra subkey generation");
+            rnp_op_generate_destroy(extraop);
+            goto done;
+        }
+        if (has_password &&
+            rnp_op_generate_set_protection_password(extraop, password.c_str())) {
+            warn_msg("failed to set extra subkey protection password");
+            rnp_op_generate_destroy(extraop);
+            goto done;
+        }
+        if (rnp_op_generate_execute(extraop)) {
+            warn_msg("extra subkey generation failed");
+            rnp_op_generate_destroy(extraop);
+            goto done;
+        }
+        rnp_op_generate_destroy(extraop);
+    }
     for (size_t i = 1; i < userids.size(); i++) {
         if (rnp_key_add_uid(primary.key,
                             userids[i].c_str(),
-                            NULL,
-                            0,
+                            sig_hash,
+                            expiration,
                             RNP_KEY_USAGE_CERTIFY | RNP_KEY_USAGE_SIGN,
                             false)) {
             warn_msg("failed to add userid '%s'", userids[i].c_str());
@@ -4080,7 +4115,7 @@ cmd_generate_key(int argc, char **argv)
         return SOP_UNSPECIFIED_FAILURE;
     }
     RnpKey primary;
-    if (!gen_profile->generate_v6) {
+    if (!gen_profile->generate_v6 && !gen_profile->generate_extra_subkey) {
         rnp_result_t ret =
           rnp_generate_key_ex(ffi.get(),
                               gen_profile->generate_primary,

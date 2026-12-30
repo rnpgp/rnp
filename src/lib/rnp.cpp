@@ -7718,7 +7718,7 @@ try {
         return RNP_ERROR_BAD_PARAMETERS;
     }
 #if !defined(ENABLE_CRYPTO_REFRESH)
-    if (spec->generate_v6) {
+    if (spec->generate_v6 || spec->generate_pref_aead || spec->generate_seipdv2) {
         FFI_LOG(op->ffi, "Profile %s requires crypto-refresh support", profile);
         return RNP_ERROR_NOT_SUPPORTED;
     }
@@ -7744,6 +7744,66 @@ try {
     } else if (op->primary_pub) {
         /* subkey version must match the primary key version */
         op->request().keygen.set_version(op->primary_pub->version());
+    }
+    const char *curve_name =
+      primary ? spec->generate_primary_curve : spec->generate_subkey_curve;
+    if (curve_name) {
+        auto *ecc = dynamic_cast<pgp::ECCKeyParams *>(&op->request().keygen.key_params());
+        pgp_curve_t curve = PGP_CURVE_UNKNOWN;
+        if (!ecc || !curve_str_to_type(curve_name, &curve)) {
+            FFI_LOG(op->ffi, "Profile %s curve is not supported: %s", profile, curve_name);
+            return RNP_ERROR_NOT_SUPPORTED;
+        }
+        ecc->set_curve(curve);
+    }
+    if (spec->generate_hash) {
+        pgp_hash_alg_t halg = PGP_HASH_UNKNOWN;
+        if (!str_to_hash_alg(spec->generate_hash, &halg)) {
+            FFI_LOG(
+              op->ffi, "Profile %s hash is not supported: %s", profile, spec->generate_hash);
+            return RNP_ERROR_NOT_SUPPORTED;
+        }
+        op->request().keygen.set_hash(halg);
+    }
+    if (spec->generate_expiration || spec->generate_expire_by) {
+        uint32_t expiration =
+          rnp::builtin_profile_generate_expiration(*spec, op->ffi->context.time());
+        if (primary) {
+            op->request().cert.key_expiration = expiration;
+        } else {
+            op->request().binding.key_expiration = expiration;
+        }
+    }
+    if (primary && spec->generate_pref_cipher) {
+        pgp_symm_alg_t symm = PGP_SA_UNKNOWN;
+        if (!str_to_cipher(spec->generate_pref_cipher, &symm)) {
+            FFI_LOG(op->ffi,
+                    "Profile %s cipher is not supported: %s",
+                    profile,
+                    spec->generate_pref_cipher);
+            return RNP_ERROR_NOT_SUPPORTED;
+        }
+        op->request().cert.prefs.symm_algs.clear();
+        op->request().cert.prefs.add_symm_alg(symm);
+#if defined(ENABLE_CRYPTO_REFRESH)
+        if (spec->generate_pref_aead) {
+            pgp_aead_alg_t aead = PGP_AEAD_UNKNOWN;
+            if (!str_to_aead_alg(spec->generate_pref_aead, &aead)) {
+                FFI_LOG(op->ffi,
+                        "Profile %s AEAD algorithm is not supported: %s",
+                        profile,
+                        spec->generate_pref_aead);
+                return RNP_ERROR_NOT_SUPPORTED;
+            }
+            op->request().cert.prefs.aead_prefs.clear();
+            op->request().cert.prefs.add_aead_prefs(symm, aead);
+        }
+#endif
+    }
+    if (primary && spec->generate_seipdv2) {
+#if defined(ENABLE_CRYPTO_REFRESH)
+        op->request().cert.key_features = PGP_KEY_FEATURE_MDC | PGP_KEY_FEATURE_SEIPDV2;
+#endif
     }
     if (default_flags) {
         if (primary) {
