@@ -204,6 +204,24 @@ test_raw_consumer() {
     "$WORK_DIR/consumer-raw-$linkage"
 }
 
+test_installed_api_suite() {
+    local prefix="$1" linkage="$2"
+    local libdir build_dir
+    libdir="$(dirname "$(pc_dir "$prefix")")"
+    build_dir="$WORK_DIR/installed-api-$linkage"
+    cmake -S "$RNP_ROOT/src/tests/installed" -B "$build_dir" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_PREFIX_PATH="$(cmake_prefix_path_for "$prefix" "$linkage")"
+    cmake --build "$build_dir" --parallel
+    if [[ "$linkage" == shared ]]; then
+        LD_LIBRARY_PATH="$libdir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+        DYLD_LIBRARY_PATH="$libdir${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" \
+        ctest --test-dir "$build_dir" --output-on-failure
+    else
+        ctest --test-dir "$build_dir" --output-on-failure
+    fi
+}
+
 main() {
     if [[ ! -f "$RNP_ROOT/src/libsexpp/CMakeLists.txt" ]]; then
         echo "The src/libsexpp submodule is empty, run: git submodule update --init" >&2
@@ -222,6 +240,8 @@ main() {
         test_pkgconfig_consumer "$prefix" "$linkage"
         echo "==> Testing raw-flags consumer ($linkage)"
         test_raw_consumer "$prefix" "$linkage"
+        echo "==> Testing installed API test project ($linkage)"
+        test_installed_api_suite "$prefix" "$linkage"
     done
     echo "All downstream consumer checks passed."
 }
