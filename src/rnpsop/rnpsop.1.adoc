@@ -1,0 +1,57 @@
+= rnpsop(1)
+RNP
+:doctype: manpage
+:release-version: {component-version}
+:man manual: RNP Manual
+:man source: RNP {release-version}
+
+== NAME
+
+rnpsop - Stateless OpenPGP command line interface.
+
+== SYNOPSIS
+
+*rnpsop* _SUBCOMMAND_ [_OPTIONS_] [_FILES_...]
+
+== DESCRIPTION
+
+_rnpsop_ implements the Stateless OpenPGP Command Line Interface
+(draft-dkg-openpgp-stateless-cli-16) and the verification-only _sopv_
+interface. It is stateless: all keys, certificates, messages and signatures
+are read from the named files or standard input, and no keyring is read from
+or written to disk.
+
+Dates are ISO-8601 timestamps, _now_, or _-_ for no limit. Indirect inputs
+may use the _@ENV:NAME_ and _@FD:NUMBER_ designators, and indirect outputs
+may use the _@FD:NUMBER_ designator.
+
+== COMMANDS AND OPTIONS
+
+Each subcommand below lists the options implemented for it.
+
+include::rnpsop-options.adoc[]
+
+== EXIT STATUS
+
+_0_::
+  Success.
+
+Non-zero exit codes follow the failure modes defined by the Stateless
+OpenPGP CLI specification (for example _19_ for a missing argument, _37_
+for an unsupported option, _41_ for invalid input, _69_ for an unknown
+subcommand, and _89_ for an unsupported profile).
+
+== SEE ALSO
+
+*rnp(1)*, *rnpkeys(1)*, *librnp(3)*
+
+== AUTHORS
+
+*RNP* is an open source project led by Ribose and has received
+contributions from numerous individuals and organizations.
+
+== RESOURCES
+
+*Web site*: https://www.rnpgp.org
+
+*Source repository*: https://github.com/rnpgp/rnp

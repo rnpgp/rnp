@@ -1,6 +1,14 @@
 // This section is generated from the shared CLI option definitions.
 // Regenerate with: rnp-cli-docgen <rnp|rnpkeys|rnpsop> > <output>
 
+=== version
+
+Report version information.
+
+Synopsis: *rnpsop* *version*
+
+Options:
+
 *--extended*:::
 Report extended version information.
 
@@ -13,11 +21,212 @@ Report the targeted SOP specification.
 *--sopv*:::
 Report the supported sopv interface version.
 
+=== list-profiles
+
+List the profiles supported by SUBCOMMAND.
+
+Synopsis: *rnpsop* *list-profiles* `SUBCOMMAND`
+
+=== verify
+
+Verify detached signatures over the DATA read from standard input.
+
+Synopsis: *rnpsop* *verify* `SIGNATURES CERTS [CERTS...]`
+
+Options:
+
 *--not-before* DATE:::
 Ignore signatures created before DATE.
 
 *--not-after* DATE:::
 Ignore signatures created after DATE.
+
+*--resource-limit* NAME=VALUE:::
+Set a verification resource limit (repeatable).
+
+*--with-key-password* PASSWORD:::
+Read a key password from PASSWORD.
+
+*--receipt* FILE:::
+Write an operation receipt to FILE.
+
+*--receipt-key* KEYS:::
+Sign the receipt with the secret keys in KEYS.
+
+=== inline-verify
+
+Verify an inline-signed message read from standard input and emit the message body on standard output.
+
+Synopsis: *rnpsop* *inline-verify* `CERTS [CERTS...]`
+
+Options:
+
+*--not-before* DATE:::
+Ignore signatures created before DATE.
+
+*--not-after* DATE:::
+Ignore signatures created after DATE.
+
+*--verifications-out* VERIFICATIONS:::
+Write verification results to VERIFICATIONS.
+
+*--resource-limit* NAME=VALUE:::
+Set a verification resource limit (repeatable).
+
+*--with-key-password* PASSWORD:::
+Read a key password from PASSWORD.
+
+*--receipt* FILE:::
+Write an operation receipt to FILE.
+
+*--receipt-key* KEYS:::
+Sign the receipt with the secret keys in KEYS.
+
+=== validate-userid
+
+Validate that each standard input certificate has USERID bound by a valid signature from one of the authority CERTS.
+
+Synopsis: *rnpsop* *validate-userid* `USERID CERTS [CERTS...]`
+
+Options:
+
+*--addr-spec-only*:::
+Compare only the addr-spec part of the user ID.
+
+*--validate-at* DATE:::
+Validate at DATE.
+
+=== extract-cert
+
+Split Transferable Secret Keys into OpenPGP certificates.
+
+Synopsis: *rnpsop* *extract-cert* `[KEYS...]`
+
+Options:
+
+*--no-armor*:::
+Do not ASCII-armor the output.
+
+=== armor
+
+ASCII-armor an OpenPGP packet stream read from standard input.
+
+Synopsis: *rnpsop* *armor*
+
+=== dearmor
+
+Remove ASCII armor from an OpenPGP stream read from standard input.
+
+Synopsis: *rnpsop* *dearmor*
+
+=== inline-detach
+
+Split an inline-signed message into its payload (on standard output) and detached signature(s).
+
+Synopsis: *rnpsop* *inline-detach*
+
+Options:
+
+*--no-armor*:::
+Do not ASCII-armor the output.
+
+*--signatures-out* SIGNATURES:::
+Write detached signature(s) to SIGNATURES.
+
+=== sign
+
+Create detached signatures over the DATA read from standard input.
+
+Synopsis: *rnpsop* *sign* `KEYS [KEYS...]`
+
+Options:
+
+*--no-armor*:::
+Do not ASCII-armor the output.
+
+*--micalg-out* MICALG:::
+Write the message integrity algorithm to MICALG.
+
+*--with-key-password* PASSWORD:::
+Read a key password from PASSWORD.
+
+*--as* {binary|text}:::
+Treat the payload as binary or text.
+
+*--receipt* FILE:::
+Write an operation receipt to FILE.
+
+*--receipt-key* KEYS:::
+Sign the receipt with the secret keys in KEYS.
+
+=== inline-sign
+
+Create an inline-signed message from the DATA read from standard input.
+
+Synopsis: *rnpsop* *inline-sign* `KEYS [KEYS...]`
+
+Options:
+
+*--no-armor*:::
+Do not ASCII-armor the output.
+
+*--with-key-password* PASSWORD:::
+Read a key password from PASSWORD.
+
+*--as* {binary|text|clearsigned}:::
+Treat the payload as binary, text or clearsigned.
+
+*--receipt* FILE:::
+Write an operation receipt to FILE.
+
+*--receipt-key* KEYS:::
+Sign the receipt with the secret keys in KEYS.
+
+=== encrypt
+
+Encrypt DATA read from standard input to certificates and/or passwords.
+
+Synopsis: *rnpsop* *encrypt* `[CERTS...]`
+
+Options:
+
+*--no-armor*:::
+Do not ASCII-armor the output.
+
+*--with-key-password* PASSWORD:::
+Read a key password from PASSWORD.
+
+*--as* {binary|text}:::
+Treat the payload as binary or text.
+
+*--with-password* PASSWORD:::
+Read a password from PASSWORD.
+
+*--sign-with* KEYS:::
+Sign with the secret keys in KEYS.
+
+*--profile* PROFILE:::
+Use the named profile.
+
+*--session-key-out* SESSIONKEY:::
+Write the session key to SESSIONKEY.
+
+*--for* {storage|communications|any}:::
+Select the intended use of the ciphertext.
+
+*--receipt* FILE:::
+Write an operation receipt to FILE.
+
+*--receipt-key* KEYS:::
+Sign the receipt with the secret keys in KEYS.
+
+=== decrypt
+
+Decrypt CIPHERTEXT read from standard input.
+
+Synopsis: *rnpsop* *decrypt* `[KEYS...]`
+
+Options:
 
 *--verifications-out* VERIFICATIONS:::
 Write verification results to VERIFICATIONS.
@@ -37,38 +246,11 @@ Ignore signatures created after DATE.
 *--resource-limit* NAME=VALUE:::
 Set a verification resource limit (repeatable).
 
-*--addr-spec-only*:::
-Compare only the addr-spec part of the user ID.
-
-*--validate-at* DATE:::
-Validate at DATE.
-
-*--no-armor*:::
-Do not ASCII-armor the output.
-
-*--signatures-out* SIGNATURES:::
-Write detached signature(s) to SIGNATURES.
-
-*--micalg-out* MICALG:::
-Write the message integrity algorithm to MICALG.
-
 *--with-key-password* PASSWORD:::
 Read a key password from PASSWORD.
 
-*--as* {binary|text}:::
-Treat the payload as binary or text.
-
-*--as* {binary|text|clearsigned}:::
-Treat the payload as binary, text or clearsigned.
-
 *--with-password* PASSWORD:::
 Read a password from PASSWORD.
-
-*--sign-with* KEYS:::
-Sign with the secret keys in KEYS.
-
-*--profile* PROFILE:::
-Use the named profile.
 
 *--session-key-out* SESSIONKEY:::
 Write the session key to SESSIONKEY.
@@ -76,11 +258,59 @@ Write the session key to SESSIONKEY.
 *--with-session-key* SESSIONKEY:::
 Decrypt using the session key in SESSIONKEY.
 
-*--for* {storage|communications|any}:::
-Select the intended use of the ciphertext.
+*--receipt* FILE:::
+Write an operation receipt to FILE.
+
+*--receipt-key* KEYS:::
+Sign the receipt with the secret keys in KEYS.
+
+=== generate-key
+
+Generate a new OpenPGP key.
+
+Synopsis: *rnpsop* *generate-key* `[USERID...]`
+
+Options:
+
+*--no-armor*:::
+Do not ASCII-armor the output.
+
+*--with-key-password* PASSWORD:::
+Read the key password from PASSWORD.
+
+*--profile* PROFILE:::
+Use the named profile.
 
 *--signing-only*:::
 Generate or update a signing-only key.
+
+=== revoke-key
+
+Create revocation certificates for the standard input secret keys.
+
+Synopsis: *rnpsop* *revoke-key*
+
+Options:
+
+*--no-armor*:::
+Do not ASCII-armor the output.
+
+*--with-key-password* PASSWORD:::
+Read a key password from PASSWORD.
+
+=== certify-userid
+
+Certify the requested User IDs of the standard input certificates.
+
+Synopsis: *rnpsop* *certify-userid* `KEYS [KEYS...]`
+
+Options:
+
+*--no-armor*:::
+Do not ASCII-armor the output.
+
+*--with-key-password* PASSWORD:::
+Read a key password from PASSWORD.
 
 *--userid* USERID:::
 Certify USERID.
@@ -88,11 +318,50 @@ Certify USERID.
 *--no-require-self-sig*:::
 Allow certifying a user ID without a valid self-signature.
 
+=== merge-certs
+
+Merge certificates with the named certificates on standard input.
+
+Synopsis: *rnpsop* *merge-certs* `CERTS [CERTS...]`
+
+Options:
+
+*--no-armor*:::
+Do not ASCII-armor the output.
+
+=== change-key-password
+
+Change or remove the password of standard input secret keys.
+
+Synopsis: *rnpsop* *change-key-password*
+
+Options:
+
+*--no-armor*:::
+Do not ASCII-armor the output.
+
 *--new-key-password* PASSWORD:::
 Read the new key password from PASSWORD.
 
 *--old-key-password* PASSWORD:::
 Read an old key password from PASSWORD.
+
+=== update-key
+
+Refresh expiration dates and upgrade weak self-signature hashes of standard input secret keys.
+
+Synopsis: *rnpsop* *update-key*
+
+Options:
+
+*--no-armor*:::
+Do not ASCII-armor the output.
+
+*--with-key-password* PASSWORD:::
+Read a key password from PASSWORD.
+
+*--signing-only*:::
+Generate or update a signing-only key.
 
 *--revoke-deprecated-keys*:::
 Revoke deprecated keys.
@@ -102,9 +371,3 @@ Do not add newly available capabilities.
 
 *--merge-certs* CERTS:::
 Merge certificates from CERTS.
-
-*--receipt* FILE:::
-Write an operation receipt to FILE.
-
-*--receipt-key* KEYS:::
-Sign the receipt with the secret keys in KEYS.
