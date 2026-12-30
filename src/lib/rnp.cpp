@@ -708,6 +708,20 @@ try {
 FFI_GUARD
 
 rnp_result_t
+rnp_ffi_set_password_tries(rnp_ffi_t ffi, int max_tries)
+try {
+    if (!ffi) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    if ((max_tries < 0) && (max_tries != INFINITE_ATTEMPTS)) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    ffi->pass_provider.max_tries = max_tries;
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
 rnp_ffi_set_external_signer(rnp_ffi_t ffi, rnp_external_signer_cb cb, void *app_ctx)
 try {
     if (!ffi) {

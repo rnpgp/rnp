@@ -4626,6 +4626,34 @@ class Misc(unittest.TestCase):
         self.assertNotIn('Decrypted contents:', out)
         self.assertIn(':failed to decrypt packet, dumping it without contents', out)
 
+    def test_numtries_password_attempts(self):
+        # --numtries limits the number of passwords read for a symmetric decryption
+        src, enc, dec = reg_workfiles('numtries', '.txt', '.pgp', '.dec')
+        random_text(src, 1000)
+        rnp_encrypt_file_ex(src, enc, passwords=[PASSWORD])
+
+        def decrypt(passwords, extra):
+            pr, pw = os.pipe()
+            with os.fdopen(pw, 'w') as fw:
+                fw.write('\n'.join(passwords) + '\n')
+            os.set_inheritable(pr, True)
+            ret, out, err = run_proc(
+                RNP, ['--homedir', RNPDIR, '--pass-fd', str(pr)] + extra +
+                ['--decrypt', enc, '--output', dec])
+            os.close(pr)
+            return ret, out, err
+
+        ret, out, err = decrypt(['wrong', PASSWORD], ['--numtries', '2'])
+        self.assertEqual(ret, 0, 'rnp decryption failed: ' + err)
+        self.assertEqual(file_text(src), file_text(dec))
+        remove_files(dec)
+        ret, out, err = decrypt(['wrong'], ['--numtries', '1'])
+        self.assertNotEqual(ret, 0)
+        ret, out, err = decrypt(['wrong'] * 4 + [PASSWORD], ['--numtries', 'unlimited'])
+        self.assertEqual(ret, 0, 'rnp decryption failed: ' + err)
+        self.assertEqual(file_text(src), file_text(dec))
+        remove_files(src, enc, dec)
+
     def test_dump_secret_key_fields(self):
         # Cleartext secret key: secret fields are shown without --decrypt
         clear = data_path('test_stream_key_load/eddsa-00-sec.pgp')

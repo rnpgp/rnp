@@ -870,6 +870,22 @@ RNP_API rnp_result_t rnp_ffi_set_pass_provider(rnp_ffi_t       ffi,
                                                void *          getpasscb_ctx);
 
 /**
+ * @brief Set the maximum number of password provider attempts for an operation.
+ *
+ * When a provided password is wrong (for example, unlocking a protected key or decrypting
+ * a symmetrically encrypted message), RNP calls the password callback again up to this
+ * number of attempts. The default (0) keeps the historical behaviour: one attempt for key
+ * unlocks and three attempts for symmetric decryption. Pass -1 for unlimited attempts
+ * (the callback can still stop retries by returning false).
+ *
+ * @param ffi initialized ffi object, cannot be NULL.
+ * @param max_tries positive attempt limit, -1 for unlimited, or 0 to restore the default.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi is NULL, or
+ *         RNP_ERROR_BAD_PARAMETERS for other negative values.
+ */
+RNP_API rnp_result_t rnp_ffi_set_password_tries(rnp_ffi_t ffi, int max_tries);
+
+/**
  * @brief Set external signer callback. The callback is used by signing operations
  *        (embedded, detached, cleartext, encrypt-and-sign) whenever a signing key has
  *        been marked as external with rnp_key_set_external().

@@ -407,6 +407,7 @@ ffi_pass_callback_stdin(rnp_ffi_t        ffi,
     bool       decrypt_symmetric = false;
     bool       encrypt_symmetric = false;
     bool       is_primary = false;
+    int        attempts = 0;
     cli_rnp_t *rnp = static_cast<cli_rnp_t *>(app_ctx);
 
     if (!ffi || !pgp_context) {
@@ -478,12 +479,17 @@ start:
         }
         if (strcmp(buf, buffer) != 0) {
             fputs("\nPasswords do not match!", rnp->userio_out);
-            // currently will loop forever
+            if ((rnp->pswdtries != INFINITE_ATTEMPTS) && (++attempts >= rnp->pswdtries)) {
+                goto done;
+            }
             goto start;
         }
         if (strnlen(buf, buf_len) == 0 && !rnp->cfg().get_bool(CFG_FORCE)) {
             if (!cli_rnp_get_confirmation(
                   rnp, "Password is empty. The key will be left unprotected. Are you sure?")) {
+                if ((rnp->pswdtries != INFINITE_ATTEMPTS) && (++attempts >= rnp->pswdtries)) {
+                    goto done;
+                }
                 goto start;
             }
         }
@@ -3992,6 +3998,11 @@ cli_rnp_setup(cli_rnp_t *rnp)
         }
     }
     rnp->pswdtries = rnp->cfg().get_pswdtries();
+    if (!rnp->cfg().get_count(CFG_SHARES) && !rnp->cfg().has(CFG_PASSWD)) {
+        if (rnp_ffi_set_password_tries(rnp->ffi, rnp->pswdtries)) {
+            return false;
+        }
+    }
     return true;
 }
 
