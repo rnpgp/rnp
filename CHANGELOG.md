@@ -313,6 +313,10 @@
 
 #### General
 
+* Bound non-indefinite packet data sources to their declared lengths and hash
+  signatures wrapping non-literal OpenPGP messages at their layer, so
+  interleaved encrypted and signed messages decrypt and verify correctly and
+  signatures from all signed layers are reported through the FFI. (#1242)
 * Preserve the v5/v6 public key material length and secret key length fields
   when a key packet is copied or assigned, so v6 keys keep those fields across
   copies. (#2838)

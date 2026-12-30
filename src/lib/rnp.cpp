@@ -4728,12 +4728,11 @@ rnp_op_verify_on_signatures(const std::vector<rnp::SignatureInfo> &sigs, void *p
     rnp_op_verify_t op = (rnp_op_verify_t) param;
 
     try {
-        /* in case we have multiple signed layers */
-        op->result().signatures.resize(sigs.size());
+        /* Multiple signed layers report their signatures in separate callbacks. */
+        op->result().signatures.reserve(op->result().signatures.size() + sigs.size());
 
-        size_t i = 0;
         for (const auto &sinfo : sigs) {
-            auto &res = op->result().signatures[i++];
+            auto &res = op->result().signatures.emplace_back();
             /* sinfo.sig may be NULL */
             if (sinfo.sig) {
                 res.sig_pkt = *sinfo.sig;

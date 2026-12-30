@@ -291,6 +291,12 @@ typedef struct pgp_source_signed_param_t {
     bool              text_last_cr{};      /* last processed text byte was a CR */
     pgp_literal_hdr_t lhdr{};
     bool              has_lhdr = false;
+    /* Hash bytes as they are read through this source (a signature wrapping a non-literal
+     * OpenPGP message), rather than relying on the final plaintext output. */
+    bool hash_content = false;
+    /* The signature wraps literal data, or is detached: hash the literal body from the
+     * final output stream and use lhdr for the literal header fields. */
+    bool hash_plaintext = false;
 
     std::vector<pgp_one_pass_sig_t> onepasses;  /* list of one-pass signatures */
     std::list<pgp::pkt::Signature>  sigs;       /* list of signatures */
@@ -435,6 +441,30 @@ partial_pkt_src_close(pgp_source_t *src)
         free(src->param);
         src->param = NULL;
     }
+}
+
+static rnp_result_t
+init_bounded_pkt_src(pgp_source_t * src,
+                     pgp_source_t * readsrc,
+                     pgp_pkt_type_t type,
+                     size_t         size)
+{
+    pgp_source_partial_param_t *param;
+    if (!init_src_common(src, sizeof(*param))) {
+        return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+    }
+
+    param = (pgp_source_partial_param_t *) src->param;
+    param->type = type;
+    param->psize = size;
+    param->pleft = size;
+    param->last = true;
+    param->readsrc = readsrc;
+
+    src->raw_read = partial_pkt_src_read;
+    src->raw_close = partial_pkt_src_close;
+    src->type = PGP_STREAM_PARLEN_PACKET;
+    return RNP_SUCCESS;
 }
 
 static rnp_result_t
@@ -1470,7 +1500,13 @@ signed_src_read(pgp_source_t *src, void *buf, size_t len, size_t *read)
     if (!param) {
         return false;
     }
-    return param->readsrc->read(buf, len, read);
+    if (!param->readsrc->read(buf, len, read)) {
+        return false;
+    }
+    if (param->hash_content && *read) {
+        signed_src_update(src, buf, *read);
+    }
+    return true;
 }
 
 static void
@@ -1601,6 +1637,9 @@ signed_src_finish(pgp_source_t *src)
 {
     pgp_source_signed_param_t *param = (pgp_source_signed_param_t *) src->param;
     rnp_result_t               ret = RNP_ERROR_GENERIC;
+
+    /* The signature packets follow the signed data and must not be hashed. */
+    param->hash_content = false;
 
     if (param->cleartext) {
         ret = signed_read_cleartext_signatures(*src, param);
@@ -2805,7 +2844,7 @@ encrypted_try_password(pgp_source_encrypted_param_t *param, const char *password
     return 0;
 }
 
-/** @brief Initialize common to stream packets params, including partial data source */
+/** @brief Initialize common to stream packets params, including packet body data source */
 static rnp_result_t
 init_packet_params(pgp_source_packet_param_t &param)
 {
@@ -2817,17 +2856,22 @@ init_packet_params(pgp_source_packet_param_t &param)
         return ret;
     }
     param.readsrc->skip(param.hdr.hdr_len);
-    if (!param.hdr.partial) {
+    if (!param.hdr.partial && param.hdr.indeterminate) {
         return RNP_SUCCESS;
     }
 
-    /* initialize partial reader if needed */
+    /* Bound the packet data source by its declared length, so readers never consume
+     * packets following the current one (e.g. an outer signature after an encrypted
+     * or compressed packet). */
     std::unique_ptr<pgp_source_t, PartialSourceDeleter> partsrc(new (std::nothrow)
                                                                   pgp_source_t{});
     if (!partsrc) {
         return RNP_ERROR_OUT_OF_MEMORY;
     }
-    rnp_result_t errcode = init_partial_pkt_src(partsrc.get(), param.readsrc, param.hdr);
+    rnp_result_t errcode =
+      param.hdr.partial ?
+        init_partial_pkt_src(partsrc.get(), param.readsrc, param.hdr) :
+        init_bounded_pkt_src(partsrc.get(), param.readsrc, param.hdr.tag, param.hdr.pkt_len);
     if (errcode) {
         return errcode;
     }
@@ -4093,7 +4137,7 @@ init_signed_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *r
     rnp_result_t               errcode = RNP_ERROR_GENERIC;
     pgp_source_signed_param_t *param;
     uint8_t                    ptag;
-    int                        ptype;
+    int                        ptype = 0;
     pgp::pkt::Signature *      sig = nullptr;
     bool                       cleartext;
     bool                       malformed = false;
@@ -4336,6 +4380,15 @@ init_signed_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t *r
         RNP_LOG("warning: one-passes are mixed with signatures");
     }
 
+    if (param->detached || (ptype == PGP_PKT_LITDATA)) {
+        param->hash_plaintext = true;
+    } else {
+        param->hash_content = true;
+        /* Hash exactly the bytes consumed by the enclosed message, without read-ahead
+         * crossing into the trailing signature packets. */
+        src->cache->readahead = false;
+    }
+
     errcode = RNP_SUCCESS;
 finish:
     if (errcode != RNP_SUCCESS) {
@@ -4489,11 +4542,14 @@ init_packet_sequence(pgp_processing_ctx_t &ctx, pgp_source_t &src)
             return RNP_SUCCESS;
         }
         if (lsrc->type == PGP_STREAM_SIGNED) {
-            ctx.signed_src = lsrc;
             pgp_source_signed_param_t *param = (pgp_source_signed_param_t *) lsrc->param;
             if (param->detached) {
+                ctx.signed_src = lsrc;
                 ctx.msg_type = PGP_MESSAGE_DETACHED;
                 return RNP_SUCCESS;
+            }
+            if (param->hash_plaintext) {
+                ctx.signed_src = lsrc;
             }
         }
         if (ctx.handler.ctx && ctx.handler.ctx->unwrap) {
