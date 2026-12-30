@@ -341,6 +341,8 @@ VerifyRequest::set_flags(rnp_ffi_t ffi, uint32_t flags)
     allow_unprotected = extract_flag(flags, RNP_VERIFY_ALLOW_UNPROTECTED);
     /* Hold decrypted plaintext until the authentication of the encryption layer */
     authenticated_output = extract_flag(flags, RNP_VERIFY_AUTHENTICATED_OUTPUT);
+    /* Process only the outermost OpenPGP stream layer */
+    unwrap = extract_flag(flags, RNP_VERIFY_UNWRAP);
 
     if (flags) {
         FFI_LOG(ffi, "Unknown operation flags: %x", flags);
@@ -370,6 +372,7 @@ VerifyRequest::apply(rnp_ctx_t &ctx) const
         ctx.security_extra_rules.push_back(rule);
     }
     ctx.authenticated_output = authenticated_output;
+    ctx.unwrap = unwrap;
     ctx.max_decompressed = max_decompressed;
     ctx.max_auth_output = max_auth_output;
     ctx.max_input = max_input;

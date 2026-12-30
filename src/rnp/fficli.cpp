@@ -4795,6 +4795,10 @@ cli_rnp_process_file(cli_rnp_t *rnp)
                 /* Hold decrypted output until the integrity is verified */
                 flags = flags | RNP_VERIFY_AUTHENTICATED_OUTPUT;
             }
+            if (rnp->cfg().get_bool(CFG_UNWRAP)) {
+                /* Process only the outermost OpenPGP stream layer */
+                flags = flags | RNP_VERIFY_UNWRAP;
+            }
             ret = rnp_op_verify_set_flags(verify, flags);
         }
     }

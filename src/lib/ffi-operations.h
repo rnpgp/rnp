@@ -436,6 +436,7 @@ struct VerifyRequest {
     bool                           allow_hidden{false};
     bool                           allow_unprotected{false};
     bool                           authenticated_output{false};
+    bool                           unwrap{false};
     uint64_t                       max_decompressed{MAXIMUM_DECOMPRESSED_SIZE};
     uint64_t                       max_auth_output{MAXIMUM_AUTHENTICATED_OUTPUT_SIZE};
     uint64_t                       max_input{MAXIMUM_INPUT_SIZE};

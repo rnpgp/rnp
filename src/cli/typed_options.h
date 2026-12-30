@@ -229,6 +229,7 @@ struct RnpOptions {
     bool allow_hidden = false;
     bool allow_unprotected = false;
     bool authenticated_output = false;
+    bool unwrap = false;
     bool coredumps = false;
     bool v3_pkesk_only = false;
     bool enable_v6_skesk = false;

@@ -160,6 +160,7 @@ typedef struct rnp_ctx_t {
                                                                message, 0 = unlimited */
     bool authenticated_output{}; /* hold decrypted plaintext until the encryption layer's
                                    authentication is verified */
+    bool     unwrap{};           /* process only the outermost OpenPGP stream layer */
     uint64_t max_auth_output{MAXIMUM_AUTHENTICATED_OUTPUT_SIZE}; /* held plaintext limit,
                                                                     0 = unlimited */
     /* Resource limits for verification and decryption (resource profile), 0 = unlimited */

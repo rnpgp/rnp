@@ -123,7 +123,8 @@
 #define CFG_ALLOW_HIDDEN "allow-hidden"           /* allow hidden recipients */
 #define CFG_ALLOW_UNPROTECTED "allow-unprotected" /* allow SED packets without MDC */
 #define CFG_AUTHENTICATED_OUTPUT \
-    "authenticated-output" /* hold decrypted output until its integrity is verified */
+    "authenticated-output"  /* hold decrypted output until its integrity is verified */
+#define CFG_UNWRAP "unwrap" /* process only the outermost OpenPGP stream layer */
 #define CFG_SECURITY_PROFILE \
     "security-profile"                /* security preset: classical, hybrid, pq-only */
 #define CFG_POLICY_FILE "policy-file" /* declarative security policy file */

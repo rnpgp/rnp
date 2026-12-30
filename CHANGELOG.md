@@ -4,6 +4,9 @@
 
 #### Added
 
+* Add `rnp --unwrap` and the `RNP_VERIFY_UNWRAP` flag to process only the
+  outermost OpenPGP stream layer, allowing encrypted, compressed and signed
+  layers of a message to be unwrapped one at a time. (#1644)
 * Handle "for your eyes only" messages: add `rnp --for-your-eyes-only` (equivalent
   to `--set-filename _CONSOLE`) to mark output as sensitive, and refuse to write a
   message whose literal filename is `_CONSOLE` to a file when decrypting or
