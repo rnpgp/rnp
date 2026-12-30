@@ -588,7 +588,8 @@ struct ImportKeysResult {
         pgp_key_import_status_t sec{PGP_KEY_IMPORT_STATUS_UNKNOWN};
     };
 
-    std::vector<KeyStatus> keys;
+    std::vector<KeyStatus>             keys;
+    std::vector<pgp_key_parse_error_t> errors;
 
     void
     add(const rnp::Key *        keysrc,

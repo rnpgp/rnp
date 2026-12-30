@@ -31,6 +31,7 @@
 #include <stdbool.h>
 #include "rnp.h"
 #include "librepgp/stream-common.h"
+#include "librepgp/stream-key.h"
 #include "key.hpp"
 #include <string>
 #include <list>
@@ -66,10 +67,12 @@ class KeyStore {
     bool                    refresh_subkey_grips(Key &key);
 
   public:
-    std::string      path;
-    KeyFormat        format;
-    SecurityContext &secctx;
-    bool             disable_validation =
+    std::string path;
+    KeyFormat   format;
+    /* Parse/skip errors recorded by the last load_pgp()/load_pgp_key() call. */
+    std::vector<pgp_key_parse_error_t> load_errors;
+    SecurityContext &                  secctx;
+    bool                               disable_validation =
       false; /* do not automatically validate keys, added to this key store */
     bool defer_validation =
       false; /* add keys without validating or refreshing them; derived status is

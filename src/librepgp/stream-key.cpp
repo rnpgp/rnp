@@ -90,6 +90,34 @@ error_skippable(rnp_result_t ret, bool skiperrors) noexcept
     return skiperrors && (ret == RNP_ERROR_BAD_FORMAT);
 }
 
+static void
+record_key_parse_error(std::vector<pgp_key_parse_error_t> *errors,
+                       uint64_t                            offset,
+                       pgp_pkt_type_t                      tag,
+                       rnp_result_t                        code,
+                       const pgp_key_pkt_t *               key = nullptr)
+{
+    if (!errors) {
+        return;
+    }
+    try {
+        pgp_key_parse_error_t err;
+        err.offset = offset;
+        err.tag = tag;
+        err.code = code;
+        if (key && key->tag != PGP_PKT_RESERVED) {
+            try {
+                err.fingerprint = pgp::Fingerprint(*key);
+            } catch (const std::exception &) {
+                /* Fingerprint is optional when the key material is unparseable. */
+            }
+        }
+        errors->push_back(std::move(err));
+    } catch (const std::exception &e) {
+        RNP_LOG("failed to record key parse error: %s", e.what());
+    }
+}
+
 /* rnp 0.18.x used the provisional identifiers 105 to 119 as constants of its own enum, so the
  * constants no longer exist and the values are unknown to this version. Identifiers 105, 107
  * and 109 lie in the private or experimental range 100 to 110 of the OpenPGP algorithm
@@ -199,7 +227,11 @@ skip_ignorable_packets_no_psk(pgp_source_t &src)
 #endif
 
 static rnp_result_t
-process_pgp_key_signatures(pgp_source_t &src, pgp::pkt::Signatures &sigs, bool skiperrors)
+process_pgp_key_signatures(pgp_source_t &                      src,
+                           pgp::pkt::Signatures &              sigs,
+                           bool                                skiperrors,
+                           std::vector<pgp_key_parse_error_t> *errors,
+                           const pgp_key_pkt_t *               owner)
 {
     int ptag;
     while (true) {
@@ -215,6 +247,7 @@ process_pgp_key_signatures(pgp_source_t &src, pgp::pkt::Signatures &sigs, bool s
             rnp_result_t        ret = sig.parse(src);
             if (ret) {
                 RNP_LOG("failed to parse signature at %" PRIu64, sigpos);
+                record_key_parse_error(errors, sigpos, PGP_PKT_SIGNATURE, ret, owner);
                 if (!skiperrors) {
                     return ret;
                 }
@@ -233,7 +266,12 @@ process_pgp_key_signatures(pgp_source_t &src, pgp::pkt::Signatures &sigs, bool s
 }
 
 static rnp_result_t
-process_pgp_userid(pgp_source_t &src, pgp_transferable_userid_t &uid, bool skiperrors)
+process_pgp_userid(pgp_source_t &                      src,
+                   pgp_transferable_userid_t &         uid,
+                   bool                                skiperrors,
+                   std::vector<pgp_key_parse_error_t> *errors,
+                   pgp_pkt_type_t                      tag,
+                   const pgp_key_pkt_t *               owner)
 {
     rnp_result_t ret;
     uint64_t     uidpos = src.readb;
@@ -244,16 +282,21 @@ process_pgp_userid(pgp_source_t &src, pgp_transferable_userid_t &uid, bool skipe
     }
     if (ret) {
         RNP_LOG("failed to parse userid at %" PRIu64, uidpos);
+        record_key_parse_error(errors, uidpos, tag, ret, owner);
         return ret;
     }
     if (!skip_pgp_packets(src, {PGP_PKT_TRUST})) {
         return RNP_ERROR_READ;
     }
-    return process_pgp_key_signatures(src, uid.signatures, skiperrors);
+    return process_pgp_key_signatures(src, uid.signatures, skiperrors, errors, owner);
 }
 
 rnp_result_t
-process_pgp_subkey(pgp_source_t &src, pgp_transferable_subkey_t &subkey, bool skiperrors)
+process_pgp_subkey(pgp_source_t &                      src,
+                   pgp_transferable_subkey_t &         subkey,
+                   bool                                skiperrors,
+                   std::vector<pgp_key_parse_error_t> *errors,
+                   const pgp_key_pkt_t *               owner)
 {
     int ptag;
     subkey = pgp_transferable_subkey_t();
@@ -263,6 +306,8 @@ process_pgp_subkey(pgp_source_t &src, pgp_transferable_subkey_t &subkey, bool sk
     }
     if (!is_subkey_pkt(ptag = stream_pkt_type(src))) {
         RNP_LOG("wrong subkey ptag: %d at %" PRIu64, ptag, keypos);
+        record_key_parse_error(
+          errors, keypos, PGP_PKT_PUBLIC_SUBKEY, RNP_ERROR_BAD_FORMAT, owner);
         return RNP_ERROR_BAD_FORMAT;
     }
 
@@ -275,6 +320,7 @@ process_pgp_subkey(pgp_source_t &src, pgp_transferable_subkey_t &subkey, bool sk
     }
     if (ret) {
         RNP_LOG("failed to parse subkey at %" PRIu64, keypos);
+        record_key_parse_error(errors, keypos, (pgp_pkt_type_t) ptag, ret, owner);
         subkey.subkey = {};
         return ret;
     }
@@ -283,14 +329,15 @@ process_pgp_subkey(pgp_source_t &src, pgp_transferable_subkey_t &subkey, bool sk
         return RNP_ERROR_READ;
     }
 
-    return process_pgp_key_signatures(src, subkey.signatures, skiperrors);
+    return process_pgp_key_signatures(src, subkey.signatures, skiperrors, errors, owner);
 }
 
 rnp_result_t
-process_pgp_key_auto(pgp_source_t &          src,
-                     pgp_transferable_key_t &key,
-                     bool                    allowsub,
-                     bool                    skiperrors)
+process_pgp_key_auto(pgp_source_t &                      src,
+                     pgp_transferable_key_t &            key,
+                     bool                                allowsub,
+                     bool                                skiperrors,
+                     std::vector<pgp_key_parse_error_t> *errors)
 {
     key = {};
     uint64_t srcpos = src.readb;
@@ -318,7 +365,7 @@ process_pgp_key_auto(pgp_source_t &          src,
     }
     if (is_subkey_pkt(ptag) && allowsub) {
         pgp_transferable_subkey_t subkey;
-        rnp_result_t              ret = process_pgp_subkey(src, subkey, skiperrors);
+        rnp_result_t              ret = process_pgp_subkey(src, subkey, skiperrors, errors);
         if (subkey.subkey.tag != PGP_PKT_RESERVED) {
             try {
                 key.subkeys.push_back(std::move(subkey));
@@ -337,9 +384,10 @@ process_pgp_key_auto(pgp_source_t &          src,
     rnp_result_t ret = RNP_ERROR_BAD_FORMAT;
     if (!is_primary_key_pkt(ptag)) {
         RNP_LOG("wrong key tag: %d at pos %" PRIu64, ptag, src.readb);
+        record_key_parse_error(errors, src.readb, (pgp_pkt_type_t) ptag, ret);
     } else {
         try {
-            ret = process_pgp_key(src, key, skiperrors);
+            ret = process_pgp_key(src, key, skiperrors, errors);
         } catch (const rnp::rnp_exception &e) {
             RNP_LOG("%s", e.what());
             ret = e.code();
@@ -366,7 +414,10 @@ process_pgp_key_auto(pgp_source_t &          src,
 }
 
 rnp_result_t
-process_pgp_keys(pgp_source_t &src, pgp_key_sequence_t &keys, bool skiperrors)
+process_pgp_keys(pgp_source_t &                      src,
+                 pgp_key_sequence_t &                keys,
+                 bool                                skiperrors,
+                 std::vector<pgp_key_parse_error_t> *errors)
 {
     bool has_secret = false;
     bool has_public = false;
@@ -406,7 +457,8 @@ process_pgp_keys(pgp_source_t &src, pgp_key_sequence_t &keys, bool skiperrors)
         }
         /* Attempt to read the next key */
         pgp_transferable_key_t curkey;
-        rnp_result_t ret = process_pgp_key_auto(armor.src(), curkey, false, skiperrors);
+        rnp_result_t           ret =
+          process_pgp_key_auto(armor.src(), curkey, false, skiperrors, errors);
         if (ret && !error_skippable(ret, skiperrors)) {
             keys.keys.clear();
             return ret;
@@ -440,7 +492,10 @@ process_pgp_keys(pgp_source_t &src, pgp_key_sequence_t &keys, bool skiperrors)
 }
 
 rnp_result_t
-process_pgp_key(pgp_source_t &src, pgp_transferable_key_t &key, bool skiperrors)
+process_pgp_key(pgp_source_t &                      src,
+                pgp_transferable_key_t &            key,
+                bool                                skiperrors,
+                std::vector<pgp_key_parse_error_t> *errors)
 {
     key = pgp_transferable_key_t();
     /* create maybe-armored stream */
@@ -479,6 +534,7 @@ process_pgp_key(pgp_source_t &src, pgp_transferable_key_t &key, bool skiperrors)
          * this transferable key (user ids, subkeys) and let the caller continue
          * with the next one, see issue #2370 */
         RNP_LOG("skipping key with unsupported algorithm at %" PRIu64, keypos);
+        record_key_parse_error(errors, keypos, (pgp_pkt_type_t) ptag, ret, &key.key);
         key.key = {};
         skip_pgp_packets(armor.src(),
                          {PGP_PKT_TRUST,
@@ -503,6 +559,7 @@ process_pgp_key(pgp_source_t &src, pgp_transferable_key_t &key, bool skiperrors)
         }
 #endif
         RNP_LOG("failed to parse key pkt at %" PRIu64, keypos);
+        record_key_parse_error(errors, keypos, (pgp_pkt_type_t) ptag, ret, &key.key);
         key.key = {};
         return ret;
     }
@@ -558,7 +615,8 @@ process_pgp_key(pgp_source_t &src, pgp_transferable_key_t &key, bool skiperrors)
     }
 
     /* direct-key signatures */
-    if ((ret = process_pgp_key_signatures(armor.src(), key.signatures, skiperrors))) {
+    if ((ret = process_pgp_key_signatures(
+           armor.src(), key.signatures, skiperrors, errors, &key.key))) {
         return ret;
     }
 
@@ -575,7 +633,8 @@ process_pgp_key(pgp_source_t &src, pgp_transferable_key_t &key, bool skiperrors)
         }
 
         pgp_transferable_userid_t uid;
-        ret = process_pgp_userid(armor.src(), uid, skiperrors);
+        ret = process_pgp_userid(
+          armor.src(), uid, skiperrors, errors, (pgp_pkt_type_t) ptag, &key.key);
         if ((ret == RNP_ERROR_BAD_FORMAT) && skiperrors &&
             skip_pgp_packets(armor.src(), {PGP_PKT_TRUST, PGP_PKT_SIGNATURE})) {
             /* skip malformed uid */
@@ -597,7 +656,7 @@ process_pgp_key(pgp_source_t &src, pgp_transferable_key_t &key, bool skiperrors)
         }
 
         pgp_transferable_subkey_t subkey;
-        ret = process_pgp_subkey(armor.src(), subkey, skiperrors);
+        ret = process_pgp_subkey(armor.src(), subkey, skiperrors, errors, &key.key);
         if (((ret == RNP_ERROR_BAD_FORMAT) && skiperrors ||
              (ret == RNP_ERROR_NOT_SUPPORTED)) &&
             skip_pgp_packets(armor.src(), {PGP_PKT_TRUST, PGP_PKT_SIGNATURE})) {
