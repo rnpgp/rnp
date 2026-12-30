@@ -318,10 +318,14 @@ rnpkeys_ask_generate_params(rnp_cfg &cfg, FILE *input_fp)
             if (bits < 0) {
                 return false;
             }
+            int subbits = ask_elgamal_bitlen(input_fp);
+            if (subbits < 0) {
+                return false;
+            }
             cfg.set_str(CFG_KG_PRIMARY_ALG, RNP_ALGNAME_DSA);
             cfg.set_str(CFG_KG_SUBKEY_ALG, RNP_ALGNAME_ELGAMAL);
             cfg.set_int(CFG_KG_PRIMARY_BITS, bits);
-            cfg.set_int(CFG_KG_SUBKEY_BITS, bits);
+            cfg.set_int(CFG_KG_SUBKEY_BITS, subbits);
             break;
         }
         case 17: {
@@ -329,10 +333,14 @@ rnpkeys_ask_generate_params(rnp_cfg &cfg, FILE *input_fp)
             if (bits < 0) {
                 return false;
             }
+            int subbits = ask_rsa_bitlen(input_fp);
+            if (subbits < 0) {
+                return false;
+            }
             cfg.set_str(CFG_KG_PRIMARY_ALG, RNP_ALGNAME_DSA);
             cfg.set_str(CFG_KG_SUBKEY_ALG, RNP_ALGNAME_RSA);
             cfg.set_int(CFG_KG_PRIMARY_BITS, bits);
-            cfg.set_int(CFG_KG_SUBKEY_BITS, bits);
+            cfg.set_int(CFG_KG_SUBKEY_BITS, subbits);
             break;
         }
         case 18: {
@@ -687,7 +695,8 @@ cli_rnp_set_generate_params(rnp_cfg &cfg, bool subkey)
         if (cfg.has(CFG_KG_SUBKEY_ALG)) {
             const std::string &alg = cfg.get_str(CFG_KG_SUBKEY_ALG);
             if (key_alg_uses_bits(alg)) {
-                int bits = cfg.get_int(CFG_NUMBITS);
+                int bits = cfg.has(CFG_KG_SUBKEY_BITS) ? cfg.get_int(CFG_KG_SUBKEY_BITS) :
+                                                         cfg.get_int(CFG_NUMBITS);
                 if (!key_alg_bits_valid(alg, bits)) {
                     return false;
                 }
@@ -695,7 +704,8 @@ cli_rnp_set_generate_params(rnp_cfg &cfg, bool subkey)
             }
         } else if (!primary_preset) {
             cfg.set_str(CFG_KG_SUBKEY_ALG, RNP_ALGNAME_RSA);
-            int bits = cfg.get_int(CFG_NUMBITS);
+            int bits = cfg.has(CFG_KG_SUBKEY_BITS) ? cfg.get_int(CFG_KG_SUBKEY_BITS) :
+                                                     cfg.get_int(CFG_NUMBITS);
             if (!key_alg_bits_valid(RNP_ALGNAME_RSA, bits)) {
                 return false;
             }

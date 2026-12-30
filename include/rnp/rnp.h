@@ -44,6 +44,13 @@ typedef uint32_t rnp_result_t;
 #define RNP_KEY_EXPORT_PUBLIC (1U << 1)
 #define RNP_KEY_EXPORT_SECRET (1U << 2)
 #define RNP_KEY_EXPORT_SUBKEYS (1U << 3)
+/**
+ * With RNP_KEY_EXPORT_SECRET: export the primary key as a public key packet while
+ * exporting the secret subkey packets, producing an offline-primary export. The
+ * primary key material is omitted (and the primary key packet carries no secret
+ * fields) while the selected secret subkeys are included.
+ */
+#define RNP_KEY_EXPORT_PUBLIC_PRIMARY (1U << 4)
 
 /* Export base64-encoded autocrypt key instead of binary */
 #define RNP_KEY_EXPORT_BASE64 (1U << 9)
@@ -2346,8 +2353,9 @@ RNP_API rnp_result_t rnp_op_generate_destroy(rnp_op_generate_t op);
  *  @param flags see RNP_KEY_EXPORT_*.
  *  @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key or output is NULL,
  *          RNP_ERROR_BAD_PARAMETERS if the flags are invalid (both public and secret
- *          requested, neither of the two, unknown flags, or subkeys requested for a
- *          non-primary key), RNP_ERROR_NO_SUITABLE_KEY if the requested public or secret
+ *          requested, neither of the two, unknown flags, subkeys requested for a
+ *          non-primary key, or RNP_KEY_EXPORT_PUBLIC_PRIMARY requested without
+ *          RNP_KEY_EXPORT_SECRET), RNP_ERROR_NO_SUITABLE_KEY if the requested public or secret
  *          key is not available, RNP_ERROR_NOT_IMPLEMENTED if the key is not in an
  *          OpenPGP-compatible format, or RNP_ERROR_WRITE if the output could not be written.
  **/
@@ -3918,9 +3926,18 @@ RNP_API rnp_result_t rnp_key_set_expiration(rnp_key_handle_t key, uint32_t expir
 RNP_API rnp_result_t rnp_key_is_valid(rnp_key_handle_t key, bool *result);
 
 /**
- * @brief Get the timestamp till which key can be considered as valid.
- *        Note: this will take into account not only key's expiration, but revocations as well.
- *        For the subkey primary key's validity time will be also checked.
+ * @brief Get the timestamp till which key can be considered as valid for normal key
+ *        usage as of the current time.
+ *        "Valid" here means that the key is not expired or revoked and its self-
+ *        certification (or subkey binding) is valid; it does not mean that
+ *        historical data encrypted or signed before a revocation cannot be processed.
+ *        A key with a compromised-key revocation, or a key which was never valid,
+ *        reports zero; another revocation reports the revocation time (or the
+ *        expiration time if it is earlier). For a subkey the primary key's validity
+ *        time is also checked.
+ *        Note: this API reports a single validity window, from key creation until the
+ *        returned timestamp, and is not suitable for deciding whether a key was valid
+ *        at an arbitrary past time.
  *        While in OpenPGP key creation and expiration times are 32-bit, their sum may overflow
  *        32 bits, so rnp_key_valid_till64 function should be used.
  *        In case of 32 bit overflow result will be set to the UINT32_MAX - 1.

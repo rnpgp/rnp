@@ -122,6 +122,9 @@ handle_keys_option(cli::RnpkeysOptions &opts, const cli::ParsedOption &parsed)
     case cli::RNPKEYS_OPT_NUMBITS:
         opts.numbits = parsed.int_value;
         return 0;
+    case cli::RNPKEYS_OPT_SUB_NUMBITS:
+        opts.sub_numbits = parsed.int_value;
+        return 0;
     case cli::RNPKEYS_OPT_ALG:
         opts.alg = parsed.value;
         return 0;
@@ -377,6 +380,9 @@ rnpkeys_options_to_cfg(const cli::RnpkeysOptions &opts, rnp_cfg &cfg)
     }
     if (opts.numbits.present()) {
         cfg.set_int(CFG_NUMBITS, opts.numbits.value());
+    }
+    if (opts.sub_numbits.present()) {
+        cfg.set_int(CFG_KG_SUBKEY_BITS, opts.sub_numbits.value());
     }
     if (opts.alg.present()) {
         cfg.set_str(CFG_KG_PRIMARY_ALG, opts.alg.value());

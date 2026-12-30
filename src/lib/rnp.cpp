@@ -5828,7 +5828,7 @@ try {
     // write
     if (key->is_primary()) {
         // primary key, write just the primary or primary and all subkeys
-        key->write_xfer(*dst, request.subkeys ? store : NULL);
+        key->write_xfer(*dst, request.subkeys ? store : NULL, request.public_primary);
         if (dst->werr) {
             return RNP_ERROR_WRITE;
         }
@@ -5844,7 +5844,7 @@ try {
             // shouldn't happen
             return RNP_ERROR_GENERIC;
         }
-        primary->write_xfer(*dst);
+        primary->write_xfer(*dst, NULL, request.public_primary);
         if (dst->werr) {
             return RNP_ERROR_WRITE;
         }

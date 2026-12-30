@@ -48,6 +48,8 @@
 #include "crypto/s2k.h"
 #include "fingerprint.hpp"
 #include "key.hpp"
+#include "pass-provider.h"
+#include "defaults.h"
 #include "json-utils.h"
 #include "packet_metadata.hpp"
 #include <algorithm>
@@ -696,6 +698,27 @@ bool
 DumpContext::decrypt_enabled() const
 {
     return rnpctx && pass_provider && key_provider;
+}
+
+bool
+DumpContext::decrypt_secret_key_pkt(pgp_key_pkt_t &key)
+{
+    if (!is_secret_key_pkt(key.tag) || !key.material || key.material->secret() ||
+        key.sec_data.empty()) {
+        return key.material && key.material->secret();
+    }
+    if (!key.sec_protection.s2k.usage) {
+        return !decrypt_secret_key(&key, nullptr);
+    }
+    if (!decrypt_enabled() || !pass_provider || !pass_provider->callback) {
+        return false;
+    }
+    secure_array<char, MAX_PASSWORD_LENGTH> password;
+    pgp_password_ctx_t                      ctx(PGP_OP_DECRYPT);
+    if (!pgp_request_password(pass_provider, &ctx, password.data(), password.size())) {
+        return false;
+    }
+    return !decrypt_secret_key(&key, password.data());
 }
 
 void
@@ -1404,6 +1427,134 @@ DumpContextDst::dump_key_material(const KeyMaterial *material)
     }
 }
 
+void
+DumpContextDst::dump_secret_key_material(const KeyMaterial *material)
+{
+    if (!material || !material->secret()) {
+        return;
+    }
+    switch (material->alg()) {
+    case PGP_PKA_RSA_SIGN_ONLY:
+    case PGP_PKA_RSA_ENCRYPT_ONLY:
+    case PGP_PKA_RSA: {
+        auto &rsa = dynamic_cast<const RSAKeyMaterial &>(*material);
+        dst_print_mpi(dst, "rsa d", rsa.d(), dump_mpi);
+        dst_print_mpi(dst, "rsa p", rsa.p(), dump_mpi);
+        dst_print_mpi(dst, "rsa q", rsa.q(), dump_mpi);
+        dst_print_mpi(dst, "rsa u", rsa.u(), dump_mpi);
+        return;
+    }
+    case PGP_PKA_DSA: {
+        auto &dsa = dynamic_cast<const DSAKeyMaterial &>(*material);
+        dst_print_mpi(dst, "dsa x", dsa.x(), dump_mpi);
+        return;
+    }
+    case PGP_PKA_ELGAMAL:
+    case PGP_PKA_ELGAMAL_ENCRYPT_OR_SIGN: {
+        auto &eg = dynamic_cast<const EGKeyMaterial &>(*material);
+        dst_print_mpi(dst, "eg x", eg.x(), dump_mpi);
+        return;
+    }
+    case PGP_PKA_ECDSA:
+    case PGP_PKA_EDDSA:
+    case PGP_PKA_ECDH:
+    case PGP_PKA_SM2: {
+        auto &ec = dynamic_cast<const ECKeyMaterial &>(*material);
+        dst_print_mpi(dst, "ecc x", ec.x(), dump_mpi);
+        return;
+    }
+#if defined(ENABLE_CRYPTO_REFRESH)
+    case PGP_PKA_ED25519: {
+        auto &ed25519 = dynamic_cast<const Ed25519KeyMaterial &>(*material);
+        dst_print_vec(dst, "ed25519 priv", ed25519.priv(), dump_mpi);
+        return;
+    }
+    case PGP_PKA_X25519: {
+        auto &x25519 = dynamic_cast<const X25519KeyMaterial &>(*material);
+        dst_print_vec(dst, "x25519 priv", x25519.priv(), dump_mpi);
+        return;
+    }
+    case PGP_PKA_ED448: {
+        auto &ed448 = dynamic_cast<const pgp::Ed448KeyMaterial &>(*material);
+        dst_print_vec(dst, "ed448 priv", ed448.priv(), dump_mpi);
+        return;
+    }
+    case PGP_PKA_X448: {
+        auto &x448 = dynamic_cast<const pgp::X448KeyMaterial &>(*material);
+        dst_print_vec(dst, "x448 priv", x448.priv(), dump_mpi);
+        return;
+    }
+#endif
+#if defined(ENABLE_PQC)
+    case PGP_PKA_KYBER768_X25519:
+#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
+        FALLTHROUGH_STATEMENT;
+    case PGP_PKA_KYBER1024_X448:
+        FALLTHROUGH_STATEMENT;
+    case PGP_PKA_KYBER768_P384:
+        FALLTHROUGH_STATEMENT;
+    case PGP_PKA_KYBER1024_P521:
+        FALLTHROUGH_STATEMENT;
+    case PGP_PKA_KYBER768_BP384:
+        FALLTHROUGH_STATEMENT;
+    case PGP_PKA_KYBER1024_BP512:
+#endif
+    {
+        auto &kyber = dynamic_cast<const MlkemEcdhKeyMaterial &>(*material);
+        auto  encoded = kyber.priv().get_encoded();
+        dst_print_vec(dst,
+                      "mlkem-ecdh encoded privkey",
+                      std::vector<uint8_t>(encoded.begin(), encoded.end()),
+                      dump_mpi);
+        return;
+    }
+#endif
+#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
+    case PGP_PKA_DILITHIUM3_ED25519:
+        FALLTHROUGH_STATEMENT;
+    case PGP_PKA_DILITHIUM5_ED448:
+        FALLTHROUGH_STATEMENT;
+    case PGP_PKA_DILITHIUM3_P384:
+        FALLTHROUGH_STATEMENT;
+    case PGP_PKA_DILITHIUM5_P521:
+        FALLTHROUGH_STATEMENT;
+    case PGP_PKA_DILITHIUM3_BP384:
+        FALLTHROUGH_STATEMENT;
+    case PGP_PKA_DILITHIUM5_BP512: {
+        auto &dilithium = dynamic_cast<const DilithiumEccKeyMaterial &>(*material);
+        auto  encoded = dilithium.priv().get_encoded();
+        dst_print_vec(dst,
+                      "mldsa-ecdsa/eddsa encoded privkey",
+                      std::vector<uint8_t>(encoded.begin(), encoded.end()),
+                      dump_mpi);
+        return;
+    }
+    case PGP_PKA_SPHINCSPLUS_SHAKE_128f:
+        FALLTHROUGH_STATEMENT;
+    case PGP_PKA_SPHINCSPLUS_SHAKE_128s:
+        FALLTHROUGH_STATEMENT;
+    case PGP_PKA_SPHINCSPLUS_SHAKE_256s: {
+        auto &sphincs = dynamic_cast<const SlhdsaKeyMaterial &>(*material);
+        auto  encoded = sphincs.priv().get_encoded();
+        dst_print_vec(dst,
+                      "slhdsa encoded privkey",
+                      std::vector<uint8_t>(encoded.begin(), encoded.end()),
+                      dump_mpi);
+        return;
+    }
+#endif
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    case PGP_PKA_PERSISTENT_SYMMETRIC: {
+        auto &psk = dynamic_cast<const PersistentSymmetricKeyMaterial &>(*material);
+        dst_print_vec(dst, "persistent symmetric key", psk.key(), dump_mpi);
+        return;
+    }
+#endif
+    default:
+        dst_printf(dst, "unknown secret key algorithm\n");
+    }
+}
+
 rnp_result_t
 DumpContextDst::dump_key()
 {
@@ -1436,6 +1587,7 @@ DumpContextDst::dump_key()
     indent_dest_decrease(dst);
 
     if (is_secret_key_pkt(key.tag)) {
+        bool have_secret = decrypt_secret_key_pkt(key);
         dst_printf(dst, "secret key material:\n");
         indent_dest_increase(dst);
 
@@ -1464,6 +1616,12 @@ DumpContextDst::dump_key()
             dst_printf(dst, "cleartext secret key data: %zu bytes\n", key.sec_data.size());
         } else {
             dst_printf(dst, "encrypted secret key data: %zu bytes\n", key.sec_data.size());
+        }
+        if (have_secret) {
+            dst_printf(dst, "secret key fields:\n");
+            indent_dest_increase(dst);
+            dump_secret_key_material(key.material.get());
+            indent_dest_decrease(dst);
         }
         indent_dest_decrease(dst);
     }
@@ -2959,6 +3117,117 @@ DumpContextJson::dump_key_material(const KeyMaterial *material, nlohmann::ordere
     }
 }
 
+bool
+DumpContextJson::dump_secret_key_material(const KeyMaterial *     material,
+                                          nlohmann::ordered_json &jso)
+{
+    if (!material || !material->secret()) {
+        return true;
+    }
+    switch (material->alg()) {
+    case PGP_PKA_RSA_SIGN_ONLY:
+    case PGP_PKA_RSA_ENCRYPT_ONLY:
+    case PGP_PKA_RSA: {
+        auto &rsa = dynamic_cast<const RSAKeyMaterial &>(*material);
+        return obj_add_mpi_json(jso, "d", rsa.d(), dump_mpi) &&
+               obj_add_mpi_json(jso, "p", rsa.p(), dump_mpi) &&
+               obj_add_mpi_json(jso, "q", rsa.q(), dump_mpi) &&
+               obj_add_mpi_json(jso, "u", rsa.u(), dump_mpi);
+    }
+    case PGP_PKA_DSA: {
+        auto &dsa = dynamic_cast<const DSAKeyMaterial &>(*material);
+        return obj_add_mpi_json(jso, "x", dsa.x(), dump_mpi);
+    }
+    case PGP_PKA_ELGAMAL:
+    case PGP_PKA_ELGAMAL_ENCRYPT_OR_SIGN: {
+        auto &eg = dynamic_cast<const EGKeyMaterial &>(*material);
+        return obj_add_mpi_json(jso, "x", eg.x(), dump_mpi);
+    }
+    case PGP_PKA_ECDSA:
+    case PGP_PKA_EDDSA:
+    case PGP_PKA_ECDH:
+    case PGP_PKA_SM2: {
+        auto &ec = dynamic_cast<const ECKeyMaterial &>(*material);
+        return obj_add_mpi_json(jso, "x", ec.x(), dump_mpi);
+    }
+#if defined(ENABLE_CRYPTO_REFRESH)
+    case PGP_PKA_ED25519: {
+        auto &ed25519 = dynamic_cast<const Ed25519KeyMaterial &>(*material);
+        return obj_add_vec_json(jso, "priv", ed25519.priv(), dump_mpi);
+    }
+    case PGP_PKA_X25519: {
+        auto &x25519 = dynamic_cast<const X25519KeyMaterial &>(*material);
+        return obj_add_vec_json(jso, "priv", x25519.priv(), dump_mpi);
+    }
+    case PGP_PKA_ED448: {
+        auto &ed448 = dynamic_cast<const pgp::Ed448KeyMaterial &>(*material);
+        return obj_add_vec_json(jso, "priv", ed448.priv(), dump_mpi);
+    }
+    case PGP_PKA_X448: {
+        auto &x448 = dynamic_cast<const pgp::X448KeyMaterial &>(*material);
+        return obj_add_vec_json(jso, "priv", x448.priv(), dump_mpi);
+    }
+#endif
+#if defined(ENABLE_PQC)
+    case PGP_PKA_KYBER768_X25519:
+#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
+        FALLTHROUGH_STATEMENT;
+    case PGP_PKA_KYBER1024_X448:
+        FALLTHROUGH_STATEMENT;
+    case PGP_PKA_KYBER768_P384:
+        FALLTHROUGH_STATEMENT;
+    case PGP_PKA_KYBER1024_P521:
+        FALLTHROUGH_STATEMENT;
+    case PGP_PKA_KYBER768_BP384:
+        FALLTHROUGH_STATEMENT;
+    case PGP_PKA_KYBER1024_BP512:
+#endif
+    {
+        auto &kyber = dynamic_cast<const MlkemEcdhKeyMaterial &>(*material);
+        auto  encoded = kyber.priv().get_encoded();
+        return obj_add_vec_json(
+          jso, "encoded", std::vector<uint8_t>(encoded.begin(), encoded.end()), dump_mpi);
+    }
+#endif
+#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
+    case PGP_PKA_DILITHIUM3_ED25519:
+        FALLTHROUGH_STATEMENT;
+    case PGP_PKA_DILITHIUM5_ED448:
+        FALLTHROUGH_STATEMENT;
+    case PGP_PKA_DILITHIUM3_P384:
+        FALLTHROUGH_STATEMENT;
+    case PGP_PKA_DILITHIUM5_P521:
+        FALLTHROUGH_STATEMENT;
+    case PGP_PKA_DILITHIUM3_BP384:
+        FALLTHROUGH_STATEMENT;
+    case PGP_PKA_DILITHIUM5_BP512: {
+        auto &dilithium = dynamic_cast<const DilithiumEccKeyMaterial &>(*material);
+        auto  encoded = dilithium.priv().get_encoded();
+        return obj_add_vec_json(
+          jso, "encoded", std::vector<uint8_t>(encoded.begin(), encoded.end()), dump_mpi);
+    }
+    case PGP_PKA_SPHINCSPLUS_SHAKE_128f:
+        FALLTHROUGH_STATEMENT;
+    case PGP_PKA_SPHINCSPLUS_SHAKE_128s:
+        FALLTHROUGH_STATEMENT;
+    case PGP_PKA_SPHINCSPLUS_SHAKE_256s: {
+        auto &sphincs = dynamic_cast<const SlhdsaKeyMaterial &>(*material);
+        auto  encoded = sphincs.priv().get_encoded();
+        return obj_add_vec_json(
+          jso, "encoded", std::vector<uint8_t>(encoded.begin(), encoded.end()), dump_mpi);
+    }
+#endif
+#if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
+    case PGP_PKA_PERSISTENT_SYMMETRIC: {
+        auto &psk = dynamic_cast<const PersistentSymmetricKeyMaterial &>(*material);
+        return obj_add_vec_json(jso, "key", psk.key(), dump_mpi);
+    }
+#endif
+    default:
+        return false;
+    }
+}
+
 rnp_result_t
 DumpContextJson::dump_key(nlohmann::ordered_json &pkt)
 {
@@ -2991,6 +3260,7 @@ DumpContextJson::dump_key(nlohmann::ordered_json &pkt)
     }
 
     if (is_secret_key_pkt(key.tag)) {
+        bool have_secret = decrypt_secret_key_pkt(key);
         if (!rnp::json::add(material, "s2k usage", (int) key.sec_protection.s2k.usage)) {
             return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
         }
@@ -3009,6 +3279,12 @@ DumpContextJson::dump_key(nlohmann::ordered_json &pkt)
         if ((key.version == PGP_V5) &&
             !rnp::json::add(material, "v5 secret key data length", (int) key.v5_sec_len)) {
             return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+        }
+        if (have_secret) {
+            auto &secret = material["secret material"] = nlohmann::ordered_json::object();
+            if (!dump_secret_key_material(key.material.get(), secret)) {
+                return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+            }
         }
     }
 

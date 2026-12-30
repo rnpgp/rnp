@@ -4,6 +4,19 @@
 
 #### Added
 
+* Add `RNP_KEY_EXPORT_PUBLIC_PRIMARY` for `rnp_key_export()`: combined with
+  `RNP_KEY_EXPORT_SECRET` (and optionally `RNP_KEY_EXPORT_SUBKEYS`), the
+  primary key is exported as a public key packet while secret subkeys are
+  exported normally, allowing an offline-primary export without the primary
+  secret key material. (#1471)
+* `rnp --list-packets` now dumps the secret key fields of unprotected secret
+  keys, in text and JSON output. For protected secret keys, `--decrypt` with a
+  password source decrypts the secret key packet and includes the fields in
+  the dump. (#1643)
+* `rnpkeys --sub-numbits` selects a separate bit length for the generated
+  subkey (for example DSA primary with a 4096-bit ElGamal subkey), and the
+  expert DSA + ElGamal / DSA + RSA prompts ask for the subkey size separately.
+  (#1164)
 * Add the `draft-dkg-openpgp-compat-2026-02` key generation profile to
   `rnpsop generate-key` and `rnp_op_generate_set_profile()`. It generates a
   version 4 certificate with a NIST P-384 ECDSA primary key (certify, sign),
@@ -357,6 +370,10 @@
 
 #### Changed
 
+* Clarify the `rnp_key_valid_till()` / `rnp_key_valid_till64()` documentation:
+  the returned timestamp is the end of the single validity window for normal
+  key usage as of the current time, including expiration and revocation, and
+  is not a general "valid at an arbitrary past time" query. (#1483)
 * Botan 4 readiness while keeping the existing Botan 2/3 support: the
   version floors are unchanged (Botan 2.14, Botan 3.0, Botan 3.6 for the
   crypto refresh, Botan 3.7 for PQC). A scheduled `botan-master` workflow

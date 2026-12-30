@@ -1299,6 +1299,16 @@ class Keystore(unittest.TestCase):
     def tearDown(self):
         clear_workfiles()
 
+    def test_generate_key_subkey_bits(self):
+        userid = 'subkeybits@rnptest'
+        ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--password', PASSWORD, '--notty',
+                                      '--userid', userid, '--numbits', '2048', '--sub-numbits', '3072',
+                                      '--generate-key'])
+        self.assertEqual(ret, 0, KEY_GEN_FAILED + ': ' + err)
+        ret, out, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--list-keys', userid])
+        self.assertEqual(ret, 0, KEY_LIST_FAILED)
+        self.assertRegex(out, r'(?s)pub\s+2048/RSA.*sub\s+3072/RSA')
+
     def _rnpkey_generate_rsa(self, bits= None):
         # Setup command line params
         if bits:
@@ -4616,6 +4626,37 @@ class Misc(unittest.TestCase):
         self.assertNotIn('Decrypted contents:', out)
         self.assertIn(':failed to decrypt packet, dumping it without contents', out)
 
+    def test_dump_secret_key_fields(self):
+        # Cleartext secret key: secret fields are shown without --decrypt
+        clear = data_path('test_stream_key_load/eddsa-00-sec.pgp')
+        ret, out, _ = run_proc(RNP, ['--list-packets', clear])
+        self.assertEqual(ret, 0, PKT_LIST_FAILED)
+        self.assertIn('secret key fields:', out)
+        self.assertRegex(out, r'ecc x: \d+ bits')
+        ret, out, _ = run_proc(RNP, ['--list-packets', '--json', clear])
+        self.assertEqual(ret, 0, PKT_LIST_FAILED)
+        jso = json.loads(out)
+        self.assertIn('x.bits', jso[0]['material']['secret material'])
+        # Protected secret key: fields require --decrypt and a password
+        sec = data_path('keyrings/1/secring.gpg')
+        ret, out, _ = run_proc(RNP, ['--list-packets', sec])
+        self.assertEqual(ret, 0, PKT_LIST_FAILED)
+        self.assertNotIn('secret key fields:', out)
+        ret, out, _ = run_proc(
+            RNP, ['--password', 'wrongpassword', '--list-packets', '--decrypt', sec])
+        self.assertEqual(ret, 0, PKT_LIST_FAILED)
+        self.assertNotIn('secret key fields:', out)
+        ret, out, _ = run_proc(
+            RNP, ['--password', PASSWORD, '--list-packets', '--decrypt', '--mpi', sec])
+        self.assertEqual(ret, 0, PKT_LIST_FAILED)
+        self.assertIn('secret key fields:', out)
+        self.assertRegex(out, r'rsa d: \d+ bits, [0-9a-f]+')
+        ret, out, _ = run_proc(
+            RNP, ['--password', PASSWORD, '--list-packets', '--decrypt', '--json', sec])
+        self.assertEqual(ret, 0, PKT_LIST_FAILED)
+        jso = json.loads(out)
+        self.assertIn('d.bits', jso[0]['material']['secret material'])
+
     def test_clearsign_long_lines(self):
         # Cover case with cleartext signed file with long lines and filesize > 32k (buffer size)
         [sig] = reg_workfiles('cleartext', '.sig')
@@ -7564,7 +7605,7 @@ class EncryptElgamal(Encrypt):
         Name-Email: {2}
         """
 
-    RNP_GENERATE_DSA_ELGAMAL_PATTERN = "16\n{0}\n"
+    RNP_GENERATE_DSA_ELGAMAL_PATTERN = "16\n{0}\n{0}\n"
 
     @property
     def elg_peer(self):

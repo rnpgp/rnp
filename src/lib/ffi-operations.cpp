@@ -582,6 +582,11 @@ export_key_request(rnp_ffi_t ffi, uint32_t flags, ExportKeyRequest &request)
         return RNP_ERROR_BAD_PARAMETERS;
     }
     request.subkeys = extract_flag(flags, RNP_KEY_EXPORT_SUBKEYS);
+    request.public_primary = extract_flag(flags, RNP_KEY_EXPORT_PUBLIC_PRIMARY);
+    if (request.public_primary && !request.secret_key) {
+        FFI_LOG(ffi, "RNP_KEY_EXPORT_PUBLIC_PRIMARY requires RNP_KEY_EXPORT_SECRET");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
     request.unknown_flags = flags;
     return RNP_SUCCESS;
 }

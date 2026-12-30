@@ -95,6 +95,10 @@ class DumpContext {
     bool skip_cleartext();
     /* Whether encrypted packets may be decrypted during the dump */
     bool decrypt_enabled() const;
+    /* Decrypt a clear or protected secret key packet if possible: clear keys are
+     * always parsed, protected keys only when decryption is enabled. Returns true
+     * if the secret key fields are available. */
+    bool decrypt_secret_key_pkt(pgp_key_pkt_t &key);
     /* Store the raw bytes of the PKESK/SKESK packet for the decryption of the
      * encrypted packet which follows it. No-op unless decryption is enabled and
      * the packet has a well-known length. */
@@ -181,6 +185,7 @@ class DumpContextDst : public DumpContext {
     void dump_signature_pkt(const pgp::pkt::Signature &sig);
     rnp_result_t dump_signature();
     void         dump_key_material(const pgp::KeyMaterial *material);
+    void         dump_secret_key_material(const pgp::KeyMaterial *material);
     rnp_result_t dump_key();
     rnp_result_t dump_userid();
     rnp_result_t dump_pk_session_key();
@@ -226,6 +231,8 @@ class DumpContextJson : public DumpContext {
                                               nlohmann::ordered_json &   pkt);
     rnp_result_t           dump_signature(nlohmann::ordered_json &pkt);
     bool dump_key_material(const pgp::KeyMaterial *material, nlohmann::ordered_json &jso);
+    bool dump_secret_key_material(const pgp::KeyMaterial *material,
+                                  nlohmann::ordered_json &jso);
     rnp_result_t dump_key(nlohmann::ordered_json &pkt);
     rnp_result_t dump_user_id(nlohmann::ordered_json &pkt);
     rnp_result_t dump_pk_session_key(nlohmann::ordered_json &pkt);

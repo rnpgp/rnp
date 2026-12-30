@@ -392,6 +392,7 @@ struct RnpkeysOptions {
     bool coredumps = false;
 
     Optional<int>         numbits;
+    Optional<int>         sub_numbits;
     Optional<int>         threshold;
     Optional<std::string> alg;
     Optional<std::string> sub_alg;

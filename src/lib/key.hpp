@@ -381,16 +381,20 @@ class Key {
     /** @brief Remove protection from a key, i.e. leave secret fields unencrypted */
     bool unprotect(const pgp_password_provider_t &password_provider, SecurityContext &ctx);
 
-    /** @brief Write key's packets to the output. */
-    void write(pgp_dest_t &dst) const;
+    /** @brief Write key's packets to the output. If public_primary is set, the primary
+     *         key packet is written as a public key packet without its secret material. */
+    void write(pgp_dest_t &dst, bool public_primary = false) const;
     /**
      * @brief Write OpenPGP key packets (including subkeys) to the specified stream
      *
      * @param dst stream to write packets
      * @param keyring keyring, which will be searched for subkeys. Pass NULL to skip subkeys.
+     * @param public_primary write the primary key as a public key packet.
      * @return void, but error may be checked via dst.werr
      */
-    void write_xfer(pgp_dest_t &dst, const KeyStore *keyring = NULL) const;
+    void write_xfer(pgp_dest_t &    dst,
+                    const KeyStore *keyring = NULL,
+                    bool            public_primary = false) const;
     /**
      * @brief Export key with subkey(s) as required by Autocrypt. Produces a 5-packet sequence
      * (key, uid, sig, subkey, sig) or a 7-packet sequence when pqc_sub is also provided

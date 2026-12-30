@@ -1967,10 +1967,15 @@ Key::unprotect(const pgp_password_provider_t &password_provider, SecurityContext
 }
 
 void
-Key::write(pgp_dest_t &dst) const
+Key::write(pgp_dest_t &dst, bool public_primary) const
 {
     /* write key rawpacket */
-    rawpkt_.write(dst);
+    if (public_primary && is_secret()) {
+        pgp_key_pkt_t pub(pkt_, true);
+        pub.write(dst);
+    } else {
+        rawpkt_.write(dst);
+    }
 
     if (format == KeyFormat::G10) {
         return;
@@ -1991,9 +1996,9 @@ Key::write(pgp_dest_t &dst) const
 }
 
 void
-Key::write_xfer(pgp_dest_t &dst, const KeyStore *keyring) const
+Key::write_xfer(pgp_dest_t &dst, const KeyStore *keyring, bool public_primary) const
 {
-    write(dst);
+    write(dst, public_primary);
     if (dst.werr) {
         RNP_LOG("Failed to export primary key");
         return;

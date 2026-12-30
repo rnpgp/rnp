@@ -10,9 +10,27 @@ When no format is specified, RNP inspects the homedir and selects the following 
 * otherwise, if `pubring.gpg` and `secring.gpg` both exist, both are loaded in GPG format;
 * if neither layout is present, the format is not detected and the explicit options above can be used.
 
+== Inspecting packets
+
+`rnp --list-packets FILE` prints the OpenPGP packets in a file. Secret key fields of
+unprotected (cleartext) secret keys are included in the dump; add `--mpi` to print the
+actual MPI values. For a protected secret key, add `--decrypt` together with a password
+source (`--password`, `--pass-fd`, or the password provider) to decrypt and include the
+secret key fields at dump time without writing a keyring. `--decrypt` also decrypts
+encrypted message packets during the dump.
+
+[source,console]
+----
+rnp --list-packets secring.gpg
+rnp --password PASSWORD --list-packets --decrypt --mpi secring.gpg
+----
+
 == Generating an RSA private key
 
 By default, `rnpkeys  --generate-key` generates a 3072-bit RSA key.
+Use `--numbits` to change the primary key size for bit-length algorithms, and
+`--sub-numbits` to select a different size for the subkey (for example
+`--alg DSA --sub-alg ELGAMAL --numbits 2048 --sub-numbits 4096`).
 
 [source,console]
 ----
