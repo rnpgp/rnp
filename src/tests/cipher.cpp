@@ -156,6 +156,16 @@ TEST_F(rnp_tests, sha1dc_collision_detection)
     assert_false(h4->collision_detected());
     assert_true(bin_eq_hex(d4, 20, "a9993e364706816aba3e25717850c26c9cd0d89d"));
 
+    /* a zero-length update is a no-op even when the buffer is partially filled
+     * and the caller passes a null pointer */
+    auto h4_empty = rnp::Hash_SHA1CD::create();
+    h4_empty->add("abc", 3);
+    h4_empty->add(nullptr, 0);
+    uint8_t d4_empty[20] = {};
+    h4_empty->finish(d4_empty);
+    assert_false(h4_empty->collision_detected());
+    assert_int_equal(memcmp(d4_empty, d4, sizeof(d4)), 0);
+
     /* padding boundary lengths cover both final-block splits, and multi-block
      * messages exercise the accelerated compression path on supported hosts */
     static const struct {
