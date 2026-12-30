@@ -45,9 +45,9 @@ fatal signals such as `SIGSEGV` or `SIGABRT`.
 === Testing an installed build
 
 The standalone project in `src/tests/installed/` exercises the public FFI
-(`<rnp/rnp.h>` only) against an already installed `librnp`, using the installed
-CMake package. It does not need the rnp source build tree and is suitable for
-distribution package tests:
+(using only installed `<rnp/rnp.h>` and `<rnp/rnp_err.h>`) against an already
+installed `librnp`, using the installed CMake package. It does not need a
+local build tree of rnp and is suitable for distribution package tests:
 
 [source,console]
 --
