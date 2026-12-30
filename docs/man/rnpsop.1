@@ -1,0 +1,578 @@
+'\" t
+.\"     Title: rnpsop
+.\"    Author: RNP
+.\" Generator: Asciidoctor 2.0.26
+.\"      Date: 2026-12-30
+.\"    Manual: RNP Manual
+.\"    Source: RNP 0.18.1
+.\"  Language: English
+.\"
+.TH "RNPSOP" "1" "2026-12-30" "RNP 0.18.1" "RNP Manual"
+.ie \n(.g .ds Aq \(aq
+.el       .ds Aq '
+.ss \n[.ss] 0
+.nh
+.ad l
+.de URL
+\fI\\$2\fP <\\$1>\\$3
+..
+.als MTO URL
+.if \n[.g] \{\
+.  mso www.tmac
+.  am URL
+.    ad l
+.  .
+.  am MTO
+.    ad l
+.  .
+.  LINKSTYLE blue R < >
+.\}
+.SH "NAME"
+rnpsop \- Stateless OpenPGP command line interface.
+.SH "SYNOPSIS"
+.sp
+\fBrnpsop\fP \fISUBCOMMAND\fP [\fIOPTIONS\fP] [\fIFILES\fP.\|.\|.]
+.SH "DESCRIPTION"
+.sp
+\fIrnpsop\fP implements the Stateless OpenPGP Command Line Interface
+(draft\-dkg\-openpgp\-stateless\-cli\-16) and the verification\-only \fIsopv\fP
+interface. It is stateless: all keys, certificates, messages and signatures
+are read from the named files or standard input, and no keyring is read from
+or written to disk.
+.sp
+Dates are ISO\-8601 timestamps, \fInow\fP, or \fI\-\fP for no limit. Indirect inputs
+may use the \fI@ENV:NAME\fP and \fI@FD:NUMBER\fP designators, and indirect outputs
+may use the \fI@FD:NUMBER\fP designator.
+.SH "COMMANDS AND OPTIONS"
+.sp
+Each subcommand below lists the options implemented for it.
+.SS "version"
+.sp
+Report version information.
+.sp
+Synopsis: \fBrnpsop\fP \fBversion\fP
+.sp
+Options:
+.sp
+\fB\-\-extended\fP
+.RS 4
+Report extended version information.
+.RE
+.sp
+\fB\-\-backend\fP
+.RS 4
+Report backend information.
+.RE
+.sp
+\fB\-\-sop\-spec\fP
+.RS 4
+Report the targeted SOP specification.
+.RE
+.sp
+\fB\-\-sopv\fP
+.RS 4
+Report the supported sopv interface version.
+.RE
+.SS "list\-profiles"
+.sp
+List the profiles supported by SUBCOMMAND.
+.sp
+Synopsis: \fBrnpsop\fP \fBlist\-profiles\fP \f(CRSUBCOMMAND\fP
+.SS "verify"
+.sp
+Verify detached signatures over the DATA read from standard input.
+.sp
+Synopsis: \fBrnpsop\fP \fBverify\fP \f(CRSIGNATURES CERTS [CERTS.\|.\|.]\fP
+.sp
+Options:
+.sp
+\fB\-\-not\-before\fP DATE
+.RS 4
+Ignore signatures created before DATE.
+.RE
+.sp
+\fB\-\-not\-after\fP DATE
+.RS 4
+Ignore signatures created after DATE.
+.RE
+.sp
+\fB\-\-resource\-limit\fP NAME=VALUE
+.RS 4
+Set a verification resource limit (repeatable).
+.RE
+.sp
+\fB\-\-with\-key\-password\fP PASSWORD
+.RS 4
+Read a key password from PASSWORD.
+.RE
+.sp
+\fB\-\-receipt\fP FILE
+.RS 4
+Write an operation receipt to FILE.
+.RE
+.sp
+\fB\-\-receipt\-key\fP KEYS
+.RS 4
+Sign the receipt with the secret keys in KEYS.
+.RE
+.SS "inline\-verify"
+.sp
+Verify an inline\-signed message read from standard input and emit the message body on standard output.
+.sp
+Synopsis: \fBrnpsop\fP \fBinline\-verify\fP \f(CRCERTS [CERTS.\|.\|.]\fP
+.sp
+Options:
+.sp
+\fB\-\-not\-before\fP DATE
+.RS 4
+Ignore signatures created before DATE.
+.RE
+.sp
+\fB\-\-not\-after\fP DATE
+.RS 4
+Ignore signatures created after DATE.
+.RE
+.sp
+\fB\-\-verifications\-out\fP VERIFICATIONS
+.RS 4
+Write verification results to VERIFICATIONS.
+.RE
+.sp
+\fB\-\-resource\-limit\fP NAME=VALUE
+.RS 4
+Set a verification resource limit (repeatable).
+.RE
+.sp
+\fB\-\-with\-key\-password\fP PASSWORD
+.RS 4
+Read a key password from PASSWORD.
+.RE
+.sp
+\fB\-\-receipt\fP FILE
+.RS 4
+Write an operation receipt to FILE.
+.RE
+.sp
+\fB\-\-receipt\-key\fP KEYS
+.RS 4
+Sign the receipt with the secret keys in KEYS.
+.RE
+.SS "validate\-userid"
+.sp
+Validate that each standard input certificate has USERID bound by a valid signature from one of the authority CERTS.
+.sp
+Synopsis: \fBrnpsop\fP \fBvalidate\-userid\fP \f(CRUSERID CERTS [CERTS.\|.\|.]\fP
+.sp
+Options:
+.sp
+\fB\-\-addr\-spec\-only\fP
+.RS 4
+Compare only the addr\-spec part of the user ID.
+.RE
+.sp
+\fB\-\-validate\-at\fP DATE
+.RS 4
+Validate at DATE.
+.RE
+.SS "extract\-cert"
+.sp
+Split Transferable Secret Keys into OpenPGP certificates.
+.sp
+Synopsis: \fBrnpsop\fP \fBextract\-cert\fP \f(CR[KEYS.\|.\|.]\fP
+.sp
+Options:
+.sp
+\fB\-\-no\-armor\fP
+.RS 4
+Do not ASCII\-armor the output.
+.RE
+.SS "armor"
+.sp
+ASCII\-armor an OpenPGP packet stream read from standard input.
+.sp
+Synopsis: \fBrnpsop\fP \fBarmor\fP
+.SS "dearmor"
+.sp
+Remove ASCII armor from an OpenPGP stream read from standard input.
+.sp
+Synopsis: \fBrnpsop\fP \fBdearmor\fP
+.SS "inline\-detach"
+.sp
+Split an inline\-signed message into its payload (on standard output) and detached signature(s).
+.sp
+Synopsis: \fBrnpsop\fP \fBinline\-detach\fP
+.sp
+Options:
+.sp
+\fB\-\-no\-armor\fP
+.RS 4
+Do not ASCII\-armor the output.
+.RE
+.sp
+\fB\-\-signatures\-out\fP SIGNATURES
+.RS 4
+Write detached signature(s) to SIGNATURES.
+.RE
+.SS "sign"
+.sp
+Create detached signatures over the DATA read from standard input.
+.sp
+Synopsis: \fBrnpsop\fP \fBsign\fP \f(CRKEYS [KEYS.\|.\|.]\fP
+.sp
+Options:
+.sp
+\fB\-\-no\-armor\fP
+.RS 4
+Do not ASCII\-armor the output.
+.RE
+.sp
+\fB\-\-micalg\-out\fP MICALG
+.RS 4
+Write the message integrity algorithm to MICALG.
+.RE
+.sp
+\fB\-\-with\-key\-password\fP PASSWORD
+.RS 4
+Read a key password from PASSWORD.
+.RE
+.sp
+\fB\-\-as\fP {binary|text}
+.RS 4
+Treat the payload as binary or text.
+.RE
+.sp
+\fB\-\-receipt\fP FILE
+.RS 4
+Write an operation receipt to FILE.
+.RE
+.sp
+\fB\-\-receipt\-key\fP KEYS
+.RS 4
+Sign the receipt with the secret keys in KEYS.
+.RE
+.SS "inline\-sign"
+.sp
+Create an inline\-signed message from the DATA read from standard input.
+.sp
+Synopsis: \fBrnpsop\fP \fBinline\-sign\fP \f(CRKEYS [KEYS.\|.\|.]\fP
+.sp
+Options:
+.sp
+\fB\-\-no\-armor\fP
+.RS 4
+Do not ASCII\-armor the output.
+.RE
+.sp
+\fB\-\-with\-key\-password\fP PASSWORD
+.RS 4
+Read a key password from PASSWORD.
+.RE
+.sp
+\fB\-\-as\fP {binary|text|clearsigned}
+.RS 4
+Treat the payload as binary, text or clearsigned.
+.RE
+.sp
+\fB\-\-receipt\fP FILE
+.RS 4
+Write an operation receipt to FILE.
+.RE
+.sp
+\fB\-\-receipt\-key\fP KEYS
+.RS 4
+Sign the receipt with the secret keys in KEYS.
+.RE
+.SS "encrypt"
+.sp
+Encrypt DATA read from standard input to certificates and/or passwords.
+.sp
+Synopsis: \fBrnpsop\fP \fBencrypt\fP \f(CR[CERTS.\|.\|.]\fP
+.sp
+Options:
+.sp
+\fB\-\-no\-armor\fP
+.RS 4
+Do not ASCII\-armor the output.
+.RE
+.sp
+\fB\-\-with\-key\-password\fP PASSWORD
+.RS 4
+Read a key password from PASSWORD.
+.RE
+.sp
+\fB\-\-as\fP {binary|text}
+.RS 4
+Treat the payload as binary or text.
+.RE
+.sp
+\fB\-\-with\-password\fP PASSWORD
+.RS 4
+Read a password from PASSWORD.
+.RE
+.sp
+\fB\-\-sign\-with\fP KEYS
+.RS 4
+Sign with the secret keys in KEYS.
+.RE
+.sp
+\fB\-\-profile\fP PROFILE
+.RS 4
+Use the named profile.
+.RE
+.sp
+\fB\-\-session\-key\-out\fP SESSIONKEY
+.RS 4
+Write the session key to SESSIONKEY.
+.RE
+.sp
+\fB\-\-for\fP {storage|communications|any}
+.RS 4
+Select the intended use of the ciphertext.
+.RE
+.sp
+\fB\-\-receipt\fP FILE
+.RS 4
+Write an operation receipt to FILE.
+.RE
+.sp
+\fB\-\-receipt\-key\fP KEYS
+.RS 4
+Sign the receipt with the secret keys in KEYS.
+.RE
+.SS "decrypt"
+.sp
+Decrypt CIPHERTEXT read from standard input.
+.sp
+Synopsis: \fBrnpsop\fP \fBdecrypt\fP \f(CR[KEYS.\|.\|.]\fP
+.sp
+Options:
+.sp
+\fB\-\-verifications\-out\fP VERIFICATIONS
+.RS 4
+Write verification results to VERIFICATIONS.
+.RE
+.sp
+\fB\-\-verify\-with\fP CERTS
+.RS 4
+Verify signatures using CERTS.
+.RE
+.sp
+\fB\-\-authenticated\-output\fP
+.RS 4
+Hold decrypted output in memory until its integrity is verified (4 MiB limit).
+.RE
+.sp
+\fB\-\-verify\-not\-before\fP DATE
+.RS 4
+Ignore signatures created before DATE.
+.RE
+.sp
+\fB\-\-verify\-not\-after\fP DATE
+.RS 4
+Ignore signatures created after DATE.
+.RE
+.sp
+\fB\-\-resource\-limit\fP NAME=VALUE
+.RS 4
+Set a verification resource limit (repeatable).
+.RE
+.sp
+\fB\-\-with\-key\-password\fP PASSWORD
+.RS 4
+Read a key password from PASSWORD.
+.RE
+.sp
+\fB\-\-with\-password\fP PASSWORD
+.RS 4
+Read a password from PASSWORD.
+.RE
+.sp
+\fB\-\-session\-key\-out\fP SESSIONKEY
+.RS 4
+Write the session key to SESSIONKEY.
+.RE
+.sp
+\fB\-\-with\-session\-key\fP SESSIONKEY
+.RS 4
+Decrypt using the session key in SESSIONKEY.
+.RE
+.sp
+\fB\-\-receipt\fP FILE
+.RS 4
+Write an operation receipt to FILE.
+.RE
+.sp
+\fB\-\-receipt\-key\fP KEYS
+.RS 4
+Sign the receipt with the secret keys in KEYS.
+.RE
+.SS "generate\-key"
+.sp
+Generate a new OpenPGP key.
+.sp
+Synopsis: \fBrnpsop\fP \fBgenerate\-key\fP \f(CR[USERID.\|.\|.]\fP
+.sp
+Options:
+.sp
+\fB\-\-no\-armor\fP
+.RS 4
+Do not ASCII\-armor the output.
+.RE
+.sp
+\fB\-\-with\-key\-password\fP PASSWORD
+.RS 4
+Read the key password from PASSWORD.
+.RE
+.sp
+\fB\-\-profile\fP PROFILE
+.RS 4
+Use the named profile.
+.RE
+.sp
+\fB\-\-signing\-only\fP
+.RS 4
+Generate or update a signing\-only key.
+.RE
+.SS "revoke\-key"
+.sp
+Create revocation certificates for the standard input secret keys.
+.sp
+Synopsis: \fBrnpsop\fP \fBrevoke\-key\fP
+.sp
+Options:
+.sp
+\fB\-\-no\-armor\fP
+.RS 4
+Do not ASCII\-armor the output.
+.RE
+.sp
+\fB\-\-with\-key\-password\fP PASSWORD
+.RS 4
+Read a key password from PASSWORD.
+.RE
+.SS "certify\-userid"
+.sp
+Certify the requested User IDs of the standard input certificates.
+.sp
+Synopsis: \fBrnpsop\fP \fBcertify\-userid\fP \f(CRKEYS [KEYS.\|.\|.]\fP
+.sp
+Options:
+.sp
+\fB\-\-no\-armor\fP
+.RS 4
+Do not ASCII\-armor the output.
+.RE
+.sp
+\fB\-\-with\-key\-password\fP PASSWORD
+.RS 4
+Read a key password from PASSWORD.
+.RE
+.sp
+\fB\-\-userid\fP USERID
+.RS 4
+Certify USERID.
+.RE
+.sp
+\fB\-\-no\-require\-self\-sig\fP
+.RS 4
+Allow certifying a user ID without a valid self\-signature.
+.RE
+.SS "merge\-certs"
+.sp
+Merge certificates with the named certificates on standard input.
+.sp
+Synopsis: \fBrnpsop\fP \fBmerge\-certs\fP \f(CRCERTS [CERTS.\|.\|.]\fP
+.sp
+Options:
+.sp
+\fB\-\-no\-armor\fP
+.RS 4
+Do not ASCII\-armor the output.
+.RE
+.SS "change\-key\-password"
+.sp
+Change or remove the password of standard input secret keys.
+.sp
+Synopsis: \fBrnpsop\fP \fBchange\-key\-password\fP
+.sp
+Options:
+.sp
+\fB\-\-no\-armor\fP
+.RS 4
+Do not ASCII\-armor the output.
+.RE
+.sp
+\fB\-\-new\-key\-password\fP PASSWORD
+.RS 4
+Read the new key password from PASSWORD.
+.RE
+.sp
+\fB\-\-old\-key\-password\fP PASSWORD
+.RS 4
+Read an old key password from PASSWORD.
+.RE
+.SS "update\-key"
+.sp
+Refresh expiration dates and upgrade weak self\-signature hashes of standard input secret keys.
+.sp
+Synopsis: \fBrnpsop\fP \fBupdate\-key\fP
+.sp
+Options:
+.sp
+\fB\-\-no\-armor\fP
+.RS 4
+Do not ASCII\-armor the output.
+.RE
+.sp
+\fB\-\-with\-key\-password\fP PASSWORD
+.RS 4
+Read a key password from PASSWORD.
+.RE
+.sp
+\fB\-\-signing\-only\fP
+.RS 4
+Generate or update a signing\-only key.
+.RE
+.sp
+\fB\-\-revoke\-deprecated\-keys\fP
+.RS 4
+Revoke deprecated keys.
+.RE
+.sp
+\fB\-\-no\-added\-capabilities\fP
+.RS 4
+Do not add newly available capabilities.
+.RE
+.sp
+\fB\-\-merge\-certs\fP CERTS
+.RS 4
+Merge certificates from CERTS.
+.RE
+.SH "EXIT STATUS"
+.sp
+\fI0\fP
+.RS 4
+Success.
+.RE
+.sp
+Non\-zero exit codes follow the failure modes defined by the Stateless
+OpenPGP CLI specification (for example \fI19\fP for a missing argument, \fI37\fP
+for an unsupported option, \fI41\fP for invalid input, \fI69\fP for an unknown
+subcommand, and \fI89\fP for an unsupported profile).
+.SH "SEE ALSO"
+.sp
+\fBrnp(1)\fP, \fBrnpkeys(1)\fP, \fBlibrnp(3)\fP
+.SH "AUTHORS"
+.sp
+\fBRNP\fP is an open source project led by Ribose and has received
+contributions from numerous individuals and organizations.
+.SH "RESOURCES"
+.sp
+\fBWeb site\fP: \c
+.URL "https://www.rnpgp.org" "" ""
+.sp
+\fBSource repository\fP: \c
+.URL "https://github.com/rnpgp/rnp" "" ""
+.SH "AUTHOR"
+.sp
+RNP

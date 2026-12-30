@@ -14,7 +14,7 @@ set -eu
 
 cd "$(dirname "$0")/.."
 
-PAGES="src/rnp/rnp.1.adoc src/rnpkeys/rnpkeys.1.adoc src/lib/librnp.3.adoc"
+PAGES="src/rnp/rnp.1.adoc src/rnpkeys/rnpkeys.1.adoc src/rnpsop/rnpsop.1.adoc src/lib/librnp.3.adoc"
 VERSION="0.0.0-check"
 
 if command -v mandoc >/dev/null 2>&1; then

@@ -3190,6 +3190,48 @@ render_man_options(App app)
     std::string out = "// This section is generated from the shared CLI option definitions.\n"
                       "// Regenerate with: rnp-cli-docgen <rnp|rnpkeys|rnpsop> > <output>\n\n";
 
+    if (app == App::Rnpsop) {
+        for (const auto &cmd : sop_commands()) {
+            out += "=== " + std::string(cmd.name) + "\n\n";
+            if (cmd.summary) {
+                out += cmd.summary;
+                out += "\n\n";
+            }
+            out += "Synopsis: *rnpsop* *" + std::string(cmd.name) + "*";
+            if (cmd.positional_syntax && cmd.positional_syntax[0]) {
+                out += " `" + std::string(cmd.positional_syntax) + "`";
+            }
+            out += "\n\n";
+            bool have_options = false;
+            for (const auto &spec : table) {
+                if ((spec.app != App::Rnpsop) || (spec.flags & OPTION_HIDDEN) ||
+                    !option_available(spec) || ((spec.subcommands & cmd.bit) == 0)) {
+                    continue;
+                }
+                if (!have_options) {
+                    out += "Options:\n\n";
+                    have_options = true;
+                }
+                out += format_man_term(spec);
+                out += ":::\n";
+                std::string desc = spec.man_text.empty() ? spec.help : spec.man_text;
+                if (desc.empty()) {
+                    desc = spec.help;
+                }
+                out += desc;
+                if (!desc.empty() && (desc.back() != '\n')) {
+                    out += "\n";
+                }
+                out += "\n";
+            }
+        }
+        while ((out.size() > 1) && (out[out.size() - 1] == '\n') &&
+               (out[out.size() - 2] == '\n')) {
+            out.pop_back();
+        }
+        return out;
+    }
+
     std::vector<std::string> emitted;
     for (const auto &spec : table) {
         if ((spec.app != app) || (spec.flags & OPTION_HIDDEN) || !option_available(spec)) {

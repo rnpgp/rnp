@@ -93,3 +93,8 @@ install(TARGETS rnpsop
     DESTINATION "${CMAKE_INSTALL_BINDIR}"
     COMPONENT cli
 )
+
+# Build and install man page
+if (ENABLE_DOC)
+  add_adoc_man("${CMAKE_CURRENT_SOURCE_DIR}/rnpsop.1.adoc" ${RNP_VERSION})
+endif()

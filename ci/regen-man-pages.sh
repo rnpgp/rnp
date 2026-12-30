@@ -29,7 +29,7 @@ fi
 
 mkdir -p docs/man
 
-for adoc in src/rnp/rnp.1.adoc src/rnpkeys/rnpkeys.1.adoc src/lib/librnp.3.adoc; do
+for adoc in src/rnp/rnp.1.adoc src/rnpkeys/rnpkeys.1.adoc src/rnpsop/rnpsop.1.adoc src/lib/librnp.3.adoc; do
     out="docs/man/$(basename "${adoc}" .adoc)"
     asciidoctor -b manpage -a component-version="${VERSION}" -o "${out}" "${adoc}"
     echo "regenerated ${out} (component-version=${VERSION})"

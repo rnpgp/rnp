@@ -204,6 +204,37 @@ TEST_F(rnp_tests, test_cli_option_definition_table)
     std::string rnpkeys_man = read_text_file(source_dir + "/src/rnpkeys/rnpkeys.1.adoc");
     EXPECT_NE(rnp_man.find("include::rnp-options.adoc[]"), std::string::npos);
     EXPECT_NE(rnpkeys_man.find("include::rnpkeys-options.adoc[]"), std::string::npos);
+    std::string rnpsop_man = read_text_file(source_dir + "/src/rnpsop/rnpsop.1.adoc");
+    EXPECT_NE(rnpsop_man.find("include::rnpsop-options.adoc[]"), std::string::npos);
+
+    /* The rnpsop man fragment is grouped by subcommand. */
+    std::string sop_man = cli::render_man_options(cli::App::Rnpsop);
+    for (const auto &cmd : cli::sop_commands()) {
+        std::string heading = "=== " + std::string(cmd.name) + "\n";
+        size_t      start = sop_man.find(heading);
+        EXPECT_NE(start, std::string::npos) << "missing man subcommand: " << cmd.name;
+        if ((start == std::string::npos) || !cmd.summary) {
+            continue;
+        }
+        size_t      end = sop_man.find("\n=== ", start + 1);
+        std::string section =
+          sop_man.substr(start, end == std::string::npos ? end : end - start);
+        EXPECT_NE(section.find(cmd.summary), std::string::npos)
+          << "missing man summary for: " << cmd.name;
+        if (cmd.positional_syntax && cmd.positional_syntax[0]) {
+            EXPECT_NE(section.find(cmd.positional_syntax), std::string::npos)
+              << "missing man positional syntax for: " << cmd.name;
+        }
+        for (const auto &spec : cli::options()) {
+            if ((spec.app != cli::App::Rnpsop) || (spec.flags & cli::OPTION_HIDDEN) ||
+                !cli::option_available(spec) || ((spec.subcommands & cmd.bit) == 0) ||
+                spec.long_name.empty()) {
+                continue;
+            }
+            EXPECT_NE(section.find("--" + spec.long_name), std::string::npos)
+              << "missing option --" << spec.long_name << " under " << cmd.name;
+        }
+    }
 
     /* Defaults documented in help must agree with the shared constants. */
     std::string rnpkeys_help = cli::render_help(cli::App::Rnpkeys);
