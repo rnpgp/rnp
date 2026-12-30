@@ -1,0 +1,54 @@
+name: cppcheck
+
+# Static analysis via cppcheck. Advisory: findings are reported in the job log
+# and step summary without failing the pull request.
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+concurrency:
+  group: '${{ github.workflow }}-${{ github.head_ref || github.run_id }}'
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  cppcheck:
+    runs-on: ubuntu-latest
+    if: "!contains(github.event.head_commit.message, 'skip ci')"
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Install cppcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cppcheck
+      - name: Run cppcheck
+        run: |
+          set -eu
+          cppcheck --version
+          cppcheck --enable=warning,performance,portability \
+            --language=c++ --std=c++20 --inline-suppr \
+            --suppress=missingIncludeSystem \
+            -Iinclude -Isrc -Isrc/lib -Isrc/common \
+            --quiet --template='{file}:{line}: {severity}: {message} [{id}]' \
+            src/lib src/librepgp src/common src/cli src/rnp src/rnpkeys src/rnpsop \
+            > cppcheck.log 2>&1 || true
+          cat cppcheck.log
+          findings=$(grep -cE ': (warning|performance|portability): ' cppcheck.log || true)
+          {
+            echo "## cppcheck summary"
+            echo ""
+            echo "Findings: **${findings}**"
+            if [ "${findings}" -gt 0 ]; then
+              echo ""
+              echo "Top categories:"
+              grep -oE '\[[a-zA-Z0-9_-]+\]$' cppcheck.log | sort | uniq -c | sort -rn | head -10 || true
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"
