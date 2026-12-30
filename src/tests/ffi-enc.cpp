@@ -4097,9 +4097,72 @@ TEST_F(rnp_tests, test_ffi_decrypt_password_retry)
         assert_int_equal(ret, RNP_ERROR_BAD_PASSWORD);
         assert_true(state.cancelled);
     }
+
+    /* Invalid limits are rejected. */
+    assert_int_equal(rnp_ffi_set_password_tries(NULL, 2), RNP_ERROR_NULL_POINTER);
+    assert_int_equal(rnp_ffi_set_password_tries(ffi, -2), RNP_ERROR_BAD_PARAMETERS);
+
+    /* Case 4: a higher limit allows more retries than the default. */
+    {
+        assert_rnp_success(rnp_ffi_set_password_tries(ffi, 5));
+        password_sequence seq{{"wrong1", "wrong2", "wrong3", "wrong4"}, "correct"};
+        ATTEMPT_DECRYPT(password_sequence_cb, &seq);
+        assert_int_equal(ret, RNP_SUCCESS);
+        assert_true(seq.idx >= 4);
+    }
+
+    /* Case 5: a lower limit stops after the first wrong password. */
+    {
+        assert_rnp_success(rnp_ffi_set_password_tries(ffi, 1));
+        password_sequence seq{{"wrong1"}, "correct"};
+        ATTEMPT_DECRYPT(password_sequence_cb, &seq);
+        assert_int_equal(ret, RNP_ERROR_BAD_PASSWORD);
+        assert_int_equal(seq.idx, 1);
+    }
+
+    /* Case 6: unlimited tries continue until the provider returns the password. */
+    {
+        assert_rnp_success(rnp_ffi_set_password_tries(ffi, INFINITE_ATTEMPTS));
+        password_sequence seq{{"wrong1", "wrong2", "wrong3", "wrong4", "wrong5"}, "correct"};
+        ATTEMPT_DECRYPT(password_sequence_cb, &seq);
+        assert_int_equal(ret, RNP_SUCCESS);
+        assert_true(seq.idx >= 5);
+    }
 #undef ATTEMPT_DECRYPT
 
     rnp_output_destroy(output);
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, test_ffi_key_password_retry)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_true(
+      load_keys_gpg(ffi, "data/keyrings/1/pubring.gpg", "data/keyrings/1/secring.gpg"));
+
+    rnp_key_handle_t key = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "keyid", "7bc6709b15c23a4a", &key));
+    assert_non_null(key);
+
+    /* Default: one attempt, so a wrong-then-correct sequence fails. */
+    {
+        password_sequence seq{{"wrong"}, "password"};
+        assert_rnp_success(rnp_ffi_set_pass_provider(ffi, password_sequence_cb, &seq));
+        assert_rnp_failure(rnp_key_unlock(key, NULL));
+        assert_int_equal(seq.idx, 1);
+    }
+
+    /* A limit of two allows the second, correct password. */
+    {
+        password_sequence seq{{"wrong"}, "password"};
+        assert_rnp_success(rnp_ffi_set_password_tries(ffi, 2));
+        assert_rnp_success(rnp_ffi_set_pass_provider(ffi, password_sequence_cb, &seq));
+        assert_rnp_success(rnp_key_unlock(key, NULL));
+        assert_int_equal(seq.idx, 1);
+    }
+
+    assert_rnp_success(rnp_key_handle_destroy(key));
     rnp_ffi_destroy(ffi);
 }
 

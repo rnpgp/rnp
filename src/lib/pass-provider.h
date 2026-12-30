@@ -48,8 +48,11 @@ typedef bool pgp_password_callback_t(const pgp_password_ctx_t *ctx,
 typedef struct pgp_password_provider_t {
     pgp_password_callback_t *callback;
     void *                   userdata;
+    /* Password attempt limit: 0 keeps the library default, a positive value limits the
+     * attempts, and -1 allows unlimited attempts until the callback stops providing one. */
+    int max_tries;
     pgp_password_provider_t(pgp_password_callback_t *cb = NULL, void *ud = NULL)
-        : callback(cb), userdata(ud){};
+        : callback(cb), userdata(ud), max_tries(0){};
 } pgp_password_provider_t;
 
 bool pgp_request_password(const pgp_password_provider_t *provider,

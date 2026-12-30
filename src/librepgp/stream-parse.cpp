@@ -25,6 +25,7 @@
  */
 
 #include "config.h"
+#include "defaults.h"
 #include <sys/stat.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -3993,9 +3994,12 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
     if (!have_key && !param->symencs.empty()) {
         rnp::secure_array<char, MAX_PASSWORD_LENGTH> password;
         pgp_password_ctx_t                           pass_ctx(PGP_OP_DECRYPT_SYM);
-        int                                          attempts = RNP_PASSWORD_MAX_ATTEMPTS;
+        int attempts = handler->password_provider->max_tries;
+        if (!attempts) {
+            attempts = RNP_PASSWORD_MAX_ATTEMPTS;
+        }
 
-        while (attempts--) {
+        while ((attempts == INFINITE_ATTEMPTS) || (attempts-- > 0)) {
             if (!pgp_request_password(
                   handler->password_provider, &pass_ctx, password.data(), password.size())) {
                 errcode = RNP_ERROR_BAD_PASSWORD;

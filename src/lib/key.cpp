@@ -156,22 +156,40 @@ pgp_decrypt_seckey(const Key &                    key,
         RNP_LOG("invalid args");
         return NULL;
     }
-    // ask the provider for a password
-    secure_array<char, MAX_PASSWORD_LENGTH> password;
-    if (key.is_protected() &&
-        !pgp_request_password(&provider, &ctx, password.data(), password.size())) {
-        return NULL;
+    int tries = provider.max_tries;
+    if (!tries) {
+        tries = 1;
     }
-    // attempt to decrypt with the provided password
-    switch (key.format) {
-    case KeyFormat::GPG:
-    case KeyFormat::KBX:
-        return pgp_decrypt_seckey_pgp(key.rawpkt(), key.pkt(), password.data());
-    case KeyFormat::G10:
-        return g10_decrypt_seckey(key.rawpkt(), key.pkt(), password.data());
-    default:
-        RNP_LOG("unexpected format: %d", static_cast<int>(key.format));
-        return NULL;
+    while (true) {
+        // ask the provider for a password
+        secure_array<char, MAX_PASSWORD_LENGTH> password;
+        if (key.is_protected() &&
+            !pgp_request_password(&provider, &ctx, password.data(), password.size())) {
+            return NULL;
+        }
+        // attempt to decrypt with the provided password
+        pgp_key_pkt_t *res = nullptr;
+        switch (key.format) {
+        case KeyFormat::GPG:
+        case KeyFormat::KBX:
+            res = pgp_decrypt_seckey_pgp(key.rawpkt(), key.pkt(), password.data());
+            break;
+        case KeyFormat::G10:
+            res = g10_decrypt_seckey(key.rawpkt(), key.pkt(), password.data());
+            break;
+        default:
+            RNP_LOG("unexpected format: %d", static_cast<int>(key.format));
+            return NULL;
+        }
+        if (res || !key.is_protected() || (tries == INFINITE_ATTEMPTS)) {
+            if (!res && key.is_protected() && (tries == INFINITE_ATTEMPTS)) {
+                continue;
+            }
+            return res;
+        }
+        if (--tries <= 0) {
+            return NULL;
+        }
     }
 }
 

@@ -370,6 +370,11 @@
 
 #### Changed
 
+* Honor `--numtries` in the CLI and add `rnp_ffi_set_password_tries()` to set the
+  password provider attempt limit. Wrong key passwords are retried up to the
+  limit, symmetric decryption attempts follow it, and `unlimited` keeps asking
+  until the provider stops supplying passwords; password confirmation prompt
+  loops are bounded by the same option. (#913)
 * Clarify the `rnp_key_valid_till()` / `rnp_key_valid_till64()` documentation:
   the returned timestamp is the end of the single validity window for normal
   key usage as of the current time, including expiration and revocation, and
