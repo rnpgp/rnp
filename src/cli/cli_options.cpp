@@ -1219,6 +1219,21 @@ build_rnpkeys_options()
                                          numbits_help.c_str());
         t.push_back(with_error(std::move(numbits), "wrong bits value: %s"));
     }
+    {
+        std::string sub_numbits_help = std::string("Override default subkey size (") +
+                                       std::to_string(DEFAULT_RSA_NUMBITS) + ").";
+        OptionSpec sub_numbits = make_option(App::Rnpkeys,
+                                             RNPKEYS_OPT_SUB_NUMBITS,
+                                             "sub-numbits",
+                                             '\0',
+                                             Arity::Required,
+                                             ValueKind::KeyBits,
+                                             "bits",
+                                             commands,
+                                             4,
+                                             sub_numbits_help.c_str());
+        t.push_back(with_error(std::move(sub_numbits), "wrong bits value: %s"));
+    }
     t.push_back(make_option(App::Rnpkeys,
                             RNPKEYS_OPT_EXPIRATION,
                             "expiration",

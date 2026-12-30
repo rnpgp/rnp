@@ -634,6 +634,7 @@ struct ExportKeyRequest {
     bool     public_key{false};
     bool     secret_key{false};
     bool     subkeys{false};
+    bool     public_primary{false};
     uint32_t unknown_flags{0};
 
     /** Reject flag bits which are not recognized by the export. Called after

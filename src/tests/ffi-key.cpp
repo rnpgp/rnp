@@ -2814,6 +2814,69 @@ TEST_F(rnp_tests, test_ffi_key_export)
         rnp_key_handle_destroy(key);
     }
 
+    // primary pub + secret subs (RNP_KEY_EXPORT_PUBLIC_PRIMARY)
+    {
+        // locate key
+        key = NULL;
+        assert_rnp_success(rnp_locate_key(ffi, "keyid", "2FCADF05FFA501BB", &key));
+        assert_non_null(key);
+
+        // create output
+        output = NULL;
+        assert_rnp_success(rnp_output_to_memory(&output, 0));
+        assert_non_null(output);
+
+        // the flag requires secret export
+        assert_int_equal(
+          rnp_key_export(key, output, RNP_KEY_EXPORT_PUBLIC | RNP_KEY_EXPORT_PUBLIC_PRIMARY),
+          RNP_ERROR_BAD_PARAMETERS);
+
+        // export
+        assert_rnp_success(rnp_key_export(key,
+                                          output,
+                                          RNP_KEY_EXPORT_SECRET | RNP_KEY_EXPORT_SUBKEYS |
+                                            RNP_KEY_EXPORT_PUBLIC_PRIMARY));
+
+        // get output
+        buf = NULL;
+        assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &buf_len, false));
+        assert_non_null(buf);
+
+        // load into a fresh FFI and check that only the subkeys carry secret material
+        rnp_ffi_t   ffi2 = NULL;
+        rnp_input_t input = NULL;
+        assert_rnp_success(rnp_ffi_create(&ffi2, "GPG", "GPG"));
+        assert_rnp_success(rnp_input_from_memory(&input, buf, buf_len, true));
+        assert_rnp_success(rnp_load_keys(
+          ffi2, "GPG", input, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SECRET_KEYS));
+        rnp_input_destroy(input);
+
+        bool             have_secret = true;
+        rnp_key_handle_t subkey = NULL;
+        assert_rnp_success(rnp_locate_key(ffi2, "keyid", "2FCADF05FFA501BB", &subkey));
+        assert_non_null(subkey);
+        assert_rnp_success(rnp_key_have_secret(subkey, &have_secret));
+        assert_false(have_secret);
+        assert_rnp_success(rnp_key_handle_destroy(subkey));
+
+        assert_rnp_success(rnp_locate_key(ffi2, "keyid", "54505A936A4A970E", &subkey));
+        assert_non_null(subkey);
+        assert_rnp_success(rnp_key_have_secret(subkey, &have_secret));
+        assert_true(have_secret);
+        assert_rnp_success(rnp_key_handle_destroy(subkey));
+
+        assert_rnp_success(rnp_locate_key(ffi2, "keyid", "326EF111425D14A5", &subkey));
+        assert_non_null(subkey);
+        assert_rnp_success(rnp_key_have_secret(subkey, &have_secret));
+        assert_true(have_secret);
+        assert_rnp_success(rnp_key_handle_destroy(subkey));
+        rnp_ffi_destroy(ffi2);
+
+        // cleanup
+        rnp_output_destroy(output);
+        rnp_key_handle_destroy(key);
+    }
+
     // sub pub
     {
         // locate key

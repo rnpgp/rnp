@@ -368,6 +368,10 @@ TEST_F(rnp_tests, test_cli_option_parser_validation)
     parsed = parse(cli::App::Rnpkeys, {"--numbits=128"}, keys);
     ASSERT_TRUE(parsed.result.ok());
     EXPECT_EQ(parsed.events[0].int_value, 128);
+    check_invalid(cli::App::Rnpkeys, {"--sub-numbits=768"}, keys, "wrong bits value: 768", 1);
+    parsed = parse(cli::App::Rnpkeys, {"--sub-numbits=4096"}, keys);
+    ASSERT_TRUE(parsed.result.ok());
+    EXPECT_EQ(parsed.events[0].int_value, 4096);
 
     auto missing = parse(cli::App::Rnp, {"--cipher"}, rnp);
     EXPECT_EQ(missing.result.error, cli::ParseErrorKind::MissingArgument);

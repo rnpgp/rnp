@@ -25,6 +25,9 @@ Select key type, size, and additional parameters.
 *--numbits* bits:::
 Override default key size (3072).
 
+*--sub-numbits* bits:::
+Override default subkey size (3072).
+
 *--expiration* time:::
 Set key and subkey expiration time.
 

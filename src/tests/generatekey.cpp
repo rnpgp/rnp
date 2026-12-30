@@ -1095,6 +1095,19 @@ TEST_F(rnp_tests, rnpkeys_generatekey_nonInteractiveAlgFlags)
           check_cfg_props(ops, RNP_ALGNAME_RSA, RNP_ALGNAME_RSA, NULL, NULL, 2048, 2048));
     }
 
+    /* Separate subkey bit size for DSA + ElGamal */
+    {
+        rnp_cfg ops;
+        ops.set_int(CFG_NUMBITS, 2048);
+        ops.set_int(CFG_KG_SUBKEY_BITS, 4096);
+        ops.set_int(CFG_S2K_ITER, 1);
+        ops.set_str(CFG_KG_PRIMARY_ALG, RNP_ALGNAME_DSA);
+        ops.set_str(CFG_KG_SUBKEY_ALG, RNP_ALGNAME_ELGAMAL);
+        assert_true(cli_rnp_set_generate_params(ops));
+        assert_true(
+          check_cfg_props(ops, RNP_ALGNAME_DSA, RNP_ALGNAME_ELGAMAL, NULL, NULL, 2048, 4096));
+    }
+
     /* Preset primary --alg without --sub-alg does not add an implicit RSA subkey */
     {
         rnp_cfg ops;
