@@ -2761,6 +2761,27 @@ add_key_status(nlohmann::ordered_json &keys,
     return RNP_SUCCESS;
 }
 
+static rnp_result_t
+add_import_error(nlohmann::ordered_json &errors, const pgp_key_parse_error_t &error)
+{
+    nlohmann::ordered_json jsoerr = nlohmann::ordered_json::object();
+    if (!rnp::json::add(jsoerr, "offset", error.offset) ||
+        !rnp::json::add(jsoerr, "tag", (int) error.tag) ||
+        !rnp::json::add(jsoerr, "type", pgp::packet_name(error.tag)) ||
+        !rnp::json::add(jsoerr, "error", rnp_result_to_string(error.code))) {
+        /* LCOV_EXCL_START */
+        return RNP_ERROR_OUT_OF_MEMORY;
+        /* LCOV_EXCL_END */
+    }
+    if (error.fingerprint.size() &&
+        !rnp::json::add(jsoerr, "fingerprint", error.fingerprint)) {
+        /* LCOV_EXCL_START */
+        return RNP_ERROR_OUT_OF_MEMORY;
+        /* LCOV_EXCL_END */
+    }
+    return rnp::json::array_add(errors, jsoerr) ? RNP_SUCCESS : RNP_ERROR_OUT_OF_MEMORY;
+}
+
 rnp_result_t
 rnp_import_keys(rnp_ffi_t ffi, rnp_input_t input, uint32_t flags, char **results)
 try {
@@ -2809,6 +2830,7 @@ try {
     }
 
     rnp::ffi::ImportKeysResult importres;
+    importres.errors = tmp_store.load_errors;
 
     // import keys to the main keystore.
     for (auto &key : tmp_store.keys) {
@@ -2859,6 +2881,14 @@ try {
     nlohmann::ordered_json &jsokeys = jsores["keys"];
     for (const auto &status : importres.keys) {
         rnp_result_t tmpret = add_key_status(jsokeys, status.key, status.pub, status.sec);
+        if (tmpret) {
+            return tmpret;
+        }
+    }
+    jsores["errors"] = nlohmann::ordered_json::array();
+    nlohmann::ordered_json &jsoerrors = jsores["errors"];
+    for (const auto &error : importres.errors) {
+        rnp_result_t tmpret = add_import_error(jsoerrors, error);
         if (tmpret) {
             return tmpret;
         }

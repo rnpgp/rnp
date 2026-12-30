@@ -3349,6 +3349,61 @@ TEST_F(rnp_tests, test_ffi_malformed_keys_import)
     rnp_ffi_destroy(ffi);
 }
 
+TEST_F(rnp_tests, test_ffi_import_keys_error_report)
+{
+    rnp_ffi_t   ffi = NULL;
+    rnp_input_t input = NULL;
+    char *      results = NULL;
+
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(
+      rnp_input_from_path(&input, "data/test_key_edge_cases/pubring-malf-cert.pgp"));
+    assert_rnp_success(rnp_import_keys(
+      ffi, input, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_PERMISSIVE, &results));
+    rnp_input_destroy(input);
+    assert_non_null(results);
+    auto jso = nlohmann::ordered_json::parse(results);
+    rnp_buffer_destroy(results);
+    assert_true(jso.contains("errors"));
+    assert_true(jso["errors"].is_array());
+    assert_false(jso["errors"].empty());
+    bool found_signature_error = false;
+    for (const auto &err : jso["errors"]) {
+        assert_true(err.is_object());
+        assert_true(err.contains("offset"));
+        assert_true(err["offset"].is_number_unsigned());
+        assert_true(err.contains("tag"));
+        assert_true(err["tag"].is_number_integer());
+        assert_true(err.contains("type"));
+        assert_true(err["type"].is_string());
+        assert_true(err.contains("error"));
+        assert_true(err["error"].is_string());
+        if (err["tag"] == PGP_PKT_SIGNATURE) {
+            found_signature_error = true;
+            assert_string_equal(err["error"].get<std::string>().c_str(), "Bad format");
+            assert_true(err.contains("fingerprint"));
+            assert_true(err["fingerprint"].is_string());
+            assert_string_equal(err["fingerprint"].get<std::string>().c_str(),
+                                "e95a3cbf583aa80a2ccc53aa7bc6709b15c23a4a");
+        }
+    }
+    assert_true(found_signature_error);
+
+    /* a clean import has an empty errors array */
+    assert_rnp_success(rnp_unload_keys(ffi, RNP_KEY_UNLOAD_PUBLIC));
+    assert_rnp_success(
+      rnp_input_from_path(&input, "data/test_key_edge_cases/key-empty-uid.pgp"));
+    assert_rnp_success(rnp_import_keys(ffi, input, RNP_LOAD_SAVE_PUBLIC_KEYS, &results));
+    rnp_input_destroy(input);
+    assert_non_null(results);
+    jso = nlohmann::ordered_json::parse(results);
+    rnp_buffer_destroy(results);
+    assert_true(jso.contains("errors"));
+    assert_true(jso["errors"].is_array());
+    assert_true(jso["errors"].empty());
+    rnp_ffi_destroy(ffi);
+}
+
 TEST_F(rnp_tests, test_ffi_import_non_key_permissive)
 {
     /* Regression test for #2736: RNP_LOAD_SAVE_PERMISSIVE must not loop forever on input

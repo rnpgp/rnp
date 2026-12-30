@@ -319,6 +319,9 @@
   in the downstream-consumer CI check. (#1435)
 * Add an advisory `cppcheck` GitHub Actions workflow that reports warning,
   performance and portability findings in the job log and step summary. (#1493)
+* Return an `errors` array from `rnp_import_keys()` describing keys or key
+  components that failed to parse or were skipped, with input offset, packet
+  tag/type, error description and the owning key fingerprint when known. (#1167)
 * Bound non-indefinite packet data sources to their declared lengths and hash
   signatures wrapping non-literal OpenPGP messages at their layer, so
   interleaved encrypted and signed messages decrypt and verify correctly and

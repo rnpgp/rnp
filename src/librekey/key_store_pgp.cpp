@@ -98,8 +98,9 @@ KeyStore::add_ts_key(pgp_transferable_key_t &tkey)
 rnp_result_t
 KeyStore::load_pgp_key(pgp_source_t &src, bool skiperrors)
 {
+    load_errors.clear();
     pgp_transferable_key_t key;
-    rnp_result_t           ret = process_pgp_key_auto(src, key, true, skiperrors);
+    rnp_result_t ret = process_pgp_key_auto(src, key, true, skiperrors, &load_errors);
 
     if (ret && !error_skippable(ret, skiperrors)) {
         return ret;
@@ -121,10 +122,11 @@ KeyStore::load_pgp_key(pgp_source_t &src, bool skiperrors)
 rnp_result_t
 KeyStore::load_pgp(pgp_source_t &src, bool skiperrors)
 {
+    load_errors.clear();
     /* check whether we have transferable subkey in source */
     if (is_subkey_pkt(stream_pkt_type(src))) {
         pgp_transferable_subkey_t tskey;
-        rnp_result_t              ret = process_pgp_subkey(src, tskey, skiperrors);
+        rnp_result_t ret = process_pgp_subkey(src, tskey, skiperrors, &load_errors);
         if (ret == RNP_ERROR_NOT_SUPPORTED) {
             /* subkey with unsupported algorithm: skip it */
             return RNP_SUCCESS;
@@ -138,7 +140,7 @@ KeyStore::load_pgp(pgp_source_t &src, bool skiperrors)
     /* process armored or raw transferable key packets sequence(s) */
     try {
         pgp_key_sequence_t keys;
-        rnp_result_t       ret = process_pgp_keys(src, keys, skiperrors);
+        rnp_result_t       ret = process_pgp_keys(src, keys, skiperrors, &load_errors);
         if (ret) {
             return ret;
         }

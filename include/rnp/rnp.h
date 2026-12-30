@@ -1746,6 +1746,17 @@ RNP_API rnp_result_t rnp_unload_keys(rnp_ffi_t ffi, uint32_t flags);
  * "public"     | string, status of a public key, one of "new", "updated", "unchanged", "none"
  * "secret"     | string, status of a secret key, same possible values as for public
  * "fingerprint"| string, hexadecimal fingerprint of the key
+ *              The result also contains an "errors" array (empty when there were no
+ *              errors). It describes keys or key components which failed to parse or were
+ *              skipped, for example with RNP_LOAD_SAVE_PERMISSIVE. Each object contains:
+
+ * JSON member  | Description
+ * -------------|------------
+ * "offset"     | unsigned integer, byte offset in the decoded input where the errored packet begins
+ * "tag"        | integer, OpenPGP packet tag of the errored key or component
+ * "type"       | string, packet type name
+ * "error"      | string, error description
+ * "fingerprint"| string, hexadecimal fingerprint of the owning primary key when known (optional)
  *              Example of JSON output:\n
  *
  *                  {
@@ -1755,7 +1766,8 @@ RNP_API rnp_result_t rnp_unload_keys(rnp_ffi_t ffi, uint32_t flags);
  *                          "secret":"new",
  *                          "fingerprint":"090bd712a1166be572252c3c9747d2a6b3a63124"
  *                       }
- *                      ]
+ *                      ],
+ *                      "errors":[]
  *                  }
  *
  * @return RNP_SUCCESS on success

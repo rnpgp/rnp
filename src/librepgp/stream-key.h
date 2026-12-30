@@ -109,6 +109,15 @@ typedef struct pgp_key_sequence_t {
     std::vector<pgp_transferable_key_t> keys;
 } pgp_key_sequence_t;
 
+/* A key or key component that failed to parse or is unsupported, recorded during a
+ * (possibly permissive) key load so the caller can report it. */
+typedef struct pgp_key_parse_error_t {
+    uint64_t         offset{0};             /* offset in the decoded input */
+    pgp_pkt_type_t   tag{PGP_PKT_RESERVED}; /* packet type that failed */
+    rnp_result_t     code{RNP_ERROR_GENERIC};
+    pgp::Fingerprint fingerprint{}; /* primary key fingerprint, if known */
+} pgp_key_parse_error_t;
+
 /**
  * @brief Whether a key-loading error may be skipped instead of failing the load.
  *
@@ -139,22 +148,31 @@ const char *legacy_pqc_alg_description(pgp_pubkey_alg_t alg) noexcept;
    If returns RNP_ERROR_BAD_FORMAT then some packets failed parsing, but still key may contain
    successfully read key or subkey.
 */
-rnp_result_t process_pgp_key_auto(pgp_source_t &          src,
-                                  pgp_transferable_key_t &key,
-                                  bool                    allowsub,
-                                  bool                    skiperrors);
+rnp_result_t process_pgp_key_auto(pgp_source_t &                      src,
+                                  pgp_transferable_key_t &            key,
+                                  bool                                allowsub,
+                                  bool                                skiperrors,
+                                  std::vector<pgp_key_parse_error_t> *errors = nullptr);
 
-rnp_result_t process_pgp_keys(pgp_source_t &src, pgp_key_sequence_t &keys, bool skiperrors);
+rnp_result_t process_pgp_keys(pgp_source_t &                      src,
+                              pgp_key_sequence_t &                keys,
+                              bool                                skiperrors,
+                              std::vector<pgp_key_parse_error_t> *errors = nullptr);
 
 /* Skip packets which must be ignored per RFC 9580: unknown non-critical packets
  * (type IDs 40-63) and padding packets. Returns false on a read error. */
 bool skip_ignorable_packets(pgp_source_t &src);
 
-rnp_result_t process_pgp_key(pgp_source_t &src, pgp_transferable_key_t &key, bool skiperrors);
+rnp_result_t process_pgp_key(pgp_source_t &                      src,
+                             pgp_transferable_key_t &            key,
+                             bool                                skiperrors,
+                             std::vector<pgp_key_parse_error_t> *errors = nullptr);
 
-rnp_result_t process_pgp_subkey(pgp_source_t &             src,
-                                pgp_transferable_subkey_t &subkey,
-                                bool                       skiperrors);
+rnp_result_t process_pgp_subkey(pgp_source_t &                      src,
+                                pgp_transferable_subkey_t &         subkey,
+                                bool                                skiperrors,
+                                std::vector<pgp_key_parse_error_t> *errors = nullptr,
+                                const pgp_key_pkt_t *               owner = nullptr);
 
 rnp_result_t decrypt_secret_key(pgp_key_pkt_t *key, const char *password);
 
