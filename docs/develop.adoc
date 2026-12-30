@@ -42,6 +42,34 @@ Building with `-DENABLE_TEST_STACKTRACE=ON` (POSIX only, off by default) install
 signal handlers in `rnp_tests` that print a native stack trace before re-raising
 fatal signals such as `SIGSEGV` or `SIGABRT`.
 
+=== Testing an installed build
+
+The standalone project in `src/tests/installed/` exercises the public FFI
+(`<rnp/rnp.h>` only) against an already installed `librnp`, using the installed
+CMake package. It does not need the rnp source build tree and is suitable for
+distribution package tests:
+
+[source,console]
+--
+cmake -S src/tests/installed -B build-installed-tests \
+  -DCMAKE_PREFIX_PATH=/usr/local
+cmake --build build-installed-tests
+ctest --test-dir build-installed-tests --output-on-failure
+--
+
+The CLI test suite can likewise be run against installed `rnp`, `rnpkeys` and
+`rnpsop` binaries on `PATH`:
+
+[source,console]
+--
+ci/tests/installed-cli-tests.sh -v Misc
+--
+
+The script sets `RNP_TESTS_RNP_PATH`, `RNP_TESTS_RNPKEYS_PATH` and
+`RNP_TESTS_RNPSOP_PATH` if they are not already set; individual test binaries
+and data files can be overridden with those variables (and
+`RNP_TESTS_GPG_PATH`, `RNP_TESTS_GPGCONF_PATH`, `RNP_TEST_DATA`).
+
 === Coding style
 
 In general, the coding style should follow the existing modern C++ code rather than

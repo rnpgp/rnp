@@ -313,6 +313,10 @@
 
 #### General
 
+* Add a standalone installed-library API test project in `src/tests/installed/`
+  and `ci/tests/installed-cli-tests.sh`, so the public FFI and CLI test suite can
+  be run against packaged installations, and exercise the installed API project
+  in the downstream-consumer CI check. (#1435)
 * Bound non-indefinite packet data sources to their declared lengths and hash
   signatures wrapping non-literal OpenPGP messages at their layer, so
   interleaved encrypted and signed messages decrypt and verify correctly and
