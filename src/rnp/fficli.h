@@ -51,6 +51,8 @@ bool cli_rnp_verify_module_signatures();
 class cli_rnp_t {
   private:
     rnp_cfg cfg_{};
+    bool    output_to_file_{};
+    bool    lazy_secret_loaded_{};
 #ifdef _WIN32
     int    subst_argc{};
     char **subst_argv{};
@@ -64,6 +66,8 @@ class cli_rnp_t {
     bool check_cv25519_bits(rnpffi::Key &key, rnpffi::String &prot_password, bool &tweaked);
 
   public:
+    void load_secret_keyring_on_demand();
+
     rnp_ffi_t   ffi{};
     FILE *      resfp{};      /* where to put result messages, defaults to stdout */
     FILE *      passfp{};     /* file pointer for password input */
@@ -86,6 +90,12 @@ class cli_rnp_t {
     void end();
 
     bool init_io(Operation op, rnp_input_t *input, rnp_output_t *output);
+
+    bool
+    output_to_file() const
+    {
+        return output_to_file_;
+    }
 
     bool load_keyrings(bool loadsecret = false);
 

@@ -394,6 +394,16 @@ Override or set a file name, stored inside of OpenPGP message. +
 By default RNP will store input filename (or empty string for *stdin*/*env* input) in the resulting OpenPGP message during encryption or embedded signing.
 This option allows the user to override this filename. Special value *_CONSOLE* may be used for "for your eyes only"-message. Refer to OpenPGP documentation for details.
 
+*--for-your-eyes-only*::
+Equivalent to *--set-filename* _CONSOLE_, marking the message as "for your eyes only".
+When decrypting or verifying such a message, *rnp* refuses to write it to a file unless
+*--force* is given; write it to standard output with *--output -* instead.
+Cannot be combined with *--set-filename*.
+
+*--force*::
+Force an operation that is otherwise refused, such as writing a "for your eyes only"
+message to a file.
+
 *--allow-hidden* ::
 Allow hidden recipient support. +
 +

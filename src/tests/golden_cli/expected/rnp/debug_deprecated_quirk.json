@@ -79,6 +79,8 @@
     "  --notty                             Do not output anything to the TTY.",
     "  --current-time time                 Override system's time.",
     "  --set-filename name                 Override file name, stored inside of OpenPGP message.",
+    "  --for-your-eyes-only                Mark message as for your eyes only (store _CONSOLE as filename).",
+    "  --force                             Force operation (for example, writing a for-your-eyes-only message to a file).",
     "  --permissive                        Skip keys/signatures which fail to parse during keyring loading.",
     "  --security-profile preset           Apply a named security policy preset: classical, hybrid, pq-only, no-pq, fips, or a '+' composition such as default+no-pq.",
     "  --policy-file file                  Load additional security rules from a JSON policy file.",

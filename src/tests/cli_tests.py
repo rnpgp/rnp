@@ -3943,6 +3943,53 @@ class Misc(unittest.TestCase):
         self.assertEqual(ret, 1)
         self.assertRegex(err, r'(?s)^.*init_tmpfile_dest.*failed to create temporary file.*output\.pgp\.rnp-tmp\..*Error 2.*$')
 
+    def test_verify_loads_secret_keyring_on_demand(self):
+        src, enc = reg_workfiles('lazysec', '.txt', '.pgp')
+        with open(src, 'w+') as f:
+            f.write('Encrypted and signed message')
+        rnp_encrypt_and_sign_file(src, enc, [KEY_ENCRYPT], [], [KEY_SIGN_GPG], [PASSWORD])
+        # -v does not preload the secret keyring, but must decrypt the outer
+        # layer by loading it on demand when the key provider asks for the key.
+        ret, out, err = run_proc(RNP, ['--homedir', RNPDIR, '--password', PASSWORD, '-v', enc])
+        self.assertEqual(ret, 0, err)
+        self.assertRegex(err, RE_RNP_GOOD_SIGNATURE)
+        self.assertRegex(err, r'uid\s+signing@gpg')
+        clear_workfiles()
+
+    def test_for_your_eyes_only(self):
+        src, enc, enc2, dec = reg_workfiles('eyes', '.txt', '.pgp', '.pgp2', '.out')
+        with open(src, 'w+') as f:
+            f.write('For your eyes only')
+        # Encrypt and mark the message as for your eyes only
+        ret, out, err = run_proc(RNP, ['-c', src, '--password', PASSWORD,
+                                       '--for-your-eyes-only', '--output', enc])
+        self.assertEqual(ret, 0, err)
+        ret, out, err = run_proc(RNP, ['--password', PASSWORD, '--list-packets', '--decrypt', enc])
+        self.assertEqual(ret, 0, err)
+        self.assertRegex(out, r'(?s)^.*filename: _CONSOLE.*$')
+        # Writing the message to a file is refused by default
+        ret, out, err = run_proc(RNP, ['--password', PASSWORD, '-d', enc, '--output', dec])
+        self.assertNotEqual(ret, 0)
+        self.assertRegex(err, r"(?s)^.*for your eyes only.*_CONSOLE.*$")
+        self.assertFalse(os.path.exists(dec))
+        # Writing to stdout is allowed
+        ret, out, err = run_proc(RNP, ['--password', PASSWORD, '-d', enc, '--output', '-'])
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(out, 'For your eyes only')
+        # --force overrides the file refusal
+        ret, out, err = run_proc(RNP, ['--password', PASSWORD, '-d', enc, '--output', dec,
+                                       '--force'])
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(file_text(dec), file_text(src))
+        # --for-your-eyes-only cannot be combined with --set-filename
+        ret, out, err = run_proc(RNP, ['-c', src, '--password', PASSWORD,
+                                       '--for-your-eyes-only', '--set-filename', 'other',
+                                       '--output', enc2])
+        self.assertNotEqual(ret, 0)
+        self.assertRegex(err, r'--for-your-eyes-only cannot be combined with --set-filename')
+        self.assertFalse(os.path.exists(enc2))
+        clear_workfiles()
+
     def test_literal_filename(self):
         EMPTY_FNAME = r'(?s)^.*literal data packet.*mode b.*created 0, name="".*$'
         HELLO_FNAME = r'(?s)^.*literal data packet.*mode b.*created 0, name="hello".*$'
@@ -3954,14 +4001,8 @@ class Misc(unittest.TestCase):
         self.assertEqual(ret, 0)
         ret, out, _ = run_proc(GPG, ['--homedir', GPGHOME, GPG_LOOPBACK, '--passphrase', 'password', '--list-packets', enc])
         self.assertEqual(ret, 0)
-        if RNP_CRYPTO_REFRESH:
-            self.assertRegex(out, r'(?s)^.*literal data packet.*mode b.*created \d+.*name="".*$')
-        else:
-            self.assertRegex(out, r'(?s)^.*literal data packet.*mode b.*created \d+.*name="source.txt".*$')
+        self.assertRegex(out, r'(?s)^.*literal data packet.*mode b.*created \d+.*name="source.txt".*$')
         remove_files(enc)
-        if RNP_CRYPTO_REFRESH:
-            # skip following tests
-            return
         # Encrypt file, overriding it's name
         ret, out, _ = run_proc(RNP, ['--set-filename', 'hello', '-c', src, '--password', 'password'])
         self.assertEqual(ret, 0)

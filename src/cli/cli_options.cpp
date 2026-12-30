@@ -850,6 +850,28 @@ build_rnp_options()
                             "Override file name, stored inside of OpenPGP message."));
     t.push_back(
       make_option(App::Rnp,
+                  RNP_OPT_FOR_YOUR_EYES_ONLY,
+                  "for-your-eyes-only",
+                  '\0',
+                  Arity::None,
+                  ValueKind::Flag,
+                  nullptr,
+                  options,
+                  2,
+                  "Mark message as for your eyes only (store _CONSOLE as filename)."));
+    t.push_back(make_option(App::Rnp,
+                            RNP_OPT_FORCE,
+                            "force",
+                            '\0',
+                            Arity::None,
+                            ValueKind::Flag,
+                            nullptr,
+                            options,
+                            2,
+                            "Force operation (for example, writing a for-your-eyes-only "
+                            "message to a file)."));
+    t.push_back(
+      make_option(App::Rnp,
                   RNP_OPT_PERMISSIVE,
                   "permissive",
                   '\0',

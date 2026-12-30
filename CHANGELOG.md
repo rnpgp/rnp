@@ -4,6 +4,18 @@
 
 #### Added
 
+* Handle "for your eyes only" messages: add `rnp --for-your-eyes-only` (equivalent
+  to `--set-filename _CONSOLE`) to mark output as sensitive, and refuse to write a
+  message whose literal filename is `_CONSOLE` to a file when decrypting or
+  verifying unless `--force` is given or output goes to standard output. (#220)
+* Load the secret keyring on demand in the CLI through the FFI key provider
+  instead of requiring it to be preloaded based only on the command line, so
+  `rnp -v` on an encrypted signed message can decrypt the outer layer and
+  verify the signature. (#1299)
+* Fix the v6 literal packet decision during encryption to be made before the
+  encrypting destination consumes and clears the password list, preserving the
+  literal filename and mtime for version 4 encrypted messages (including
+  `_CONSOLE`). (#2470)
 * Parse, store and display the second key-flag octet (RFC 9580 section 5.2.3.29):
   key flags are handled as 32-bit values throughout the key, signature,
   generation and JSON APIs, `rnp_key_signature_set_key_flags()` accepts and
@@ -395,7 +407,9 @@
   password provider attempt limit. Wrong key passwords are retried up to the
   limit, symmetric decryption attempts follow it, and `unlimited` keeps asking
   until the provider stops supplying passwords; password confirmation prompt
-  loops are bounded by the same option. (#913)
+  loops are bounded by the same option. Unless `--numtries` is given, the
+  historical key-unlock single attempt remains unchanged while symmetric
+  decryption still defaults to three attempts. (#913)
 * Clarify the `rnp_key_valid_till()` / `rnp_key_valid_till64()` documentation:
   the returned timestamp is the end of the single validity window for normal
   key usage as of the current time, including expiration and revocation, and

@@ -2771,6 +2771,10 @@ rnp_encrypt_sign_src(rnp_ctx_t &ctx, pgp_source_t &src, pgp_dest_t &dst)
             pipeline.add<rnp::ArmoredDest>(*outdst, PGP_ARMORED_MESSAGE);
         }
 
+        /* Determine whether the message uses a v6 literal header before the
+         * encrypting stream consumes and clears the password list. */
+        bool v6_output = seipdv2_capable(ctx);
+
         /* pushing encrypting stream, which will write to the output or armoring stream */
         pipeline.add<EncryptedDestNode>(ctx, pipeline.downstream(*outdst));
 
@@ -2788,7 +2792,6 @@ rnp_encrypt_sign_src(rnp_ctx_t &ctx, pgp_source_t &src, pgp_dest_t &dst)
         /* pushing literal data stream */
         if (!ctx.no_wrap) {
             pgp_literal_hdr_t hdr{};
-            bool              v6_output = seipdv2_capable(ctx);
             if (v6_output && (!ctx.filename.empty() || ctx.filemtime)) {
                 RNP_LOG("Warning: filename/mtime is not written for v6 literal packets "
                         "(RFC 9580)");

@@ -3518,6 +3518,16 @@ TEST_F(rnp_tests, test_ffi_file_output)
     assert_rnp_success(rnp_output_destroy(output));
     assert_true(file_size(KEY_OUT_PATH) != sz);
     sz = file_size(KEY_OUT_PATH);
+    // test output discard - must leave the existing target file untouched
+    assert_rnp_failure(rnp_output_discard(NULL));
+    assert_rnp_success(rnp_output_to_file(
+      &output, KEY_OUT_PATH, RNP_OUTPUT_FILE_RANDOM | RNP_OUTPUT_FILE_OVERWRITE));
+    assert_rnp_success(
+      rnp_key_export(k521, output, RNP_KEY_EXPORT_PUBLIC | RNP_KEY_EXPORT_SUBKEYS));
+    assert_rnp_success(rnp_output_discard(output));
+    assert_rnp_success(rnp_output_destroy(output));
+    assert_true(rnp_file_exists(KEY_OUT_PATH));
+    assert_int_equal(file_size(KEY_OUT_PATH), sz);
     // test output with just overwrite - will succeed
     assert_rnp_success(rnp_output_to_file(&output, KEY_OUT_PATH, RNP_OUTPUT_FILE_OVERWRITE));
     assert_true(file_size(KEY_OUT_PATH) == 0);

@@ -465,6 +465,12 @@ handle_rnp_option(cli::RnpOptions &opts, const cli::ParsedOption &parsed)
     case cli::RNP_OPT_SET_FILENAME:
         opts.set_filename = parsed.value;
         return 0;
+    case cli::RNP_OPT_FOR_YOUR_EYES_ONLY:
+        opts.for_your_eyes_only = true;
+        return 0;
+    case cli::RNP_OPT_FORCE:
+        opts.force = true;
+        return 0;
     case cli::RNP_OPT_ALLOW_HIDDEN:
         opts.allow_hidden = true;
         return 0;
@@ -825,6 +831,12 @@ rnp_options_to_cfg(const cli::RnpOptions &opts, rnp_cfg &cfg)
     if (opts.set_filename.present()) {
         cfg.set_str(CFG_SETFNAME, opts.set_filename.value());
     }
+    if (opts.for_your_eyes_only) {
+        cfg.set_str(CFG_SETFNAME, "_CONSOLE");
+    }
+    if (opts.force) {
+        cfg.set_bool(CFG_FORCE, true);
+    }
     if (opts.aead.present()) {
         cfg.set_str(CFG_AEAD, opts.aead.value());
     }
@@ -938,6 +950,10 @@ rnp_main(int argc, char **argv)
     }
     if ((options.command == cli::RnpCommand::ExplainPolicy) && !options.operation.present()) {
         ERR_MSG("--explain-policy requires --operation <op>");
+        return cli::map_exit_code(cli::App::Rnp, cli::CliStatus::InvalidArgument);
+    }
+    if (options.for_your_eyes_only && options.set_filename.present()) {
+        ERR_MSG("--for-your-eyes-only cannot be combined with --set-filename.");
         return cli::map_exit_code(cli::App::Rnp, cli::CliStatus::InvalidArgument);
     }
     switch (options.command) {

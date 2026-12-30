@@ -591,6 +591,9 @@ ffi_key_callback(rnp_ffi_t   ffi,
                 "decryption.");
         rnp->hidden_msg = true;
     }
+    if (secret) {
+        rnp->load_secret_keyring_on_demand();
+    }
 }
 
 #ifdef _WIN32
@@ -785,6 +788,8 @@ cli_rnp_t::init(const rnp_cfg &cfg)
         rnp_buffer_destroy(policy_error);
         return false;
     }
+
+    lazy_secret_loaded_ = false;
 
     if (cfg_.has(CFG_POLICY_FILE)) {
         const std::string &policy_file = cfg_.get_str(CFG_POLICY_FILE);
@@ -999,6 +1004,21 @@ cli_rnp_t::end()
         share_secret = NULL;
     }
     reuse_password_for_subkey = 0;
+    lazy_secret_loaded_ = false;
+}
+
+void
+cli_rnp_t::load_secret_keyring_on_demand()
+{
+    if (lazy_secret_loaded_ || cfg_.get_bool(CFG_KEYSTORE_DISABLED)) {
+        return;
+    }
+    /* Remember the attempt so a missing secret key does not reload the keyring
+     * repeatedly for every lookup during the operation. */
+    lazy_secret_loaded_ = true;
+    if (!load_keyring(true)) {
+        ERR_MSG("Failed to load secret keyring on demand.");
+    }
 }
 
 bool
@@ -1049,6 +1069,7 @@ cli_rnp_t::load_keyring(bool secret)
 bool
 cli_rnp_t::load_keyrings(bool loadsecret)
 {
+    lazy_secret_loaded_ = loadsecret;
     /* Read public keys */
     if (rnp_unload_keys(ffi, RNP_KEY_UNLOAD_PUBLIC)) {
         ERR_MSG("failed to clear public keyring");
@@ -3180,6 +3201,7 @@ cli_rnp_t::init_io(Operation op, rnp_input_t *input, rnp_output_t *output)
     }
     std::string out = cfg().get_str(CFG_OUTFILE);
     bool discard = (op == Operation::Verify) && out.empty() && cfg().get_bool(CFG_NO_OUTPUT);
+    output_to_file_ = false;
 
     if (out.empty() && is_pathin && !discard) {
         /* Attempt to guess whether to add or strip extension for known cases */
@@ -3191,6 +3213,7 @@ cli_rnp_t::init_io(Operation op, rnp_input_t *input, rnp_output_t *output)
         }
     }
 
+    output_to_file_ = !discard && !is_stdinout_spec(out);
     *output = cli_rnp_output_to_specifier(*this, out, discard);
     if (!*output && input) {
         rnp_input_destroy(*input);
@@ -4104,7 +4127,8 @@ cli_rnp_setup(cli_rnp_t *rnp)
         }
     }
     rnp->pswdtries = rnp->cfg().get_pswdtries();
-    if (!rnp->cfg().get_count(CFG_SHARES) && !rnp->cfg().has(CFG_PASSWD)) {
+    if (!rnp->cfg().get_count(CFG_SHARES) && !rnp->cfg().has(CFG_PASSWD) &&
+        rnp->cfg().has(CFG_NUMTRIES)) {
         if (rnp_ffi_set_password_tries(rnp->ffi, rnp->pswdtries)) {
             return false;
         }
@@ -4789,6 +4813,22 @@ cli_rnp_process_file(cli_rnp_t *rnp)
         res = !ret;
         if (!res) {
             cli_rnp_policy_rejection_hint(rnp, mark, NULL, NULL);
+        }
+    }
+    if (res) {
+        char *   literal_fname = NULL;
+        uint32_t literal_mtime = 0;
+        if (!rnp_op_verify_get_file_info(verify, &literal_fname, &literal_mtime) &&
+            literal_fname) {
+            if (!strcmp(literal_fname, "_CONSOLE") && rnp->output_to_file() &&
+                !rnp->cfg().get_bool(CFG_FORCE)) {
+                ERR_MSG("Message is marked as 'for your eyes only' (_CONSOLE) and cannot "
+                        "be written to a file; use --output - to print it or --force to "
+                        "override.");
+                res = false;
+                (void) rnp_output_discard(output);
+            }
+            rnp_buffer_destroy(literal_fname);
         }
     }
     if (!cli_rnp_get_verify_receipt(rnp->cfg(), verify, receipt)) {
