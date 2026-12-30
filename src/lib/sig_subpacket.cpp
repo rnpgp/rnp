@@ -527,6 +527,31 @@ PolicyURI::clone() const
 }
 
 /* Key flags signature subpacket */
+void
+KeyFlags::write_data()
+{
+    size_t len = 1;
+    if (flags32_ > 0xffff) {
+        len = 4;
+    } else if (flags32_ > 0xff) {
+        len = 2;
+    }
+    data_.resize(len);
+    for (size_t i = 0; i < len; i++) {
+        data_[i] = static_cast<uint8_t>((flags32_ >> (8 * i)) & 0xff);
+    }
+}
+
+bool
+KeyFlags::parse_data(const uint8_t *data, size_t size)
+{
+    flags32_ = 0;
+    for (size_t i = 0; (i < size) && (i < 4); i++) {
+        flags32_ |= static_cast<uint32_t>(data[i]) << (8 * i);
+    }
+    return true;
+}
+
 RawPtr
 KeyFlags::clone() const
 {

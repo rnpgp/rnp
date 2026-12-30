@@ -99,6 +99,8 @@ if(MSVC)
     )
 endif()
 
+rnp_enable_windows_runtime_deps(rnpkeys)
+
 include(GNUInstallDirs)
 install(TARGETS rnpkeys
   RUNTIME

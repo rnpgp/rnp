@@ -38,6 +38,10 @@ All newly added functionality should be covered by tests—either GTest-based
 API tests (see the rnp_tests target) or CLI tests (see cli_tests.py).
 It may also be helpful to check the Codecov report to identify any uncovered lines or cases.
 
+Building with `-DENABLE_TEST_STACKTRACE=ON` (POSIX only, off by default) installs
+signal handlers in `rnp_tests` that print a native stack trace before re-raising
+fatal signals such as `SIGSEGV` or `SIGABRT`.
+
 === Coding style
 
 In general, the coding style should follow the existing modern C++ code rather than

@@ -66,7 +66,7 @@ class Key {
      * from the source data by refresh_data()/validate() and explicitly
      * invalidated whenever the source data changes. */
     struct Projections {
-        uint8_t           flags{};      /* key flags */
+        uint32_t          flags{};      /* key flags */
         uint32_t          expiration{}; /* key expiration time, if available */
         pgp::Fingerprint  fingerprint;
         pgp::KeyGrip      grip{};
@@ -242,7 +242,7 @@ class Key {
     pgp_version_t    version() const noexcept;
     pgp_pkt_type_t   type() const noexcept;
     bool             encrypted() const noexcept;
-    uint8_t          flags() const noexcept;
+    uint32_t         flags() const noexcept;
     bool             can_sign() const noexcept;
     bool             can_certify() const noexcept;
     bool             can_encrypt() const noexcept;

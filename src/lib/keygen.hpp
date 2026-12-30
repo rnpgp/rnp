@@ -160,7 +160,7 @@ class UserPrefs {
 class CertParams {
   public:
     std::string userid;           /* userid, required */
-    uint8_t     flags{};          /* key flags */
+    uint32_t    flags{};          /* key flags */
     uint32_t    key_expiration{}; /* key expiration time (sec), 0 = no expiration */
     uint32_t    key_features{};   /* key features subpacket flags, 0 = default */
     UserPrefs   prefs;            /* user preferences, optional */
@@ -179,7 +179,7 @@ class CertParams {
 
 class BindingParams {
   public:
-    uint8_t  flags{};
+    uint32_t flags{};
     uint32_t key_expiration{};
 
     void check_defaults(const KeygenParams &params);

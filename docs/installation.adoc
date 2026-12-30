@@ -203,6 +203,10 @@ cmake -DBUILD_SHARED_LIBS=yes -G "MSYS Makefiles" -DBUILD_TESTING=off ../rnp
 make && make install
 ----
 
+With CMake 3.21 or newer, runtime dependency DLLs are copied next to the built
+executables and installed beside them, so manually extending `PATH` is not
+required.
+
 === Using Microsoft Visual Studio 2019 and vcpkg
 
 Use appropriate command prompt for your target platform, for example "x64 Native Tools Command Prompt for VS 2019"
@@ -242,7 +246,10 @@ cmake --install build
 --
 Replace CRYPTO_BACKEND parameter to "openssl" if you target this backend.
 
-Ensure that the following dependencies are available on path:
+With CMake 3.21 or newer, the build copies runtime dependency DLLs next to the
+executables and `cmake --install` installs them beside the installed binaries;
+the vcpkg `bin` directories are searched automatically. With older CMake,
+ensure that the following dependencies are available on `PATH`:
 
 * `librnp.dll`
 * `botan.dll` or `libcrypto.dll` depending on target backend and architecture

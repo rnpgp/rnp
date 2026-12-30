@@ -109,6 +109,8 @@
 #define CFG_ADD_SUBKEY "add-subkey"           /* add subkey to existing primary */
 #define CFG_ADD_PHOTO "add-photo"             /* add photo ID to existing primary */
 #define CFG_SET_KEY_EXPIRE "key-expire"       /* set/update key expiration time */
+#define CFG_SET_REVOKER "set-revoker"         /* designated revoker to add */
+#define CFG_CLEAR_REVOKER "clear-revoker"     /* remove designated revokers */
 #define CFG_MIGRATE_DRY_RUN "migrate-dry-run" /* report migration without changes */
 #define CFG_MIGRATE_BATCH "migrate-batch"     /* migrate without prompts */
 #define CFG_SOURCE "source"                   /* source for the detached signature */

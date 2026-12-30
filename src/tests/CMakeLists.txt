@@ -324,6 +324,18 @@ target_compile_definitions(rnp_tests
     $<$<BOOL:${ENABLE_TPM}>:ENABLE_TPM>
 )
 
+if (ENABLE_TEST_STACKTRACE)
+  if (UNIX)
+    target_compile_definitions(rnp_tests PRIVATE RNP_TEST_STACKTRACE)
+    if (NOT APPLE)
+      # Make symbols visible to backtrace_symbols_fd() on Linux.
+      target_link_options(rnp_tests PRIVATE -rdynamic)
+    endif()
+  else()
+    message(WARNING "ENABLE_TEST_STACKTRACE is supported on POSIX only; ignored here.")
+  endif()
+endif()
+
 # Centos 7 with CLang 7.0.1 reports strange memory leak in GoogleTest, maybe there is a better solution
 if (NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR CMAKE_CXX_COMPILER_VERSION VERSION_GREATER 7.0.1)
   set_target_properties(rnp_tests PROPERTIES CXX_VISIBILITY_PRESET hidden)

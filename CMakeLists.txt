@@ -90,6 +90,48 @@ set(TRISTATE_VALUES On Off Auto)
 # options
 option(ENABLE_COVERAGE "Enable code coverage testing.")
 option(ENABLE_SANITIZERS "Enable ASan and other sanitizers.")
+option(ENABLE_TEST_STACKTRACE
+       "Print a native stack trace when rnp_tests crashes (POSIX only)." OFF)
+
+# Windows runtime DLL deployment: install linked DLLs (Botan/OpenSSL, bzip2,
+# zlib, getopt, ...) next to the CLI binaries and copy them into the build
+# output directory so the tools run without manually editing PATH.
+set(RNP_INSTALL_RUNTIME_DEPS "")
+if (WIN32 AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.21)
+  set(RNP_INSTALL_RUNTIME_DEPS
+    RUNTIME_DEPENDENCIES
+    PRE_EXCLUDE_REGEXES "^api-ms-.*" "^ext-ms-.*"
+    POST_EXCLUDE_REGEXES ".*[Ww][Ii][Nn][Dd][Oo][Ww][Ss].*")
+  set(rnp_vcpkg_bin_dirs "")
+  if (VCPKG_INSTALLED_DIR AND VCPKG_TARGET_TRIPLET)
+    foreach (vcpkg_bin
+             "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin"
+             "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/debug/bin")
+      if (EXISTS "${vcpkg_bin}")
+        list(APPEND rnp_vcpkg_bin_dirs "${vcpkg_bin}")
+      endif()
+    endforeach()
+  endif()
+  if (rnp_vcpkg_bin_dirs)
+    list(APPEND RNP_INSTALL_RUNTIME_DEPS DIRECTORIES ${rnp_vcpkg_bin_dirs})
+  endif()
+  function(rnp_enable_windows_runtime_deps target)
+    get_target_property(target_type ${target} TYPE)
+    if (target_type STREQUAL "EXECUTABLE" OR
+        target_type STREQUAL "SHARED_LIBRARY" OR
+        target_type STREQUAL "MODULE_LIBRARY")
+      add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND ${CMAKE_COMMAND}
+                "-DRNP_RUNTIME_DLLS=$<JOIN:$<TARGET_RUNTIME_DLLS:${target}>,|>"
+                "-DRNP_DEST=$<TARGET_FILE_DIR:${target}>"
+                -P "${PROJECT_SOURCE_DIR}/cmake/copy_runtime_deps.cmake"
+        VERBATIM)
+    endif()
+  endfunction()
+else()
+  function(rnp_enable_windows_runtime_deps target)
+  endfunction()
+endif()
 option(ENABLE_FUZZERS "Enable fuzz targets.")
 option(DOWNLOAD_GTEST "Download Googletest" On)
 option(SYSTEM_LIBSEXPP "Use system sexpp library" OFF)

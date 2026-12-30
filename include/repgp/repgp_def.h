@@ -476,6 +476,9 @@ typedef enum {
     PGP_KF_AUTH = 0x20,            /* This key may be used for authentication. */
     PGP_KF_SHARED = 0x80,          /* The private component of this key may be in the
                                             possession of more than one person. */
+    /* second octet flags (RFC 9580 5.2.3.29) */
+    PGP_KF_ADSK = 0x0400,         /* Reserved (ADSK) */
+    PGP_KF_TIMESTAMPING = 0x0800, /* Reserved (timestamping) */
     /* pseudo flags */
     PGP_KF_NONE = 0x00,
     PGP_KF_ENCRYPT = PGP_KF_ENCRYPT_COMMS | PGP_KF_ENCRYPT_STORAGE,

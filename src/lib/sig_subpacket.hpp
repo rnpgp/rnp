@@ -722,22 +722,28 @@ class PolicyURI : public String {
 
 /* Key flags signature subpacket */
 class KeyFlags : public Flags {
+    uint32_t flags32_{};
+
+  protected:
+    void write_data() override;
+    bool parse_data(const uint8_t *data, size_t size) override;
+
   public:
     KeyFlags(bool hashed = true, bool critical = false)
         : Flags(Type::KeyFlags, hashed, critical)
     {
     }
 
-    uint8_t
+    uint32_t
     flags() const noexcept
     {
-        return flags_;
+        return flags32_;
     }
 
     void
-    set_flags(uint8_t value) noexcept
+    set_flags(uint32_t value) noexcept
     {
-        flags_ = value;
+        flags32_ = value;
         data_.clear();
     }
 

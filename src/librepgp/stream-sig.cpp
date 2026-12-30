@@ -461,7 +461,7 @@ Signature::set_key_expiration(uint32_t etime)
     add_subpkt(std::move(sub));
 }
 
-uint8_t
+uint32_t
 Signature::key_flags() const
 {
     auto sub = dynamic_cast<const sigsub::KeyFlags *>(get_subpkt(sigsub::Type::KeyFlags));
@@ -469,7 +469,7 @@ Signature::key_flags() const
 }
 
 void
-Signature::set_key_flags(uint8_t flags)
+Signature::set_key_flags(uint32_t flags)
 {
     auto sub = std::unique_ptr<sigsub::KeyFlags>(new sigsub::KeyFlags());
     sub->set_flags(flags);

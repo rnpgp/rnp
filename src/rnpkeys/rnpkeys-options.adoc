@@ -103,6 +103,12 @@ Fix Cv25519 subkey bits.
 *--set-expire* time:::
 Set key expiration time.
 
+*--set-revoker* KEY:::
+Set designated revoker key for the key. Requires the primary secret key.
+
+*--clear-revoker*:::
+Remove designated revoker signatures from the key. Requires the primary secret key.
+
 *--showphoto*:::
 Extract the photo ID of the key.
 

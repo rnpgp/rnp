@@ -201,12 +201,16 @@ static const id_str_pair key_usage_map[] = {
   {PGP_KF_CERTIFY, "certify"},
   {PGP_KF_ENCRYPT, "encrypt"},
   {PGP_KF_AUTH, "authenticate"},
+  {PGP_KF_ADSK, "adsk"},
+  {PGP_KF_TIMESTAMPING, "timestamping"},
   {0, NULL},
 };
 
 static const id_str_pair key_flags_map[] = {
   {PGP_KF_SPLIT, "split"},
   {PGP_KF_SHARED, "shared"},
+  {PGP_KF_ADSK, "adsk"},
+  {PGP_KF_TIMESTAMPING, "timestamping"},
   {0, NULL},
 };
 
@@ -414,9 +418,9 @@ str_to_pubkey_alg(const char *str, pgp_pubkey_alg_t *pub_alg)
 }
 
 static bool
-str_to_key_flag(const char *str, uint8_t *flag)
+str_to_key_flag(const char *str, uint32_t *flag)
 {
-    uint8_t _flag = id_str_pair::lookup(key_usage_map, str);
+    uint32_t _flag = id_str_pair::lookup(key_usage_map, str);
     if (!_flag) {
         return false;
     }
@@ -5998,8 +6002,20 @@ rnp_key_get_revoker(rnp_key_handle_t key)
     if (exkey->is_subkey()) {
         return key->ffi->secring->primary_key(*exkey);
     }
-    // TODO: search through revocation key subpackets as well
-    return get_key_require_secret(key);
+    if (auto *seckey = get_key_require_secret(key)) {
+        return seckey;
+    }
+    /* Search the secret keyring for a key designated as a revoker. */
+    for (size_t idx = 0; idx < exkey->revoker_count(); idx++) {
+        auto *revoker = key->ffi->secring->get_key(exkey->get_revoker(idx));
+        if (!revoker) {
+            continue;
+        }
+        if (revoker->has_secret() || revoker->is_on_token() || revoker->has_tpm()) {
+            return revoker;
+        }
+    }
+    return NULL;
 }
 
 static bool
@@ -6611,7 +6627,7 @@ parse_protection(nlohmann::ordered_json &jso, rnp_key_protection_params_t &prote
 
 static bool
 parse_keygen_common_fields(nlohmann::ordered_json &     jso,
-                           uint8_t &                    usage,
+                           uint32_t &                   usage,
                            uint32_t &                   expiry,
                            rnp_key_protection_params_t &prot)
 {
@@ -6624,7 +6640,7 @@ parse_keygen_common_fields(nlohmann::ordered_json &     jso,
         rnp::json::get_str_arr(jso, "usage", strs);
     }
     for (auto &st : strs) {
-        uint8_t flag = 0;
+        uint32_t flag = 0;
         if (!str_to_key_flag(st.c_str(), &flag) || (usage & flag)) {
             return false;
         }
@@ -7475,7 +7491,7 @@ try {
         return psk_ret;
     }
 #endif
-    uint8_t flag = 0;
+    uint32_t flag = 0;
     if (!str_to_key_flag(usage, &flag)) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
@@ -8646,12 +8662,13 @@ try {
     uint32_t check = flags;
     extract_flag(check,
                  PGP_KF_SIGN | PGP_KF_CERTIFY | PGP_KF_ENCRYPT_COMMS | PGP_KF_ENCRYPT_STORAGE |
-                   PGP_KF_SPLIT | PGP_KF_AUTH | PGP_KF_SHARED);
+                   PGP_KF_SPLIT | PGP_KF_AUTH | PGP_KF_SHARED | PGP_KF_ADSK |
+                   PGP_KF_TIMESTAMPING);
     if (check) {
         FFI_LOG(sig->ffi, "Unknown key flags: %#" PRIx32, check);
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    sig->sig->sig.set_key_flags(flags & 0xff);
+    sig->sig->sig.set_key_flags(flags);
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -9943,7 +9960,7 @@ try {
     if (!primary_key || !usage || !default_key) {
         return RNP_ERROR_NULL_POINTER;
     }
-    uint8_t keyflag = 0;
+    uint32_t keyflag = 0;
     if (!str_to_key_flag(usage, &keyflag)) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
@@ -10173,7 +10190,7 @@ try {
     if (!handle || !usage || !result) {
         return RNP_ERROR_NULL_POINTER;
     }
-    uint8_t flag = 0;
+    uint32_t flag = 0;
     if (!str_to_key_flag(usage, &flag)) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
@@ -11766,7 +11783,7 @@ try {
 FFI_GUARD
 
 static bool
-add_json_key_usage(nlohmann::ordered_json &jso, uint8_t key_flags)
+add_json_key_usage(nlohmann::ordered_json &jso, uint32_t key_flags)
 {
     nlohmann::ordered_json jsoarr = nlohmann::ordered_json::array();
     for (size_t i = 0; i < ARRAY_SIZE(key_usage_map); i++) {
@@ -11782,7 +11799,7 @@ add_json_key_usage(nlohmann::ordered_json &jso, uint8_t key_flags)
 }
 
 static bool
-add_json_key_flags(nlohmann::ordered_json &jso, uint8_t key_flags)
+add_json_key_flags(nlohmann::ordered_json &jso, uint32_t key_flags)
 {
     nlohmann::ordered_json jsoarr = nlohmann::ordered_json::array();
     for (size_t i = 0; i < ARRAY_SIZE(key_flags_map); i++) {
@@ -12271,6 +12288,20 @@ key_to_json(nlohmann::ordered_json &jso, rnp_key_handle_t handle, uint32_t flags
     // revoked
     if (!rnp::json::add(jso, "revoked", key->revoked())) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+    }
+    // designated revokers
+    if (size_t revoker_count = key->revoker_count()) {
+        auto &jsorevokers = jso["revokers"] = nlohmann::ordered_json::array();
+        for (size_t i = 0; i < revoker_count; i++) {
+            char fpr[PGP_FINGERPRINT_HEX_SIZE] = {0};
+            if (!rnp::hex_encode(
+                  key->get_revoker(i).data(), key->get_revoker(i).size(), fpr, sizeof(fpr))) {
+                return RNP_ERROR_GENERIC;
+            }
+            if (!rnp::json::array_add(jsorevokers, fpr)) {
+                return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+            }
+        }
     }
     // creation time
     if (!rnp::json::add(jso, "creation time", (uint64_t) key->creation())) {

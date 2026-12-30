@@ -878,6 +878,7 @@ endif()
 # If a client application uses static rnp library, it still needs libsexpp.a and it is installed
 
 if (BUILD_SHARED_LIBS)
+  rnp_enable_windows_runtime_deps(librnp)
   install(TARGETS librnp
     EXPORT rnp-targets
     LIBRARY
@@ -892,6 +893,7 @@ if (BUILD_SHARED_LIBS)
 # install dll only for windows
   if (WIN32)
     install(TARGETS librnp
+      ${RNP_INSTALL_RUNTIME_DEPS}
       RUNTIME
         DESTINATION "${CMAKE_INSTALL_BINDIR}"
         COMPONENT runtime

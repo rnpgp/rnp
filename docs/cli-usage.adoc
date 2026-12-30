@@ -25,6 +25,21 @@ rnp --list-packets secring.gpg
 rnp --password PASSWORD --list-packets --decrypt --mpi secring.gpg
 ----
 
+== Editing key properties
+
+`rnpkeys --edit-key KEY` changes properties of a secret primary key, one editing
+option at a time. `--set-revoker REVOKER` adds a designated revoker signature to
+the key, allowing `REVOKER` (looked up by user ID, key ID or fingerprint) to
+revoke the key later; `--clear-revoker` removes designated revoker signatures.
+The revoker fingerprints are shown in `--list-keys` output, in key JSON, and as
+`revocation key` subpackets in `--list-packets` output.
+
+[source,console]
+----
+rnpkeys --edit-key --set-revoker revoker@example.org user@example.org
+rnpkeys --edit-key --clear-revoker user@example.org
+----
+
 == Generating an RSA private key
 
 By default, `rnpkeys  --generate-key` generates a 3072-bit RSA key.

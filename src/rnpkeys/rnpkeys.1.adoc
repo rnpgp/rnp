@@ -365,6 +365,13 @@ Set key expiration time. See the description of the *--expiration* option for po
 Setting argument to 0 removes key expiration, the key would never expire. It is not recommended
 due to security reasons.
 
+*--set-revoker* _KEY_:::
+Set _KEY_ as a designated revoker of the edited primary key. _KEY_ may be specified by user ID,
+key ID or fingerprint. Requires the primary secret key.
+
+*--clear-revoker*:::
+Remove designated revoker signatures from the edited primary key. Requires the primary secret key.
+
 *--showphoto* _KEY_::
 Extract the photo ID (image from a User Attribute packet) of the specified key. +
 +

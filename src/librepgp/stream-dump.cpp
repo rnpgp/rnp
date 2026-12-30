@@ -1014,16 +1014,24 @@ class DumpContextDst::SubpacketDumper final : public pkt::sigsub::Visitor {
     void
     visit(const pkt::sigsub::KeyFlags &subpkt) override
     {
-        uint8_t flg = subpkt.flags();
-        dst_printf(ctx.dst, "%s: 0x%02x ( ", sname, flg);
+        uint32_t flg = subpkt.flags();
+        if (flg <= 0xff) {
+            dst_printf(ctx.dst, "%s: 0x%02x ( ", sname, flg);
+        } else {
+            dst_printf(ctx.dst, "%s: 0x%04x ( ", sname, flg);
+        }
         dst_printf(ctx.dst, "%s", flg ? "" : "none");
-        dst_printf(ctx.dst, "%s", flg & PGP_KF_CERTIFY ? "certify " : "");
-        dst_printf(ctx.dst, "%s", flg & PGP_KF_SIGN ? "sign " : "");
-        dst_printf(ctx.dst, "%s", flg & PGP_KF_ENCRYPT_COMMS ? "encrypt_comm " : "");
-        dst_printf(ctx.dst, "%s", flg & PGP_KF_ENCRYPT_STORAGE ? "encrypt_storage " : "");
-        dst_printf(ctx.dst, "%s", flg & PGP_KF_SPLIT ? "split " : "");
-        dst_printf(ctx.dst, "%s", flg & PGP_KF_AUTH ? "auth " : "");
-        dst_printf(ctx.dst, "%s", flg & PGP_KF_SHARED ? "shared " : "");
+        dst_printf(ctx.dst, "%s", flg & (uint32_t) PGP_KF_CERTIFY ? "certify " : "");
+        dst_printf(ctx.dst, "%s", flg & (uint32_t) PGP_KF_SIGN ? "sign " : "");
+        dst_printf(
+          ctx.dst, "%s", flg & (uint32_t) PGP_KF_ENCRYPT_COMMS ? "encrypt_comm " : "");
+        dst_printf(
+          ctx.dst, "%s", flg & (uint32_t) PGP_KF_ENCRYPT_STORAGE ? "encrypt_storage " : "");
+        dst_printf(ctx.dst, "%s", flg & (uint32_t) PGP_KF_SPLIT ? "split " : "");
+        dst_printf(ctx.dst, "%s", flg & (uint32_t) PGP_KF_AUTH ? "auth " : "");
+        dst_printf(ctx.dst, "%s", flg & (uint32_t) PGP_KF_SHARED ? "shared " : "");
+        dst_printf(ctx.dst, "%s", flg & (uint32_t) PGP_KF_ADSK ? "adsk " : "");
+        dst_printf(ctx.dst, "%s", flg & (uint32_t) PGP_KF_TIMESTAMPING ? "timestamping " : "");
         dst_printf(ctx.dst, ")\n");
     }
 
@@ -2634,7 +2642,7 @@ class DumpContextJson::SubpacketDumper final : public pkt::sigsub::Visitor {
     void
     visit(const pkt::sigsub::KeyFlags &subpkt) override
     {
-        uint8_t flg = subpkt.flags();
+        uint32_t flg = subpkt.flags();
         if (!rnp::json::add(obj, "flags", (int) flg)) {
             ok = false; // LCOV_EXCL_LINE
             return;
@@ -2666,6 +2674,14 @@ class DumpContextJson::SubpacketDumper final : public pkt::sigsub::Visitor {
             return;
         }
         if ((flg & PGP_KF_SHARED) && !rnp::json::array_add(jso_flg, "shared")) {
+            ok = false; // LCOV_EXCL_LINE
+            return;
+        }
+        if ((flg & PGP_KF_ADSK) && !rnp::json::array_add(jso_flg, "adsk")) {
+            ok = false; // LCOV_EXCL_LINE
+            return;
+        }
+        if ((flg & PGP_KF_TIMESTAMPING) && !rnp::json::array_add(jso_flg, "timestamping")) {
             ok = false; // LCOV_EXCL_LINE
             return;
         }

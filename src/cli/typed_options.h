@@ -407,6 +407,8 @@ struct RnpkeysOptions {
     Optional<std::string> rev_reason;
     Optional<std::string> add_photo;
     Optional<std::string> set_expire;
+    Optional<std::string> set_revoker;
+    bool                  clear_revoker = false;
     Optional<std::string> current_time;
 };
 

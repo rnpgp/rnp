@@ -2748,6 +2748,56 @@ class Keystore(unittest.TestCase):
 
         clear_keyrings()
 
+    def test_edit_key_revoker(self):
+        clear_keyrings()
+        ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--password=',
+                                      '--userid', 'revoker_target@rnp', '--generate-key'])
+        self.assertEqual(ret, 0, err)
+        ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--password=',
+                                      '--userid', 'revoker_key@rnp', '--generate-key'])
+        self.assertEqual(ret, 0, err)
+        # Missing revoker key
+        ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--edit-key', '--set-revoker',
+                                      'nonexistent', 'revoker_target@rnp'])
+        self.assertNotEqual(ret, 0)
+        self.assertRegex(err, r"Key matching 'nonexistent' not found\.")
+        # Missing target key
+        ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--edit-key', '--set-revoker',
+                                      'revoker_key@rnp', 'nonexistent'])
+        self.assertNotEqual(ret, 0)
+        self.assertRegex(err, r"Secret keys matching 'nonexistent' not found\.")
+        # Only one edit option may be given at a time
+        ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--edit-key', '--set-revoker',
+                                      'revoker_key@rnp', '--clear-revoker', 'revoker_target@rnp'])
+        self.assertNotEqual(ret, 0)
+        self.assertRegex(err, r'Only one key edit option can be executed at a time\.')
+        # Set designated revoker
+        ret, out, err = run_proc(RNPK, ['--homedir', RNPDIR, '--edit-key', '--set-revoker',
+                                        'revoker_key@rnp', 'revoker_target@rnp'])
+        self.assertEqual(ret, 0, err)
+        pubring = os.path.join(RNPDIR, PUBRING)
+        ret, out, err = run_proc(RNP, ['--list-packets', pubring])
+        self.assertEqual(ret, 0, err)
+        self.assertRegex(out, r'(?s)^.*revocation key.*class.*128.*$')
+        ret, out, err = run_proc(RNPK, ['--homedir', RNPDIR, '--list-keys',
+                                        'revoker_target@rnp'])
+        self.assertEqual(ret, 0, err)
+        self.assertRegex(out, r'(?s)^.*revoker\s+[0-9a-f]{40}.*$')
+        # Clear designated revokers
+        ret, out, err = run_proc(RNPK, ['--homedir', RNPDIR, '--edit-key', '--clear-revoker',
+                                        'revoker_target@rnp'])
+        self.assertEqual(ret, 0, err)
+        self.assertNotRegex(out, r'(?s)^.*revoker\s+[0-9a-f]{40}.*$')
+        ret, out, err = run_proc(RNP, ['--list-packets', pubring])
+        self.assertEqual(ret, 0, err)
+        self.assertNotRegex(out, r'(?s)^.*revocation key.*class.*128.*$')
+        # Missing target for clearing
+        ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--edit-key', '--clear-revoker',
+                                      'nonexistent'])
+        self.assertNotEqual(ret, 0)
+        self.assertRegex(err, r"Secret keys matching 'nonexistent' not found\.")
+        clear_keyrings()
+
     def test_edit_key_add_photo(self):
         clear_keyrings()
         ret, _, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--password=',

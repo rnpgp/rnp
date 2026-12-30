@@ -4,6 +4,24 @@
 
 #### Added
 
+* Parse, store and display the second key-flag octet (RFC 9580 section 5.2.3.29):
+  key flags are handled as 32-bit values throughout the key, signature,
+  generation and JSON APIs, `rnp_key_signature_set_key_flags()` accepts and
+  returns the reserved `adsk` and `timestamping` flags (`RNP_KEY_USAGE_ADSK`,
+  `RNP_KEY_USAGE_TIMESTAMPING`), and packet dumps print two-byte flag values
+  along with those names. (#783)
+* Support designated revokers end to end. `rnp_key_revoke()` and the CLI
+  `--revoke-key` command can now revoke a key with a designated revoker key
+  present in the secret keyring, key listings and `rnp_key_to_json()` show the
+  designated revokers, and `rnpkeys --edit-key --set-revoker KEY` /
+  `--clear-revoker` add or remove revoker signatures. (#1131)
+* Deploy runtime DLL dependencies next to the built executables, libraries and
+  installed binaries on Windows with CMake 3.21 or newer, including dependencies
+  found through vcpkg, so the tools run from `cmd` without manually adjusting
+  `PATH`. (#996, #1402)
+* Add the off-by-default `ENABLE_TEST_STACKTRACE` CMake option, which installs
+  POSIX signal handlers in `rnp_tests` to print a native backtrace before
+  re-raising fatal signals. (#1063)
 * Add `RNP_KEY_EXPORT_PUBLIC_PRIMARY` for `rnp_key_export()`: combined with
   `RNP_KEY_EXPORT_SECRET` (and optionally `RNP_KEY_EXPORT_SUBKEYS`), the
   primary key is exported as a public key packet while secret subkeys are

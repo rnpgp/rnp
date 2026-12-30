@@ -1762,6 +1762,36 @@ TEST_F(rnp_tests, test_ffi_key_import_invalid_issuer)
     rnp_ffi_destroy(ffi);
 }
 
+TEST_F(rnp_tests, test_ffi_key_flags_second_octet)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_true(import_all_keys(ffi, "data/test_stream_key_load/ecc-25519-2subs-sec.asc"));
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password"));
+
+    rnp_key_handle_t key = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "userid", "ecc-25519", &key));
+    assert_non_null(key);
+    rnp_signature_handle_t sig = NULL;
+    assert_rnp_success(rnp_key_direct_signature_create(key, NULL, &sig));
+    assert_non_null(sig);
+
+    uint32_t flags = 0;
+    assert_rnp_success(rnp_signature_get_key_flags(sig, &flags));
+    assert_int_equal(flags, 0);
+    assert_rnp_failure(rnp_key_signature_set_key_flags(sig, RNP_KEY_USAGE_CERTIFY | 0x10000));
+    const uint32_t expected = RNP_KEY_USAGE_CERTIFY | RNP_KEY_USAGE_SIGN | RNP_KEY_USAGE_ADSK |
+                              RNP_KEY_USAGE_TIMESTAMPING;
+    assert_rnp_success(rnp_key_signature_set_key_flags(sig, expected));
+    assert_rnp_success(rnp_key_signature_sign(sig));
+    assert_rnp_success(rnp_signature_get_key_flags(sig, &flags));
+    assert_int_equal(flags, expected);
+    assert_rnp_success(rnp_signature_handle_destroy(sig));
+    assert_rnp_success(rnp_key_handle_destroy(key));
+    rnp_ffi_destroy(ffi);
+}
+
 TEST_F(rnp_tests, test_ffi_add_revoker_signature)
 {
     rnp_ffi_t ffi = NULL;
@@ -1810,6 +1840,14 @@ TEST_F(rnp_tests, test_ffi_add_revoker_signature)
     assert_string_equal(revfp, "B54FDEBBB673423A5D0AA54423674F21B2441527");
     rnp_buffer_destroy(revfp);
     assert_rnp_success(rnp_signature_is_valid(newsig, 0));
+    /* The key JSON lists designated revokers */
+    char *json = NULL;
+    assert_rnp_success(rnp_key_to_json(key, 0, &json));
+    auto jso = nlohmann::ordered_json::parse(json);
+    rnp_buffer_destroy(json);
+    assert_int_equal(jso.at("revokers").size(), 1);
+    assert_string_equal(jso.at("revokers").at(0).get<std::string>().c_str(),
+                        "B54FDEBBB673423A5D0AA54423674F21B2441527");
     /* Attempt to sign already populated  signature */
     assert_rnp_failure(rnp_key_signature_set_revoker(newsig, revoker, 0));
     assert_rnp_failure(rnp_key_signature_sign(newsig));
@@ -1885,6 +1923,28 @@ TEST_F(rnp_tests, test_ffi_add_revoker_signature)
     rnp_key_handle_destroy(subkey);
     /* Check v5 key */
 
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, test_ffi_revoke_by_designated_revoker)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_true(import_all_keys(ffi, "data/test_stream_key_load/ecc-25519-sec.asc"));
+    assert_true(
+      import_pub_keys(ffi, "data/test_stream_key_load/ecc-p256-desig-rev-1-pub.asc"));
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password"));
+    /* ecc-p256 designates ecc-25519 as its revoker; no secret key exists for ecc-p256. */
+    rnp_key_handle_t key = get_key_by_uid(ffi, "ecc-p256");
+    assert_non_null(key);
+    bool revoked = true;
+    assert_rnp_success(rnp_key_is_revoked(key, &revoked));
+    assert_false(revoked);
+    assert_rnp_success(rnp_key_revoke(key, 0, "SHA256", "superseded", "designated revoker"));
+    assert_rnp_success(rnp_key_is_revoked(key, &revoked));
+    assert_true(revoked);
+    assert_rnp_success(rnp_key_handle_destroy(key));
     rnp_ffi_destroy(ffi);
 }
 

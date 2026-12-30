@@ -87,6 +87,8 @@ if(MINGW)
   target_link_libraries(rnpsop PRIVATE shell32)
 endif()
 
+rnp_enable_windows_runtime_deps(rnpsop)
+
 include(GNUInstallDirs)
 install(TARGETS rnpsop
   RUNTIME
