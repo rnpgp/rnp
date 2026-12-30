@@ -246,6 +246,8 @@ struct RnpOptions {
     Optional<std::string> source;
     Optional<std::string> current_time;
     Optional<std::string> set_filename;
+    bool                  for_your_eyes_only = false;
+    bool                  force = false;
     Optional<std::string> aead;
     Optional<int>         aead_chunk_bits;
     Optional<int>         s2k_iter;

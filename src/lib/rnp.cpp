@@ -3553,6 +3553,17 @@ try {
 FFI_GUARD
 
 rnp_result_t
+rnp_output_discard(rnp_output_t output)
+try {
+    if (!output) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    output->keep = false;
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
 rnp_output_destroy(rnp_output_t output)
 try {
     if (output) {

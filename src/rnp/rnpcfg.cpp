@@ -139,7 +139,9 @@ rnp_cfg::load_defaults()
     /* CFG_CIPHER is intentionally not set here: when the user does not pass --cipher,
      * the symmetric algorithm is derived from the recipients' preferred algorithms
      * (falling back to DEFAULT_SYMM_ALG). See rnp_cfg::get_cipher(). */
-    set_int(CFG_NUMTRIES, MAX_PASSWORD_ATTEMPTS);
+    /* CFG_NUMTRIES is left unset by default: get_pswdtries() falls back to
+     * MAX_PASSWORD_ATTEMPTS, and the FFI password provider keeps its historical
+     * per-operation defaults unless --numtries was explicitly given. */
     set_int(CFG_S2K_MSEC, DEFAULT_S2K_MSEC);
 }
 

@@ -40,6 +40,19 @@ rnpkeys --edit-key --set-revoker revoker@example.org user@example.org
 rnpkeys --edit-key --clear-revoker user@example.org
 ----
 
+== For your eyes only messages
+
+Use `--for-your-eyes-only` when encrypting or signing to store `_CONSOLE` as the
+literal data filename. When decrypting or verifying such a message, *rnp* refuses
+to write the data to a file unless `--force` is given; use `--output -` to print
+it to standard output instead.
+
+[source,console]
+----
+rnp --encrypt --recipient user@example.org --for-your-eyes-only secret.txt --output secret.pgp
+rnp --decrypt --output - secret.pgp
+----
+
 == Generating an RSA private key
 
 By default, `rnpkeys  --generate-key` generates a 3072-bit RSA key.

@@ -5964,6 +5964,19 @@ RNP_API rnp_result_t rnp_output_write(rnp_output_t output,
 RNP_API rnp_result_t rnp_output_finish(rnp_output_t output);
 
 /**
+ * @brief Discard the output when it is destroyed.
+ *
+ * Marks the output as not to be kept: destroying it then closes and removes a
+ * temporary output file instead of finalizing (for example, renaming it to the
+ * target path). This can be used to reject an operation after its output has
+ * been written. The output must not be used for further writes.
+ *
+ * @param output pointer to the initialized opaque output structure.
+ * @return RNP_SUCCESS on success or error code on failure.
+ */
+RNP_API rnp_result_t rnp_output_discard(rnp_output_t output);
+
+/**
  * @brief Close previously opened output and free all associated data.
  *
  * @param output previously opened output structure.
