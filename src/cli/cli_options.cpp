@@ -1507,6 +1507,28 @@ build_rnpkeys_options()
                             commands,
                             4,
                             "Set key expiration time."));
+    t.push_back(
+      make_option(App::Rnpkeys,
+                  RNPKEYS_OPT_SET_REVOKER,
+                  "set-revoker",
+                  '\0',
+                  Arity::Required,
+                  ValueKind::String,
+                  "KEY",
+                  commands,
+                  4,
+                  "Set designated revoker key for the key. Requires the primary secret key."));
+    t.push_back(make_option(
+      App::Rnpkeys,
+      RNPKEYS_OPT_CLEAR_REVOKER,
+      "clear-revoker",
+      '\0',
+      Arity::None,
+      ValueKind::Flag,
+      nullptr,
+      commands,
+      4,
+      "Remove designated revoker signatures from the key. Requires the primary secret key."));
     t.push_back(make_option(App::Rnpkeys,
                             RNPKEYS_CMD_SHOW_PHOTO,
                             "showphoto",

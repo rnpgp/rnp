@@ -1400,7 +1400,7 @@ Key::encrypted() const noexcept
     return is_secret() && material() && !material()->secret();
 }
 
-uint8_t
+uint32_t
 Key::flags() const noexcept
 {
     return proj_.flags;

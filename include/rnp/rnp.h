@@ -319,6 +319,9 @@ typedef struct rnp_security_subject_st {
 #define RNP_KEY_USAGE_SIGN (1U << 1)
 #define RNP_KEY_USAGE_ENCRYPT_COMMS (1U << 2)
 #define RNP_KEY_USAGE_ENCRYPT_STORAGE (1U << 3)
+/* Second octet key flags (RFC 9580 section 5.2.3.29), reserved names. */
+#define RNP_KEY_USAGE_ADSK (1U << 10)
+#define RNP_KEY_USAGE_TIMESTAMPING (1U << 11)
 
 /**
  *  Key server preferences flags.

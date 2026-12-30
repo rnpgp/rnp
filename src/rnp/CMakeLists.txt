@@ -100,8 +100,11 @@ if(MSVC)
     )
 endif(MSVC)
 
+rnp_enable_windows_runtime_deps(rnp)
+
 include(GNUInstallDirs)
 install(TARGETS rnp
+  ${RNP_INSTALL_RUNTIME_DEPS}
   RUNTIME
     DESTINATION "${CMAKE_INSTALL_BINDIR}"
     COMPONENT cli

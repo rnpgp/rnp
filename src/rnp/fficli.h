@@ -136,6 +136,8 @@ class cli_rnp_t {
     bool show_photo(const std::string &key);
 
     bool set_key_expire(const std::string &key);
+    bool set_revoker(const std::string &key, const std::string &revoker);
+    bool clear_revokers(const std::string &key);
 
     bool edit_key(const std::string &key);
 

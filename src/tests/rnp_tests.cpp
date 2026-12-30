@@ -33,8 +33,44 @@
 #include <cstdlib>
 #include <crtdbg.h>
 #endif
+#if defined(RNP_TEST_STACKTRACE) && !defined(_WIN32)
+#include <csignal>
+#include <cstdio>
+#include <execinfo.h>
+#include <unistd.h>
+#endif
 
 static char original_dir[PATH_MAX];
+
+#if defined(RNP_TEST_STACKTRACE) && !defined(_WIN32)
+static void
+rnp_test_stacktrace_handler(int sig)
+{
+    static const char msg[] = "\nrnp_tests: fatal signal, stack trace follows:\n";
+    (void) write(STDERR_FILENO, msg, sizeof(msg) - 1);
+    void *frames[64];
+    int   count = backtrace(frames, static_cast<int>(sizeof(frames) / sizeof(frames[0])));
+    if (count > 0) {
+        backtrace_symbols_fd(frames, count, STDERR_FILENO);
+    }
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+static void
+install_stacktrace_handlers()
+{
+    const int signals[] = {SIGSEGV, SIGABRT, SIGBUS, SIGILL, SIGFPE};
+    for (int sig : signals) {
+        signal(sig, rnp_test_stacktrace_handler);
+    }
+}
+#else
+static void
+install_stacktrace_handlers()
+{
+}
+#endif
 
 #ifdef _WIN32
 void
@@ -96,6 +132,7 @@ int
 main(int argc, char *argv[])
 {
     EXPECT_NE(nullptr, getcwd(original_dir, sizeof(original_dir)));
+    install_stacktrace_handlers();
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
 }

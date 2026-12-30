@@ -1278,6 +1278,88 @@ done:
     return res;
 }
 
+static void
+remove_revoker_signature_cb(rnp_ffi_t              ffi,
+                            void *                 app_ctx,
+                            rnp_signature_handle_t sig,
+                            uint32_t *             action)
+{
+    (void) ffi;
+    (void) app_ctx;
+    char *type = NULL;
+    char *revoker = NULL;
+    bool  remove = !rnp_signature_get_type(sig, &type) && type && !strcmp(type, "direct") &&
+                  !rnp_signature_get_revoker(sig, &revoker) && revoker;
+    rnp_buffer_destroy(type);
+    rnp_buffer_destroy(revoker);
+    if (remove) {
+        *action = RNP_KEY_SIGNATURE_REMOVE;
+    }
+}
+
+bool
+cli_rnp_t::set_revoker(const std::string &key, const std::string &revoker)
+{
+    std::vector<rnp_key_handle_t> keys;
+    if (!keys_matching(keys, key, CLI_SEARCH_SECRET)) {
+        ERR_MSG("Secret keys matching '%s' not found.", key.c_str());
+        return false;
+    }
+    bool                          res = false;
+    std::vector<rnp_key_handle_t> revokers;
+    rnp_signature_handle_t        sig = NULL;
+    if (keys.size() > 1) {
+        ERR_MSG("Ambiguous input: too many keys found for '%s'.", key.c_str());
+        goto done;
+    }
+    if (!keys_matching(revokers, revoker, CLI_SEARCH_FIRST_ONLY)) {
+        ERR_MSG("Key matching '%s' not found.", revoker.c_str());
+        goto done;
+    }
+    if (rnp_key_direct_signature_create(keys[0], NULL, &sig) ||
+        rnp_key_signature_set_revoker(sig, revokers[0], 0) || rnp_key_signature_sign(sig)) {
+        ERR_MSG("Failed to set designated revoker.");
+        goto done;
+    }
+    res = cli_rnp_save_keyrings(this);
+done:
+    if (sig) {
+        rnp_signature_handle_destroy(sig);
+    }
+    clear_key_handles(revokers);
+    if (res) {
+        cli_rnp_print_key_info(stdout, ffi, keys[0], true, false);
+    }
+    clear_key_handles(keys);
+    return res;
+}
+
+bool
+cli_rnp_t::clear_revokers(const std::string &key)
+{
+    std::vector<rnp_key_handle_t> keys;
+    if (!keys_matching(keys, key, CLI_SEARCH_SECRET)) {
+        ERR_MSG("Secret keys matching '%s' not found.", key.c_str());
+        return false;
+    }
+    bool res = false;
+    if (keys.size() > 1) {
+        ERR_MSG("Ambiguous input: too many keys found for '%s'.", key.c_str());
+        goto done;
+    }
+    if (rnp_key_remove_signatures(keys[0], 0, remove_revoker_signature_cb, NULL)) {
+        ERR_MSG("Failed to remove designated revoker signatures.");
+        goto done;
+    }
+    res = cli_rnp_save_keyrings(this);
+done:
+    if (res) {
+        cli_rnp_print_key_info(stdout, ffi, keys[0], true, false);
+    }
+    clear_key_handles(keys);
+    return res;
+}
+
 bool
 cli_rnp_t::add_new_subkey(const std::string &key)
 {
@@ -1509,6 +1591,12 @@ cli_rnp_t::edit_key(const std::string &key)
     if (cfg().has(CFG_SET_KEY_EXPIRE)) {
         edit_options++;
     }
+    if (cfg().has(CFG_SET_REVOKER)) {
+        edit_options++;
+    }
+    if (cfg().get_bool(CFG_CLEAR_REVOKER)) {
+        edit_options++;
+    }
 
     if (!edit_options) {
         ERR_MSG("You should specify one of the editing options for --edit-key.");
@@ -1536,6 +1624,14 @@ cli_rnp_t::edit_key(const std::string &key)
 
     if (cfg().has(CFG_SET_KEY_EXPIRE)) {
         return set_key_expire(key);
+    }
+
+    if (cfg().has(CFG_SET_REVOKER)) {
+        return set_revoker(key, cfg().get_str(CFG_SET_REVOKER));
+    }
+
+    if (cfg().get_bool(CFG_CLEAR_REVOKER)) {
+        return clear_revokers(key);
     }
 
     return false;
@@ -1841,6 +1937,16 @@ cli_rnp_print_key_info(FILE *fp, rnp_ffi_t ffi, rnp_key_handle_t key, bool psecr
     char *keyfp = NULL;
     (void) rnp_key_get_fprint(key, &keyfp);
     fprintf(fp, "\n      %s\n", rnp::lowercase(keyfp));
+    /* designated revokers */
+    size_t revoker_count = 0;
+    (void) rnp_key_get_revoker_count(key, &revoker_count);
+    for (size_t i = 0; i < revoker_count; i++) {
+        char *revoker = NULL;
+        if (!rnp_key_get_revoker_at(key, i, &revoker) && revoker) {
+            fprintf(fp, "revoker       %s\n", rnp::lowercase(revoker));
+            rnp_buffer_destroy(revoker);
+        }
+    }
     /* direct-key or binding signatures */
     if (psigs) {
         size_t sigs = 0;

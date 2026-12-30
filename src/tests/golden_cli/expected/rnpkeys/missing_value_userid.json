@@ -52,6 +52,8 @@
     "    --check-cv25519-bits         Check whether Cv25519 subkey bits are correct.",
     "    --fix-cv25519-bits           Fix Cv25519 subkey bits.",
     "    --set-expire time            Set key expiration time.",
+    "    --set-revoker KEY            Set designated revoker key for the key. Requires the primary secret key.",
+    "    --clear-revoker              Remove designated revoker signatures from the key. Requires the primary secret key.",
     "  --showphoto                    Extract the photo ID of the key.",
     "  --audit                        Audit keys against the security profile.",
     "  --split-passphrase             Split a key's unlock secret into M-of-N passphrase shares.",

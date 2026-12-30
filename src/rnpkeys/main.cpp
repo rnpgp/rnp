@@ -244,6 +244,12 @@ handle_keys_option(cli::RnpkeysOptions &opts, const cli::ParsedOption &parsed)
     case cli::RNPKEYS_OPT_SET_EXPIRE:
         opts.set_expire = parsed.value;
         return 0;
+    case cli::RNPKEYS_OPT_SET_REVOKER:
+        opts.set_revoker = parsed.value;
+        return 0;
+    case cli::RNPKEYS_OPT_CLEAR_REVOKER:
+        opts.clear_revoker = true;
+        return 0;
     case cli::RNPKEYS_OPT_DRY_RUN:
         opts.dry_run = true;
         return 0;
@@ -426,6 +432,12 @@ rnpkeys_options_to_cfg(const cli::RnpkeysOptions &opts, rnp_cfg &cfg)
     }
     if (opts.set_expire.present()) {
         cfg.set_str(CFG_SET_KEY_EXPIRE, opts.set_expire.value());
+    }
+    if (opts.set_revoker.present()) {
+        cfg.set_str(CFG_SET_REVOKER, opts.set_revoker.value());
+    }
+    if (opts.clear_revoker) {
+        cfg.set_bool(CFG_CLEAR_REVOKER, true);
     }
     if (opts.current_time.present()) {
         cfg.set_str(CFG_CURTIME, opts.current_time.value());
