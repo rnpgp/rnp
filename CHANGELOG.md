@@ -326,6 +326,8 @@
   signatures wrapping non-literal OpenPGP messages at their layer, so
   interleaved encrypted and signed messages decrypt and verify correctly and
   signatures from all signed layers are reported through the FFI. (#1242)
+* Avoid spurious GCC `-Wnonnull-compare` warnings when logging a key by moving
+  the null check into `rnp::log_key()` rather than the `RNP_LOG_KEY` macro. (#2924)
 * Preserve the v5/v6 public key material length and secret key length fields
   when a key packet is copied or assigned, so v6 keys keep those fields across
   copies. (#2838)
