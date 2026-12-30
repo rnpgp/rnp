@@ -262,6 +262,16 @@ jobs:
         if: matrix.build_mode == 'sanitize' && matrix.cc == 'gcc'
         run: dnf -y install libasan libubsan liblsan
 
+      # clang's sanitizer runtime uses llvm-symbolizer to turn addresses in
+      # reports and stack traces into function names and source locations.
+      - name: Install clang symbolizer
+        if: matrix.build_mode == 'sanitize' && matrix.cc == 'clang'
+        run: |
+          if ! command -v llvm-symbolizer >/dev/null 2>&1; then
+            dnf -y install llvm
+          fi
+          command -v llvm-symbolizer
+
       # Need to build HEAD version since it is always different
       - name: Build gpg head
         if:   matrix.gpg_ver == 'head'

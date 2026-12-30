@@ -44,6 +44,7 @@
  * rnp_test_* helpers below, which the tests reach with dlopen(). */
 
 #include "pkcs11_test_module.h"
+#include "pkcs11_abi.h"
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -56,78 +57,7 @@
 #include <openssl/evp.h>
 #endif
 
-/* Minimal PKCS#11 type and constant definitions, matching src/lib/pkcs11.cpp. */
-typedef unsigned char ck_byte;
-typedef unsigned long ck_ulong;
-typedef ck_ulong      ck_rv;
-typedef ck_ulong      ck_flags;
-typedef ck_ulong      ck_slot_id;
-typedef ck_ulong      ck_session_handle;
-typedef ck_ulong      ck_object_handle;
-typedef ck_ulong      ck_mechanism_type;
-typedef ck_ulong      ck_attribute_type;
-typedef ck_ulong      ck_user_type;
-typedef void *        ck_void_ptr;
-
-struct ck_version {
-    ck_byte major;
-    ck_byte minor;
-};
-
-struct ck_mechanism {
-    ck_mechanism_type mechanism;
-    ck_void_ptr       pParameter;
-    ck_ulong          ulParameterLen;
-};
-
-struct ck_attribute {
-    ck_attribute_type type;
-    ck_void_ptr       pValue;
-    ck_ulong          ulValueLen;
-};
-
-struct ck_ecdh1_derive_params {
-    ck_ulong kdf;
-    ck_ulong ul_shared_data_len;
-    ck_byte *p_shared_data;
-    ck_ulong ul_public_data_len;
-    ck_byte *p_public_data;
-};
-
-struct ck_token_info {
-    char       label[32];
-    char       manufacturer_id[32];
-    char       model[16];
-    char       serial_number[16];
-    ck_flags   flags;
-    ck_ulong   ul_max_session_count;
-    ck_ulong   ul_session_count;
-    ck_ulong   ul_max_rw_session_count;
-    ck_ulong   ul_rw_session_count;
-    ck_ulong   ul_max_pin_len;
-    ck_ulong   ul_min_pin_len;
-    ck_ulong   ul_total_public_memory;
-    ck_ulong   ul_free_public_memory;
-    ck_ulong   ul_total_private_memory;
-    ck_ulong   ul_free_private_memory;
-    ck_version hardware_version;
-    ck_version firmware_version;
-    char       utc_time[16];
-};
-
-/* PKCS#11 function list. The v2.40 CK_FUNCTION_LIST ends after 68 function
- * pointers; v3.0 extends it to 92 and v3.2 to 104. */
-struct ck_function_list {
-    ck_version  version;
-    ck_void_ptr fn[104];
-};
-
-struct ck_interface {
-    const char *p_interface_name;
-    ck_void_ptr p_function_list;
-    ck_flags    flags;
-};
-
+/* Function-list indices used by the test module. */
 enum fn_index : size_t {
     FN_INITIALIZE = 0,
     FN_FINALIZE = 1,

@@ -1010,6 +1010,9 @@ sha1dc_init(sha1dc_ctx *ctx)
 void
 sha1dc_update(sha1dc_ctx *ctx, const void *data, size_t len)
 {
+    if (!len) {
+        return;
+    }
     const uint8_t *p = (const uint8_t *) data;
     ctx->total += len;
     if (ctx->buffered) {
