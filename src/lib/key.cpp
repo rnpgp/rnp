@@ -1692,6 +1692,28 @@ Key::keyid() const noexcept
     return proj_.fingerprint.keyid();
 }
 
+void
+log_key(const char *func,
+        const char *filename,
+        int         line_num,
+        const char *format,
+        const Key * key) noexcept
+{
+    if (!key) {
+        log_write(func, filename, line_num, format, "(null)");
+        return;
+    }
+    auto              keyid = key->keyid();
+    char              idhex[PGP_KEY_ID_SIZE * 2 + 1];
+    static const char digits[] = "0123456789abcdef";
+    for (size_t i = 0; i < keyid.size(); i++) {
+        idhex[2 * i] = digits[keyid[i] >> 4];
+        idhex[2 * i + 1] = digits[keyid[i] & 0x0F];
+    }
+    idhex[keyid.size() * 2] = '\0';
+    log_write(func, filename, line_num, format, idhex);
+}
+
 const pgp::Fingerprint &
 Key::fp() const noexcept
 {

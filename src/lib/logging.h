@@ -51,6 +51,7 @@ void rnp_log_stop();
 void rnp_log_continue();
 
 namespace rnp {
+class Key;
 class LogStop {
     bool stop_;
 
@@ -87,6 +88,11 @@ void log_write_fp(FILE *      fp,
                   ...) noexcept RNP_LOG_PRINTF_ATTR(5, 6);
 void log_write_plain(const char *fmt, ...) noexcept RNP_LOG_PRINTF_ATTR(1, 2);
 void log_write_fp_plain(FILE *fp, const char *fmt, ...) noexcept RNP_LOG_PRINTF_ATTR(2, 3);
+void log_key(const char *func,
+             const char *filename,
+             int         line_num,
+             const char *format,
+             const Key * key) noexcept;
 } // namespace rnp
 
 /* MSVC builds crop the computed prefix (plus the leading "src") from __FILE__;
@@ -116,15 +122,11 @@ void log_write_fp_plain(FILE *fp, const char *fmt, ...) noexcept RNP_LOG_PRINTF_
         rnp::log_write(__func__, __SOURCE_PATH_FILE__, __LINE__, __VA_ARGS__); \
     } while (0)
 
-#define RNP_LOG_KEY(msg, key)                                                           \
-    do {                                                                                \
-        if (!(key)) {                                                                   \
-            RNP_LOG(msg, "(null)");                                                     \
-            break;                                                                      \
-        }                                                                               \
-        auto keyid = (key)->keyid();                                                    \
-        auto idhex = bin_to_hex(keyid.data(), keyid.size(), rnp::HexFormat::Lowercase); \
-        RNP_LOG(msg, idhex.c_str());                                                    \
+#define RNP_LOG_KEY(msg, key)                                                 \
+    do {                                                                      \
+        if (!rnp_log_switch())                                                \
+            break;                                                            \
+        rnp::log_key(__func__, __SOURCE_PATH_FILE__, __LINE__, (msg), (key)); \
     } while (0)
 
 #if defined(ENABLE_PQC_DBG_LOG)
