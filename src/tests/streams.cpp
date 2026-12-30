@@ -2489,6 +2489,114 @@ TEST_F(rnp_tests, test_stream_write_pipeline_close)
     }
 }
 
+TEST_F(rnp_tests, test_stream_interleaved_signed_encrypted_layers)
+{
+    rnp::KeyStore secring("data/test_key_validity/alice-sign-sub-sec.pgp", global_ctx);
+    assert_true(secring.load());
+    rnp::Key *key = nullptr;
+    for (auto &k : secring.keys) {
+        if (k.is_primary() && k.is_secret()) {
+            key = &k;
+            break;
+        }
+    }
+    assert_non_null(key);
+    pgp_password_provider_t prov(rnp_password_provider_string, (void *) "password");
+    assert_true(key->unlock(prov));
+    rnp::KeyProvider key_prov;
+
+    auto sign_layer = [&](const std::vector<uint8_t> &in, bool no_wrap) {
+        rnp_ctx_t ctx(global_ctx, key_prov, prov);
+        ctx.halg = PGP_HASH_SHA256;
+        ctx.zlevel = 0;
+        ctx.no_wrap = no_wrap;
+        rnp_signer_info_t signer{};
+        signer.key = key;
+        signer.halg = PGP_HASH_SHA256;
+        ctx.signers.push_back(signer);
+
+        pgp_source_t src = {};
+        EXPECT_EQ(init_mem_src(&src, in.data(), in.size(), false), RNP_SUCCESS);
+        pgp_dest_t dst = {};
+        EXPECT_EQ(init_mem_dest(&dst, NULL, 0), RNP_SUCCESS);
+        EXPECT_EQ(rnp_sign_src(ctx, src, dst), RNP_SUCCESS);
+        std::vector<uint8_t> out;
+        if (dst.writeb) {
+            const uint8_t *mem = (const uint8_t *) mem_dest_get_memory(&dst);
+            out.assign(mem, mem + dst.writeb);
+        }
+        src.close();
+        dst_close(&dst, true);
+        EXPECT_FALSE(out.empty());
+        return out;
+    };
+
+    auto encrypt_layer = [&](const std::vector<uint8_t> &in) {
+        rnp_ctx_t ctx(global_ctx, key_prov, prov);
+        ctx.ealg = PGP_SA_AES_256;
+        ctx.ealg_explicit = true;
+        ctx.zlevel = 0;
+        ctx.no_wrap = true;
+        EXPECT_EQ(
+          ctx.add_encryption_password("password", PGP_HASH_SHA256, PGP_SA_AES_256, 1000),
+          RNP_SUCCESS);
+
+        pgp_source_t src = {};
+        EXPECT_EQ(init_mem_src(&src, in.data(), in.size(), false), RNP_SUCCESS);
+        pgp_dest_t dst = {};
+        EXPECT_EQ(init_mem_dest(&dst, NULL, 0), RNP_SUCCESS);
+        EXPECT_EQ(rnp_encrypt_sign_src(ctx, src, dst), RNP_SUCCESS);
+        std::vector<uint8_t> out;
+        if (dst.writeb) {
+            const uint8_t *mem = (const uint8_t *) mem_dest_get_memory(&dst);
+            out.assign(mem, mem + dst.writeb);
+        }
+        src.close();
+        dst_close(&dst, true);
+        EXPECT_FALSE(out.empty());
+        return out;
+    };
+
+    const std::string    msg = "interleaved encrypted and signed layers";
+    std::vector<uint8_t> data(msg.begin(), msg.end());
+    /* encrypted(signed(encrypted(signed(literal)))) */
+    data = sign_layer(data, false);
+    data = encrypt_layer(data);
+    data = sign_layer(data, true);
+    data = encrypt_layer(data);
+
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_true(import_all_keys(ffi, "data/test_key_validity/alice-sign-sub-sec.pgp"));
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password"));
+    rnp_input_t input = NULL;
+    assert_rnp_success(rnp_input_from_memory(&input, data.data(), data.size(), false));
+    rnp_output_t output = NULL;
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    rnp_op_verify_t verify = NULL;
+    assert_rnp_success(rnp_op_verify_create(&verify, ffi, input, output));
+    assert_rnp_success(rnp_op_verify_execute(verify));
+
+    size_t sigcount = 0;
+    assert_rnp_success(rnp_op_verify_get_signature_count(verify, &sigcount));
+    assert_int_equal(sigcount, 2);
+    for (size_t i = 0; i < sigcount; i++) {
+        rnp_op_verify_signature_t sig = NULL;
+        assert_rnp_success(rnp_op_verify_get_signature_at(verify, i, &sig));
+        assert_rnp_success(rnp_op_verify_signature_get_status(sig));
+    }
+    uint8_t *plain = NULL;
+    size_t   plen = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &plain, &plen, false));
+    assert_int_equal(plen, msg.size());
+    assert_memory_equal(plain, msg.data(), msg.size());
+    rnp_op_verify_destroy(verify);
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+    rnp_ffi_destroy(ffi);
+}
+
 TEST_F(rnp_tests, test_stream_partial_init_failure_cleanup)
 {
     /* Partial-length literal and compressed packet headers with no body: the
