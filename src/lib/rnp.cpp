@@ -4732,7 +4732,8 @@ rnp_op_verify_on_signatures(const std::vector<rnp::SignatureInfo> &sigs, void *p
         op->result().signatures.reserve(op->result().signatures.size() + sigs.size());
 
         for (const auto &sinfo : sigs) {
-            auto &res = op->result().signatures.emplace_back();
+            op->result().signatures.emplace_back();
+            auto &res = op->result().signatures.back();
             /* sinfo.sig may be NULL */
             if (sinfo.sig) {
                 res.sig_pkt = *sinfo.sig;
