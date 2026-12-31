@@ -10802,7 +10802,10 @@ class KeyListing(unittest.TestCase):
         self.assertIn('[E]', out)
         self.assertIn('[S]', out)
         self.assertIn('created 2017-07-20', out)
-        self.assertIn('expires 2083-05-11', out)
+        if architecture()[0] == '32bit':
+            self.assertIn('expires >=2038-01-19', out)
+        else:
+            self.assertIn('expires 2083-05-11', out)
         self.assertIn('expired 2017-11-20', out)
         for uid in ('key0-uid0', 'key0-uid1', 'key0-uid2',
                     'key1-uid0', 'key1-uid1', 'key1-uid2'):
