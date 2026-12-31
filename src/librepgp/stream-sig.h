@@ -104,8 +104,8 @@ class Signature {
      *
      * RFC 9580, 5.2.1.14 only states that a timestamp signature "is only meaningful for
      * the timestamp contained in it" and leaves the construction unspecified. RNP follows
-     * the timestamp-signature construction used by the existing fixture (the same construction as the
-     * test_stream_signatures/signature-timestamp.asc vector): a timestamp signature is
+     * the timestamp-signature construction used by the existing fixture (the same construction
+     * as the test_stream_signatures/signature-timestamp.asc vector): a timestamp signature is
      * hashed like a standalone signature -- no document data is hashed, only the
      * signature header, its hashed subpacket area, and the signature trailer. The
      * timestamped signature is carried in the hashed area (an Embedded Signature

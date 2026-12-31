@@ -2686,7 +2686,8 @@ rnp_timestamp_sign_src(rnp_ctx_t &ctx, pgp_source_t &src, pgp_dest_t &dst)
             sig.set_type(PGP_SIG_TIMESTAMP);
             /* The embedded target signature is hashed and critical: the timestamp
              * signature notarizes these exact bytes. */
-            auto embsig = std::make_unique<pgp::pkt::sigsub::EmbeddedSignature>(true, true);
+            auto embsig = std::unique_ptr<pgp::pkt::sigsub::EmbeddedSignature>(
+              new pgp::pkt::sigsub::EmbeddedSignature(true, true));
             embsig->set_signature(targets.front());
             sig.add_subpkt(std::move(embsig));
             sig.fill_hashed_data();
