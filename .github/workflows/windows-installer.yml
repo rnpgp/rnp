@@ -109,14 +109,24 @@ jobs:
           $dist = Join-Path "${{ github.workspace }}" 'dist'
           New-Item -ItemType Directory -Force -Path $dist | Out-Null
           Push-Location $build
+          $failed = $false
           try {
-            & cpack -G NSIS -C Release -B $dist
-            if ($LASTEXITCODE -ne 0) { throw 'CPack NSIS generation failed' }
-            & cpack -G WIX -C Release -B $dist
-            if ($LASTEXITCODE -ne 0) { throw 'CPack WIX generation failed' }
+            foreach ($gen in @('NSIS', 'WIX')) {
+              & cpack -G $gen -C Release -B $dist
+              if ($LASTEXITCODE -ne 0) {
+                $failed = $true
+                Write-Host "::error::CPack $gen generation failed"
+                Get-ChildItem (Join-Path $dist '_CPack_Packages') -Recurse -Filter '*.log' -ErrorAction SilentlyContinue |
+                  ForEach-Object {
+                    Write-Host "=== $($_.FullName) ==="
+                    Get-Content $_.FullName -Tail 80
+                  }
+              }
+            }
           } finally {
             Pop-Location
           }
+          if ($failed) { throw 'CPack installer generation failed' }
           Get-ChildItem $dist -File | Where-Object { $_.Extension -in '.exe', '.msi' } |
             ForEach-Object {
               $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLower()

@@ -138,7 +138,9 @@ if(WIN32)
   set(CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL ON)
   set(CPACK_NSIS_MODIFY_PATH ON)
   set(CPACK_NSIS_MANIFEST_DPI_AWARE ON)
-  set(CPACK_NSIS_INSTALLED_ICON_NAME "bin\\rnp.exe")
+  # CPackConfig.cmake reloads values through CMake string parsing, so the
+  # backslash has to be escaped twice to reach the NSIS script as bin\rnp.exe.
+  set(CPACK_NSIS_INSTALLED_ICON_NAME "bin\\\\rnp.exe")
   set(CPACK_NSIS_CONTACT "${PACKAGING_EMAIL}")
   set(CPACK_NSIS_URL_INFO_ABOUT "${PACKAGE_URL}")
   set(CPACK_NSIS_MENU_LINKS "${PACKAGE_URL}" "RNP website")
@@ -146,6 +148,7 @@ if(WIN32)
   # WiX (.msi installer)
   set(CPACK_WIX_UPGRADE_GUID "4AFF1AF6-8BBB-4648-BF6C-7CAB0A11D516")
   set(CPACK_WIX_PROGRAM_MENU_FOLDER "RNP")
+  set(CPACK_WIX_INSTALL_SCOPE perMachine)
 endif()
 
 include(CPack)
