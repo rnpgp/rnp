@@ -30,6 +30,7 @@
 #include "defaults.h"
 
 #include <cassert>
+#include <climits>
 #include <cstdlib>
 #include <cstring>
 #include <openssl/evp.h>
@@ -183,6 +184,30 @@ pgp_cipher_encrypt_block(pgp_crypt_t *crypt, uint8_t *block, size_t blsize)
         RNP_LOG("Bad outlen: must be %zu", blsize); // LCOV_EXCL_LINE
     }
     return res;
+}
+
+int
+pgp_cipher_encrypt_blocks(pgp_crypt_t *crypt, uint8_t *blocks, size_t nblocks)
+{
+    if (!nblocks || !crypt->blocksize) {
+        return 0;
+    }
+    if (nblocks > static_cast<size_t>(INT_MAX) / crypt->blocksize) {
+        /* LCOV_EXCL_START */
+        RNP_LOG("Too many blocks to encrypt: %zu", nblocks);
+        return 0;
+        /* LCOV_EXCL_END */
+    }
+    const size_t len = nblocks * crypt->blocksize;
+    int          out_len = static_cast<int>(len);
+    if (EVP_EncryptUpdate(crypt->cfb.obj, blocks, &out_len, blocks, static_cast<int>(len)) !=
+        1) {
+        return -1;
+    }
+    if (out_len != static_cast<int>(len)) {
+        RNP_LOG("Bad outlen: must be %zu", len); // LCOV_EXCL_LINE
+    }
+    return 0;
 }
 
 bool
