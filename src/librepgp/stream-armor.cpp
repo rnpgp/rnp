@@ -50,19 +50,19 @@
 #define ARMORED_MAX_LINE_LENGTH (76)
 
 typedef struct pgp_source_armored_param_t {
-    pgp_source_t *    readsrc;  /* source to read from */
-    pgp_armored_msg_t type;     /* type of the message */
-    std::string       armorhdr; /* minimized header, i.e. PUBLIC KEY FILE, MESSAGE, etc */
-    uint8_t  rest[ARMORED_BLOCK_SIZE]; /* unread decoded bytes, makes implementation easier */
-    unsigned restlen;                  /* number of bytes in rest */
-    unsigned restpos;    /* index of first unread byte in rest, restpos <= restlen */
-    uint8_t  brest[3];   /* decoded 6-bit tail bytes */
-    unsigned brestlen;   /* number of bytes in brest */
-    bool     eofb64;     /* end of base64 stream reached */
-    uint8_t  readcrc[3]; /* crc-24 from the armored data */
-    bool     has_crc;    /* message contains CRC line */
-    std::unique_ptr<rnp::CRC24> crc_ctx;   /* CTX used to calculate CRC */
-    bool                        noheaders; /* only base64 data, no headers */
+    pgp_source_t *    readsrc{}; /* source to read from */
+    pgp_armored_msg_t type{};    /* type of the message */
+    std::string       armorhdr;  /* minimized header, i.e. PUBLIC KEY FILE, MESSAGE, etc */
+    uint8_t rest[ARMORED_BLOCK_SIZE]{}; /* unread decoded bytes, makes implementation easier */
+    unsigned restlen{};                 /* number of bytes in rest */
+    unsigned restpos{};    /* index of first unread byte in rest, restpos <= restlen */
+    uint8_t  brest[3]{};   /* decoded 6-bit tail bytes */
+    unsigned brestlen{};   /* number of bytes in brest */
+    bool     eofb64{};     /* end of base64 stream reached */
+    uint8_t  readcrc[3]{}; /* crc-24 from the armored data */
+    bool     has_crc{};    /* message contains CRC line */
+    std::unique_ptr<rnp::CRC24> crc_ctx{};   /* CTX used to calculate CRC */
+    bool                        noheaders{}; /* only base64 data, no headers */
 } pgp_source_armored_param_t;
 
 /* Tracks packet boundaries and versions of the OpenPGP data flowing through
@@ -312,15 +312,15 @@ struct armor_crc_tracker_t {
 };
 
 typedef struct pgp_dest_armored_param_t {
-    pgp_dest_t *      writedst;
-    pgp_armored_msg_t type;    /* type of the message */
-    char              eol[2];  /* end of line, all non-zeroes are written */
-    unsigned          lout;    /* chars written in current line */
-    unsigned          llen;    /* length of the base64 line, defaults to 76 as per RFC */
-    uint8_t           tail[2]; /* bytes which didn't fit into 3-byte boundary */
-    unsigned          tailc;   /* number of bytes in tail */
-    std::unique_ptr<rnp::CRC24> crc_ctx; /* CTX used to calculate CRC */
-    armor_crc_tracker_t         tracker; /* packet/version tracking for the CRC decision */
+    pgp_dest_t *      writedst{};
+    pgp_armored_msg_t type{};    /* type of the message */
+    char              eol[2]{};  /* end of line, all non-zeroes are written */
+    unsigned          lout{};    /* chars written in current line */
+    unsigned          llen{};    /* length of the base64 line, defaults to 76 as per RFC */
+    uint8_t           tail[2]{}; /* bytes which didn't fit into 3-byte boundary */
+    unsigned          tailc{};   /* number of bytes in tail */
+    std::unique_ptr<rnp::CRC24> crc_ctx{}; /* CTX used to calculate CRC */
+    armor_crc_tracker_t         tracker{}; /* packet/version tracking for the CRC decision */
 } pgp_dest_armored_param_t;
 
 static const uint8_t B64DEC[256] = {
@@ -993,7 +993,7 @@ armored_update_crc(pgp_source_armored_param_t *param,
             return true;
         }
         auto crc = param->crc_ctx->finish();
-        if (param->has_crc && memcmp(param->readcrc, crc.data(), 3)) {
+        if (param->has_crc && (memcmp(param->readcrc, crc.data(), 3) != 0)) {
             RNP_LOG("Warning: CRC mismatch");
         }
         return true;

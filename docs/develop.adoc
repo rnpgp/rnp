@@ -214,6 +214,132 @@ scan-build: Run 'scan-view /tmp/scan-build-2018-09-17-085354-22998-1' to examine
 Then use `scan-view`, as indicated above, to start a web server and use
 your web browser to view the results.
 
+==== cppcheck and clang-tidy baseline gate
+
+The `cppcheck` and `clang-tidy` workflows run with a checked-in baseline and
+a delta gate implemented by `ci/static_analysis.py`. Every tool/configuration
+pair has its own baseline:
+
+* `ci/static-analysis/cppcheck.baseline` - cppcheck with the canonical
+  configuration defined in `ci/static_analysis.py` (`CPPCHECK_ARGS`).
+* `ci/static-analysis/clang-tidy-botan.baseline` and
+  `ci/static-analysis/clang-tidy-openssl.baseline` - clang-tidy with the
+  checks in `.clang-tidy`, one baseline per crypto backend configuration.
+
+The gate compares a fresh log against the baseline as a multiset of
+`<file>|<severity>|<check>|<message>` fingerprints (line numbers are ignored
+so unrelated edits do not invalidate the baseline) and fails when:
+
+* a high-severity finding exceeds the baseline count (a new finding);
+* a baselined high-severity finding sits on a line changed relative to the
+  base branch (`--diff-base`) - the burn-down rule: new or edited code must
+  not carry the finding;
+* the analyzer failed (for example a clang-tidy translation unit could not
+  be parsed), or the log was produced by a different tool version family or
+  analyzer configuration than the baseline.
+
+High-severity categories are:
+
+* cppcheck: severities `error` and `warning` (correctness, undefined
+  behaviour, security).
+* clang-tidy: `bugprone-*`, `cert-*`, `cppcoreguidelines-slicing`,
+  `cppcoreguidelines-pro-type-static-cast-downcast`, `misc-assert-conflict`
+  and `misc-uniqueptr-reset-release`.
+
+Advisory categories (`performance`, `portability`, `modernize-*`,
+`readability-*`, `performance-*`, and
+`cppcoreguidelines-pro-type-cstyle-cast`) are recorded in the baseline and
+reported as new or fixed, but do not fail the job. New findings are printed
+in the job summary and as GitHub annotations; the remaining baselined
+high-severity inventory is listed by check so it can be burned down.
+
+When a finding is real, fix it. When a finding is intentional, add an inline
+suppression with a short justification next to the code:
+`// NOLINT(check-name)` for clang-tidy or `// cppcheck-suppress id` for
+cppcheck. Do not remove a check from `.clang-tidy` or weaken the policy to
+silence a finding.
+
+The `cppcheck` workflow runs on pull requests and pushes to `main`. The
+`clang-tidy` workflow runs on pull requests that touch code, on the merge
+queue, on release branches, and on `workflow_dispatch`; it pins clang-tidy 22
+because the baselines were recorded with that version family. A version
+family change fails the gate until the baselines are regenerated with the
+new tool.
+
+===== Reproducing cppcheck locally
+
+Install cppcheck 2.23.0 (the version shipped by the CI container and recorded
+in the baseline). The script owns the canonical flags and source list:
+
+[source,console]
+--
+python3 ci/static_analysis.py run-cppcheck --output cppcheck.log
+python3 ci/static_analysis.py check \
+  --log cppcheck.log \
+  --baseline ci/static-analysis/cppcheck.baseline
+--
+
+Add `--jobs "$(nproc)"` to `run-cppcheck` to analyse files in parallel and
+`--diff-base origin/main` to `check` to apply the changed-line rule on a
+branch. The canonical flags pass the OpenSSL backend macros and the Botan
+version macro explicitly, so backend-conditional headers take a coherent
+preprocessor path instead of hitting their "unsupported backend" `#error`.
+
+===== Reproducing clang-tidy locally
+
+Configure a build directory with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON` (no
+object build is needed) for the backend under test, then run the same script
+the workflow uses:
+
+[source,console]
+--
+cmake -B build -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+  -DBUILD_TESTING=OFF -DDOWNLOAD_GTEST=OFF \
+  -DCRYPTO_BACKEND=openssl -DENABLE_CRYPTO_REFRESH=ON .
+python3 ci/static_analysis.py run-clang-tidy \
+  --build-dir build \
+  --configuration backend=openssl \
+  --clang-tidy clang-tidy-22 \
+  --jobs "$(nproc)" \
+  --output clang-tidy.log
+python3 ci/static_analysis.py check \
+  --log clang-tidy.log \
+  --baseline ci/static-analysis/clang-tidy-openssl.baseline
+--
+
+Use `-DCRYPTO_BACKEND=botan` and
+`ci/static-analysis/clang-tidy-botan.baseline` for the Botan configuration.
+`run-clang-tidy` analyses the first-party production sources listed in
+`SOURCE_DIRS` in `ci/static_analysis.py`; tests, fuzzing harnesses and the
+vendored `src/libsexpp` submodule are out of scope.
+
+===== Updating baselines
+
+After fixing or suppressing findings, regenerate the baseline with the same
+tool version and configuration. A change to the analyzer configuration
+(`CPPCHECK_ARGS` or `.clang-tidy`) requires regenerating the baseline in the
+same pull request, because the baseline records a fingerprint of the
+configuration:
+
+[source,console]
+--
+# cppcheck
+python3 ci/static_analysis.py record \
+  --log cppcheck.log \
+  --baseline ci/static-analysis/cppcheck.baseline
+
+# clang-tidy (repeat for the botan log and baseline)
+python3 ci/static_analysis.py record \
+  --log clang-tidy.log \
+  --baseline ci/static-analysis/clang-tidy-openssl.baseline
+--
+
+`record` refuses to write a baseline from a log that contains analyzer
+errors. The script's unit tests are run by the cppcheck workflow and can be
+run locally with `python3 -m unittest ci/tests/test_static_analysis.py`.
+
 === Dynamic Analysis
 
 ==== Fuzzing

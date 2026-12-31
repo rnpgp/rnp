@@ -135,15 +135,15 @@ typedef struct pgp_s2k_t {
     pgp_s2k_specifier_t specifier{};
     pgp_hash_alg_t      hash_alg{};
 #if defined(ENABLE_CRYPTO_REFRESH)
-    uint8_t salt[PGP_MAX_S2K_SALT_SIZE];
+    uint8_t salt[PGP_MAX_S2K_SALT_SIZE]{};
 #else
-    uint8_t salt[PGP_SALT_SIZE];
+    uint8_t salt[PGP_SALT_SIZE]{};
 #endif
     unsigned iterations{};
     /* GnuPG custom s2k data */
     pgp_s2k_gpg_extension_t gpg_ext_num{};
     uint8_t                 gpg_serial_len{};
-    uint8_t                 gpg_serial[16];
+    uint8_t                 gpg_serial[16]{};
     /* Experimental s2k data */
     std::vector<uint8_t> experimental{};
 
@@ -165,7 +165,7 @@ typedef struct pgp_key_protection_t {
     pgp_aead_alg_t aead_alg{}; /* AEAD alg */
 #endif
     pgp_cipher_mode_t cipher_mode{}; /* block cipher mode */
-    uint8_t           iv[PGP_MAX_BLOCK_SIZE];
+    uint8_t           iv[PGP_MAX_BLOCK_SIZE]{};
 } pgp_key_protection_t;
 
 namespace pgp {
@@ -187,12 +187,12 @@ typedef struct pgp_literal_hdr_t {
 } pgp_literal_hdr_t;
 
 typedef struct pgp_aead_hdr_t {
-    int            version{};                  /* version of the AEAD packet */
-    pgp_symm_alg_t ealg;                       /* underlying symmetric algorithm */
-    pgp_aead_alg_t aalg;                       /* AEAD algorithm, i.e. EAX, OCB, etc */
-    int            csize{};                    /* chunk size bits */
-    uint8_t        iv[PGP_AEAD_MAX_NONCE_LEN]; /* initial vector for the message */
-    size_t         ivlen{};                    /* iv length */
+    int            version{};                    /* version of the AEAD packet */
+    pgp_symm_alg_t ealg;                         /* underlying symmetric algorithm */
+    pgp_aead_alg_t aalg;                         /* AEAD algorithm, i.e. EAX, OCB, etc */
+    int            csize{};                      /* chunk size bits */
+    uint8_t        iv[PGP_AEAD_MAX_NONCE_LEN]{}; /* initial vector for the message */
+    size_t         ivlen{};                      /* iv length */
 
     pgp_aead_hdr_t() : ealg(PGP_SA_UNKNOWN), aalg(PGP_AEAD_NONE)
     {

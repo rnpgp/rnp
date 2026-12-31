@@ -192,7 +192,7 @@ ask_elgamal_bitlen(FILE *input_fp)
         if ((result >= ELGAMAL_MIN_P_BITLEN) && (result <= ELGAMAL_MAX_P_BITLEN)) {
             // round up to multiple of 32
             result = ((result + 31) / 32) * 32;
-            printf("Bitlen of the key will be %lu\n", result);
+            printf("Bitlen of the key will be %ld\n", result);
             return result;
         }
     } while (1);
@@ -219,7 +219,7 @@ ask_dsa_bitlen(FILE *input_fp)
         if ((result >= DSA_MIN_P_BITLEN) && (result <= DSA_MAX_P_BITLEN)) {
             // round up to multiple of 64
             result = ((result + 63) / 64) * 64;
-            printf("Bitlen of the key will be %lu\n", result);
+            printf("Bitlen of the key will be %ld\n", result);
             return result;
         }
     } while (1);

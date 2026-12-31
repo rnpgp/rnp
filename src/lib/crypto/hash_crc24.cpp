@@ -524,7 +524,7 @@ CRC24_RNP::~CRC24_RNP()
 }
 
 std::unique_ptr<CRC24_RNP>
-CRC24_RNP::create()
+CRC24_RNP::create() // cppcheck-suppress duplInheritedMember
 {
     return std::unique_ptr<CRC24_RNP>(new CRC24_RNP());
 }

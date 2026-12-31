@@ -708,8 +708,9 @@ dst_write(pgp_dest_t &dst, const std::vector<uint8_t> &buf)
     dst_write(&dst, buf.data(), buf.size());
 }
 
+/* printf-style helper; C-compatible varargs are the public format API. */
 void
-dst_printf(pgp_dest_t &dst, const char *format, ...)
+dst_printf(pgp_dest_t &dst, const char *format, ...) // NOLINT(cert-dcl50-cpp)
 {
     char    buf[2048];
     size_t  len;
@@ -770,9 +771,9 @@ dst_close(pgp_dest_t *dst, bool discard)
 }
 
 typedef struct pgp_dest_file_param_t {
-    int         fd;
-    int         errcode;
-    bool        overwrite;
+    int         fd{};
+    int         errcode{};
+    bool        overwrite{};
     std::string path;
 } pgp_dest_file_param_t;
 

@@ -579,7 +579,7 @@ validate_cleartext_signed(const uint8_t *data, size_t len)
     static const char begin_sig[] = "-----BEGIN PGP SIGNATURE-----";
     static const char end_sig[] = "-----END PGP SIGNATURE-----";
     const size_t      hdr_len = sizeof(begin_hdr) - 1;
-    if (!data || (len < hdr_len) || memcmp(data, begin_hdr, hdr_len)) {
+    if (!data || (len < hdr_len) || (memcmp(data, begin_hdr, hdr_len) != 0)) {
         return false;
     }
     size_t pos = hdr_len;

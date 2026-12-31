@@ -251,7 +251,7 @@ rnp_readdir_name(DIR *dir)
         if ((ent = readdir(dir)) == NULL) {
             return std::string();
         }
-        if (strcmp(ent->d_name, ".") && strcmp(ent->d_name, "..")) {
+        if ((strcmp(ent->d_name, ".") != 0) && (strcmp(ent->d_name, "..") != 0)) {
             break;
         }
     }

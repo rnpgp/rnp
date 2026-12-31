@@ -74,7 +74,7 @@ class pgp_kyber_private_key_t {
 
   private:
     rnp::SecureBytes  key_encoded_;
-    kyber_parameter_e kyber_mode_;
+    kyber_parameter_e kyber_mode_{};
     bool              is_initialized_ = false;
 };
 
@@ -103,7 +103,7 @@ class pgp_kyber_public_key_t {
 
   private:
     std::vector<uint8_t> key_encoded_;
-    kyber_parameter_e    kyber_mode_;
+    kyber_parameter_e    kyber_mode_{};
     bool                 is_initialized_ = false;
 };
 

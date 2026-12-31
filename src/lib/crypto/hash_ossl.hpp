@@ -41,6 +41,7 @@ class Hash_OpenSSL : public Hash {
   public:
     virtual ~Hash_OpenSSL();
 
+    // cppcheck-suppress duplInheritedMember
     static std::unique_ptr<Hash_OpenSSL> create(pgp_hash_alg_t alg);
     std::unique_ptr<Hash>                clone() const override;
 

@@ -1,0 +1,34 @@
+# static-analysis-baseline v1
+# tool: cppcheck
+# tool-version: Cppcheck 2.23.0
+# configuration: --enable=warning,performance,portability --language=c++ --std=c++20 --inline-suppr --suppress=missingIncludeSystem --platform=unix64 -DCRYPTO_BACKEND_OPENSSL=1 -UCRYPTO_BACKEND_BOTAN -DBOTAN_VERSION_CODE_FOR(a,b,c)=((a<<16)|(b<<8)|c) -Iinclude -Isrc -Isrc/lib -Isrc/common --quiet --template={file}:{line}: {severity}: {message} [{id}] src/lib src/librepgp src/librekey src/common src/cli src/rnp src/rnpkeys src/rnpsop src/sopv
+# config-sha256: b2ddc3ff71459ad5b75f972d42c650c3bff973d6a2290113616a8fd677c4f1f1
+# Format: <file>|<severity>|<check>|<message>; duplicates are significant.
+# Line numbers are deliberately omitted: findings are matched as a multiset.
+# Regenerate with ci/static_analysis.py record (see docs/develop.adoc).
+src/lib/crypto/dilithium.h|performance|returnByReference|Function 'get_encoded()' should return member 'key_encoded_' by const reference.
+src/lib/crypto/dilithium.h|performance|returnByReference|Function 'get_encoded()' should return member 'key_encoded_' by const reference.
+src/lib/crypto/exdsa_ecdhkem.cpp|performance|passedByValue|Function parameter 'key' should be passed by const reference.
+src/lib/crypto/exdsa_ecdhkem.h|performance|returnByReference|Function 'get_encoded()' should return member 'key_' by const reference.
+src/lib/crypto/exdsa_ecdhkem.h|performance|returnByReference|Function 'get_encoded()' should return member 'key_' by const reference.
+src/lib/crypto/exdsa_ecdhkem.h|performance|returnByReference|Function 'get_encoded()' should return member 'key_' by const reference.
+src/lib/crypto/hash_sha1cd.cpp|performance|useInitializationList|Variable 'ctx_' is assigned in constructor body. Consider performing initialization in initialization list.
+src/lib/crypto/kyber.h|performance|returnByReference|Function 'get_encoded()' should return member 'key_encoded_' by const reference.
+src/lib/crypto/kyber.h|performance|returnByReference|Function 'get_encoded()' should return member 'key_encoded_' by const reference.
+src/lib/crypto/rsa_ossl.cpp|portability|pointerOutOfBounds|Undefined behaviour, pointer arithmetic 'der_begin+der_len' is out of bounds.
+src/lib/crypto/sphincsplus.h|performance|returnByReference|Function 'get_encoded()' should return member 'key_encoded_' by const reference.
+src/lib/crypto/sphincsplus.h|performance|returnByReference|Function 'get_encoded()' should return member 'key_encoded_' by const reference.
+src/lib/key-provider.cpp|performance|useInitializationList|Variable 'fp_' is assigned in constructor body. Consider performing initialization in initialization list.
+src/lib/key-provider.cpp|performance|useInitializationList|Variable 'grip_' is assigned in constructor body. Consider performing initialization in initialization list.
+src/lib/key-provider.cpp|performance|useInitializationList|Variable 'keyid_' is assigned in constructor body. Consider performing initialization in initialization list.
+src/lib/key-provider.cpp|performance|useInitializationList|Variable 'uid_' is assigned in constructor body. Consider performing initialization in initialization list.
+src/lib/keygen.cpp|performance|useInitializationList|Variable 'symm_algs' is assigned in constructor body. Consider performing initialization in initialization list.
+src/lib/rnp.cpp|performance|passedByValue|Function parameter 'vals' should be passed by const reference.
+src/lib/rnp.cpp|performance|passedByValue|Function parameter 'vals' should be passed by const reference.
+src/lib/rnp.cpp|performance|stlcstrParam|Passing the result of c_str() to a function that takes std::string as argument no. 1 is slow and redundant.
+src/lib/rnp.cpp|performance|stlcstrParam|Passing the result of c_str() to a function that takes std::string as argument no. 2 is slow and redundant.
+src/lib/sig_subpacket.cpp|performance|useInitializationList|Variable 'signature_' is assigned in constructor body. Consider performing initialization in initialization list.
+src/lib/tpm.cpp|performance|stlFindInsert|Searching before insertion is not necessary.
+src/librepgp/stream-key.cpp|performance|useInitializationList|Variable 'key' is assigned in constructor body. Consider performing initialization in initialization list.
+src/librepgp/stream-key.cpp|performance|useInitializationList|Variable 'pub_data' is assigned in constructor body. Consider performing initialization in initialization list.
+src/librepgp/stream-key.cpp|performance|useInitializationList|Variable 'subkey' is assigned in constructor body. Consider performing initialization in initialization list.

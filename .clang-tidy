@@ -1,10 +1,12 @@
 # Clang-tidy configuration for rnp.
 #
-# Starts permissive — only a few categories are enabled, and none are
-# promoted to errors yet (the workflow uploads findings as a CI artifact
-# rather than gating). The plan is to tighten checks incrementally and
-# flip WarningsAsErrors on once the existing codebase is clean for the
-# enabled set. See TODO.rnp-roadmap/20-static-analysis.md.
+# Findings are compared against the per-backend baselines in
+# ci/static-analysis/ by ci/static_analysis.py: new high-severity
+# (correctness/UB/security) findings and baselined high-severity findings on
+# changed lines fail the clang-tidy workflow, while the legacy inventory is
+# reported for burn-down. Do not add WarningsAsErrors here - gating is
+# baseline-aware instead. Policy, triage categories and local reproduction
+# commands: docs/develop.adoc.
 
 Checks: >
   -*,
@@ -95,8 +97,9 @@ Checks: >
   readability-uppercase-literal-suffix,
   readability-use-anyofallof
 
-# WarningsAsErrors: ''  # disabled until existing codebase is clean for the
-                        # enabled set; flip on incrementally per category.
+# WarningsAsErrors is intentionally left unset: the baseline gate in
+# ci/static_analysis.py enforces the high-severity categories without
+# requiring the legacy inventory to be clean first.
 
 CheckOptions:
   - key:   readability-function-cognitive-complexity.Threshold

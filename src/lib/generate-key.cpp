@@ -320,10 +320,12 @@ keygen_primary_merge_defaults(rnp_keygen_primary_desc_t &desc)
         char uid[MAX_ID_LENGTH] = {0};
         snprintf(uid,
                  sizeof(uid),
-                 "%s %d-bit key <%s@localhost>",
+                 "%s %u-bit key <%s@localhost>",
                  id_str_pair::lookup(pubkey_alg_map, desc.crypto.key_alg),
                  get_numbits(&desc.crypto),
                  getenv_logname().c_str());
+        /* userid is a std::string, so this copies the buffer contents. */
+        // cppcheck-suppress danglingLifetime
         desc.cert.userid = uid;
     }
 

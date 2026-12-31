@@ -39,13 +39,13 @@ namespace rnp {
  * the FFI-facing rnp_entropy_encoding_params_t struct.
  */
 struct EntropyEncodingConfig {
-    std::string alphabet;     /* power-of-two size, unique chars */
-    size_t      entropy_bits; /* multiple of bits_per_char * group_size */
-    size_t      group_size;   /* payload chars per group */
-    bool        disable_group_ids;
-    bool        disable_checksum;
-    size_t      checksum_bits;
-    char        checksum_id;
+    std::string alphabet;       /* power-of-two size, unique chars */
+    size_t      entropy_bits{}; /* multiple of bits_per_char * group_size */
+    size_t      group_size{};   /* payload chars per group */
+    bool        disable_group_ids{};
+    bool        disable_checksum{};
+    size_t      checksum_bits{};
+    char        checksum_id{};
     std::string separator;
 
     /* Derived: log2(alphabet.size()) */

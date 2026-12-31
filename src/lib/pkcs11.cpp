@@ -298,14 +298,17 @@ ensure_loaded()
         }
         if (!fl) {
             auto get_function_list = reinterpret_cast<ck_get_function_list_fn>(getlist);
-            if (!get_function_list || (get_function_list(&fl) != CKR_OK) || !fl) {
-#if defined(_WIN32)
-                FreeLibrary(handle);
-#else
-                dlclose(lib);
-#endif
-                return false;
+            if (!get_function_list || (get_function_list(&fl) != CKR_OK)) {
+                fl = nullptr;
             }
+        }
+        if (!fl) {
+#if defined(_WIN32)
+            FreeLibrary(handle);
+#else
+            dlclose(lib);
+#endif
+            return false;
         }
         g_lib = lib;
         g_fl = fl;

@@ -116,6 +116,8 @@ struct rnp_ffi_st {
     size_t                    max_threads; /* effective thread count, 1 = serial */
 
     rnp_ffi_st(rnp::KeyFormat pub_fmt, rnp::KeyFormat sec_fmt);
+    rnp_ffi_st(const rnp_ffi_st &) = delete;
+    rnp_ffi_st &operator=(const rnp_ffi_st &) = delete;
     ~rnp_ffi_st();
 
     rnp::RNG &            rng() noexcept;
@@ -143,11 +145,11 @@ struct rnp_input_st {
 struct rnp_output_st {
     /* either dst or dst_directory are valid, not both */
     pgp_dest_t           dst;
-    char *               dst_directory;
-    rnp_output_writer_t *writer;
-    rnp_output_closer_t *closer;
-    void *               app_ctx;
-    bool                 keep;
+    char *               dst_directory{};
+    rnp_output_writer_t *writer{};
+    rnp_output_closer_t *closer{};
+    void *               app_ctx{};
+    bool                 keep{};
 };
 
 #define RNP_LOCATOR_MAX_SIZE (MAX_ID_LENGTH + 1)
@@ -172,6 +174,9 @@ struct rnp_identifier_iterator_st {
         keyp = new std::list<rnp::Key>::iterator();
         uididx = 0;
     }
+
+    rnp_identifier_iterator_st(const rnp_identifier_iterator_st &) = delete;
+    rnp_identifier_iterator_st &operator=(const rnp_identifier_iterator_st &) = delete;
 
     ~rnp_identifier_iterator_st()
     {

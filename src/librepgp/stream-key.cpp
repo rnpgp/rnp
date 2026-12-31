@@ -907,7 +907,7 @@ parse_secret_key_mpis(pgp_key_pkt_t &key, const uint8_t *mpis, size_t len)
             RNP_LOG("hash calculation failed: %s", e.what());
             return RNP_ERROR_BAD_STATE;
         }
-        if (memcmp(hval, mpis + len, PGP_SHA1_HASH_SIZE)) {
+        if (memcmp(hval, mpis + len, PGP_SHA1_HASH_SIZE) != 0) {
             return RNP_ERROR_DECRYPT_FAILED;
         }
         break;

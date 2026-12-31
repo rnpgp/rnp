@@ -86,10 +86,10 @@ typedef enum pgp_message_t {
 } pgp_message_t;
 
 typedef struct pgp_processing_ctx_t {
-    pgp_parse_handler_t handler;
-    pgp_source_t *      signed_src;
-    pgp_source_t *      literal_src;
-    pgp_message_t       msg_type;
+    pgp_parse_handler_t handler{};
+    pgp_source_t *      signed_src{};
+    pgp_source_t *      literal_src{};
+    pgp_message_t       msg_type{};
     pgp_dest_t          output;
     uint64_t            decomp_left{}; /* remaining decompressed bytes over all layers */
     std::vector<std::unique_ptr<rnp::Source>> sources;
@@ -153,10 +153,10 @@ typedef struct pgp_source_encrypted_param_t {
     size_t                     chunklen{}; /* size of AEAD chunk in bytes */
     size_t                     chunkin{};  /* number of bytes read from the current chunk */
     size_t                     chunkidx{}; /* index of the current chunk */
-    size_t  rawbytes{};                /* number of bytes in cache read but not decrypted */
-    uint8_t cache[PGP_AEAD_CACHE_LEN]; /* read cache */
-    size_t  cachelen{};                /* number of bytes in the cache */
-    size_t  cachepos{};                /* index of first unread byte in the cache */
+    size_t  rawbytes{};                  /* number of bytes in cache read but not decrypted */
+    uint8_t cache[PGP_AEAD_CACHE_LEN]{}; /* read cache */
+    size_t  cachelen{};                  /* number of bytes in the cache */
+    size_t  cachepos{};                  /* index of first unread byte in the cache */
     /* RFC 9580 §5.16.2: plaintext from a chunk must NOT be released until the
      * chunk's auth tag is verified. We accumulate decrypted-but-unverified
      * plaintext in chunk_buf and only copy to cache after the tag succeeds. */
@@ -165,10 +165,10 @@ typedef struct pgp_source_encrypted_param_t {
     size_t               chunk_bufpos{};   /* read offset for releasing verified data */
     bool                 chunk_verified{}; /* chunk tag verified; chunk_buf is releasable */
     pgp_aead_hdr_t       aead_hdr;         /* AEAD encryption parameters */
-    uint8_t              aead_ad[PGP_AEAD_MAX_AD_LEN]; /* additional data */
-    size_t               aead_adlen{};                 /* length of the additional data */
-    pgp_symm_alg_t       salg;                         /* data encryption algorithm */
-    pgp_parse_handler_t *handler{};                    /* parsing handler with callbacks */
+    uint8_t              aead_ad[PGP_AEAD_MAX_AD_LEN]{}; /* additional data */
+    size_t               aead_adlen{};                   /* length of the additional data */
+    pgp_symm_alg_t       salg;                           /* data encryption algorithm */
+    pgp_parse_handler_t *handler{};                      /* parsing handler with callbacks */
 #ifdef ENABLE_CRYPTO_REFRESH
     pgp_seipdv2_hdr_t seipdv2_hdr; /* SEIPDv2 encryption parameters */
 #endif
@@ -270,25 +270,25 @@ encrypted_auth_buf_read(pgp_source_encrypted_param_t *param,
 }
 
 typedef struct pgp_source_signed_param_t {
-    pgp_parse_handler_t *handler;    /* parsing handler with callbacks */
-    pgp_source_t *       readsrc;    /* source to read from */
-    bool                 detached;   /* detached signature */
-    bool                 cleartext;  /* source is cleartext signed */
-    bool                 clr_eod;    /* cleartext data is over */
-    bool                 clr_fline;  /* first line of the cleartext */
-    bool                 clr_mline;  /* in the middle of the very long line */
-    bool                 clrError{}; /* invalid dash-escaped line was encountered */
+    pgp_parse_handler_t *handler{};   /* parsing handler with callbacks */
+    pgp_source_t *       readsrc{};   /* source to read from */
+    bool                 detached{};  /* detached signature */
+    bool                 cleartext{}; /* source is cleartext signed */
+    bool                 clr_eod{};   /* cleartext data is over */
+    bool                 clr_fline{}; /* first line of the cleartext */
+    bool                 clr_mline{}; /* in the middle of the very long line */
+    bool                 clrError{};  /* invalid dash-escaped line was encountered */
     /* line ending of the last processed cleartext line, held back until the next line
      * is known to be cleartext too: the line ending right before the signature armor
      * is the separator and is not part of the signed message */
     uint8_t           clr_pending_eol[2]{};
     size_t            clr_pending_eollen{};
-    uint8_t           out[CT_BUF_LEN + 2]; /* cleartext output cache for easier parsing */
-    size_t            outlen;              /* total bytes in out */
-    size_t            outpos;              /* offset of first available byte in out */
-    bool              max_line_warn;       /* warning about too long line is already issued */
-    size_t            text_line_len;       /* length of a current line in a text document */
-    bool              text_last_cr{};      /* last processed text byte was a CR */
+    uint8_t           out[CT_BUF_LEN + 2]{}; /* cleartext output cache for easier parsing */
+    size_t            outlen{};              /* total bytes in out */
+    size_t            outpos{};              /* offset of first available byte in out */
+    bool              max_line_warn{}; /* warning about too long line is already issued */
+    size_t            text_line_len{}; /* length of a current line in a text document */
+    bool              text_last_cr{};  /* last processed text byte was a CR */
     pgp_literal_hdr_t lhdr{};
     bool              has_lhdr = false;
     /* Hash bytes as they are read through this source (a signature wrapping a non-literal
@@ -1461,8 +1461,9 @@ signed_src_update(pgp_source_t *src, const void *buf, size_t len)
     if (!len) {
         return;
     }
-    /* check for extremely unlikely pointer overflow/wrap case */
-    if (((uint8_t *) buf + len) < ((uint8_t *) buf + len - 1)) {
+    /* check for extremely unlikely pointer overflow/wrap case; use integer
+     * arithmetic because pointer overflow itself is undefined behaviour */
+    if (reinterpret_cast<uintptr_t>(buf) + len < reinterpret_cast<uintptr_t>(buf)) {
         signed_src_update(src, buf, len - 1);
         uint8_t last = *((uint8_t *) buf + len - 1);
         signed_src_update(src, &last, 1);
@@ -3968,7 +3969,7 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
 #if defined(ENABLE_CRYPTO_REFRESH)
             if (pubenc.version == PGP_PKSK_V3) {
 #endif
-                search = (pubenc.key_id == pgp::KeyID({})) ?
+                search = (pubenc.key_id == pgp::KeyID{}) ?
                            rnp::KeySearch::create_hidden() :
                            rnp::KeySearch::create(pubenc.key_id);
 #if defined(ENABLE_CRYPTO_REFRESH)
@@ -3988,7 +3989,7 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
 #if defined(ENABLE_CRYPTO_REFRESH)
             if (pubenc.version == PGP_PKSK_V3) {
 #endif
-                hidden = (pubenc.key_id == pgp::KeyID({}));
+                hidden = (pubenc.key_id == pgp::KeyID{});
 #if defined(ENABLE_CRYPTO_REFRESH)
             } else { // PGP_PKSK_V6
                 hidden = !pubenc.fp.size();
@@ -4178,7 +4179,7 @@ init_cleartext_signed_src(pgp_source_t *src)
         return RNP_ERROR_READ;
     }
 
-    if (memcmp(ST_CLEAR_BEGIN, buf, hdrlen)) {
+    if (memcmp(ST_CLEAR_BEGIN, buf, hdrlen) != 0) {
         RNP_LOG("wrong header");
         return RNP_ERROR_BAD_FORMAT;
     }

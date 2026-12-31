@@ -37,7 +37,7 @@ namespace rnp {
 
 class Hkdf_Botan : public Hkdf {
   private:
-    std::string alg() const;
+    std::string kdf_name() const;
 
   public:
     Hkdf_Botan(pgp_hash_alg_t alg);
@@ -45,6 +45,7 @@ class Hkdf_Botan : public Hkdf {
 
     virtual ~Hkdf_Botan();
 
+    // cppcheck-suppress duplInheritedMember
     static std::unique_ptr<Hkdf_Botan> create(pgp_hash_alg_t alg);
 
     void extract_expand(const uint8_t *salt,

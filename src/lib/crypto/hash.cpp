@@ -82,7 +82,7 @@ Hash_Botan::~Hash_Botan()
 }
 
 std::unique_ptr<Hash_Botan>
-Hash_Botan::create(pgp_hash_alg_t alg)
+Hash_Botan::create(pgp_hash_alg_t alg) // cppcheck-suppress duplInheritedMember
 {
     return std::unique_ptr<Hash_Botan>(new Hash_Botan(alg));
 }
@@ -145,7 +145,7 @@ CRC24_Botan::~CRC24_Botan()
 }
 
 std::unique_ptr<CRC24_Botan>
-CRC24_Botan::create()
+CRC24_Botan::create() // cppcheck-suppress duplInheritedMember
 {
     return std::unique_ptr<CRC24_Botan>(new CRC24_Botan());
 }

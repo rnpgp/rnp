@@ -97,7 +97,7 @@ make_name(pgp_symm_alg_t cipher, pgp_cipher_mode_t mode)
 }
 
 std::unique_ptr<Cipher_OpenSSL>
-Cipher_OpenSSL::encryption(pgp_symm_alg_t    cipher,
+Cipher_OpenSSL::encryption(pgp_symm_alg_t    cipher, // cppcheck-suppress duplInheritedMember
                            pgp_cipher_mode_t mode,
                            size_t            tag_size,
                            bool              disable_padding)
@@ -112,7 +112,7 @@ Cipher_OpenSSL::encryption(pgp_symm_alg_t    cipher,
 }
 
 std::unique_ptr<Cipher_OpenSSL>
-Cipher_OpenSSL::decryption(pgp_symm_alg_t    cipher,
+Cipher_OpenSSL::decryption(pgp_symm_alg_t    cipher, // cppcheck-suppress duplInheritedMember
                            pgp_cipher_mode_t mode,
                            size_t            tag_size,
                            bool              disable_padding)

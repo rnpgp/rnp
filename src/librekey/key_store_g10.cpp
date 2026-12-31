@@ -851,7 +851,7 @@ parse_protected_seckey(pgp_key_pkt_t &seckey, const sexp_list_t *list, const cha
         }
         auto &hval = sub_el->sexp_string_at(2)->get_string();
         if (hval.size() != G10_SHA1_HASH_SIZE ||
-            memcmp(checkhash, hval.data(), G10_SHA1_HASH_SIZE)) {
+            (memcmp(checkhash, hval.data(), G10_SHA1_HASH_SIZE) != 0)) {
             RNP_LOG("Incorrect hash at encrypted private key.");
             return false;
         }

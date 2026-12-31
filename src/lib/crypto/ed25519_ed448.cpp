@@ -50,6 +50,7 @@ generate_ed25519_native(rnp::RNG *            rng,
     }
     const size_t key_len = ED25519_KEY_LEN;
     privkey.assign(key_bits, key_bits + key_len);
+    // cppcheck-suppress danglingLifetime
     pubkey.assign(key_bits + key_len, key_bits + 2 * key_len);
     return RNP_SUCCESS;
 }
@@ -135,7 +136,7 @@ ed25519_validate_key_native(rnp::RNG *rng, const pgp_ed25519_key_t *key, bool se
 #if BOTAN_VERSION_CODE >= BOTAN_VERSION_CODE_FOR(3, 6, 0)
         rnp_botan_view_buf vb{pub, sizeof(pub)};
         if (botan_pubkey_view_raw(derived.get(), &vb, rnp_botan_view_bin) ||
-            memcmp(pub, key->pub.data(), ED25519_KEY_LEN)) {
+            (memcmp(pub, key->pub.data(), ED25519_KEY_LEN) != 0)) {
             RNP_LOG("Ed25519 public key does not match the secret key");
             return RNP_ERROR_SIGNING_FAILED;
         }
@@ -260,7 +261,7 @@ ed448_validate_key_native(rnp::RNG *rng, const pgp_ed448_key_t *key, bool secret
 #if BOTAN_VERSION_CODE >= BOTAN_VERSION_CODE_FOR(3, 6, 0)
         rnp_botan_view_buf vb{pub, sizeof(pub)};
         if (botan_pubkey_view_raw(derived.get(), &vb, rnp_botan_view_bin) ||
-            memcmp(pub, key->pub.data(), ED448_KEY_LEN)) {
+            (memcmp(pub, key->pub.data(), ED448_KEY_LEN) != 0)) {
             RNP_LOG("Ed448 public key does not match the secret key");
             return RNP_ERROR_SIGNING_FAILED;
         }

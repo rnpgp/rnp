@@ -88,7 +88,7 @@ make_name(pgp_symm_alg_t cipher, pgp_cipher_mode_t mode, size_t tag_size, bool d
 }
 
 std::unique_ptr<Cipher_Botan>
-Cipher_Botan::encryption(pgp_symm_alg_t    cipher,
+Cipher_Botan::encryption(pgp_symm_alg_t    cipher, // cppcheck-suppress duplInheritedMember
                          pgp_cipher_mode_t mode,
                          size_t            tag_size,
                          bool              disable_padding)
@@ -98,7 +98,7 @@ Cipher_Botan::encryption(pgp_symm_alg_t    cipher,
 }
 
 std::unique_ptr<Cipher_Botan>
-Cipher_Botan::decryption(pgp_symm_alg_t    cipher,
+Cipher_Botan::decryption(pgp_symm_alg_t    cipher, // cppcheck-suppress duplInheritedMember
                          pgp_cipher_mode_t mode,
                          size_t            tag_size,
                          bool              disable_padding)

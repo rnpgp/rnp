@@ -47,7 +47,7 @@ Hkdf_Botan::create(pgp_hash_alg_t alg)
 }
 
 std::string
-Hkdf_Botan::alg() const
+Hkdf_Botan::kdf_name() const
 {
     return std::string("HKDF(") + Hash_Botan::name_backend(Hkdf::alg()) + ")";
 }
@@ -62,7 +62,7 @@ Hkdf_Botan::extract_expand(const uint8_t *salt,
                            uint8_t *      output_buf,
                            size_t         output_length)
 {
-    if (botan_kdf(Hkdf_Botan::alg().c_str(),
+    if (botan_kdf(Hkdf_Botan::kdf_name().c_str(),
                   output_buf,
                   output_length,
                   ikm,

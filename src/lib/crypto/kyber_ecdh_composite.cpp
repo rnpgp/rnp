@@ -286,6 +286,7 @@ pgp_kyber_ecdh_composite_private_key_t::operator=(
 
 pgp_kyber_ecdh_composite_private_key_t::pgp_kyber_ecdh_composite_private_key_t(
   const pgp_kyber_ecdh_composite_private_key_t &other)
+    : pgp_kyber_ecdh_composite_key_t(other)
 {
     *this = other;
 }
@@ -419,7 +420,8 @@ pgp_kyber_ecdh_composite_private_key_t::combine_and_unwrap(
             RNP_LOG("Keyunwrap failed");
             return RNP_ERROR_DECRYPT_FAILED;
         }
-        size_t result_size = (size_t)(unwrap_len + unwrap_final);
+        size_t result_size =
+          static_cast<size_t>(unwrap_len) + static_cast<size_t>(unwrap_final);
         tmp_out.resize(result_size);
         ::secure_clear(kek_vec.data(), kek_vec.size());
         out.assign(tmp_out.begin(), tmp_out.end());
@@ -655,7 +657,8 @@ pgp_kyber_ecdh_composite_public_key_t::encrypt(rnp::RNG *                  rng,
             RNP_LOG("Keywrap failed");
             return RNP_ERROR_ENCRYPT_FAILED;
         }
-        out->wrapped_sesskey.resize((size_t)(wrap_len + wrap_final));
+        out->wrapped_sesskey.resize(static_cast<size_t>(wrap_len) +
+                                    static_cast<size_t>(wrap_final));
     }
 #endif
 

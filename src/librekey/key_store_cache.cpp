@@ -902,7 +902,7 @@ read_validation_section(Reader &r, KeyStore &store, bool &restored)
         g_validation_misses.fetch_add(1);
         return;
     }
-    if (memcmp(profile_hash, expected, sizeof(expected))) {
+    if (memcmp(profile_hash, expected, sizeof(expected)) != 0) {
         g_validation_misses.fetch_add(1);
         return;
     }
@@ -1827,7 +1827,8 @@ KeyStoreCache::load(const std::string &keyring_path,
         }
         Reader  r(data.data(), data.size());
         uint8_t magic[8] = {};
-        if (!r.bytes(magic, sizeof(magic)) || memcmp(magic, CACHE_MAGIC, sizeof(magic))) {
+        if (!r.bytes(magic, sizeof(magic)) ||
+            (memcmp(magic, CACHE_MAGIC, sizeof(magic)) != 0)) {
             g_rejected.fetch_add(1);
             g_misses.fetch_add(1);
             g_validation_misses.fetch_add(1);
@@ -1864,7 +1865,7 @@ KeyStoreCache::load(const std::string &keyring_path,
         const uint8_t *payload = r.cur();
         uint8_t        calc_payload_hash[CACHE_HASH_SIZE] = {};
         if (!sha256(payload, (size_t) payload_size, calc_payload_hash) ||
-            memcmp(calc_payload_hash, payload_hash, sizeof(payload_hash))) {
+            (memcmp(calc_payload_hash, payload_hash, sizeof(payload_hash)) != 0)) {
             g_rejected.fetch_add(1);
             g_misses.fetch_add(1);
             g_validation_misses.fetch_add(1);
@@ -1874,7 +1875,7 @@ KeyStoreCache::load(const std::string &keyring_path,
         uint64_t calc_keyring_size = 0;
         if (!hash_file(keyring_path, calc_keyring_hash, calc_keyring_size) ||
             (calc_keyring_size != keyring_size) ||
-            memcmp(calc_keyring_hash, keyring_hash, sizeof(keyring_hash))) {
+            (memcmp(calc_keyring_hash, keyring_hash, sizeof(keyring_hash)) != 0)) {
             g_misses.fetch_add(1);
             g_validation_misses.fetch_add(1);
             return false;

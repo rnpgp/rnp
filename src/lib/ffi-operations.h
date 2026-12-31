@@ -100,7 +100,7 @@ struct rnp_op_verify_signature_st {
 
 struct rnp_recipient_handle_st {
     rnp_ffi_t        ffi;
-    pgp::KeyID       keyid;
+    pgp::KeyID       keyid{};
     pgp_pubkey_alg_t palg;
 
     rnp_recipient_handle_st() : ffi(NULL), palg(PGP_PKA_NOTHING)

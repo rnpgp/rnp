@@ -69,7 +69,7 @@ class pgp_dilithium_private_key_t {
 
   private:
     rnp::SecureBytes      key_encoded_;
-    dilithium_parameter_e dilithium_param_;
+    dilithium_parameter_e dilithium_param_{};
     bool                  is_initialized_ = false;
 };
 
@@ -104,7 +104,7 @@ class pgp_dilithium_public_key_t {
 
   private:
     std::vector<uint8_t>  key_encoded_;
-    dilithium_parameter_e dilithium_param_;
+    dilithium_parameter_e dilithium_param_{};
     bool                  is_initialized_ = false;
 };
 

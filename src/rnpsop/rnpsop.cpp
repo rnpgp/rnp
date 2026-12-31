@@ -245,8 +245,9 @@ apply_resource_profile(rnp_op_verify_t op)
 
 static bool g_debug = false;
 
+/* printf-style diagnostics; C-compatible varargs are the format API. */
 static void
-warn_msg(const char *fmt, ...)
+warn_msg(const char *fmt, ...) // NOLINT(cert-dcl50-cpp)
 {
     va_list ap;
     va_start(ap, fmt);
@@ -256,8 +257,9 @@ warn_msg(const char *fmt, ...)
     fputc('\n', stderr);
 }
 
+/* printf-style diagnostics; C-compatible varargs are the format API. */
 static void
-debug_msg(const char *fmt, ...)
+debug_msg(const char *fmt, ...) // NOLINT(cert-dcl50-cpp)
 {
     if (!g_debug) {
         return;
