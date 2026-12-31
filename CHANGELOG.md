@@ -81,6 +81,16 @@
   (67). Without the option, locked keys still produce a certificate with a
   warning. Add `rnp_key_validate_material()` and extend Botan key validation to
   check that secret key parameters correspond to the public key. (#2927)
+* Implement the draft 17 certificate management requirements in `rnpsop`:
+  `merge-certs` includes certificates linked by an Identity Equivalence Set
+  (closed transitively over all observed input and command-line certificates),
+  `certify-userid` adds missing User IDs for the keyholder's own certificate
+  without `--no-require-self-sig` and for any certificate with
+  `--no-require-self-sig`, and `extract-cert` skips Persistent Symmetric Keys,
+  rejects all-PSK or empty KEYS input with `BAD_DATA`, and applies
+  `--confirm-key-password` checks to PSK packets. Add
+  `rnp_key_add_uid_packet()` to attach a User ID packet without a
+  self-certification. (#2934, #2935, #2936)
 * Add an optional hardware-in-the-loop CI lane for the OpenPGP card live
   tests (`.github/workflows/smartcard-hitl.yml`): it runs on a self-hosted
   runner with a PC/SC reader and a dedicated OpenPGP card, is opt-in via

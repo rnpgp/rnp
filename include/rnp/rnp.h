@@ -3908,6 +3908,25 @@ RNP_API rnp_result_t rnp_key_add_uid(rnp_key_handle_t key,
                                      uint8_t          key_flags,
                                      bool             primary);
 
+/** Add a User ID packet to a key without a self-certification.
+ *
+ *  Unlike rnp_key_add_uid(), which requires the secret key and adds a
+ *  self-certification, this adds only the User ID packet, so it may be used on
+ *  a public certificate. The new User ID can then be certified with
+ *  rnp_key_certification_create() and rnp_key_signature_sign().
+ *
+ *  @param key primary key handle (public or secret)
+ *  @param uid the User ID to add; must be non-empty and must not already be
+ *         present on the key
+ *  @return RNP_SUCCESS or error code if failed. RNP_ERROR_NULL_POINTER if key
+ *          or uid is NULL. RNP_ERROR_BAD_PARAMETERS if uid is empty, longer
+ *          than the maximum User ID length, already present on the key, or the
+ *          key is a persistent symmetric key. RNP_ERROR_NO_SUITABLE_KEY if the
+ *          handle has no key. RNP_ERROR_BAD_STATE if the key is not a primary
+ *          key, is stored in G10 format, or is a version 2/3 key.
+ */
+RNP_API rnp_result_t rnp_key_add_uid_packet(rnp_key_handle_t key, const char *uid);
+
 /** Add a photo ID (User Attribute packet with an Image Attribute subpacket)
  *  to a key.
  *
