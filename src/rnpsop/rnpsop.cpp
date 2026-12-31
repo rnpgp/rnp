@@ -4306,61 +4306,90 @@ uid_has_valid_selfsig(const std::string &target_fpr, rnp_uid_handle_t uid)
     return false;
 }
 
-static int
-certify_uid_for_target(rnp_key_handle_t   target,
-                       const std::string &target_fpr,
-                       rnp_key_handle_t   certkey,
-                       const std::string &userid,
-                       bool               require_self_sig)
+static bool
+certkey_is_target_owner(rnp_key_handle_t certkey, const std::string &target_fpr)
 {
+    bool is_sub = false;
+    if (!certkey || rnp_key_is_sub(certkey, &is_sub)) {
+        return false;
+    }
+    char *       fpr = NULL;
+    rnp_result_t ret =
+      is_sub ? rnp_key_get_primary_fprint(certkey, &fpr) : rnp_key_get_fprint(certkey, &fpr);
+    if (ret || !fpr) {
+        rnp_buffer_destroy(fpr);
+        return false;
+    }
+    bool self = rnp::str_case_eq(fpr, target_fpr.c_str());
+    rnp_buffer_destroy(fpr);
+    return self;
+}
+
+/* Locate the handle of an existing User ID packet on the target key. The handle
+ * is NULL when the certificate has no matching User ID. */
+static int
+find_target_uid(rnp_key_handle_t target, const std::string &userid, rnp_uid_handle_t &uid)
+{
+    uid = NULL;
     size_t count = 0;
     if (rnp_key_get_uid_count(target, &count)) {
         return SOP_UNSPECIFIED_FAILURE;
     }
     for (size_t idx = 0; idx < count; idx++) {
-        rnp_uid_handle_t uid = NULL;
-        if (rnp_key_get_uid_handle_at(target, idx, &uid) || !uid) {
+        rnp_uid_handle_t cur = NULL;
+        if (rnp_key_get_uid_handle_at(target, idx, &cur) || !cur) {
             continue;
         }
         uint32_t type = 0;
-        if (rnp_uid_get_type(uid, &type) || (type != RNP_USER_ID)) {
-            rnp_uid_handle_destroy(uid);
+        if (rnp_uid_get_type(cur, &type) || (type != RNP_USER_ID)) {
+            rnp_uid_handle_destroy(cur);
             continue;
         }
         void * data = NULL;
         size_t size = 0;
-        if (rnp_uid_get_data(uid, &data, &size) || !data) {
-            rnp_uid_handle_destroy(uid);
+        if (rnp_uid_get_data(cur, &data, &size) || !data) {
+            rnp_uid_handle_destroy(cur);
             continue;
         }
         bool match = (size == userid.size()) && !memcmp(data, userid.data(), size);
         rnp_buffer_destroy(data);
         if (!match) {
-            rnp_uid_handle_destroy(uid);
+            rnp_uid_handle_destroy(cur);
             continue;
         }
-        if (require_self_sig && !uid_has_valid_selfsig(target_fpr, uid)) {
-            rnp_uid_handle_destroy(uid);
-            return SOP_CERT_USERID_NO_MATCH;
-        }
-        RnpSigHandle sig;
-        if (rnp_key_certification_create(certkey, uid, NULL, &sig.sig) || !sig.sig) {
-            rnp_uid_handle_destroy(uid);
-            return SOP_KEY_CANNOT_CERTIFY;
-        }
-        rnp_result_t ret = rnp_key_signature_sign(sig.sig);
-        rnp_uid_handle_destroy(uid);
-        if (ret) {
-            debug_msg("failed to sign certification: %s", rnp_result_to_string(ret));
-            if (ret == RNP_ERROR_BAD_PASSWORD) {
-                return SOP_KEY_IS_PROTECTED;
-            }
-            return SOP_KEY_CANNOT_CERTIFY;
-        }
-        return SOP_OK;
+        uid = cur;
+        break;
     }
-    warn_msg("certificate %s has no matching user id", target_fpr.c_str());
-    return SOP_CERT_USERID_NO_MATCH;
+    return SOP_OK;
+}
+
+static int
+certify_target_uid(rnp_key_handle_t certkey, rnp_uid_handle_t uid)
+{
+    RnpSigHandle sig;
+    if (rnp_key_certification_create(certkey, uid, NULL, &sig.sig) || !sig.sig) {
+        return SOP_KEY_CANNOT_CERTIFY;
+    }
+    rnp_result_t ret = rnp_key_signature_sign(sig.sig);
+    if (ret) {
+        debug_msg("failed to sign certification: %s", rnp_result_to_string(ret));
+        if (ret == RNP_ERROR_BAD_PASSWORD) {
+            return SOP_KEY_IS_PROTECTED;
+        }
+        return SOP_KEY_CANNOT_CERTIFY;
+    }
+    return SOP_OK;
+}
+
+static int
+add_target_uid(rnp_key_handle_t target, const std::string &userid)
+{
+    rnp_result_t ret = rnp_key_add_uid_packet(target, userid.c_str());
+    if (ret) {
+        warn_msg("failed to add user id to certificate: %s", rnp_result_to_string(ret));
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    return SOP_OK;
 }
 
 static int
@@ -4447,14 +4476,51 @@ cmd_certify_userid(int argc, char **argv)
             !target.key) {
             return SOP_UNSPECIFIED_FAILURE;
         }
+        bool target_owner_certifies = false;
         for (const auto &certkey : certkeys) {
-            for (const auto &uid : userids) {
-                err = certify_uid_for_target(
-                  target.key, target_fpr, certkey->key, uid, require_self_sig);
+            if (certkey_is_target_owner(certkey->key, target_fpr)) {
+                target_owner_certifies = true;
+                break;
+            }
+        }
+        for (const auto &userid : userids) {
+            rnp_uid_handle_t uid = NULL;
+            err = find_target_uid(target.key, userid, uid);
+            if (err != SOP_OK) {
+                return err;
+            }
+            if (uid) {
+                if (require_self_sig && !uid_has_valid_selfsig(target_fpr, uid)) {
+                    rnp_uid_handle_destroy(uid);
+                    warn_msg("certificate %s has no matching user id", target_fpr.c_str());
+                    return SOP_CERT_USERID_NO_MATCH;
+                }
+            } else {
+                /* Draft 17, section 5.3.1: a missing User ID may be added when
+                 * the keyholder self-certifies its own certificate (even
+                 * without --no-require-self-sig), or when --no-require-self-sig
+                 * permits a certification without a self-signature. */
+                if (require_self_sig && !target_owner_certifies) {
+                    warn_msg("certificate %s has no matching user id", target_fpr.c_str());
+                    return SOP_CERT_USERID_NO_MATCH;
+                }
+                err = add_target_uid(target.key, userid);
                 if (err != SOP_OK) {
                     return err;
                 }
+                err = find_target_uid(target.key, userid, uid);
+                if ((err != SOP_OK) || !uid) {
+                    return SOP_UNSPECIFIED_FAILURE;
+                }
             }
+            for (const auto &certkey : certkeys) {
+                err = certify_target_uid(certkey->key, uid);
+                if (err != SOP_OK) {
+                    rnp_uid_handle_destroy(uid);
+                    return err;
+                }
+            }
+            rnp_uid_handle_destroy(uid);
         }
     }
     RnpOutput out;
@@ -4783,6 +4849,17 @@ cmd_update_key(int argc, char **argv)
     return write_stdout(updated);
 }
 
+static void
+append_unique_fpr(std::vector<std::string> &fprs, const std::string &fpr)
+{
+    for (const auto &existing : fprs) {
+        if (existing == fpr) {
+            return;
+        }
+    }
+    fprs.push_back(fpr);
+}
+
 static int
 cmd_merge_certs(int argc, char **argv)
 {
@@ -4813,6 +4890,7 @@ cmd_merge_certs(int argc, char **argv)
     if (err != SOP_OK) {
         return err;
     }
+    std::vector<std::string> observed_fprs = input_fprs;
     for (const auto &arg : cert_args) {
         std::vector<uint8_t> blob;
         err = read_input(arg, blob);
@@ -4828,22 +4906,71 @@ cmd_merge_certs(int argc, char **argv)
         if (err != SOP_OK) {
             return err;
         }
+        for (const auto &fpr : fprs) {
+            append_unique_fpr(observed_fprs, fpr);
+        }
+    }
+    /* Draft 17, section 5.2.6: certificates forming an Identity Equivalence Set
+     * with a standard input certificate are included on standard output. The
+     * pairwise bindings are closed transitively over all observed certificates. */
+    const size_t                         observed_count = observed_fprs.size();
+    std::vector<std::unique_ptr<RnpKey>> observed_keys(observed_count);
+    for (size_t i = 0; i < observed_count; i++) {
+        observed_keys[i].reset(new RnpKey());
+        if (rnp_locate_key(
+              ffi.get(), "fingerprint", observed_fprs[i].c_str(), &observed_keys[i]->key) ||
+            !observed_keys[i]->key) {
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+    }
+    std::vector<size_t> parent(observed_count);
+    for (size_t i = 0; i < observed_count; i++) {
+        parent[i] = i;
+    }
+    auto find_root = [&](size_t i) {
+        size_t root = i;
+        while (parent[root] != root) {
+            root = parent[root];
+        }
+        while (parent[i] != i) {
+            size_t next = parent[i];
+            parent[i] = root;
+            i = next;
+        }
+        return root;
+    };
+    for (size_t i = 0; i < observed_count; i++) {
+        for (size_t j = i + 1; j < observed_count; j++) {
+            bool equivalent = false;
+            if (!rnp_key_is_identity_equivalent(
+                  observed_keys[i]->key, observed_keys[j]->key, &equivalent) &&
+                equivalent) {
+                size_t ri = find_root(i);
+                size_t rj = find_root(j);
+                if (ri != rj) {
+                    parent[ri] = rj;
+                }
+            }
+        }
+    }
+    std::vector<bool> root_from_stdin(observed_count, false);
+    for (size_t i = 0; i < input_fprs.size(); i++) {
+        root_from_stdin[find_root(i)] = true;
     }
     RnpOutput out;
     if (rnp_output_to_stdout(&out.out)) {
         return SOP_UNSPECIFIED_FAILURE;
     }
-    for (const auto &fpr : input_fprs) {
-        RnpKey key;
-        if (rnp_locate_key(ffi.get(), "fingerprint", fpr.c_str(), &key.key) || !key.key) {
-            return SOP_UNSPECIFIED_FAILURE;
+    for (size_t i = 0; i < observed_count; i++) {
+        if (!root_from_stdin[find_root(i)]) {
+            continue;
         }
         uint32_t flags = RNP_KEY_EXPORT_PUBLIC | RNP_KEY_EXPORT_SUBKEYS;
         if (armor) {
             flags |= RNP_KEY_EXPORT_ARMORED;
         }
-        if (rnp_key_export(key.key, out.out, flags)) {
-            warn_msg("failed to export certificate %s", fpr.c_str());
+        if (rnp_key_export(observed_keys[i]->key, out.out, flags)) {
+            warn_msg("failed to export certificate %s", observed_fprs[i].c_str());
             return SOP_UNSPECIFIED_FAILURE;
         }
     }
@@ -5118,6 +5245,19 @@ cmd_inline_verify(int argc, char **argv)
     return SOP_OK;
 }
 
+static bool
+key_is_persistent_symmetric(rnp_key_handle_t key)
+{
+    char *alg = NULL;
+    if (rnp_key_get_alg(key, &alg) || !alg) {
+        rnp_buffer_destroy(alg);
+        return false;
+    }
+    bool is_psk = rnp::str_case_eq(alg, RNP_ALGNAME_PERSISTENT_SYMMETRIC);
+    rnp_buffer_destroy(alg);
+    return is_psk;
+}
+
 /* Validate the protection state of one secret key component for extract-cert.
  * With confirm enabled, the component must be password-protected and unlocked by
  * one of the supplied passwords; without it, report whether it is protected. */
@@ -5192,6 +5332,7 @@ cmd_extract_cert(int argc, char **argv)
     if (rnp_output_to_memory(&out.out, 0)) {
         return SOP_UNSPECIFIED_FAILURE;
     }
+    bool have_asymmetric_tsk = false;
     for (size_t i = 0; i < blobs.size(); i++) {
         if (blobs[i].empty()) {
             warn_msg("invalid KEYS input");
@@ -5206,6 +5347,20 @@ cmd_extract_cert(int argc, char **argv)
             RnpKey key;
             if (rnp_locate_key(ffi.get(), "fingerprint", fpr.c_str(), &key.key) || !key.key) {
                 return SOP_UNSPECIFIED_FAILURE;
+            }
+            if (key_is_persistent_symmetric(key.key)) {
+                /* Draft 17, section 5.2.4: no certificate is emitted for a
+                 * Persistent Symmetric Key, but --confirm-key-password still
+                 * applies to its secret-key packet. */
+                if (!confirm_passwords.empty()) {
+                    bool component_protected = false;
+                    err = extract_cert_check_component(
+                      key.key, fpr, confirm_passwords, component_protected);
+                    if (err != SOP_OK) {
+                        return err;
+                    }
+                }
+                continue;
             }
             bool locked = false;
             bool component_protected = false;
@@ -5243,7 +5398,17 @@ cmd_extract_cert(int argc, char **argv)
                 warn_msg("failed to export certificate for key %s", fpr.c_str());
                 return SOP_UNSPECIFIED_FAILURE;
             }
+            bool have_secret = false;
+            if (!rnp_key_have_secret(key.key, &have_secret) && have_secret) {
+                have_asymmetric_tsk = true;
+            }
         }
+    }
+    if (!have_asymmetric_tsk) {
+        /* Every Transferable Secret Key in KEYS is a Persistent Symmetric Key,
+         * or KEYS held no secret key material (draft 17, section 5.2.4). */
+        warn_msg("no asymmetric secret key material found in KEYS input");
+        return SOP_BAD_DATA;
     }
     std::vector<uint8_t> exported;
     if (!output_get_bytes(out.out, exported)) {

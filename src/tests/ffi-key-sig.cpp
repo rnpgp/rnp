@@ -2350,6 +2350,99 @@ TEST_F(rnp_tests, test_ffi_create_key_certification_signature)
     rnp_ffi_destroy(ffi);
 }
 
+TEST_F(rnp_tests, test_ffi_add_uid_packet)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password"));
+    assert_true(import_all_keys(ffi, "data/test_stream_key_load/ecc-p256-sec.asc"));
+    assert_true(import_all_keys(ffi, "data/test_stream_key_load/ecc-25519-sec.asc"));
+    rnp_key_handle_t target = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "userid", "ecc-p256", &target));
+    rnp_key_handle_t signer = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "userid", "ecc-25519", &signer));
+
+    /* argument and duplicate errors */
+    assert_int_equal(rnp_key_add_uid_packet(NULL, "new-uid"), RNP_ERROR_NULL_POINTER);
+    assert_int_equal(rnp_key_add_uid_packet(target, NULL), RNP_ERROR_NULL_POINTER);
+    assert_int_equal(rnp_key_add_uid_packet(target, ""), RNP_ERROR_BAD_PARAMETERS);
+    assert_int_equal(rnp_key_add_uid_packet(target, "ecc-p256"), RNP_ERROR_BAD_PARAMETERS);
+    /* subkeys cannot carry User IDs */
+    rnp_key_handle_t sub = NULL;
+    assert_rnp_success(rnp_key_get_subkey_at(target, 0, &sub));
+    assert_int_equal(rnp_key_add_uid_packet(sub, "new-uid"), RNP_ERROR_BAD_STATE);
+    rnp_key_handle_destroy(sub);
+
+    /* add a User ID packet without a self-certification */
+    const char *new_uid = "ecc-p256-new-uid";
+    size_t      uids = 0;
+    assert_rnp_success(rnp_key_get_uid_count(target, &uids));
+    size_t before = uids;
+    assert_rnp_success(rnp_key_add_uid_packet(target, new_uid));
+    assert_rnp_success(rnp_key_get_uid_count(target, &uids));
+    assert_int_equal(uids, before + 1);
+    assert_int_equal(rnp_key_add_uid_packet(target, new_uid), RNP_ERROR_BAD_PARAMETERS);
+    rnp_uid_handle_t uid = NULL;
+    assert_rnp_success(rnp_key_get_uid_handle_at(target, uids - 1, &uid));
+    bool valid = true;
+    assert_rnp_success(rnp_uid_is_valid(uid, &valid));
+    assert_false(valid);
+
+    /* a third party can certify the new User ID */
+    rnp_signature_handle_t newsig = NULL;
+    assert_rnp_success(rnp_key_certification_create(signer, uid, NULL, &newsig));
+    assert_rnp_success(rnp_key_signature_sign(newsig));
+    assert_rnp_success(rnp_signature_is_valid(newsig, 0));
+    char *type = NULL;
+    assert_rnp_success(rnp_signature_get_type(newsig, &type));
+    assert_string_equal(type, "certification (generic)");
+    rnp_buffer_destroy(type);
+    rnp_signature_handle_destroy(newsig);
+
+    /* the keyholder can self-certify the new User ID */
+    rnp_signature_handle_t selfsig = NULL;
+    assert_rnp_success(rnp_key_certification_create(target, uid, NULL, &selfsig));
+    assert_rnp_success(rnp_key_signature_sign(selfsig));
+    assert_rnp_success(rnp_signature_is_valid(selfsig, 0));
+    assert_rnp_success(rnp_signature_get_type(selfsig, &type));
+    assert_string_equal(type, "certification (positive)");
+    rnp_buffer_destroy(type);
+    rnp_signature_handle_destroy(selfsig);
+    assert_rnp_success(rnp_uid_is_valid(uid, &valid));
+    assert_true(valid);
+    rnp_uid_handle_destroy(uid);
+
+    /* the User ID and its certifications survive an export/import round trip */
+    auto keydata = export_key(target, true);
+    rnp_key_handle_destroy(target);
+    rnp_key_handle_destroy(signer);
+    rnp_ffi_t newffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&newffi, "GPG", "GPG"));
+    assert_true(import_all_keys(newffi, keydata.data(), keydata.size()));
+    assert_rnp_success(rnp_locate_key(newffi, "userid", new_uid, &target));
+    assert_rnp_success(rnp_key_get_uid_count(target, &uids));
+    assert_int_equal(uids, before + 1);
+    rnp_key_handle_destroy(target);
+    rnp_ffi_destroy(newffi);
+    rnp_ffi_destroy(ffi);
+
+    /* public-only keys can carry a bare User ID packet as well */
+    rnp_ffi_t pubffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&pubffi, "GPG", "GPG"));
+    assert_true(import_all_keys(pubffi, "data/test_stream_key_load/ecc-p256-pub.asc"));
+    assert_rnp_success(rnp_locate_key(pubffi, "userid", "ecc-p256", &target));
+    assert_rnp_success(rnp_key_add_uid_packet(target, new_uid));
+    assert_rnp_success(rnp_key_get_uid_count(target, &uids));
+    assert_int_equal(uids, before + 1);
+    char *uidstr = NULL;
+    assert_rnp_success(rnp_key_get_uid_at(target, uids - 1, &uidstr));
+    assert_string_equal(uidstr, new_uid);
+    rnp_buffer_destroy(uidstr);
+    rnp_key_handle_destroy(target);
+    rnp_ffi_destroy(pubffi);
+}
+
 TEST_F(rnp_tests, test_ffi_key_self_certification_features)
 {
     rnp_ffi_t ffi = NULL;

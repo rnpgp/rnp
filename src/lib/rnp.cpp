@@ -8311,6 +8311,61 @@ key_get_uid_at(rnp::Key *key, size_t idx, char **uid)
 }
 
 rnp_result_t
+rnp_key_add_uid_packet(rnp_key_handle_t handle, const char *uid)
+try {
+    if (!handle || !uid) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    size_t uidlen = strlen(uid);
+    if (!uidlen || (uidlen > MAX_ID_LENGTH)) {
+        FFI_LOG(handle->ffi, "Invalid UserID length");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    auto *key = get_key_prefer_public(handle);
+    if (!key) {
+        return RNP_ERROR_NO_SUITABLE_KEY;
+    }
+    /* Resolve the secret-key counterpart as well, so that both keyrings stay in
+     * sync if the handle was created before the secret key was loaded. */
+    (void) get_key_require_secret(handle);
+    if (!key->is_primary()) {
+        FFI_LOG(handle->ffi, "cannot add a userid to a subkey");
+        return RNP_ERROR_BAD_STATE;
+    }
+    if (key->format == rnp::KeyFormat::G10) {
+        FFI_LOG(handle->ffi, "Unsupported key store type");
+        return RNP_ERROR_BAD_STATE;
+    }
+    if (key->pkt().version < PGP_V4) {
+        FFI_LOG(handle->ffi, "adding a userid to V2/V3 key is not supported");
+        return RNP_ERROR_BAD_STATE;
+    }
+    if (key->alg() == PGP_PKA_PERSISTENT_SYMMETRIC) {
+        FFI_LOG(handle->ffi, "cannot add a userid to a persistent symmetric key");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    pgp_transferable_userid_t tuid;
+    tuid.uid.tag = PGP_PKT_USER_ID;
+    tuid.uid.uid.assign(uid, uid + uidlen);
+    /* Key::has_uid() only considers valid (self-signed) User IDs, while a bare
+     * User ID packet added here remains invalid until it is certified. */
+    if (key->uid_idx(tuid.uid) != rnp::UserID::None) {
+        FFI_LOG(handle->ffi, "key already has this userid");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    if (handle->pub && (handle->pub->uid_idx(tuid.uid) == rnp::UserID::None)) {
+        handle->pub->add_uid(tuid);
+        handle->pub->refresh_data(handle->ffi->context);
+    }
+    if (handle->sec && (handle->sec->uid_idx(tuid.uid) == rnp::UserID::None)) {
+        handle->sec->add_uid(tuid);
+        handle->sec->refresh_data(handle->ffi->context);
+    }
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
 rnp_key_add_uid(rnp_key_handle_t handle,
                 const char *     uid,
                 const char *     hash,

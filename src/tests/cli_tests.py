@@ -9100,6 +9100,82 @@ class RnpSop(unittest.TestCase):
             ['certify-userid', '--userid=' + self.UID1, alice_cert], alice_data)
         self.assertEqual(ret, 41)
 
+    def test_certify_userid_add_uid(self):
+        alice_cert = self.write_keyfile('cua.alice.cert', self.UID1)
+        alice_tsk = self.write_keyfile('cua.alice.tsk', self.UID1, secret=True)
+        bob_tsk = self.write_keyfile('cua.bob.tsk', self.UID2, secret=True)
+        pw = reg_workfiles('cua', '.pw')[0]
+        write_fixture_file(pw)
+        alice_data = read_file_bytes(alice_cert)
+        new_uid = 'Alice New <alice.new@rnp>'
+        third_uid = 'Alice Third <alice.third@rnp>'
+        # the keyholder can self-certify a new User ID without --no-require-self-sig
+        ret, out, err = self.sop_run_bytes(
+            ['certify-userid', '--userid=' + new_uid, '--with-key-password=' + pw,
+             alice_tsk], alice_data)
+        self.assertEqual(ret, 0, err)
+        self_path = os.path.join(WORKDIR, 'cua.self.cert')
+        with open(self_path, 'wb') as f:
+            f.write(out)
+        # the new User ID is valid and self-signed; the original is preserved
+        for uid in [new_uid, self.UID1]:
+            ret, _, err = self.sop_run(['validate-userid', '--', uid, self_path], out)
+            self.assertEqual(ret, 0, err)
+        ret, lp, err = run_proc(RNP, ['--homedir', RNPDIR, '--list-packets', self_path])
+        self.assertEqual(ret, 0, err)
+        self.assertIn(new_uid, lp)
+        self.assertIn(self.UID1, lp)
+        # the draft example updates the secret key through update-key --merge-certs
+        ret, upd, err = self.sop_run_bytes(
+            ['update-key', '--merge-certs', self_path], read_file_bytes(alice_tsk))
+        self.assertEqual(ret, 0, err)
+        updated = os.path.join(WORKDIR, 'cua.updated.tsk')
+        with open(updated, 'wb') as f:
+            f.write(upd)
+        ret, upd_cert, err = self.sop_run(['extract-cert', updated])
+        self.assertEqual(ret, 0, err)
+        upd_cert_path = os.path.join(WORKDIR, 'cua.updated.cert')
+        with open(upd_cert_path, 'w') as f:
+            f.write(upd_cert)
+        ret, _, err = self.sop_run(['validate-userid', '--', new_uid, upd_cert_path],
+                                   upd_cert)
+        self.assertEqual(ret, 0, err)
+        # a locked keyholder key still fails with KEY_IS_PROTECTED
+        ret, out, err = self.sop_run_bytes(
+            ['certify-userid', '--userid=' + new_uid, alice_tsk], alice_data)
+        self.assertEqual(ret, 67)
+        self.assertEqual(out, b'')
+        # a third party cannot add a missing User ID without --no-require-self-sig
+        ret, out, err = self.sop_run_bytes(
+            ['certify-userid', '--userid=' + third_uid, '--with-key-password=' + pw,
+             bob_tsk], alice_data)
+        self.assertEqual(ret, 107)
+        self.assertEqual(out, b'')
+        # with --no-require-self-sig the third party adds the missing User ID and
+        # certifies it directly, without any self-signature on the new User ID
+        ret, out, err = self.sop_run_bytes(
+            ['certify-userid', '--no-require-self-sig', '--userid=' + third_uid,
+             '--with-key-password=' + pw, bob_tsk], alice_data)
+        self.assertEqual(ret, 0, err)
+        third_path = os.path.join(WORKDIR, 'cua.third.cert')
+        with open(third_path, 'wb') as f:
+            f.write(out)
+        ret, lp, err = run_proc(RNP, ['--homedir', RNPDIR, '--list-packets', third_path])
+        self.assertEqual(ret, 0, err)
+        self.assertIn(third_uid, lp)
+        self.assertIn('Generic User ID certification', lp)
+        # --no-require-self-sig on the keyholder's own certificate also works
+        ret, out, err = self.sop_run_bytes(
+            ['certify-userid', '--no-require-self-sig', '--userid=' + new_uid,
+             '--with-key-password=' + pw, alice_tsk], alice_data)
+        self.assertEqual(ret, 0, err)
+        self_path2 = os.path.join(WORKDIR, 'cua.self2.cert')
+        with open(self_path2, 'wb') as f:
+            f.write(out)
+        for uid in [new_uid, self.UID1]:
+            ret, _, err = self.sop_run(['validate-userid', '--', uid, self_path2], out)
+            self.assertEqual(ret, 0, err)
+
     def test_merge_certs(self):
         alice_cert = self.write_keyfile('mrg.alice.cert', self.UID1)
         bob_cert = self.write_keyfile('mrg.bob.cert', self.UID2)
@@ -9146,6 +9222,47 @@ class RnpSop(unittest.TestCase):
         self.assertEqual(ret, 41)
         ret, _, _ = self.sop_run_bytes(['merge-certs'], read_file_bytes(bob_tsk))
         self.assertEqual(ret, 41)
+
+    def test_merge_certs_equivalence(self):
+        if not RNP_CRYPTO_REFRESH:
+            self.skipTest('No crypto-refresh support')
+        targets = data_path('rnpsop/equiv_targets.asc')
+        david = data_path('rnpsop/equiv_david.asc')
+        alice = data_path('rnpsop/equiv_alice.asc')
+        bob_cert = self.write_keyfile('mrg.eq.bob.cert', self.UID2)
+        david_data = read_file_bytes(david)
+        targets_data = read_file_bytes(targets)
+        alice_data = read_file_bytes(alice)
+        # one member of an Identity Equivalence Set on standard input includes
+        # the linked member named on the command line
+        ret, out, err = self.sop_run_bytes(['merge-certs', targets], david_data)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(out.count(b'BEGIN PGP PUBLIC KEY BLOCK'), 2)
+        # and the set is included regardless of which member is on standard input
+        ret, out2, err = self.sop_run_bytes(['merge-certs', david], targets_data)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(out2.count(b'BEGIN PGP PUBLIC KEY BLOCK'), 2)
+        # transitive closure: Alice is equivalent to David, David to Bob, while
+        # Alice and Bob are not directly equivalent; all three are emitted
+        ret, out3, err = self.sop_run_bytes(['merge-certs', targets], alice_data)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(out3.count(b'BEGIN PGP PUBLIC KEY BLOCK'), 3)
+        out3_path = os.path.join(WORKDIR, 'mrg.eq.set.cert')
+        with open(out3_path, 'wb') as f:
+            f.write(out3)
+        ret, lp, err = run_proc(RNP, ['--homedir', RNPDIR, '--list-packets', out3_path])
+        self.assertEqual(ret, 0, err)
+        for uid in ['Alice Lovelace <alice@openpgp.example>',
+                    'Bob Babbage <bob@openpgp.example>',
+                    'David Deluxe <david@openpgp.example>']:
+            self.assertIn(uid, lp)
+        # unrelated command-line certificates are still ignored
+        ret, out4, err = self.sop_run_bytes(['merge-certs', bob_cert], david_data)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(out4.count(b'BEGIN PGP PUBLIC KEY BLOCK'), 1)
+        ret, out5, err = self.sop_run_bytes(['merge-certs', targets, bob_cert], david_data)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(out5.count(b'BEGIN PGP PUBLIC KEY BLOCK'), 2)
 
     def test_update_key(self):
         # weak self-signatures (SHA1) are upgraded to SHA256
@@ -10091,6 +10208,85 @@ class RnpSop(unittest.TestCase):
             ['extract-cert', '--confirm-key-password=@ENV:CERT_PW'], locked + other_tsk,
             extra_env={'CERT_PW': 'extractpass'})
         self.assertEqual(ret, 68)
+        self.assertEqual(out, b'')
+
+    def test_extract_cert_persistent_symmetric(self):
+        if not (RNP_CRYPTO_REFRESH and RNP_PERSISTENT_SYMMETRIC_KEYS):
+            self.skipTest('No persistent symmetric keys support')
+        psk_path = data_path('rnpsop/psk_draft_a1.asc')
+        psk = read_file_bytes(psk_path)
+        # empty and all-PSK KEYS inputs fail with BAD_DATA and emit nothing
+        ret, out, err = self.sop_run_bytes(['extract-cert'], b'')
+        self.assertEqual(ret, 41)
+        self.assertEqual(out, b'')
+        ret, out, err = self.sop_run_bytes(['extract-cert'], psk)
+        self.assertEqual(ret, 41)
+        self.assertEqual(out, b'')
+        ret, out, err = self.sop_run_bytes(['extract-cert', psk_path])
+        self.assertEqual(ret, 41)
+        self.assertEqual(out, b'')
+        # mixed inputs emit a certificate only for the asymmetric key
+        ret, tsk, err = self.sop_run_bytes(
+            ['generate-key', 'Extract Async <extract.async@rnp>'])
+        self.assertEqual(ret, 0, err)
+        for data in [psk + tsk, tsk + psk]:
+            ret, out, err = self.sop_run_bytes(['extract-cert'], data)
+            self.assertEqual(ret, 0, err)
+            self.assertEqual(out.count(b'-----BEGIN PGP PUBLIC KEY BLOCK-----'), 1)
+            self.assertNotIn(b'PRIVATE KEY BLOCK', out)
+        # --confirm-key-password checks the PSK packet as well: an unlocked PSK
+        # fails with KEY_IS_NOT_PROTECTED even when the other key is confirmed
+        ret, locked_tsk, err = self.sop_run_bytes(
+            ['change-key-password', '--new-key-password=@ENV:PSK_PW'], tsk,
+            extra_env={'PSK_PW': 'pskpass'})
+        self.assertEqual(ret, 0, err)
+        ret, out, err = self.sop_run_bytes(
+            ['extract-cert', '--confirm-key-password=@ENV:PSK_PW'], psk + locked_tsk,
+            extra_env={'PSK_PW': 'pskpass'})
+        self.assertEqual(ret, 68)
+        self.assertEqual(out, b'')
+        # lock the PSK with AEAD protection as well
+        ret, locked_psk, err = self.sop_run_bytes(
+            ['change-key-password', '--new-key-password=@ENV:PSK_PW'], psk,
+            extra_env={'PSK_PW': 'pskpass'})
+        self.assertEqual(ret, 0, err)
+        self.assertIn(b'-----BEGIN PGP PRIVATE KEY BLOCK-----', locked_psk)
+        # all-PSK locked input fails BAD_DATA once the password is confirmed
+        ret, out, err = self.sop_run_bytes(
+            ['extract-cert', '--confirm-key-password=@ENV:PSK_PW'], locked_psk,
+            extra_env={'PSK_PW': 'pskpass'})
+        self.assertEqual(ret, 41)
+        self.assertEqual(out, b'')
+        # wrong password for the locked PSK fails KEY_IS_PROTECTED
+        ret, out, err = self.sop_run_bytes(
+            ['extract-cert', '--confirm-key-password=@ENV:PSK_PW'], locked_psk,
+            extra_env={'PSK_PW': 'wrong'})
+        self.assertEqual(ret, 67)
+        self.assertEqual(out, b'')
+        # locked PSK and asymmetric key: confirmed output contains only the
+        # asymmetric certificate; a wrong password fails with nothing emitted
+        ret, out, err = self.sop_run_bytes(
+            ['extract-cert', '--confirm-key-password=@ENV:PSK_PW'],
+            locked_psk + locked_tsk, extra_env={'PSK_PW': 'pskpass'})
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(out.count(b'-----BEGIN PGP PUBLIC KEY BLOCK-----'), 1)
+        self.assertNotIn(b'PRIVATE KEY BLOCK', out)
+        ret, out, err = self.sop_run_bytes(
+            ['extract-cert', '--confirm-key-password=@ENV:PSK_PW'],
+            locked_psk + locked_tsk, extra_env={'PSK_PW': 'wrong'})
+        self.assertEqual(ret, 67)
+        self.assertEqual(out, b'')
+        # without confirmation the locked PSK is skipped and the asymmetric key
+        # certificate is still emitted with the locked-key warning
+        ret, out, err = self.sop_run_bytes(['extract-cert'], locked_psk + locked_tsk)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(out.count(b'-----BEGIN PGP PUBLIC KEY BLOCK-----'), 1)
+        self.assertIn('not verified with a password', err)
+        # public keys are not secret key material; PSK-only is still BAD_DATA
+        ret, out, err = self.sop_run_bytes(
+            ['extract-cert'], locked_psk + read_file_bytes(self.write_keyfile(
+                'ext.psk.cert', self.UID1)))
+        self.assertEqual(ret, 41)
         self.assertEqual(out, b'')
 
     def test_special_designators(self):
