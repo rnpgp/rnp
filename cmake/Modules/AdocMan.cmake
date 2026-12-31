@@ -184,6 +184,18 @@ function(add_adoc_man SRC COMPONENT_VERSION)
   # packagers don't need asciidoctor installed (#2395).
   set(MAN_CACHE "${PROJECT_SOURCE_DIR}/docs/man/${FILE_NAME_WE}.${MAN_NUM}")
 
+  # Included fragments (such as rnp-options.adoc, generated from the shared
+  # CLI option definitions) are inputs of the rendered page as well, so
+  # changing a fragment must rebuild the man page.
+  file(READ ${SRC} ADOC_INCLUDES)
+  get_filename_component(SRC_DIR ${SRC} DIRECTORY)
+  string(REGEX MATCHALL "include::[A-Za-z0-9_./-]+\\[\\]" ADOC_INCLUDE_LINES "${ADOC_INCLUDES}")
+  set(ADOC_INCLUDE_FILES "")
+  foreach(line IN LISTS ADOC_INCLUDE_LINES)
+    string(REGEX REPLACE "^include::([A-Za-z0-9_./-]+)\\[\\]$" "\\1" inc "${line}")
+    list(APPEND ADOC_INCLUDE_FILES "${SRC_DIR}/${inc}")
+  endforeach()
+
   if("${ADOC_BACKEND}" STREQUAL "asciidoctor")
     add_custom_command(
       OUTPUT ${DST}
@@ -191,7 +203,7 @@ function(add_adoc_man SRC COMPONENT_VERSION)
       # but classic asciidoc treats anything after the first non-option
       # argument as additional input files ("Too many arguments").
       COMMAND ${ADOCCOMMAND_PATH} -b manpage -a component-version=${COMPONENT_VERSION} -o ${DST} ${SRC}
-      DEPENDS ${SRC}
+      DEPENDS ${SRC} ${ADOC_INCLUDE_FILES}
       WORKING_DIRECTORY ${PROJECT_BINARY_DIR}
       COMMENT "Generating man page ${SUBDIR_PATH_DIRECTORY}/${SUBDIR_PATH_NAME_WLE}"
       VERBATIM
@@ -220,7 +232,7 @@ function(add_adoc_man SRC COMPONENT_VERSION)
       COMMAND ${ADOC_ASCIIDOC_PATH} -b docbook -d manpage -a component-version=${COMPONENT_VERSION} -o ${ADOC_XML} ${SRC}
       COMMAND ${ADOC_XSLTPROC_PATH} --nonet ${ADOC_MANPAGE_XSL} ${ADOC_XML}
       COMMAND ${CMAKE_COMMAND} -E remove ${ADOC_XML}
-      DEPENDS ${SRC} ${ADOC_MANPAGE_XSL}
+      DEPENDS ${SRC} ${ADOC_INCLUDE_FILES} ${ADOC_MANPAGE_XSL}
       WORKING_DIRECTORY ${DST_DIR}
       COMMENT "Generating man page ${SUBDIR_PATH_DIRECTORY}/${SUBDIR_PATH_NAME_WLE} (asciidoc backend)"
       VERBATIM

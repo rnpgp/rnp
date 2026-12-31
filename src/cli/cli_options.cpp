@@ -137,6 +137,17 @@ with_nonempty(OptionSpec spec)
     return spec;
 }
 
+/* The man page fragments are rendered by both asciidoctor and asciidoc-py
+ * (see ci/check-man-pages.sh). asciidoc-py converts paired single quotes to
+ * typographic quotes, so wording that must stay verbatim in the man page is
+ * written with AsciiDoc markup that both toolchains render identically. */
+OptionSpec
+with_man_text(OptionSpec spec, const char *man_text)
+{
+    spec.man_text = man_text;
+    return spec;
+}
+
 uint64_t
 sop_bits(std::initializer_list<SopCommandBit> commands)
 {
@@ -760,16 +771,18 @@ build_rnp_options()
                             2,
                             "Sign the operation receipt with the specified key."));
     t.push_back(
-      with_default(with_error(make_option(App::Rnp,
-                                          RNP_OPT_NUMTRIES,
-                                          "numtries",
-                                          '\0',
-                                          Arity::Required,
-                                          ValueKind::PasswordAttempts,
-                                          "num|unlimited",
-                                          options,
-                                          2,
-                                          "Number of password attempts, or 'unlimited'."),
+      with_default(with_error(with_man_text(make_option(App::Rnp,
+                                                        RNP_OPT_NUMTRIES,
+                                                        "numtries",
+                                                        '\0',
+                                                        Arity::Required,
+                                                        ValueKind::PasswordAttempts,
+                                                        "num|unlimited",
+                                                        options,
+                                                        2,
+                                                        "Number of password attempts, or "
+                                                        "'unlimited'."),
+                                            "Number of password attempts, or `unlimited`."),
                               "Incorrect value for --numtries option: %s"),
                    "3"));
     t.push_back(with_error(make_option(App::Rnp,
@@ -902,18 +915,21 @@ build_rnp_options()
                   options,
                   2,
                   "Skip keys/signatures which fail to parse during keyring loading."));
-    t.push_back(with_nonempty(make_option(App::Rnp,
-                                          RNP_OPT_SECURITY_PROFILE,
-                                          "security-profile",
-                                          '\0',
-                                          Arity::Required,
-                                          ValueKind::String,
-                                          "preset",
-                                          options,
-                                          2,
-                                          "Apply a named security policy preset: classical, "
-                                          "hybrid, pq-only, no-pq, fips, or a '+' composition "
-                                          "such as default+no-pq.")));
+    t.push_back(with_nonempty(with_man_text(
+      make_option(App::Rnp,
+                  RNP_OPT_SECURITY_PROFILE,
+                  "security-profile",
+                  '\0',
+                  Arity::Required,
+                  ValueKind::String,
+                  "preset",
+                  options,
+                  2,
+                  "Apply a named security policy preset: classical, "
+                  "hybrid, pq-only, no-pq, fips, or a '+' composition "
+                  "such as default+no-pq."),
+      "Apply a named security policy preset: classical, hybrid, pq-only, no-pq, fips, "
+      "or a `+` composition such as default+no-pq.")));
     t.push_back(with_nonempty(make_option(App::Rnp,
                                           RNP_OPT_POLICY_FILE,
                                           "policy-file",

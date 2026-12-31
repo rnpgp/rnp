@@ -200,6 +200,29 @@ TEST_F(rnp_tests, test_cli_option_definition_table)
                   cli::render_man_options(cli::App::Rnpsop));
     }
 
+    /* The man page sources are rendered with both asciidoctor and asciidoc-py
+     * (ci/check-man-pages.sh). asciidoc-py turns paired single quotes into
+     * typographic quotes while asciidoctor keeps them literal, so the man
+     * fragments must not contain paired single quotes. */
+    for (auto app : {cli::App::Rnp, cli::App::Rnpkeys, cli::App::Rnpsop}) {
+        std::string man = cli::render_man_options(app);
+        size_t      pos = 0;
+        while (pos < man.size()) {
+            size_t      end = man.find('\n', pos);
+            std::string line =
+              man.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+            size_t first = line.find('\'');
+            if (first != std::string::npos) {
+                EXPECT_EQ(line.find('\'', first + 1), std::string::npos)
+                  << "paired single quotes in man fragment: " << line;
+            }
+            if (end == std::string::npos) {
+                break;
+            }
+            pos = end + 1;
+        }
+    }
+
     std::string rnp_man = read_text_file(source_dir + "/src/rnp/rnp.1.adoc");
     std::string rnpkeys_man = read_text_file(source_dir + "/src/rnpkeys/rnpkeys.1.adoc");
     EXPECT_NE(rnp_man.find("include::rnp-options.adoc[]"), std::string::npos);

@@ -164,7 +164,7 @@ Write a signed operation receipt (JSON plus .sig) to file.
 Sign the operation receipt with the specified key.
 
 *--numtries* num|unlimited:::
-Number of password attempts, or 'unlimited'.
+Number of password attempts, or `unlimited`.
 
 *--s2k-iterations* num:::
 Set the number of iterations for the S2K process.
@@ -203,7 +203,7 @@ Force operation (for example, writing a for-your-eyes-only message to a file).
 Skip keys/signatures which fail to parse during keyring loading.
 
 *--security-profile* preset:::
-Apply a named security policy preset: classical, hybrid, pq-only, no-pq, fips, or a '+' composition such as default+no-pq.
+Apply a named security policy preset: classical, hybrid, pq-only, no-pq, fips, or a `+` composition such as default+no-pq.
 
 *--policy-file* file:::
 Load additional security rules from a JSON policy file.
