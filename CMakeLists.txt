@@ -498,7 +498,6 @@ add_subdirectory(src/rnpsop)
 add_executable(rnp-cli-docgen
   src/cli/cli_docgen.cpp
   src/cli/cli_options.cpp
-  $<TARGET_OBJECTS:rnp-common>
 )
 target_include_directories(rnp-cli-docgen
   PRIVATE
@@ -511,8 +510,11 @@ target_include_directories(rnp-cli-docgen
 target_link_libraries(rnp-cli-docgen PRIVATE librnp)
 if(BUILD_SHARED_LIBS)
   # Internal librnp symbols are hidden from the shared library, so compile the
-  # registry directly into the generator, as the rnp CLI does.
-  target_sources(rnp-cli-docgen PRIVATE src/lib/crypto/alg_registry.cpp)
+  # common objects and the registry directly into the generator, as the rnp
+  # CLI does. Static builds get both from librnp.a; adding the objects there
+  # as well would define them twice and break lld-link.
+  target_sources(rnp-cli-docgen PRIVATE src/lib/crypto/alg_registry.cpp
+                                         $<TARGET_OBJECTS:rnp-common>)
 endif()
 
 # Capability-matrix and CBOM generators (issues #2645 / #2646).
