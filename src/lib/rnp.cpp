@@ -2526,6 +2526,21 @@ key_needs_conversion(const rnp::Key *key, const rnp::KeyStore *store)
     return key_format != store_format;
 }
 
+/* Copy preserved raw packets (from a permissive load) to the target key store.
+ * Non-secret groups go to the public keyring, secret groups to the secret keyring. */
+static void
+copy_store_raw_packets(rnp::KeyStore &      dest,
+                       const rnp::KeyStore &src,
+                       bool                 public_keys,
+                       bool                 secret_keys)
+{
+    for (const auto &rp : src.raw_packets) {
+        if (rp.secret ? secret_keys : public_keys) {
+            dest.raw_packets.push_back(rp);
+        }
+    }
+}
+
 static rnp_result_t
 do_load_keys(rnp_ffi_t      ffi,
              rnp_input_t    input,
@@ -2635,6 +2650,11 @@ do_load_keys(rnp_ffi_t      ffi,
             return RNP_ERROR_GENERIC;
         }
     }
+    /* keep raw packets preserved during a permissive load */
+    bool want_pub = (key_type == KEY_TYPE_PUBLIC) || (key_type == KEY_TYPE_ANY);
+    bool want_sec = (key_type == KEY_TYPE_SECRET) || (key_type == KEY_TYPE_ANY);
+    copy_store_raw_packets(*ffi->pubring, *tmp_store, want_pub, false);
+    copy_store_raw_packets(*ffi->secring, *tmp_store, false, want_sec);
     // success, even if we didn't actually load any
     return RNP_SUCCESS;
 }
@@ -2873,6 +2893,9 @@ try {
         }
         importres.add(&key, pub_status, sec_status);
     }
+    /* keep raw packets preserved during a permissive load */
+    copy_store_raw_packets(*ffi->pubring, tmp_store, pub || sec, false);
+    copy_store_raw_packets(*ffi->secring, tmp_store, false, sec);
     if (!results) {
         return RNP_SUCCESS;
     }
@@ -2987,6 +3010,9 @@ copy_store_keys(rnp_ffi_t ffi, rnp::KeyStore *dest, rnp::KeyStore *src)
             FFI_LOG(ffi, "failed to add key to the store");
             return false;
         }
+    }
+    for (const auto &rp : src->raw_packets) {
+        dest->raw_packets.push_back(rp);
     }
     return true;
 }

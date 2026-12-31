@@ -39,29 +39,43 @@ RawPacket::RawPacket(const uint8_t *data, size_t len, pgp_pkt_type_t atag) : tag
 
 RawPacket::RawPacket(const pgp::pkt::Signature &sig)
 {
-    std::vector<uint8_t> bytes = sig.write();
-    data_.assign(bytes.begin(), bytes.end());
+    if (sig.has_raw()) {
+        const auto &raw = sig.raw_packet();
+        data_.assign(raw.begin(), raw.end());
+    } else {
+        std::vector<uint8_t> bytes = sig.write();
+        data_.assign(bytes.begin(), bytes.end());
+    }
     tag_ = PGP_PKT_SIGNATURE;
 }
 
 RawPacket::RawPacket(pgp_key_pkt_t &key)
 {
-    /* the packet may contain the secret key fields in the clear, so the temporary buffer
-     * must be wiped as well */
-    rnp::MemoryDest dst;
-    dst.set_secure(true);
-    key.write(dst.dst());
-    const uint8_t *mem = static_cast<const uint8_t *>(dst.memory());
-    data_.assign(mem, mem + dst.writeb());
+    if (key.has_raw()) {
+        const auto &raw = key.raw_packet;
+        data_.assign(raw.begin(), raw.end());
+    } else {
+        /* the packet may contain the secret key fields in the clear, so the temporary
+         * buffer must be wiped as well */
+        rnp::MemoryDest dst;
+        dst.set_secure(true);
+        key.write(dst.dst());
+        const uint8_t *mem = static_cast<const uint8_t *>(dst.memory());
+        data_.assign(mem, mem + dst.writeb());
+    }
     tag_ = key.tag;
 }
 
 RawPacket::RawPacket(const pgp_userid_pkt_t &uid)
 {
-    rnp::MemoryDest dst;
-    uid.write(dst.dst());
-    const uint8_t *mem = static_cast<const uint8_t *>(dst.memory());
-    data_.assign(mem, mem + dst.writeb());
+    if (!uid.raw_packet.empty()) {
+        data_.assign(uid.raw_packet.begin(), uid.raw_packet.end());
+    } else {
+        rnp::MemoryDest dst;
+        uid.write(dst.dst());
+        const uint8_t *mem = static_cast<const uint8_t *>(dst.memory());
+        data_.assign(mem, mem + dst.writeb());
+    }
     tag_ = uid.tag;
 }
 

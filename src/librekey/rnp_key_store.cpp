@@ -217,6 +217,7 @@ KeyStore::clear()
     keybyfp.clear();
     keys.clear();
     blobs.clear();
+    raw_packets.clear();
 }
 
 size_t

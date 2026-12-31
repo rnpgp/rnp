@@ -228,6 +228,10 @@ Key::write_sec_rawpkt(pgp_key_pkt_t &seckey, const std::string &password, Securi
 {
     // encrypt+write the key in the appropriate format
     try {
+        /* the packet is being rewritten, so any raw bytes captured when reading it are no
+         * longer valid */
+        seckey.clear_raw();
+        pkt_.clear_raw();
         /* with an empty password the secret key fields are written in the clear, so the
          * buffer must be wiped on release */
         MemoryDest memdst;
@@ -252,6 +256,13 @@ Key::write_sec_rawpkt(pgp_key_pkt_t &seckey, const std::string &password, Securi
         }
 
         rawpkt_ = RawPacket((uint8_t *) memdst.memory(), memdst.writeb(), type());
+        if ((format == KeyFormat::GPG) || (format == KeyFormat::KBX)) {
+            /* keep the parsed packet and the key's raw packet in sync */
+            pkt_.set_raw_packet((uint8_t *) memdst.memory(), memdst.writeb());
+            seckey.set_raw_packet((uint8_t *) memdst.memory(), memdst.writeb());
+        } else {
+            pkt_.clear_raw();
+        }
         return true;
     } catch (const std::exception &e) {
         RNP_LOG("%s", e.what());
@@ -703,6 +714,12 @@ Key::Key(const Key &src, bool pubonly)
         pkt_ = src.pkt_;
         rawpkt_ = src.rawpkt_;
     }
+    for (const auto &rp : src.raw_extra_) {
+        if (pubonly && is_secret_key_pkt(rp.tag())) {
+            continue;
+        }
+        raw_extra_.push_back(rp);
+    }
 
     uids_ = src.uids_;
     sigs_ = src.sigs_;
@@ -728,6 +745,11 @@ Key::Key(const pgp_transferable_key_t &src) : Key(src.key)
     for (auto &uid : src.userids) {
         add_uid(uid);
     }
+
+    /* keep the raw packets that could not be parsed */
+    for (const auto &rp : src.raw_packets) {
+        raw_extra_.emplace_back(rp.data.data(), rp.data.size(), rp.tag);
+    }
 }
 
 Key::Key(const pgp_transferable_subkey_t &src, Key *primary) : Key(src.subkey)
@@ -735,6 +757,11 @@ Key::Key(const pgp_transferable_subkey_t &src, Key *primary) : Key(src.subkey)
     /* add subkey binding signatures */
     for (auto &sig : src.signatures) {
         add_sig(sig);
+    }
+
+    /* keep the raw packets that could not be parsed */
+    for (const auto &rp : src.raw_packets) {
+        raw_extra_.emplace_back(rp.data.data(), rp.data.size(), rp.tag);
     }
 
     /* setup key grips if primary is available */
@@ -1800,7 +1827,7 @@ Key::rawpkt_count() const
     if (format == KeyFormat::G10) {
         return 1;
     }
-    return 1 + uid_count() + sig_count();
+    return 1 + uid_count() + sig_count() + raw_extra_.size();
 }
 
 RawPacket &
@@ -1819,6 +1846,12 @@ void
 Key::set_rawpkt(const RawPacket &src)
 {
     rawpkt_ = src;
+}
+
+void
+Key::add_raw_extra(const RawPacket &pkt)
+{
+    raw_extra_.push_back(pkt);
 }
 
 bool
@@ -2033,6 +2066,14 @@ Key::write(pgp_dest_t &dst, bool public_primary) const
             get_sig(uid.get_sig(idx)).raw.write(dst);
         }
     }
+
+    /* write preserved raw packets which could not be parsed */
+    for (const auto &pkt : raw_extra_) {
+        if (public_primary && is_secret_key_pkt(pkt.tag())) {
+            continue;
+        }
+        pkt.write(dst);
+    }
 }
 
 void
@@ -2231,6 +2272,9 @@ Key::latest_uid_selfcert(uint32_t uid)
 static bool
 is_issuer(const pgp::pkt::Signature &sig, const pgp::Fingerprint &fp)
 {
+    if (sig.unparsed()) {
+        return false;
+    }
     /* A present issuer fingerprint is authoritative. A bad version octet must not
      * fall through to the key id, which is weaker and, for a parsed v5/v6 fingerprint,
      * may be all zeros. */
@@ -2311,6 +2355,11 @@ void
 Key::validate_sig(const Key &key, Signature &sig, const SecurityContext &ctx) const noexcept
 {
     sig.validity.reset();
+    if (sig.sig.unparsed()) {
+        sig.validity.add_error(RNP_ERROR_SIG_PARSE_ERROR);
+        sig.validity.mark_validated();
+        return;
+    }
 
     SignatureInfo sinfo;
     sinfo.sig = &sig.sig;
@@ -2601,6 +2650,12 @@ Key::validate_self_signatures(const SecurityContext &ctx)
         if (sig.validity.validated()) {
             continue;
         }
+        if (sig.sig.unparsed()) {
+            sig.validity.reset();
+            sig.validity.add_error(RNP_ERROR_SIG_PARSE_ERROR);
+            sig.validity.mark_validated();
+            continue;
+        }
         if (!is_signer(sig)) {
             continue;
         }
@@ -2618,6 +2673,12 @@ Key::validate_self_signatures(Key &primary, const SecurityContext &ctx)
     for (auto &sigid : sigs_) {
         auto &sig = get_sig(sigid);
         if (sig.validity.validated()) {
+            continue;
+        }
+        if (sig.sig.unparsed()) {
+            sig.validity.reset();
+            sig.validity.add_error(RNP_ERROR_SIG_PARSE_ERROR);
+            sig.validity.mark_validated();
             continue;
         }
 
@@ -2854,7 +2915,14 @@ Key::mark_valid()
 {
     proj_.validity.mark_valid();
     for (auto &sigid : sigs_) {
-        get_sig(sigid).validity.reset(true);
+        auto &sig = get_sig(sigid);
+        if (sig.sig.unparsed()) {
+            sig.validity.reset();
+            sig.validity.add_error(RNP_ERROR_SIG_PARSE_ERROR);
+            sig.validity.mark_validated();
+            continue;
+        }
+        sig.validity.reset(true);
     }
 }
 
@@ -3477,6 +3545,20 @@ Key::merge(const Key &src)
         add_sig(src.get_sig(sigid).sig);
     }
 
+    /* merge preserved raw packets */
+    for (const auto &rp : src.raw_extra_) {
+        bool found = false;
+        for (const auto &cur : raw_extra_) {
+            if ((cur.tag() == rp.tag()) && (cur.data() == rp.data())) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            raw_extra_.push_back(rp);
+        }
+    }
+
     /* merge user ids and their signatures */
     for (auto &srcuid : src.uids_) {
         /* check whether we have this uid and add if needed */
@@ -3534,6 +3616,20 @@ Key::merge(const Key &src, Key *primary)
             continue;
         }
         add_sig(src.get_sig(sigid).sig);
+    }
+
+    /* merge preserved raw packets */
+    for (const auto &rp : src.raw_extra_) {
+        bool found = false;
+        for (const auto &cur : raw_extra_) {
+            if ((cur.tag() == rp.tag()) && (cur.data() == rp.data())) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            raw_extra_.push_back(rp);
+        }
     }
 
     /* check whether key was unlocked and assign secret key data */

@@ -26,6 +26,7 @@
 
 #include <rnp/rnp.h>
 #include "rnp_tests.h"
+#include <algorithm>
 #include "support.h"
 #include <librepgp/stream-ctx.h>
 #include "key.hpp"
@@ -3189,6 +3190,176 @@ TEST_F(rnp_tests, test_ffi_elgamal4096)
     rnp_ffi_destroy(ffi);
 }
 
+namespace {
+struct TestPacket {
+    int                  tag{0};
+    size_t               offset{0};
+    std::vector<uint8_t> raw;
+    std::vector<uint8_t> body;
+};
+
+std::vector<TestPacket>
+parse_test_packets(const std::vector<uint8_t> &data)
+{
+    std::vector<TestPacket> res;
+    size_t                  pos = 0;
+    while (pos < data.size()) {
+        size_t  start = pos;
+        uint8_t h = data[pos];
+        if (!(h & 0x80)) {
+            return res;
+        }
+        int    tag = 0;
+        size_t len = 0;
+        size_t hdr = 0;
+        if (h & 0x40) {
+            tag = h & 0x3f;
+            if (pos + 2 > data.size()) {
+                return res;
+            }
+            uint8_t l = data[pos + 1];
+            if (l < 192) {
+                len = l;
+                hdr = 2;
+            } else if (l < 224) {
+                if (pos + 3 > data.size()) {
+                    return res;
+                }
+                len = ((size_t)(l - 192) << 8) + data[pos + 2] + 192;
+                hdr = 3;
+            } else if (l < 255) {
+                return res;
+            } else {
+                if (pos + 6 > data.size()) {
+                    return res;
+                }
+                len = ((size_t) data[pos + 2] << 24) | ((size_t) data[pos + 3] << 16) |
+                      ((size_t) data[pos + 4] << 8) | (size_t) data[pos + 5];
+                hdr = 6;
+            }
+        } else {
+            tag = (h >> 2) & 0x0f;
+            switch (h & 3) {
+            case 0:
+                if (pos + 2 > data.size()) {
+                    return res;
+                }
+                len = data[pos + 1];
+                hdr = 2;
+                break;
+            case 1:
+                if (pos + 3 > data.size()) {
+                    return res;
+                }
+                len = ((size_t) data[pos + 1] << 8) | data[pos + 2];
+                hdr = 3;
+                break;
+            case 2:
+                if (pos + 5 > data.size()) {
+                    return res;
+                }
+                len = ((size_t) data[pos + 1] << 24) | ((size_t) data[pos + 2] << 16) |
+                      ((size_t) data[pos + 3] << 8) | (size_t) data[pos + 4];
+                hdr = 5;
+                break;
+            default:
+                return res;
+            }
+        }
+        if (pos + hdr + len > data.size()) {
+            return res;
+        }
+        TestPacket pkt;
+        pkt.tag = tag;
+        pkt.offset = start;
+        pkt.raw.assign(data.begin() + start, data.begin() + pos + hdr + len);
+        pkt.body.assign(data.begin() + pos + hdr, data.begin() + pos + hdr + len);
+        res.push_back(std::move(pkt));
+        pos += hdr + len;
+    }
+    return res;
+}
+
+const TestPacket *
+packet_at(const std::vector<TestPacket> &pkts, size_t offset)
+{
+    for (const auto &pkt : pkts) {
+        if (pkt.offset == offset) {
+            return &pkt;
+        }
+    }
+    return nullptr;
+}
+
+bool
+contains_bytes(const std::vector<uint8_t> &haystack, const std::vector<uint8_t> &needle)
+{
+    return !needle.empty() &&
+           (std::search(haystack.begin(), haystack.end(), needle.begin(), needle.end()) !=
+            haystack.end());
+}
+
+std::vector<uint8_t>
+save_keyring(rnp_ffi_t ffi, uint32_t flags)
+{
+    rnp_output_t output = NULL;
+    if (rnp_output_to_memory(&output, 0)) {
+        return {};
+    }
+    if (rnp_save_keys(ffi, "GPG", output, flags)) {
+        rnp_output_destroy(output);
+        return {};
+    }
+    size_t   len = 0;
+    uint8_t *buf = NULL;
+    if (rnp_output_memory_get_buf(output, &buf, &len, false)) {
+        rnp_output_destroy(output);
+        return {};
+    }
+    std::vector<uint8_t> res(buf, buf + len);
+    rnp_output_destroy(output);
+    return res;
+}
+
+/* Re-encode all key, user ID and signature packet headers in non-canonical forms:
+ * old-format two-octet length for keys, old-format one-octet length for user IDs and
+ * new-format four-octet length for signatures, keeping the packet bodies unchanged. */
+std::vector<uint8_t>
+rewrite_noncanonical_headers(const std::vector<uint8_t> &data)
+{
+    std::vector<uint8_t> out;
+    for (const auto &pkt : parse_test_packets(data)) {
+        size_t len = pkt.body.size();
+        if ((pkt.tag == 5) || (pkt.tag == 6) || (pkt.tag == 7) || (pkt.tag == 14)) {
+            if (len > 0xffff) {
+                return {};
+            }
+            out.push_back((uint8_t)(0x80 | (pkt.tag << 2) | 1));
+            out.push_back((uint8_t)(len >> 8));
+            out.push_back((uint8_t) len);
+        } else if ((pkt.tag == 13) || (pkt.tag == 17)) {
+            if (len > 0xff) {
+                return {};
+            }
+            out.push_back((uint8_t)(0x80 | (pkt.tag << 2)));
+            out.push_back((uint8_t) len);
+        } else if (pkt.tag == 2) {
+            out.push_back((uint8_t)(0xc0 | pkt.tag));
+            out.push_back(0xff);
+            out.push_back((uint8_t)(len >> 24));
+            out.push_back((uint8_t)(len >> 16));
+            out.push_back((uint8_t)(len >> 8));
+            out.push_back((uint8_t) len);
+        } else {
+            out.insert(out.end(), pkt.raw.begin(), pkt.raw.end());
+            continue;
+        }
+        out.insert(out.end(), pkt.body.begin(), pkt.body.end());
+    }
+    return out;
+}
+} // namespace
+
 TEST_F(rnp_tests, test_ffi_malformed_keys_import)
 {
     rnp_ffi_t   ffi = NULL;
@@ -3220,6 +3391,32 @@ TEST_F(rnp_tests, test_ffi_malformed_keys_import)
     size_t subcount = 255;
     assert_rnp_success(rnp_key_get_subkey_count(key, &subcount));
     assert_int_equal(subcount, 3);
+    /* the malformed version 8 certification packet is preserved on export */
+    {
+        auto src = file_to_vec("data/test_key_edge_cases/pubring-malf-cert.pgp");
+        auto pkts = parse_test_packets(src);
+        auto badsig = packet_at(pkts, 154);
+        assert_non_null(badsig);
+        assert_int_equal(badsig->tag, PGP_PKT_SIGNATURE);
+        auto exported = export_key(key);
+        assert_true(contains_bytes(exported, badsig->raw));
+        /* re-importing and exporting again keeps it byte-for-byte identical */
+        rnp_ffi_t        ffi2 = NULL;
+        rnp_input_t      input2 = NULL;
+        rnp_key_handle_t key2 = NULL;
+        assert_rnp_success(rnp_ffi_create(&ffi2, "GPG", "GPG"));
+        assert_rnp_success(
+          rnp_input_from_memory(&input2, exported.data(), exported.size(), false));
+        assert_rnp_success(rnp_import_keys(
+          ffi2, input2, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_PERMISSIVE, NULL));
+        assert_rnp_success(rnp_input_destroy(input2));
+        assert_rnp_success(rnp_locate_key(ffi2, "keyid", "7bc6709b15c23a4a", &key2));
+        assert_non_null(key2);
+        auto exported2 = export_key(key2);
+        assert_true(exported2 == exported);
+        assert_rnp_success(rnp_key_handle_destroy(key2));
+        rnp_ffi_destroy(ffi2);
+    }
     assert_rnp_success(rnp_key_handle_destroy(key));
     assert_rnp_success(rnp_locate_key(ffi, "keyid", "2fcadf05ffa501bb", &key));
     assert_non_null(key);
@@ -3244,6 +3441,16 @@ TEST_F(rnp_tests, test_ffi_malformed_keys_import)
     subcount = 255;
     assert_rnp_success(rnp_key_get_subkey_count(key, &subcount));
     assert_int_equal(subcount, 3);
+    /* the malformed subkey binding signature packet is preserved on export */
+    {
+        auto src = file_to_vec("data/test_key_edge_cases/pubring-malf-key0-sub0-bind.pgp");
+        auto pkts = parse_test_packets(src);
+        auto badsig = packet_at(pkts, 892);
+        assert_non_null(badsig);
+        assert_int_equal(badsig->tag, PGP_PKT_SIGNATURE);
+        auto exported = export_key(key);
+        assert_true(contains_bytes(exported, badsig->raw));
+    }
     assert_rnp_success(rnp_key_handle_destroy(key));
     assert_rnp_success(rnp_locate_key(ffi, "keyid", "2fcadf05ffa501bb", &key));
     assert_non_null(key);
@@ -3266,6 +3473,19 @@ TEST_F(rnp_tests, test_ffi_malformed_keys_import)
     subcount = 255;
     assert_rnp_success(rnp_key_get_subkey_count(key, &subcount));
     assert_int_equal(subcount, 2);
+    /* the malformed subkey packet and its following signature are preserved on export */
+    {
+        auto src = file_to_vec("data/test_key_edge_cases/pubring-malf-key0-sub0.pgp");
+        auto pkts = parse_test_packets(src);
+        auto badsub = packet_at(pkts, 749);
+        auto badsig = packet_at(pkts, 892);
+        assert_non_null(badsub);
+        assert_non_null(badsig);
+        assert_int_equal(badsub->tag, PGP_PKT_PUBLIC_SUBKEY);
+        auto exported = export_key(key);
+        assert_true(contains_bytes(exported, badsub->raw));
+        assert_true(contains_bytes(exported, badsig->raw));
+    }
     assert_rnp_success(rnp_key_handle_destroy(key));
     assert_rnp_success(rnp_locate_key(ffi, "keyid", "2fcadf05ffa501bb", &key));
     assert_non_null(key);
@@ -3282,6 +3502,20 @@ TEST_F(rnp_tests, test_ffi_malformed_keys_import)
     assert_int_equal(keycount, 3);
     assert_rnp_success(rnp_locate_key(ffi, "keyid", "7bc6709b15c23a4a", &key));
     assert_null(key);
+    /* the malformed primary key packet is preserved when saving the keyring */
+    {
+        auto src = file_to_vec("data/test_key_edge_cases/pubring-malf-key0.pgp");
+        auto pkts = parse_test_packets(src);
+        auto badkey = packet_at(pkts, 0);
+        auto baduid = packet_at(pkts, 143);
+        assert_non_null(badkey);
+        assert_non_null(baduid);
+        assert_int_equal(badkey->tag, PGP_PKT_PUBLIC_KEY);
+        auto saved = save_keyring(ffi, RNP_LOAD_SAVE_PUBLIC_KEYS);
+        assert_false(saved.empty());
+        assert_true(contains_bytes(saved, badkey->raw));
+        assert_true(contains_bytes(saved, baduid->raw));
+    }
     assert_rnp_success(rnp_locate_key(ffi, "keyid", "2fcadf05ffa501bb", &key));
     assert_non_null(key);
     assert_rnp_success(rnp_key_handle_destroy(key));
@@ -3347,6 +3581,134 @@ TEST_F(rnp_tests, test_ffi_malformed_keys_import)
 
     /* cleanup */
     rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, test_ffi_key_raw_packet_roundtrip)
+{
+    rnp_ffi_t ffi = NULL;
+
+    /* export a public key with a user ID, signatures and a subkey */
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_true(import_pub_keys(ffi, "data/test_key_validity/alice-pub.asc"));
+    rnp_key_handle_t key = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "userid", "Alice <alice@rnp>", &key));
+    assert_non_null(key);
+    auto orig = export_key(key);
+    assert_false(orig.empty());
+    auto reheadered = rewrite_noncanonical_headers(orig);
+    assert_false(reheadered.empty());
+    assert_true(reheadered != orig);
+    assert_rnp_success(rnp_key_handle_destroy(key));
+    rnp_ffi_destroy(ffi);
+
+    /* import the re-headered packets and export: the original packet bytes, including
+     * their non-canonical headers, must be written back unchanged */
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    rnp_input_t input = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&input, reheadered.data(), reheadered.size(), false));
+    assert_rnp_success(rnp_import_keys(ffi, input, RNP_LOAD_SAVE_PUBLIC_KEYS, NULL));
+    assert_rnp_success(rnp_input_destroy(input));
+    assert_rnp_success(rnp_locate_key(ffi, "userid", "Alice <alice@rnp>", &key));
+    assert_non_null(key);
+    auto exported = export_key(key);
+    assert_int_equal(exported.size(), reheadered.size());
+    assert_true(exported == reheadered);
+    assert_rnp_success(rnp_key_handle_destroy(key));
+    rnp_ffi_destroy(ffi);
+
+    /* secret key packets are preserved the same way */
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_true(import_sec_keys(ffi, "data/test_key_edge_cases/key-eg-4096-sec.pgp"));
+    assert_rnp_success(
+      rnp_locate_key(ffi, "fingerprint", "6541db10cdfcdba89db2dffea8f0408eb3369d8e", &key));
+    assert_non_null(key);
+    auto origsec = export_key(key, false, true);
+    assert_false(origsec.empty());
+    auto rehsec = rewrite_noncanonical_headers(origsec);
+    assert_false(rehsec.empty());
+    assert_true(rehsec != origsec);
+    assert_rnp_success(rnp_key_handle_destroy(key));
+    rnp_ffi_destroy(ffi);
+
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_true(import_sec_keys(ffi, rehsec.data(), rehsec.size()));
+    assert_rnp_success(
+      rnp_locate_key(ffi, "fingerprint", "6541db10cdfcdba89db2dffea8f0408eb3369d8e", &key));
+    assert_non_null(key);
+    auto expsec = export_key(key, false, true);
+    assert_int_equal(expsec.size(), rehsec.size());
+    assert_true(expsec == rehsec);
+    assert_rnp_success(rnp_key_handle_destroy(key));
+    rnp_ffi_destroy(ffi);
+
+    /* an unknown-algorithm subkey is skipped on import but its raw packet is preserved */
+    std::vector<uint8_t> unknown_subkey;
+    {
+        pgp_packet_body_t body(PGP_PKT_PUBLIC_SUBKEY);
+        body.add_byte(4);
+        body.add_uint32(0x5f3f2e10);
+        body.add_byte(100);
+        body.add(std::vector<uint8_t>(400, 0xab));
+        rnp::MemoryDest dst;
+        body.write(dst.dst(), true);
+        unknown_subkey = dst.to_vector();
+    }
+    /* a large malformed signature following the unknown subkey is preserved as well,
+     * exercising the raw fast path for a sizeable packet */
+    std::vector<uint8_t> large_sig;
+    {
+        pgp_packet_body_t body(PGP_PKT_SIGNATURE);
+        body.add_byte(8);
+        body.add(std::vector<uint8_t>(512 * 1024, 0x5a));
+        rnp::MemoryDest dst;
+        body.write(dst.dst(), true);
+        large_sig = dst.to_vector();
+    }
+    auto with_unknown = reheadered;
+    with_unknown.insert(with_unknown.end(), unknown_subkey.begin(), unknown_subkey.end());
+    with_unknown.insert(with_unknown.end(), large_sig.begin(), large_sig.end());
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_true(import_pub_keys(ffi, with_unknown.data(), with_unknown.size()));
+    assert_rnp_success(rnp_locate_key(ffi, "userid", "Alice <alice@rnp>", &key));
+    assert_non_null(key);
+    auto exported_unknown = export_key(key);
+    assert_true(contains_bytes(exported_unknown, unknown_subkey));
+    assert_true(contains_bytes(exported_unknown, large_sig));
+    assert_rnp_success(rnp_key_handle_destroy(key));
+    rnp_ffi_destroy(ffi);
+
+    /* the keyring cache must preserve the raw packets as well */
+    const std::string ring = "raw-packet-roundtrip-ring.gpg";
+    {
+        std::ofstream out(ring, std::ios::binary | std::ios::trunc);
+        assert_true(out.good());
+        out.write(reinterpret_cast<const char *>(reheadered.data()), reheadered.size());
+        assert_true(out.good());
+    }
+    std::remove((ring + ".cache").c_str());
+    for (int pass = 0; pass < 2; pass++) {
+        assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+        assert_rnp_success(rnp_input_from_path(&input, ring.c_str()));
+        assert_rnp_success(rnp_load_keys(ffi, "GPG", input, RNP_LOAD_SAVE_PUBLIC_KEYS));
+        assert_rnp_success(rnp_input_destroy(input));
+        assert_rnp_success(rnp_locate_key(ffi, "userid", "Alice <alice@rnp>", &key));
+        assert_non_null(key);
+        auto loaded = export_key(key);
+        assert_true(loaded == reheadered);
+        assert_rnp_success(rnp_key_handle_destroy(key));
+        /* writing the key store keeps the raw packets as well */
+        auto saved = save_keyring(ffi, RNP_LOAD_SAVE_PUBLIC_KEYS);
+        assert_true(saved == reheadered);
+        rnp_ffi_destroy(ffi);
+        if (!pass) {
+            /* the second pass must be served by the cache */
+            std::ifstream cache(ring + ".cache", std::ios::binary);
+            assert_true(cache.good());
+        }
+    }
+    std::remove(ring.c_str());
+    std::remove((ring + ".cache").c_str());
 }
 
 TEST_F(rnp_tests, test_ffi_import_keys_error_report)

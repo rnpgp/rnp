@@ -222,14 +222,23 @@ SigID
 Signature::get_id() const
 {
     auto hash = rnp::Hash::create(PGP_HASH_SHA1);
-    hash->add(hashed_data);
+    if (unparsed_) {
+        /* Synthetic identifier covering the raw packet bytes, distinct from any parsed
+         * signature identifier. */
+        static const char prefix[] = "RNP-UNPARSED-SIGNATURE";
+        hash->add(prefix, sizeof(prefix) - 1);
+        hash->add(raw_packet_.data(), raw_packet_.size());
+    } else {
+        hash->add(hashed_data);
 #if defined(ENABLE_CRYPTO_REFRESH)
-    /* v6 salt is not a part of the hashed data - cover it, but keep v4 id input unchanged */
-    if (version == PGP_V6) {
-        hash->add(salt);
-    }
+        /* v6 salt is not a part of the hashed data - cover it, but keep v4 id input unchanged
+         */
+        if (version == PGP_V6) {
+            hash->add(salt);
+        }
 #endif
-    hash->add(material_buf);
+        hash->add(material_buf);
+    }
     SigID res = {0};
     static_assert(std::tuple_size<decltype(res)>::value == PGP_SHA1_HASH_SIZE,
                   "SigID size mismatch");
@@ -322,6 +331,7 @@ Signature::keyid() const noexcept
 void
 Signature::set_keyid(const KeyID &id)
 {
+    invalidate_raw();
     if (version < PGP_V4) {
         signer = id;
         return;
@@ -420,6 +430,7 @@ Signature::creation() const
 void
 Signature::set_creation(uint32_t ctime)
 {
+    invalidate_raw();
     if (version < PGP_V4) {
         creation_time = ctime;
         return;
@@ -783,6 +794,7 @@ Signature::add_subpkt(std::unique_ptr<sigsub::Raw> &&sub, bool replace)
         RNP_LOG("wrong signature version");
         throw std::invalid_argument("version");
     }
+    invalidate_raw();
 
     sub->write();
     if (replace) {
@@ -798,6 +810,7 @@ Signature::add_subpkt(std::unique_ptr<sigsub::Raw> &&sub, bool replace)
 void
 Signature::remove_subpkt(size_t idx)
 {
+    invalidate_raw();
     if (idx < subpkts.size()) {
         subpkts.items.erase(subpkts.begin() + idx);
     }
@@ -1086,6 +1099,13 @@ Signature::parse_v4up(pgp_packet_body_t &pkt, size_t depth)
 rnp_result_t
 Signature::parse(pgp_packet_body_t &pkt, size_t depth)
 {
+    invalidate_raw();
+    return parse_body(pkt, depth);
+}
+
+rnp_result_t
+Signature::parse_body(pgp_packet_body_t &pkt, size_t depth)
+{
     uint8_t ver = 0;
     if (!pkt.get(ver)) {
         return RNP_ERROR_BAD_FORMAT;
@@ -1161,12 +1181,67 @@ Signature::parse(pgp_packet_body_t &pkt, size_t depth)
 rnp_result_t
 Signature::parse(pgp_source_t &src)
 {
+    invalidate_raw();
     pgp_packet_body_t pkt(PGP_PKT_SIGNATURE);
     rnp_result_t      res = pkt.read(src);
     if (res) {
         return res;
     }
-    return parse(pkt);
+    try {
+        res = parse_body(pkt, 0);
+    } catch (...) {
+        /* keep the raw packet even if parsing fails, so that it can be preserved */
+        set_raw_packet(pkt);
+        throw;
+    }
+    set_raw_packet(pkt);
+    return res;
+}
+
+void
+Signature::set_raw_packet(const uint8_t *data, size_t len, size_t hdr_len)
+{
+    if (!data || !len || (hdr_len > len)) {
+        invalidate_raw();
+        return;
+    }
+    raw_packet_.assign(data, data + len);
+    raw_hdr_len_ = hdr_len;
+    unparsed_ = false;
+}
+
+void
+Signature::set_raw_packet(const pgp_packet_body_t &pkt)
+{
+    if (!pkt.hdr_len()) {
+        invalidate_raw();
+        return;
+    }
+    raw_packet_.clear();
+    raw_packet_.reserve(pkt.hdr_len() + pkt.size());
+    pkt.raw_into(raw_packet_);
+    raw_hdr_len_ = pkt.hdr_len();
+    unparsed_ = false;
+}
+
+void
+Signature::mark_unparsed()
+{
+    std::vector<uint8_t> raw;
+    raw.swap(raw_packet_);
+    size_t hdr_len = raw_hdr_len_;
+    *this = Signature();
+    raw_packet_.swap(raw);
+    raw_hdr_len_ = hdr_len;
+    unparsed_ = true;
+}
+
+void
+Signature::invalidate_raw() noexcept
+{
+    raw_packet_.clear();
+    raw_hdr_len_ = 0;
+    unparsed_ = false;
 }
 
 std::unique_ptr<SigMaterial>
@@ -1190,6 +1265,15 @@ Signature::parse_material() const
 void
 Signature::write(pgp_dest_t &dst, bool hdr) const
 {
+    if (!raw_packet_.empty()) {
+        if (hdr) {
+            dst_write(&dst, raw_packet_.data(), raw_packet_.size());
+        } else {
+            dst_write(
+              &dst, raw_packet_.data() + raw_hdr_len_, raw_packet_.size() - raw_hdr_len_);
+        }
+        return;
+    }
     if (!Signature::version_supported(version)) {
         RNP_LOG("don't know version %d", (int) version);
         throw rnp::rnp_exception(RNP_ERROR_BAD_PARAMETERS);
@@ -1237,6 +1321,7 @@ Signature::write(bool hdr) const
 void
 Signature::write_material(const SigMaterial &material)
 {
+    invalidate_raw();
     pgp_packet_body_t pktbody(PGP_PKT_SIGNATURE);
     material.write(pktbody);
     material_buf.assign(pktbody.data(), pktbody.data() + pktbody.size());
@@ -1245,6 +1330,7 @@ Signature::write_material(const SigMaterial &material)
 void
 Signature::fill_hashed_data()
 {
+    invalidate_raw();
     /* we don't have a need to write v2-v3 signatures */
     if (!Signature::version_supported(version)) {
         RNP_LOG("don't know version %d", (int) version);

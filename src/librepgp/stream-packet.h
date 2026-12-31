@@ -164,6 +164,22 @@ typedef struct pgp_packet_body_t {
      *  @param hdr write packet's header or not
      **/
     void write(pgp_dest_t &dst, bool hdr = true) noexcept;
+    /** @brief number of bytes in the packet header as read from the source, or 0 if the
+     *         packet was not read with a header
+     **/
+    size_t
+    hdr_len() const noexcept
+    {
+        return hdr_len_;
+    }
+    /** @brief append the raw packet bytes (header, if present, and body) to out */
+    template <typename Container>
+    void
+    raw_into(Container &out) const
+    {
+        out.insert(out.end(), hdr_, hdr_ + hdr_len_);
+        out.insert(out.end(), data_.begin(), data_.end());
+    }
 } pgp_packet_body_t;
 
 /** public-key encrypted session key packet */
@@ -242,10 +258,18 @@ typedef struct pgp_one_pass_sig_t {
 typedef struct pgp_userid_pkt_t {
     pgp_pkt_type_t       tag;
     std::vector<uint8_t> uid;
+    /* exact raw packet bytes (header and body) as read from the source, if available */
+    std::vector<uint8_t> raw_packet;
 
     bool operator==(const pgp_userid_pkt_t &src) const;
     bool operator!=(const pgp_userid_pkt_t &src) const;
     pgp_userid_pkt_t() : tag(PGP_PKT_RESERVED){};
+    /** @brief Drop the captured raw packet bytes before modifying the packet. */
+    void
+    clear_raw() noexcept
+    {
+        raw_packet.clear();
+    }
 
     void         write(pgp_dest_t &dst) const;
     rnp_result_t parse(pgp_source_t &src);

@@ -2418,6 +2418,7 @@ make_token_stub(rnp::Key &key, const std::vector<uint8_t> &serial)
     if (pkt.material) {
         pkt.material->clear_secret();
     }
+    pkt.clear_raw();
     key.set_pkt(std::move(pkt));
     return true;
 }
