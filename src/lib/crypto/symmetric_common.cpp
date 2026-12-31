@@ -28,6 +28,7 @@
 
 #include "config.h"
 #include "defaults.h"
+#include "mem.h"
 #include "symmetric.h"
 #include "crypto/alg_registry.h"
 
@@ -49,8 +50,14 @@ pgp_cipher_block_size(pgp_crypt_t *crypt)
 
 namespace {
 
+/* Number of full blocks decrypted in one batch. The feedback of each full CFB
+ * block is its preceding ciphertext block, so the keystream blocks of a whole
+ * batch are known in advance and one bulk block cipher encryption computes
+ * them all. */
+constexpr size_t CFB_DECRYPT_BATCH_BLOCKS = 32;
+
 void
-cfb_process(pgp_crypt_t *crypt, uint8_t *out, const uint8_t *in, size_t len, bool encrypt)
+cfb_encrypt(pgp_crypt_t *crypt, uint8_t *out, const uint8_t *in, size_t len)
 {
     const size_t blsize = crypt->blocksize;
     if (!blsize) {
@@ -65,18 +72,10 @@ cfb_process(pgp_crypt_t *crypt, uint8_t *out, const uint8_t *in, size_t len, boo
 
         const size_t offset = blsize - crypt->cfb.remaining;
         const size_t count = std::min(len, crypt->cfb.remaining);
-        if (encrypt) {
-            for (size_t i = 0; i < count; i++) {
-                const uint8_t cipher_byte = in[i] ^ crypt->cfb.iv[offset + i];
-                out[i] = cipher_byte;
-                crypt->cfb.iv[offset + i] = cipher_byte;
-            }
-        } else {
-            for (size_t i = 0; i < count; i++) {
-                const uint8_t cipher_byte = in[i];
-                out[i] = cipher_byte ^ crypt->cfb.iv[offset + i];
-                crypt->cfb.iv[offset + i] = cipher_byte;
-            }
+        for (size_t i = 0; i < count; i++) {
+            const uint8_t cipher_byte = in[i] ^ crypt->cfb.iv[offset + i];
+            out[i] = cipher_byte;
+            crypt->cfb.iv[offset + i] = cipher_byte;
         }
 
         in += count;
@@ -86,19 +85,89 @@ cfb_process(pgp_crypt_t *crypt, uint8_t *out, const uint8_t *in, size_t len, boo
     }
 }
 
+void
+cfb_decrypt(pgp_crypt_t *crypt, uint8_t *out, const uint8_t *in, size_t len)
+{
+    const size_t blsize = crypt->blocksize;
+    if (!blsize || !len) {
+        return;
+    }
+
+    /* Finish a partially consumed keystream block first, after which `iv` holds
+     * the feedback block again. */
+    if (crypt->cfb.remaining) {
+        const size_t offset = blsize - crypt->cfb.remaining;
+        const size_t count = std::min(len, crypt->cfb.remaining);
+        for (size_t i = 0; i < count; i++) {
+            const uint8_t cipher_byte = in[i];
+            out[i] = cipher_byte ^ crypt->cfb.iv[offset + i];
+            crypt->cfb.iv[offset + i] = cipher_byte;
+        }
+        in += count;
+        out += count;
+        len -= count;
+        crypt->cfb.remaining -= count;
+        if (crypt->cfb.remaining) {
+            return;
+        }
+    }
+
+    /* Decrypt full blocks in batches. To decrypt blocks 0..n-1 of the batch,
+     * the block cipher is applied to the feedback block followed by ciphertext
+     * blocks 0..n-2; the output is the keystream of all n blocks. */
+    uint8_t ks[CFB_DECRYPT_BATCH_BLOCKS * PGP_MAX_BLOCK_SIZE];
+    size_t  ks_used = 0;
+    while (len >= blsize) {
+        const size_t nblocks = std::min(len / blsize, CFB_DECRYPT_BATCH_BLOCKS);
+        std::memcpy(ks, crypt->cfb.iv, blsize);
+        if (nblocks > 1) {
+            std::memcpy(ks + blsize, in, (nblocks - 1) * blsize);
+        }
+        /* Remember the feedback block for the next batch before the output
+         * overwrites the input when decrypting in place. */
+        std::memcpy(crypt->cfb.iv, in + (nblocks - 1) * blsize, blsize);
+        pgp_cipher_encrypt_blocks(crypt, ks, nblocks);
+        ks_used = std::max(ks_used, nblocks * blsize);
+        for (size_t i = 0; i < nblocks * blsize; i++) {
+            out[i] = in[i] ^ ks[i];
+        }
+
+        in += nblocks * blsize;
+        out += nblocks * blsize;
+        len -= nblocks * blsize;
+    }
+    if (ks_used) {
+        /* Do not leave keystream on the stack. */
+        secure_clear(ks, ks_used);
+    }
+
+    /* Partial final block: generate the next keystream block and consume only
+     * its first `len` bytes. */
+    if (len) {
+        pgp_cipher_encrypt_block(crypt, crypt->cfb.iv, blsize);
+        crypt->cfb.remaining = blsize;
+        for (size_t i = 0; i < len; i++) {
+            const uint8_t cipher_byte = in[i];
+            out[i] = cipher_byte ^ crypt->cfb.iv[i];
+            crypt->cfb.iv[i] = cipher_byte;
+        }
+        crypt->cfb.remaining -= len;
+    }
+}
+
 } // namespace
 
 int
 pgp_cipher_cfb_encrypt(pgp_crypt_t *crypt, uint8_t *output, const uint8_t *input, size_t len)
 {
-    cfb_process(crypt, output, input, len, true);
+    cfb_encrypt(crypt, output, input, len);
     return 0;
 }
 
 int
 pgp_cipher_cfb_decrypt(pgp_crypt_t *crypt, uint8_t *output, const uint8_t *input, size_t len)
 {
-    cfb_process(crypt, output, input, len, false);
+    cfb_decrypt(crypt, output, input, len);
     return 0;
 }
 

@@ -194,6 +194,15 @@ pgp_cipher_encrypt_block(pgp_crypt_t *crypt, uint8_t *block, size_t blsize)
     return botan_block_cipher_encrypt_blocks(crypt->cfb.obj, block, block, 1);
 }
 
+int
+pgp_cipher_encrypt_blocks(pgp_crypt_t *crypt, uint8_t *blocks, size_t nblocks)
+{
+    if (!nblocks) {
+        return 0;
+    }
+    return botan_block_cipher_encrypt_blocks(crypt->cfb.obj, blocks, blocks, nblocks);
+}
+
 bool
 pgp_is_sa_supported(int alg, bool silent)
 {

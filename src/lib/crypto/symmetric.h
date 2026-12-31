@@ -150,6 +150,11 @@ void pgp_cipher_cfb_resync(pgp_crypt_t *crypt, const uint8_t *buf);
 /* Encrypt one block in place using the block cipher of a CFB context. */
 int pgp_cipher_encrypt_block(pgp_crypt_t *crypt, uint8_t *block, size_t blsize);
 
+/* Encrypt `nblocks` consecutive blocks in place using the block cipher of a CFB
+ * context. `blocks` holds `nblocks * pgp_cipher_block_size(crypt)` bytes.
+ * Returns 0 on success. */
+int pgp_cipher_encrypt_blocks(pgp_crypt_t *crypt, uint8_t *blocks, size_t nblocks);
+
 #if defined(ENABLE_AEAD)
 /* Initialize an AEAD cipher context for encryption or decryption. */
 bool pgp_cipher_aead_init(pgp_crypt_t *  crypt,
