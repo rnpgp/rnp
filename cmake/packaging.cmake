@@ -87,4 +87,65 @@ set(CPACK_FREEBSD_PACKAGE_ORIGIN "security/rnp")
 set(CPACK_FREEBSD_PACKAGE_CATEGORIES security)
 set(CPACK_FREEBSD_PACKAGE_DEPS bzip2 botan3)
 
+# windows-specific: CPack NSIS (.exe) and WiX (.msi) installers, built by
+# .github/workflows/windows-installer.yml.
+if(WIN32)
+  # License page text: WiX converts a .txt license to RTF, NSIS displays it
+  # as-is. Copy the repository LICENSE into the build tree where CPack and
+  # the generators can find it without changing the source file extension.
+  configure_file("${PROJECT_SOURCE_DIR}/LICENSE"
+                 "${PROJECT_BINARY_DIR}/LICENSE.txt" COPYONLY)
+  set(CPACK_RESOURCE_FILE_LICENSE "${PROJECT_BINARY_DIR}/LICENSE.txt")
+  set(CPACK_PACKAGE_NAME "RNP")
+  if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    set(CPACK_PACKAGE_FILE_NAME "rnp-${CPACK_PACKAGE_VERSION}-win64")
+    set(CPACK_WIX_ARCHITECTURE x64)
+  else()
+    set(CPACK_PACKAGE_FILE_NAME "rnp-${CPACK_PACKAGE_VERSION}-win32")
+    set(CPACK_WIX_ARCHITECTURE x86)
+  endif()
+  set(CPACK_PACKAGE_INSTALL_DIRECTORY "rnp")
+  set(CPACK_PACKAGE_EXECUTABLES
+    "rnp;RNP"
+    "rnpkeys;RNP Keys"
+    "rnpsop;RNP Stateless OpenPGP")
+
+  # Component names shown on the installer component page.
+  set(CPACK_COMPONENT_CLI_DISPLAY_NAME "Command-line tools")
+  set(CPACK_COMPONENT_CLI_DESCRIPTION
+    "The rnp, rnpkeys and rnpsop command-line tools")
+  set(CPACK_COMPONENT_DEVELOPMENT_DISPLAY_NAME "Development files")
+  set(CPACK_COMPONENT_DEVELOPMENT_DESCRIPTION
+    "librnp headers, libraries and CMake/pkg-config files")
+  set(CPACK_COMPONENT_RUNTIME_DISPLAY_NAME "Runtime library")
+  set(CPACK_COMPONENT_RUNTIME_DESCRIPTION "Shared librnp library")
+  set(CPACK_COMPONENT_SOPV_DISPLAY_NAME "SOP verification library")
+  set(CPACK_COMPONENT_SOPV_DESCRIPTION
+    "libsopv Stateless OpenPGP verification library")
+  set(CPACK_COMPONENT_SOPV_DEVELOPMENT_DISPLAY_NAME "SOP development files")
+  set(CPACK_COMPONENT_SOPV_DEVELOPMENT_DESCRIPTION
+    "libsopv header and import library")
+  set(CPACK_COMPONENT_DOC_DISPLAY_NAME "Manual pages")
+  set(CPACK_COMPONENT_DOC_DESCRIPTION
+    "Manual pages for rnp, rnpkeys, rnpsop and librnp")
+
+  # NSIS (.exe installer)
+  set(CPACK_NSIS_PACKAGE_NAME "RNP ${CPACK_PACKAGE_VERSION}")
+  set(CPACK_NSIS_DISPLAY_NAME "RNP ${CPACK_PACKAGE_VERSION}")
+  set(CPACK_NSIS_WELCOME_TITLE
+    "Welcome to the RNP installer. You will be guided through the steps necessary to install RNP, including its command-line tool and its software libraries.")
+  set(CPACK_NSIS_WELCOME_TITLE_3LINES ON)
+  set(CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL ON)
+  set(CPACK_NSIS_MODIFY_PATH ON)
+  set(CPACK_NSIS_MANIFEST_DPI_AWARE ON)
+  set(CPACK_NSIS_INSTALLED_ICON_NAME "bin\\rnp.exe")
+  set(CPACK_NSIS_CONTACT "${PACKAGING_EMAIL}")
+  set(CPACK_NSIS_URL_INFO_ABOUT "${PACKAGE_URL}")
+  set(CPACK_NSIS_MENU_LINKS "${PACKAGE_URL}" "RNP website")
+
+  # WiX (.msi installer)
+  set(CPACK_WIX_UPGRADE_GUID "4AFF1AF6-8BBB-4648-BF6C-7CAB0A11D516")
+  set(CPACK_WIX_PROGRAM_MENU_FOLDER "RNP")
+endif()
+
 include(CPack)

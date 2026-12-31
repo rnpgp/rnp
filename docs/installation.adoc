@@ -166,6 +166,18 @@ pubring, keep working.
 
 == On Windows
 
+=== Using the Windows installers
+
+The `windows-installer` CI workflow builds x64 installers from the static
+MSVC build: an NSIS `.exe` (`rnp-<version>-win64.exe`) and a WiX `.msi`
+(`rnp-<version>-win64.msi`). Both install the `rnp`, `rnpkeys` and `rnpsop`
+command-line tools into `C:\Program Files\rnp\bin` and the librnp headers,
+libraries and CMake/pkg-config files into `C:\Program Files\rnp`, with
+`LICENSE` shown on the installer license page. The NSIS installer also
+offers to add `bin` to `PATH`. Download them from the workflow run artifacts
+or build them locally with `cpack -G NSIS` / `cpack -G WIX` in a configured
+build directory.
+
 === Using MSYS/MinGW
 
 From a clean MSYS2 install, please first update `pacman` and install required

@@ -1,0 +1,175 @@
+name: windows-installer
+
+# Builds the RNP Windows installers with CPack: a Nullsoft (NSIS) .exe and a
+# WiX .msi. The payload is the static MSVC build produced by
+# ci/build_prebuilt.ps1 (rnp, rnpkeys, rnpsop, librnp and public headers).
+#
+# Triggers:
+#   * pull_request  -- validates installer changes and uploads the installers
+#                      as workflow artifacts.
+#   * workflow_dispatch -- manual build for any ref.
+#   * workflow_call -- lets release automation build the installers for a tag.
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/windows-installer.yml'
+      - 'ci/build_prebuilt.ps1'
+      - 'ci/build_prebuilt_impl.ps1'
+      - 'ci/prebuilt-versions.env'
+      - 'cmake/packaging.cmake'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Version label for the build (e.g. v0.19.0)'
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Version label for the build (e.g. v0.19.0)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: '${{ github.workflow }}-${{ github.head_ref || github.run_id }}'
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  VCPKG_DIR: C:/vcpkg
+  VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\cache
+  RNP_ARTIFACT_DIR: ${{ github.workspace }}\work\artifacts
+  BUILD_VERSION: ${{ inputs.tag || 'v0.0.0-dev' }}
+
+jobs:
+  windows-installer:
+    name: Build Windows installers (NSIS, WiX)
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          submodules: true
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+        with:
+          arch: x64
+
+      - name: vcpkg cache
+        # zizmor: ignore[cache-poisoning] only write-access triggers can write these caches
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-Windows-x64-windows-static-openssl-installer-${{ hashFiles('ci/prebuilt-versions.env') }}
+          restore-keys: |
+            vcpkg-Windows-x64-windows-static-openssl-installer-
+
+      - name: Locate NSIS and WiX
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $nsis = (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
+          if (-not $nsis) {
+            $candidate = 'C:\Program Files (x86)\NSIS\makensis.exe'
+            if (Test-Path $candidate) { $nsis = $candidate }
+          }
+          if (-not $nsis) { throw 'NSIS (makensis.exe) not found on the runner' }
+          Split-Path -Parent $nsis | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          $wix = Get-ChildItem 'C:\Program Files (x86)\WiX Toolset v3*\bin\candle.exe' -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $wix) { throw 'WiX Toolset v3 (candle.exe) not found on the runner' }
+          $wixRoot = $wix.Directory.Parent.FullName
+          "WIX=$wixRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "NSIS: $nsis"
+          Write-Host "WiX: $wixRoot"
+
+      - name: Build static library and tools
+        shell: bash
+        run: |
+          mkdir -p "$(cygpath -u "$VCPKG_DEFAULT_BINARY_CACHE")"
+          pwsh -NoProfile -File "ci/build_prebuilt.ps1" \
+            -Backend openssl \
+            -Version "$BUILD_VERSION" \
+            -WorkDir "$(cygpath -w "${{ github.workspace }}\\work")"
+
+      - name: Build installers with CPack
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $build = Join-Path "${{ github.workspace }}" 'work\rnp-build'
+          $config = Join-Path $build 'CPackConfig.cmake'
+          if (-not (Test-Path $config)) { throw "Missing $config" }
+          $dist = Join-Path "${{ github.workspace }}" 'dist'
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          Push-Location $build
+          try {
+            & cpack -G NSIS -C Release -B $dist
+            if ($LASTEXITCODE -ne 0) { throw 'CPack NSIS generation failed' }
+            & cpack -G WIX -C Release -B $dist
+            if ($LASTEXITCODE -ne 0) { throw 'CPack WIX generation failed' }
+          } finally {
+            Pop-Location
+          }
+          Get-ChildItem $dist -File | Where-Object { $_.Extension -in '.exe', '.msi' } |
+            ForEach-Object {
+              $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLower()
+              "$hash  $($_.Name)" | Set-Content -Path (Join-Path $dist "$($_.Name).sha256") -Encoding ascii
+            }
+          Get-ChildItem $dist | Format-Table Name, Length
+
+      - name: Smoke test installers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dist = Join-Path "${{ github.workspace }}" 'dist'
+          $required = @('bin\rnp.exe', 'bin\rnpkeys.exe', 'bin\rnpsop.exe',
+                        'include\rnp\rnp.h', 'include\rnp\rnp_err.h')
+
+          # NSIS: silent install into a test directory, then run the tools.
+          $exe = Get-ChildItem $dist -Filter 'rnp-*-win64.exe' | Select-Object -First 1
+          if (-not $exe) { throw 'NSIS installer not found' }
+          $nsisDir = "C:\rnp-installer-test-$($env:GITHUB_RUN_ID)"
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList "/S /D=$nsisDir" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "NSIS installer failed with exit code $($p.ExitCode)" }
+          foreach ($rel in $required) {
+            if (-not (Test-Path (Join-Path $nsisDir $rel))) { throw "NSIS install missing $rel" }
+          }
+          if (-not (Get-ChildItem (Join-Path $nsisDir 'lib') -Filter '*rnp*.lib' -ErrorAction SilentlyContinue)) {
+            throw 'NSIS install missing the librnp library'
+          }
+          & (Join-Path $nsisDir 'bin\rnp.exe') --version
+          if ($LASTEXITCODE -ne 0) { throw 'NSIS-installed rnp.exe --version failed' }
+
+          # WiX MSI: silent per-machine install, then run the installed tool.
+          $msi = Get-ChildItem $dist -Filter 'rnp-*-win64.msi' | Select-Object -First 1
+          if (-not $msi) { throw 'WiX MSI not found' }
+          $log = Join-Path $dist 'msi-install.log'
+          $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$($msi.FullName)`" /qn /l*v `"$log`""
+          if ($p.ExitCode -ne 0) {
+            if (Test-Path $log) { Get-Content $log -Tail 80 }
+            throw "MSI install failed with exit code $($p.ExitCode)"
+          }
+          $installed = @("$env:ProgramFiles\rnp\bin\rnp.exe",
+                         "${env:ProgramFiles(x86)}\rnp\bin\rnp.exe") |
+            Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $installed) { throw 'MSI install did not place rnp.exe under Program Files\rnp\bin' }
+          & $installed --version
+          if ($LASTEXITCODE -ne 0) { throw 'MSI-installed rnp.exe --version failed' }
+
+      - name: Upload installers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-installer
+          path: |
+            dist/rnp-*.exe
+            dist/rnp-*.msi
+            dist/rnp-*.sha256
+          if-no-files-found: error
+          retention-days: 14
