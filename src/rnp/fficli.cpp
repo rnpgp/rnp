@@ -3667,8 +3667,20 @@ cli_rnp_encrypt_and_sign(const rnp_cfg &cfg,
 
         for (int i = 0; i < cfg.get_int(CFG_PASSWORDC, 1); i++) {
             size_t mark = cli_rnp_policy_decision_mark(rnp);
-            if (rnp_op_encrypt_add_password(
-                  op, NULL, halg.c_str(), iterations, ealg.c_str())) {
+            /* New passwords are never obtained automatically from the FFI password
+             * provider; ask it explicitly so the CLI password sources still apply. */
+            char *password = NULL;
+            if (rnp_request_password(rnp->ffi, NULL, "encrypt (symmetric)", &password) ||
+                !password) {
+                ERR_MSG("Failed to obtain encrypting password");
+                rnp_buffer_destroy(password);
+                goto done;
+            }
+            rnp_result_t add_res = rnp_op_encrypt_add_password(
+              op, password, halg.c_str(), iterations, ealg.c_str());
+            rnp_buffer_clear(password, strlen(password) + 1);
+            rnp_buffer_destroy(password);
+            if (add_res) {
                 ERR_MSG("Failed to add encrypting password");
                 cli_rnp_policy_rejection_hint(rnp, mark, "encrypt", ealg.c_str());
                 goto done;

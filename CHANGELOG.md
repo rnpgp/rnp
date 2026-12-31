@@ -429,6 +429,21 @@
 
 #### Changed
 
+* Make FFI password handling consistent (issue #930): the password provider callback is
+  used only to retrieve existing credentials (unlocking, unprotecting, signing,
+  decrypting and re-protecting existing secret keys, decrypting symmetrically encrypted
+  messages, and hardware token PIN/auth values). New passwords are always explicit:
+  `rnp_op_encrypt_add_password()` rejects a NULL password with
+  `RNP_ERROR_NULL_POINTER` instead of consulting the provider,
+  `rnp_generate_key_json()` requires a `"password"` member in the `"protection"` object,
+  and the deprecated `rnp_op_generate_set_request_password()` returns
+  `RNP_ERROR_NOT_SUPPORTED` for `request == true` (and execution fails with the same
+  error instead of generating an unprotected key). Re-protecting an encrypted key with
+  `rnp_key_protect()`/`rnp_key_protect_ex()` asks the provider for the existing key
+  password with the `"unlock"` context instead of `"protect"`, and
+  `rnp_op_generate_execute()` keeps the explicit protection password for re-execution.
+  The CLI asks the provider explicitly through `rnp_request_password()` when it needs a
+  new symmetric encryption password.
 * Add `rnp_key_certification_revocation_create()` to create an editable
   certification revocation signature for a user ID, which can be customized and
   signed with `rnp_key_signature_sign()` like other key signatures. (#1215)

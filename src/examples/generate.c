@@ -38,6 +38,7 @@ const char *RSA_KEY_DESC = "{\
         \"expiration\": 31536000,\
         \"usage\": [\"sign\"],\
         \"protection\": {\
+            \"password\": \"password\",\
             \"cipher\": \"AES256\",\
             \"hash\": \"SHA256\"\
         }\
@@ -48,6 +49,7 @@ const char *RSA_KEY_DESC = "{\
         \"expiration\": 15768000,\
         \"usage\": [\"encrypt\"],\
         \"protection\": {\
+            \"password\": \"password\",\
             \"cipher\": \"AES256\",\
             \"hash\": \"SHA256\"\
         }\
@@ -61,6 +63,7 @@ const char *CURVE_25519_KEY_DESC = "{\
         \"expiration\": 0,\
         \"usage\": [\"sign\"],\
         \"protection\": {\
+            \"password\": \"password\",\
             \"cipher\": \"AES256\",\
             \"hash\": \"SHA256\"\
         }\
@@ -71,30 +74,12 @@ const char *CURVE_25519_KEY_DESC = "{\
         \"expiration\": 15768000,\
         \"usage\": [\"encrypt\"],\
         \"protection\": {\
+            \"password\": \"password\",\
             \"cipher\": \"AES256\",\
             \"hash\": \"SHA256\"\
         }\
     }\
 }";
-
-/* basic pass provider implementation, which always return 'password' for key protection.
-You may ask for password via stdin, or choose password based on key properties, whatever else
-*/
-static bool
-example_pass_provider(rnp_ffi_t        ffi,
-                      void *           app_ctx,
-                      rnp_key_handle_t key,
-                      const char *     pgp_context,
-                      char             buf[],
-                      size_t           buf_len)
-{
-    if (strcmp(pgp_context, "protect")) {
-        return false;
-    }
-
-    strncpy(buf, "password", buf_len);
-    return true;
-}
 
 /* this simple helper function just prints armored key, searched by userid, to stdout */
 static bool
@@ -194,11 +179,6 @@ ffi_generate_keys()
     /* initialize FFI object */
     if (rnp_ffi_create(&ffi, "GPG", "GPG") != RNP_SUCCESS) {
         return result;
-    }
-
-    /* set password provider */
-    if (rnp_ffi_set_pass_provider(ffi, example_pass_provider, NULL)) {
-        goto finish;
     }
 
     /* generate EDDSA/X25519 keypair */

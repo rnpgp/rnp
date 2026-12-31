@@ -472,7 +472,33 @@ typedef bool rnp_output_writer_t(void *app_ctx, const void *buf, size_t len);
 typedef void rnp_output_closer_t(void *app_ctx, bool discard);
 
 /**
- * Callback used for getting a password.
+ * Callback used for retrieving existing passwords and hardware credentials.
+ *
+ * Password provider contract:
+ *
+ *  - The callback is used ONLY to retrieve credentials for material that already exists:
+ *    passwords protecting secret keys already in the keyring (unlocking, unprotecting,
+ *    signing, decrypting, certifying, adding user IDs/subkeys, revoking and re-protecting
+ *    an existing key), passwords for symmetrically encrypted messages being decrypted,
+ *    and hardware credentials for existing token objects (OpenPGP card PIN, PKCS#11 PIN,
+ *    TPM object auth value).
+ *  - The callback is NEVER used to obtain a new password for material being created or
+ *    re-protected. New passwords must be passed explicitly to the creating/protecting API:
+ *    rnp_op_generate_set_protection_password(), rnp_key_protect()/rnp_key_protect_ex(),
+ *    rnp_op_encrypt_add_password(), or the "password" member of the "protection" object
+ *    of rnp_generate_key_json().
+ *  - Where an API takes an explicit password for existing material (for example
+ *    rnp_key_unlock() and rnp_key_unprotect()), a non-NULL argument is always used as-is
+ *    and takes precedence over the provider; NULL means "ask the provider".
+ *  - APIs that leave newly generated material unprotected unless a password is supplied
+ *    (rnp_generate_key_ex()/rnp_generate_key_*(), rnp_op_generate without
+ *    rnp_op_generate_set_protection_password(), and rnp_generate_key_json() without a
+ *    "protection" object) never fall back to the provider: an omitted or NULL password
+ *    means no protection.
+ *  - rnp_request_password() invokes this callback explicitly with a caller-supplied
+ *    context. Applications may use it to prompt the user for a new password and then pass
+ *    the result explicitly to a creating API (for example rnp_key_protect() or
+ *    rnp_op_encrypt_add_password()).
  *
  * @param ffi
  * @param app_ctx provided by application
@@ -481,17 +507,17 @@ typedef void rnp_output_closer_t(void *app_ctx, bool discard);
  *        it is destroyed after the callback. It should only be used to
  *        retrieve information like the userids, grip, etc.
  * @param pgp_context a descriptive string on why the password is being
- *        requested, may have one of the following values:
- *         - "add subkey": add subkey to the encrypted secret key
- *         - "add userid": add userid to the encrypted secret key
- *         - "sign": sign data
- *         - "decrypt": decrypt data using the encrypted secret key
- *         - "unlock": temporary unlock secret key (decrypting its fields), so it may be used
- *           later without need to decrypt
- *         - "protect": encrypt secret key fields
- *         - "unprotect": decrypt secret key fields, leaving those in a raw format
- *         - "decrypt (symmetric)": decrypt data, using the password
- *         - "encrypt (symmetric)": encrypt data, using the password
+ *        requested. For requests initiated by rnp itself this is one of:
+ *         - "add subkey": unlock the existing secret key to add a subkey
+ *         - "add userid": unlock the existing secret key to add a userid or photo
+ *         - "sign": unlock the existing secret key to sign data
+ *         - "decrypt": unlock the existing secret key to decrypt data
+ *         - "unlock": unlock the existing secret key (explicit unlock, or decryption of an
+ *           already protected key while it is being re-protected)
+ *         - "unprotect": decrypt the existing secret key fields, leaving them in a raw format
+ *         - "decrypt (symmetric)": decrypt data using the existing password
+ *        Requests made through rnp_request_password() carry the caller-supplied context
+ *        string unchanged.
  * @param buf to which the callback should write the returned password, NULL terminated.
  * @param buf_len the size of buf
  * @return true if a password was provided, false otherwise
@@ -869,6 +895,20 @@ RNP_API rnp_result_t rnp_ffi_get_max_threads(rnp_ffi_t ffi, size_t *max_threads)
 RNP_API rnp_result_t rnp_ffi_set_key_provider(rnp_ffi_t      ffi,
                                               rnp_get_key_cb getkeycb,
                                               void *         getkeycb_ctx);
+
+/**
+ * @brief Set the password provider callback.
+ *
+ * The callback is used only to retrieve existing passwords and hardware credentials for
+ * existing material; it is never used to generate new passwords. See rnp_password_cb()
+ * for the full password contract.
+ *
+ * @param ffi initialized ffi object, cannot be NULL.
+ * @param getpasscb callback function, or NULL to clear the password provider.
+ * @param getpasscb_ctx implementation-specific context, which would be passed to the
+ *                      getpasscb on invocation.
+ * @return RNP_SUCCESS on success, or RNP_ERROR_NULL_POINTER if ffi is NULL.
+ */
 RNP_API rnp_result_t rnp_ffi_set_pass_provider(rnp_ffi_t       ffi,
                                                rnp_password_cb getpasscb,
                                                void *          getpasscb_ctx);
@@ -1640,17 +1680,25 @@ RNP_API rnp_result_t rnp_op_verify_signature_get_finding_at(rnp_op_verify_signat
 RNP_API rnp_result_t rnp_is_fips_mode_enabled(rnp_ffi_t ffi, size_t *enabled);
 
 /**
- * @brief Request password via configured FFI's callback
+ * @brief Request a password via the configured FFI password provider
+ *
+ * Invokes the callback registered with rnp_ffi_set_pass_provider() explicitly. The
+ * library itself uses the password provider only for existing credentials; applications
+ * may call this function to prompt the user for a new password and then pass the result
+ * explicitly to a creation or protection API such as rnp_key_protect(),
+ * rnp_op_encrypt_add_password() or rnp_op_generate_set_protection_password().
  *
  * @param ffi initialized FFI structure
  * @param key key handle for which password is requested. May be NULL.
- * @param context string describing the purpose of password request. See description of
- *                rnp_password_cb for the list of possible values. Also you may use any
- *                custom one as far as your password callback handles it.
+ * @param context string describing the purpose of password request. It is passed to the
+ *                callback unchanged; see rnp_password_cb for the library-defined context
+ *                strings.
  * @param password password will be put here on success. Must be destroyed via
  *                 rnp_buffer_destroy(), also it is good idea to securely clear it via
  *                 rnp_buffer_clear().
- * @return RNP_SUCCESS or other value on error.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi or password is NULL or no
+ *         password provider is configured, or another error value if the callback did not
+ *         provide a password.
  */
 RNP_API rnp_result_t rnp_request_password(rnp_ffi_t        ffi,
                                           rnp_key_handle_t key,
@@ -1879,7 +1927,9 @@ RNP_API rnp_result_t rnp_key_handle_destroy(rnp_key_handle_t key);
 /** generate a key or pair of keys using a JSON description
  *
  *  Notes:
- *  - When generating a subkey, the  pass provider may be required.
+ *  - When generating a subkey, the password provider may be required to unlock the
+ *    existing primary key. The password provider is never used for the protection password
+ *    of the generated key(s): a "protection" object must include an explicit "password".
  *
  *  @param ffi
  *  @param json the json data that describes the key generation.
@@ -1914,9 +1964,12 @@ RNP_API rnp_result_t rnp_key_handle_destroy(rnp_key_handle_t key);
  *         "compression"| array of strings, see rnp_op_generate_add_pref_compression()
  *         "key server" | string, see rnp_op_generate_set_pref_keyserver()
  *         The "protection" member object describes the secret key protection settings
- *         and it can contain the following members:\n
+ *         and it can contain the following members (if the object is present, "password"
+ *         is required):\n
  *         JSON member | Description
  *         ------------|------------
+ *         "password"  | string, the new protection password for the generated key. Required
+ *                       when "protection" is present; the password provider is not used.
  *         "cipher"    | string, protection cipher, see rnp_op_generate_set_protection_cipher()
  *         "hash"      | string, protection hash, see rnp_op_generate_set_protection_hash()
  *         "mode"      | string, protection mode, see rnp_op_generate_set_protection_mode()
@@ -1941,6 +1994,7 @@ RNP_API rnp_result_t rnp_key_handle_destroy(rnp_key_handle_t key);
  *                     "key server": "hkp://pgp.mit.edu"
  *                   },
  *                   "protection" : {
+ *                       "password": "password",
  *                       "cipher": "AES256",
  *                       "hash": "SHA256",
  *                       "mode":  "CBC",
@@ -1971,9 +2025,10 @@ RNP_API rnp_result_t rnp_key_handle_destroy(rnp_key_handle_t key);
  *               }
  *             }
  *
- *  @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi or json is NULL,
+ *  @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi, json or results is NULL,
  *          RNP_ERROR_BAD_FORMAT if json is not valid JSON, RNP_ERROR_BAD_PARAMETERS if the
- *          JSON parameters are invalid or the key protection failed, RNP_ERROR_KEY_NOT_FOUND
+ *          JSON parameters are invalid (including a "protection" object without a
+ *          "password" member) or the key protection failed, RNP_ERROR_KEY_NOT_FOUND
  *          if the parent primary key for a subkey-only generation was not found, or
  *          RNP_ERROR_GENERIC if the key generation itself failed.
  */
@@ -2043,7 +2098,8 @@ RNP_API rnp_result_t rnp_generate_key_sm2(rnp_ffi_t         ffi,
  *               otherwise error will be returned.
  * @param userid String with userid. Cannot be NULL.
  * @param password String with password which would be used to protect the key and subkey.
- *                 If NULL then key will be stored in cleartext (unencrypted).
+ *                 If NULL then key will be stored in cleartext (unencrypted). The password
+ *                 provider is not consulted for this new password.
  * @param key if non-NULL, then handle of the primary key will be stored here on success.
  *            Caller must destroy it with rnp_key_handle_destroy() call.
  * @return RNP_SUCCESS, RNP_ERROR_DEPRECATED_ALGORITHM if the algorithm is
@@ -2062,7 +2118,9 @@ RNP_API rnp_result_t rnp_generate_key_ex(rnp_ffi_t         ffi,
 
 /** Create key generation context for the primary key.
  *  To generate a subkey use function rnp_op_generate_subkey_create() instead.
- *  Note: pass provider is required if generated key needs protection.
+ *  Note: to generate a protected key use rnp_op_generate_set_protection_password()
+ *        with the new password explicitly. The password provider is not used to obtain a
+ *        new protection password.
  *  Note: the 'Persistent Symmetric' algorithm (RNP_ALGNAME_PERSISTENT_SYMMETRIC),
  *        when supported by the build, generates a standalone v6 persistent
  *        symmetric key stored only in the secret keyring (no public key, userid
@@ -2141,26 +2199,41 @@ RNP_API rnp_result_t rnp_op_generate_set_curve(rnp_op_generate_t op, const char 
 /** Set password, used to encrypt secret key data. If this method is not called then
  *  key will be generated without protection (unencrypted).
  *
+ *  This is the new protection password for the key or subkey being generated. It is used
+ *  exactly as supplied; the password provider is never consulted for it.
+ *
  * @param op pointer to opaque key generation context.
- * @param password string with password, could not be NULL. Will be copied internally so may
- *                 be safely freed after the call.
- * @return RNP_SUCCESS or error code if failed.
+ * @param password string with password. Cannot be NULL (RNP_ERROR_NULL_POINTER is
+ *                 returned). Will be copied internally so may be safely freed after the
+ *                 call.
+ * @return RNP_SUCCESS, RNP_ERROR_NULL_POINTER if op or password is NULL, or another error
+ *         code if failed.
  */
 RNP_API rnp_result_t rnp_op_generate_set_protection_password(rnp_op_generate_t op,
                                                              const char *      password);
 
+#ifndef RNP_NO_DEPRECATED
 /**
- * @brief Enable or disable password requesting via ffi's password provider. This password
- *        then will be used for key encryption.
- *        Note: this will be ignored if password was set via
- *        rnp_op_generate_set_protection_password().
+ * @brief Deprecated: request a new protection password from the FFI password provider.
+ *
+ *        The password provider is used only for existing credentials, so a new protection
+ *        password for a generated key can no longer be obtained from it. Use
+ *        rnp_op_generate_set_protection_password() with an explicit password instead.
+ *
+ *        Calling this with request == true returns RNP_ERROR_NOT_SUPPORTED, and any
+ *        subsequent rnp_op_generate_execute() fails with RNP_ERROR_NOT_SUPPORTED instead
+ *        of silently generating an unprotected key, unless an explicit password is set
+ *        with rnp_op_generate_set_protection_password() (which takes precedence).
+ *        Calling this with request == false succeeds and clears any previous request.
  *
  * @param op pointer to opaque key generation context.
- * @param request true to enable password requesting or false otherwise. Default value is false
- *                (i.e. key will be generated unencrypted).
- * @return RNP_SUCCESS or error code if failed.
+ * @param request true to request password provider use (unsupported), false to clear.
+ * @return RNP_SUCCESS for request == false, RNP_ERROR_NULL_POINTER if op is NULL, or
+ *         RNP_ERROR_NOT_SUPPORTED for request == true.
  */
-RNP_API rnp_result_t rnp_op_generate_set_request_password(rnp_op_generate_t op, bool request);
+RNP_API RNP_DEPRECATED rnp_result_t rnp_op_generate_set_request_password(rnp_op_generate_t op,
+                                                                         bool request);
+#endif
 
 /** Set cipher used to encrypt secret key data. If not called then default one will be used.
  *
@@ -2352,11 +2425,14 @@ RNP_API rnp_result_t rnp_op_generate_set_v6_key(rnp_op_generate_t op);
 #endif
 
 /** Execute the prepared key or subkey generation operation.
- *  Note: if you set protection algorithm, then you need to specify ffi password provider to
- *        be able to request password for key encryption.
+ *  If protection was requested with rnp_op_generate_set_protection_password(), the key is
+ *  protected with that explicit password. The password provider is used only to unlock an
+ *  existing protected primary key when generating a subkey.
  *
  * @param op pointer to opaque key generation context.
- * @return RNP_SUCCESS or error code if failed.
+ * @return RNP_SUCCESS, RNP_ERROR_NOT_SUPPORTED if the deprecated
+ *         rnp_op_generate_set_request_password() with request == true was used and no
+ *         explicit protection password was set, or another error code if failed.
  */
 RNP_API rnp_result_t rnp_op_generate_execute(rnp_op_generate_t op);
 
@@ -4183,11 +4259,14 @@ RNP_API rnp_result_t rnp_key_lock(rnp_key_handle_t key);
  *  Generally lock/unlock are not useful for unencrypted (not protected) keys.
  *
  *  @param key
- *  @param password the password to unlock the key. If NULL, the password
- *         provider will be used.
+ *  @param password the existing password to unlock the key. If non-NULL it is used as-is
+ *         and takes precedence over the password provider. If NULL, the password provider
+ *         is used to retrieve the existing password.
  *  @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key is NULL,
- *          RNP_ERROR_NO_SUITABLE_KEY if the key does not have a secret part, or
- *          RNP_ERROR_BAD_PASSWORD if the key could not be unlocked.
+ *          RNP_ERROR_NO_SUITABLE_KEY if the key does not have a secret part,
+ *          RNP_ERROR_KEY_ON_TOKEN if the key is on a hardware token or TPM, or
+ *          RNP_ERROR_BAD_PASSWORD if the key could not be unlocked (including when the
+ *          provider is not configured or does not provide the password).
  **/
 RNP_API rnp_result_t rnp_key_unlock(rnp_key_handle_t key, const char *password);
 
@@ -4225,9 +4304,14 @@ RNP_API rnp_result_t rnp_key_validate_material(rnp_key_handle_t key, bool *resul
  *
  *  Note that the only required parameter is "password".
  *
+ *  The "password" argument is the NEW password and is used exactly as supplied: the
+ *  password provider is never consulted for it. If the key is currently encrypted, its
+ *  EXISTING password is retrieved through the password provider to decrypt it before
+ *  re-protecting (with the "unlock" callback context).
+ *
  *  @param key
  *  @param password the new password to encrypt/re-encrypt the key with.
- *         Must not be NULL.
+ *         Must not be NULL; the password provider is not used for it.
  *  @param cipher the cipher (AES256, etc) used to encrypt the key. May be NULL,
  *         in which case a default will be used.
  *  @param cipher_mode the cipher mode (CFB, CBC, OCB). This parameter is not
@@ -4239,7 +4323,8 @@ RNP_API rnp_result_t rnp_key_validate_material(rnp_key_handle_t key, bool *resul
  *         derivation. Use 0 to select a reasonable default.
  *  @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key or password is NULL,
  *          RNP_ERROR_BAD_PARAMETERS if the cipher, cipher mode or hash is not known,
- *          RNP_ERROR_NO_SUITABLE_KEY if the key does not have a secret part, or
+ *          RNP_ERROR_NO_SUITABLE_KEY if the key does not have a secret part,
+ *          RNP_ERROR_KEY_ON_TOKEN if the key is on a hardware token or TPM, or
  *          RNP_ERROR_GENERIC if the secret key could not be decrypted or protected.
  **/
 RNP_API rnp_result_t rnp_key_protect(rnp_key_handle_t handle,
@@ -4293,12 +4378,14 @@ typedef struct rnp_protection_params_t {
  *  Callers who want the defaults of rnp_key_protect() should keep using it;
  *  this function is for callers that need fine-grained control.
  *
- *  If the key is currently encrypted, it is first decrypted using the
- *  FFI password provider. If params is NULL, behaves like rnp_key_protect()
+ *  If the key is currently encrypted, it is first decrypted using its existing
+ *  password obtained from the FFI password provider (with the "unlock" callback
+ *  context). The "password" argument is the new password and is never obtained from the
+ *  provider. If params is NULL, behaves like rnp_key_protect()
  *  with all-NULL string parameters.
  *
  *  @param handle secret key handle, cannot be NULL.
- *  @param password new password, cannot be NULL.
+ *  @param password new password, cannot be NULL (RNP_ERROR_NULL_POINTER is returned).
  *  @param params protection parameters, may be NULL for defaults.
  *  @return RNP_SUCCESS on success. RNP_ERROR_NOT_SUPPORTED if Argon2 was
  *          requested but the library was built without ENABLE_CRYPTO_REFRESH.
@@ -4314,10 +4401,12 @@ RNP_API rnp_result_t rnp_key_protect_ex(rnp_key_handle_t               handle,
  *  This removes the encryption from the key.
  *
  *  @param key
- *  @param password the password to unlock the key. If NULL, the password
- *         provider will be used.
+ *  @param password the existing password to decrypt the key with. If non-NULL it is used
+ *         as-is and takes precedence over the password provider. If NULL, the password
+ *         provider is used to retrieve the existing password.
  *  @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key is NULL,
- *          RNP_ERROR_NO_SUITABLE_KEY if the key does not have a secret part, or
+ *          RNP_ERROR_NO_SUITABLE_KEY if the key does not have a secret part,
+ *          RNP_ERROR_KEY_ON_TOKEN if the key is on a hardware token or TPM, or
  *          RNP_ERROR_BAD_PASSWORD if the key could not be unprotected.
  **/
 RNP_API rnp_result_t rnp_key_unprotect(rnp_key_handle_t key, const char *password);
@@ -6130,9 +6219,14 @@ RNP_API rnp_result_t rnp_op_encrypt_set_expiration_time(rnp_op_encrypt_t op, uin
 /**
  * @brief Add password which is used to encrypt data. Multiple passwords can be added.
  *
+ * The password is the NEW symmetric encryption password and must be supplied explicitly;
+ * the FFI password provider is not used for it. Applications that want to prompt the user
+ * may call rnp_request_password() and pass the returned string here.
+ *
  * @param op opaque encrypting context. Must be allocated and initialized.
- * @param password NULL-terminated password string, or NULL if password should be requested
- *                 via password provider.
+ * @param password NULL-terminated password string. Cannot be NULL (RNP_ERROR_NULL_POINTER
+ *                 is returned) and must not be empty (RNP_ERROR_BAD_PARAMETERS is
+ *                 returned).
  * @param s2k_hash hash algorithm, used in key-from-password derivation. Pass NULL for default
  *        value. See rnp_op_encrypt_set_hash for possible values.
  * @param iterations number of iterations, used in key derivation function.
@@ -6144,7 +6238,8 @@ RNP_API rnp_result_t rnp_op_encrypt_set_expiration_time(rnp_op_encrypt_t op, uin
  *        on performance measurement.
  * @param s2k_cipher symmetric cipher, used for key encryption. Pass NULL for default value.
  * See rnp_op_encrypt_set_cipher for possible values.
- * @return RNP_SUCCESS or error code if failed
+ * @return RNP_SUCCESS, RNP_ERROR_NULL_POINTER if op or password is NULL, or another error
+ *         code if failed.
  */
 RNP_API rnp_result_t rnp_op_encrypt_add_password(rnp_op_encrypt_t op,
                                                  const char *     password,

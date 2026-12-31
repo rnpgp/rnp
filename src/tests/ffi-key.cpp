@@ -69,11 +69,24 @@ TEST_F(rnp_tests, test_ffi_keygen_json_pair)
     // setup FFI
     assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
     assert_rnp_success(rnp_ffi_set_key_provider(ffi, unused_getkeycb, NULL));
-    assert_rnp_success(
-      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "abc"));
 
     // load our JSON
     auto json = file_to_str("data/test_ffi_json/generate-pair.json");
+
+    // the protection password is explicit: a protection object without "password" is
+    // rejected even when a password provider is configured
+    {
+        std::string no_password = json;
+        size_t      pos = no_password.find("\"password\": \"abc\",");
+        assert_true(pos != std::string::npos);
+        no_password.erase(pos, strlen("\"password\": \"abc\","));
+        assert_rnp_success(
+          rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "abc"));
+        assert_int_equal(rnp_generate_key_json(ffi, no_password.c_str(), &results),
+                         RNP_ERROR_BAD_PARAMETERS);
+        assert_null(results);
+        assert_rnp_success(rnp_ffi_set_pass_provider(ffi, NULL, NULL));
+    }
 
     // negative Argon2 parameters in the protection object must be rejected
     for (const char *param : {"argon2_t", "argon2_p", "argon2_m_kib"}) {
@@ -83,7 +96,7 @@ TEST_F(rnp_tests, test_ffi_keygen_json_pair)
         assert_null(results);
     }
 
-    // generate the keys
+    // generate the keys: the explicit password in the JSON is sufficient, no provider needed
     assert_rnp_success(rnp_generate_key_json(ffi, json.c_str(), &results));
     assert_non_null(results);
 
@@ -148,6 +161,15 @@ TEST_F(rnp_tests, test_ffi_keygen_json_pair)
     uint32_t length = 0;
     assert_rnp_success(rnp_key_get_bits(sub, &length));
     assert_int_equal(1024, length);
+
+    // the primary key is protected with the explicit JSON password, the subkey is not
+    bool is_protected = false;
+    assert_rnp_success(rnp_key_is_protected(primary, &is_protected));
+    assert_true(is_protected);
+    assert_rnp_success(rnp_key_is_protected(sub, &is_protected));
+    assert_false(is_protected);
+    assert_rnp_failure(rnp_key_unlock(primary, "wrong"));
+    assert_rnp_success(rnp_key_unlock(primary, "abc"));
 
     // cleanup
     rnp_key_handle_destroy(primary);
@@ -1362,7 +1384,7 @@ TEST_F(rnp_tests, test_ffi_key_generate_ex)
     assert_rnp_failure(rnp_op_generate_set_protection_mode(keygen, "unknown"));
     assert_rnp_success(rnp_op_generate_set_protection_mode(keygen, "cfb"));
     /* now execute keygen operation */
-    assert_rnp_success(rnp_op_generate_set_request_password(keygen, true));
+    assert_rnp_success(rnp_op_generate_set_protection_password(keygen, "123"));
     assert_rnp_success(rnp_op_generate_execute(keygen));
     rnp_key_handle_t key = NULL;
     assert_rnp_success(rnp_op_generate_get_key(keygen, &key));
@@ -1420,7 +1442,7 @@ TEST_F(rnp_tests, test_ffi_key_generate_ex)
     assert_rnp_success(rnp_op_generate_set_protection_cipher(keygen, "AES256"));
     assert_rnp_success(rnp_op_generate_set_protection_hash(keygen, "SHA256"));
     assert_rnp_success(rnp_op_generate_set_protection_iterations(keygen, 65536));
-    assert_rnp_success(rnp_op_generate_set_request_password(keygen, true));
+    assert_rnp_success(rnp_op_generate_set_protection_password(keygen, "123"));
     /* now generate the subkey */
     assert_rnp_success(rnp_op_generate_execute(keygen));
     rnp_key_handle_t subkey = NULL;
@@ -1727,7 +1749,7 @@ TEST_F(rnp_tests, test_ffi_key_generate_expiry_32bit)
     /* key expiration */
     assert_rnp_success(rnp_op_generate_set_expiration(keygen, UINT32_MAX));
     /* now execute keygen operation */
-    assert_rnp_success(rnp_op_generate_set_request_password(keygen, true));
+    assert_rnp_success(rnp_op_generate_set_protection_password(keygen, "123"));
     assert_rnp_success(rnp_op_generate_execute(keygen));
     rnp_key_handle_t key = NULL;
     assert_rnp_success(rnp_op_generate_get_key(keygen, &key));
@@ -2006,8 +2028,17 @@ TEST_F(rnp_tests, test_ffi_key_generate_protection)
     assert_rnp_success(rnp_op_generate_create(&keygen, ffi, "RSA"));
     assert_rnp_success(rnp_op_generate_set_bits(keygen, 1024));
     assert_rnp_success(rnp_op_generate_set_protection_password(keygen, "password"));
-    /* Line below should not change password from 'password' to '123' */
-    assert_rnp_success(rnp_op_generate_set_request_password(keygen, true));
+    /* The deprecated provider request is unsupported, and the explicit password still
+     * takes precedence when the operation is executed. */
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+    assert_int_equal(rnp_op_generate_set_request_password(keygen, true),
+                     RNP_ERROR_NOT_SUPPORTED);
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
     assert_rnp_success(rnp_op_generate_execute(keygen));
     key = NULL;
     assert_rnp_success(rnp_op_generate_get_key(keygen, &key));
@@ -2045,10 +2076,25 @@ TEST_F(rnp_tests, test_ffi_key_generate_protection)
     assert_rnp_success(rnp_key_handle_destroy(subkey));
     assert_rnp_success(rnp_key_handle_destroy(key));
 
-    /* Generate RSA key via password request */
+    /* Generate RSA key via the deprecated password provider request: rejected, never
+     * silently generating an unprotected key. */
     assert_rnp_success(rnp_op_generate_create(&keygen, ffi, "RSA"));
     assert_rnp_success(rnp_op_generate_set_bits(keygen, 1024));
-    assert_rnp_success(rnp_op_generate_set_request_password(keygen, true));
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+    assert_int_equal(rnp_op_generate_set_request_password(keygen, true),
+                     RNP_ERROR_NOT_SUPPORTED);
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+    assert_int_equal(rnp_op_generate_execute(keygen), RNP_ERROR_NOT_SUPPORTED);
+    key = NULL;
+    assert_rnp_failure(rnp_op_generate_get_key(keygen, &key));
+    assert_null(key);
+    /* setting an explicit password clears the unsupported request and succeeds */
+    assert_rnp_success(rnp_op_generate_set_protection_password(keygen, "123"));
     assert_rnp_success(rnp_op_generate_execute(keygen));
     key = NULL;
     assert_rnp_success(rnp_op_generate_get_key(keygen, &key));
@@ -2066,7 +2112,7 @@ TEST_F(rnp_tests, test_ffi_key_generate_protection)
     /* generate subkey */
     assert_rnp_success(rnp_op_generate_subkey_create(&keygen, ffi, key, "RSA"));
     assert_rnp_success(rnp_op_generate_set_bits(keygen, 1024));
-    assert_rnp_success(rnp_op_generate_set_request_password(keygen, true));
+    assert_rnp_success(rnp_op_generate_set_protection_password(keygen, "123"));
     /* this should succeed since password for primary key is returned via provider */
     assert_rnp_success(rnp_op_generate_execute(keygen));
     subkey = NULL;
