@@ -327,7 +327,7 @@ TEST_F(rnp_tests, test_ffi_encrypt_pass_provider)
     rnp_input_t      input = NULL;
     rnp_output_t     output = NULL;
     rnp_op_encrypt_t op = NULL;
-    const char *plaintext = "Data encrypted with password provided via password provider.";
+    const char *     plaintext = "Data encrypted with a password supplied explicitly.";
 
     // setup FFI
     assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
@@ -338,27 +338,49 @@ TEST_F(rnp_tests, test_ffi_encrypt_pass_provider)
     assert_rnp_success(rnp_output_to_path(&output, "encrypted"));
     // create encrypt operation
     assert_rnp_success(rnp_op_encrypt_create(&op, ffi, input, output));
-    // add password with NULL password provider set - should fail
+    // NULL password is rejected without a provider
     assert_rnp_success(rnp_ffi_set_pass_provider(ffi, NULL, NULL));
-    assert_rnp_failure(rnp_op_encrypt_add_password(op, NULL, NULL, 0, NULL));
-    // add password with password provider set.
+    assert_int_equal(rnp_op_encrypt_add_password(op, NULL, NULL, 0, NULL),
+                     RNP_ERROR_NULL_POINTER);
+    // NULL password is also rejected with a provider: it is not used for new passwords
     int pswdnum = 1;
     assert_rnp_success(rnp_ffi_set_pass_provider(ffi, getpasscb_inc, &pswdnum));
-    assert_rnp_success(rnp_op_encrypt_add_password(op, NULL, NULL, 0, NULL));
-    // add another password with different encryption parameters
+    assert_int_equal(rnp_op_encrypt_add_password(op, NULL, NULL, 0, NULL),
+                     RNP_ERROR_NULL_POINTER);
+    assert_int_equal(pswdnum, 1);
+    // blank explicit password is rejected
+    assert_int_equal(rnp_op_encrypt_add_password(op, "", NULL, 0, NULL),
+                     RNP_ERROR_BAD_PARAMETERS);
+    // the application may prompt explicitly through rnp_request_password() and pass the
+    // result as an explicit password
+    char *password = NULL;
+    assert_rnp_success(rnp_request_password(ffi, NULL, "encrypt (symmetric)", &password));
+    assert_string_equal(password, "pass1");
+    assert_rnp_success(rnp_op_encrypt_add_password(op, password, NULL, 0, NULL));
+    rnp_buffer_clear(password, strlen(password) + 1);
+    rnp_buffer_destroy(password);
+    password = NULL;
+    // add another explicit password with different encryption parameters
+    assert_rnp_success(rnp_request_password(ffi, NULL, "encrypt (symmetric)", &password));
+    assert_string_equal(password, "pass2");
     if (!sm2_enabled() && !twofish_enabled()) {
-        assert_rnp_failure(rnp_op_encrypt_add_password(op, NULL, "SM3", 12345, "TWOFISH"));
-        assert_rnp_failure(rnp_op_encrypt_add_password(op, NULL, "SHA256", 12345, "TWOFISH"));
-        assert_rnp_success(rnp_op_encrypt_add_password(op, NULL, NULL, 12345, NULL));
+        assert_rnp_failure(rnp_op_encrypt_add_password(op, password, "SM3", 12345, "TWOFISH"));
+        assert_rnp_failure(
+          rnp_op_encrypt_add_password(op, password, "SHA256", 12345, "TWOFISH"));
+        assert_rnp_success(rnp_op_encrypt_add_password(op, password, NULL, 12345, NULL));
     } else if (!sm2_enabled() && twofish_enabled()) {
-        assert_rnp_failure(rnp_op_encrypt_add_password(op, NULL, "SM3", 12345, "TWOFISH"));
-        assert_rnp_success(rnp_op_encrypt_add_password(op, NULL, "SHA256", 12345, "TWOFISH"));
+        assert_rnp_failure(rnp_op_encrypt_add_password(op, password, "SM3", 12345, "TWOFISH"));
+        assert_rnp_success(
+          rnp_op_encrypt_add_password(op, password, "SHA256", 12345, "TWOFISH"));
     } else if (sm2_enabled() && !twofish_enabled()) {
-        assert_rnp_failure(rnp_op_encrypt_add_password(op, NULL, "SM3", 12345, "TWOFISH"));
-        assert_rnp_success(rnp_op_encrypt_add_password(op, NULL, "SM3", 12345, NULL));
+        assert_rnp_failure(rnp_op_encrypt_add_password(op, password, "SM3", 12345, "TWOFISH"));
+        assert_rnp_success(rnp_op_encrypt_add_password(op, password, "SM3", 12345, NULL));
     } else {
-        assert_rnp_success(rnp_op_encrypt_add_password(op, NULL, "SM3", 12345, "TWOFISH"));
+        assert_rnp_success(rnp_op_encrypt_add_password(op, password, "SM3", 12345, "TWOFISH"));
     }
+    rnp_buffer_clear(password, strlen(password) + 1);
+    rnp_buffer_destroy(password);
+    password = NULL;
     // set the data encryption cipher
     assert_rnp_success(rnp_op_encrypt_set_cipher(op, "CAMELLIA256"));
     // execute the operation

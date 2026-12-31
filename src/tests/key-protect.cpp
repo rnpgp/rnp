@@ -183,8 +183,7 @@ TEST_F(rnp_tests, test_key_protect_load_pgp)
     assert_true(key->lock());
 
     // try to protect (will fail when key is locked)
-    pprov = {string_copy_password_callback, (void *) "newpass"};
-    assert_false(key->protect({}, pprov, global_ctx));
+    assert_false(key->protect({}, "newpass", global_ctx));
     assert_false(key->is_protected());
 
     // unlock
@@ -192,14 +191,9 @@ TEST_F(rnp_tests, test_key_protect_load_pgp)
     assert_true(key->unlock(pprov));
     assert_false(key->is_locked());
 
-    // try to protect with a failing password provider
+    // protect with an explicit new password; the provider is not consulted
     pprov = {failing_password_callback};
-    assert_false(key->protect({}, pprov, global_ctx));
-    assert_false(key->is_protected());
-
-    // (re)protect with a new password
-    pprov = {string_copy_password_callback, (void *) "newpass"};
-    assert_true(key->protect({}, pprov, global_ctx));
+    assert_true(key->protect({}, "newpass", global_ctx));
     assert_true(key->is_protected());
 
     // lock
@@ -259,8 +253,8 @@ TEST_F(rnp_tests, test_key_protect_sec_data)
     /* protect key and subkey */
     pgp_password_provider_t     pprov(string_copy_password_callback, (void *) "password");
     rnp_key_protection_params_t prot = {};
-    assert_true(skey.protect(prot, pprov, global_ctx));
-    assert_true(ssub.protect(prot, pprov, global_ctx));
+    assert_true(skey.protect(prot, "password", global_ctx));
+    assert_true(ssub.protect(prot, "password", global_ctx));
     assert_int_not_equal(memcmp(raw_skey, skey.pkt().sec_data.data(), 32), 0);
     assert_int_not_equal(memcmp(raw_ssub, ssub.pkt().sec_data.data(), 32), 0);
     /* make sure rawpkt is also protected */
@@ -295,8 +289,8 @@ TEST_F(rnp_tests, test_key_protect_sec_data)
     assert_int_equal(memcmp(raw_ssub, ssub.pkt().sec_data.data(), 32), 0);
     /* protect it back  with another password */
     pgp_password_provider_t pprov2(string_copy_password_callback, (void *) "password2");
-    assert_true(skey.protect(prot, pprov2, global_ctx));
-    assert_true(ssub.protect(prot, pprov2, global_ctx));
+    assert_true(skey.protect(prot, "password2", global_ctx));
+    assert_true(ssub.protect(prot, "password2", global_ctx));
     assert_int_not_equal(memcmp(raw_skey, skey.pkt().sec_data.data(), 32), 0);
     assert_int_not_equal(memcmp(raw_ssub, ssub.pkt().sec_data.data(), 32), 0);
     assert_false(skey.unlock(pprov));
@@ -428,7 +422,7 @@ TEST_F(rnp_tests, test_key_rawpkt_sec_data)
     /* protect the key: the raw packet is replaced with the protected one */
     pgp_password_provider_t     pprov(string_copy_password_callback, (void *) "password");
     rnp_key_protection_params_t prot = {};
-    assert_true(skey.protect(prot, pprov, global_ctx));
+    assert_true(skey.protect(prot, "password", global_ctx));
     assert_true(skey.is_protected());
     {
         pgp_key_pkt_t pkt;
@@ -469,7 +463,7 @@ TEST_F(rnp_tests, test_key_protect_v6_argon2)
      * set (RFC 9106): t=3, p=4, m=2^16 (64 MiB) - fast and memory-friendly */
     pgp_password_provider_t     pprov(string_copy_password_callback, (void *) "password");
     rnp_key_protection_params_t prot = {};
-    assert_true(skey.protect(prot, pprov, global_ctx));
+    assert_true(skey.protect(prot, "password", global_ctx));
     {
         pgp_key_pkt_t pkt;
         {
@@ -492,7 +486,7 @@ TEST_F(rnp_tests, test_key_protect_v6_argon2)
     prot2.argon2_t = 1;
     prot2.argon2_p = 2;
     prot2.argon2_m_kib = 8192; /* 8 MiB */
-    assert_true(skey.protect(prot2, pprov, global_ctx));
+    assert_true(skey.protect(prot2, "password", global_ctx));
     {
         pgp_key_pkt_t pkt;
         {
@@ -516,9 +510,9 @@ TEST_F(rnp_tests, test_key_protect_v6_argon2)
     protbad.argon2_t = 1;
     protbad.argon2_p = 4;
     protbad.argon2_m_kib = 16; /* below 8 * p = 32 KiB */
-    assert_false(skey.protect(protbad, pprov, global_ctx));
+    assert_false(skey.protect(protbad, "password", global_ctx));
     protbad.argon2_p = 256; /* truncated to zero */
-    assert_false(skey.protect(protbad, pprov, global_ctx));
+    assert_false(skey.protect(protbad, "password", global_ctx));
     /* the failed protection attempts did not touch the key */
     {
         pgp_key_pkt_t pkt;

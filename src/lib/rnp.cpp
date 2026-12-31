@@ -4168,7 +4168,15 @@ try {
     if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
-    if (password && !*password) {
+    if (!password) {
+        /* The password provider is only used for existing credentials; a new symmetric
+         * encryption password must be supplied explicitly. */
+        FFI_LOG(op->ffi,
+                "Password must be provided explicitly; the password provider is not used "
+                "for new passwords");
+        return RNP_ERROR_NULL_POINTER;
+    }
+    if (!*password) {
         // no blank passwords
         FFI_LOG(op->ffi, "Blank password");
         return RNP_ERROR_BAD_PARAMETERS;
@@ -4208,15 +4216,6 @@ try {
           .verdict != rnp::SecurityVerdict::Allow) {
         FFI_LOG(op->ffi, "Refusing to encrypt SKESK with deprecated/disallowed hash");
         return RNP_ERROR_BAD_PARAMETERS;
-    }
-    rnp::secure_vector<char> ask_pass(MAX_PASSWORD_LENGTH, '\0');
-    if (!password) {
-        pgp_password_ctx_t pswdctx(PGP_OP_ENCRYPT_SYM);
-        if (!pgp_request_password(
-              &op->ffi->pass_provider, &pswdctx, ask_pass.data(), ask_pass.size())) {
-            return RNP_ERROR_BAD_PASSWORD;
-        }
-        password = ask_pass.data();
     }
     return op->request().add_password(op->ffi, password, hash_alg, symm_alg, iterations);
 }
@@ -6616,8 +6615,14 @@ parse_keygen_params(rnp_ffi_t ffi, nlohmann::ordered_json &jso)
 }
 
 static bool
-parse_protection(nlohmann::ordered_json &jso, rnp_key_protection_params_t &protection)
+parse_protection(nlohmann::ordered_json &     jso,
+                 rnp_key_protection_params_t &protection,
+                 std::string &                password)
 {
+    /* The new protection password is explicit; the password provider is not used for it. */
+    if (!rnp::json::get_str(jso, "password", password)) {
+        return false;
+    }
     /* Cipher */
     std::string str;
     if (rnp::json::get_str(jso, "cipher", str)) {
@@ -6670,8 +6675,11 @@ static bool
 parse_keygen_common_fields(nlohmann::ordered_json &     jso,
                            uint32_t &                   usage,
                            uint32_t &                   expiry,
-                           rnp_key_protection_params_t &prot)
+                           rnp_key_protection_params_t &prot,
+                           std::string &                password,
+                           bool &                       has_protection)
 {
+    has_protection = false;
     /* Key/subkey usage flags */
     std::string              str;
     std::vector<std::string> strs;
@@ -6698,10 +6706,11 @@ parse_keygen_common_fields(nlohmann::ordered_json &     jso,
     /* Protection */
     auto *obj = rnp::json::get_obj(jso, "protection");
     if (obj) {
-        if (!parse_protection(*obj, prot)) {
+        if (!parse_protection(*obj, prot, password)) {
             return false;
         }
         jso.erase("protection");
+        has_protection = true;
     }
     return true;
 }
@@ -6710,7 +6719,9 @@ static std::unique_ptr<rnp::KeygenParams>
 parse_keygen_primary(rnp_ffi_t                    ffi,
                      nlohmann::ordered_json &     jso,
                      rnp::CertParams &            cert,
-                     rnp_key_protection_params_t &prot)
+                     rnp_key_protection_params_t &prot,
+                     std::string &                password,
+                     bool &                       has_protection)
 {
     /* Parse keygen params first */
     auto params = parse_keygen_params(ffi, jso);
@@ -6718,7 +6729,8 @@ parse_keygen_primary(rnp_ffi_t                    ffi,
         return nullptr;
     }
     /* Parse common key/subkey fields */
-    if (!parse_keygen_common_fields(jso, cert.flags, cert.key_expiration, prot)) {
+    if (!parse_keygen_common_fields(
+          jso, cert.flags, cert.key_expiration, prot, password, has_protection)) {
         return nullptr;
     }
     /* UserID */
@@ -6745,7 +6757,9 @@ static std::unique_ptr<rnp::KeygenParams>
 parse_keygen_sub(rnp_ffi_t                    ffi,
                  nlohmann::ordered_json &     jso,
                  rnp::BindingParams &         binding,
-                 rnp_key_protection_params_t &prot)
+                 rnp_key_protection_params_t &prot,
+                 std::string &                password,
+                 bool &                       has_protection)
 {
     /* Parse keygen params first */
     auto params = parse_keygen_params(ffi, jso);
@@ -6753,7 +6767,8 @@ parse_keygen_sub(rnp_ffi_t                    ffi,
         return nullptr;
     }
     /* Parse common with primary key fields */
-    if (!parse_keygen_common_fields(jso, binding.flags, binding.key_expiration, prot)) {
+    if (!parse_keygen_common_fields(
+          jso, binding.flags, binding.key_expiration, prot, password, has_protection)) {
         return nullptr;
     }
     /* Do not allow unknown extra fields */
@@ -6765,6 +6780,7 @@ static std::unique_ptr<rnp::KeygenParams>
 parse_keygen_psk(rnp_ffi_t                    ffi,
                  nlohmann::ordered_json &     jso,
                  rnp_key_protection_params_t &prot,
+                 std::string &                password,
                  bool &                       has_protection)
 {
     /* A persistent symmetric key is a standalone packet: only the key type,
@@ -6780,7 +6796,7 @@ parse_keygen_psk(rnp_ffi_t                    ffi,
     }
     auto *obj = rnp::json::get_obj(jso, "protection");
     if (obj) {
-        if (!parse_protection(*obj, prot)) {
+        if (!parse_protection(*obj, prot, password)) {
             return nullptr;
         }
         jso.erase("protection");
@@ -6826,6 +6842,8 @@ gen_json_primary_key(rnp_ffi_t                          ffi,
                      rnp::KeygenParams &                keygen,
                      rnp::CertParams &                  cert,
                      const rnp_key_protection_params_t &prot,
+                     const std::string &                password,
+                     bool                               has_protection,
                      pgp::Fingerprint &                 fp,
                      bool                               protect)
 {
@@ -6839,7 +6857,7 @@ gen_json_primary_key(rnp_ffi_t                          ffi,
         return RNP_ERROR_OUT_OF_MEMORY;
     }
     /* encrypt secret key if specified */
-    if (protect && prot.symm_alg && !sec.protect(prot, ffi->pass_provider, ffi->context)) {
+    if (protect && has_protection && !sec.protect(prot, password, ffi->context)) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
     if (!ffi->secring->add_key(sec)) {
@@ -6854,6 +6872,8 @@ gen_json_subkey(rnp_ffi_t                          ffi,
                 rnp::KeygenParams &                keygen,
                 rnp::BindingParams &               binding,
                 const rnp_key_protection_params_t &prot,
+                const std::string &                password,
+                bool                               has_protection,
                 rnp::Key &                         prim_pub,
                 rnp::Key &                         prim_sec,
                 pgp::Fingerprint &                 fp)
@@ -6872,7 +6892,7 @@ gen_json_subkey(rnp_ffi_t                          ffi,
         return RNP_ERROR_OUT_OF_MEMORY;
     }
     /* encrypt subkey if specified */
-    if (prot.symm_alg && !sec.protect(prot, ffi->pass_provider, ffi->context)) {
+    if (has_protection && !sec.protect(prot, password, ffi->context)) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
     if (!ffi->secring->add_key(sec)) {
@@ -6946,8 +6966,10 @@ try {
                 return RNP_ERROR_BAD_PARAMETERS;
             }
             rnp_key_protection_params_t psk_prot = {};
+            std::string                 psk_password;
             bool                        has_protection = false;
-            auto params = parse_keygen_psk(ffi, *jsoprimary, psk_prot, has_protection);
+            auto                        params =
+              parse_keygen_psk(ffi, *jsoprimary, psk_prot, psk_password, has_protection);
             if (!params) {
                 return RNP_ERROR_BAD_PARAMETERS;
             }
@@ -6959,7 +6981,7 @@ try {
                 return RNP_ERROR_KEY_GENERATION;
             }
             rnp::Key sec(secpkt);
-            if (has_protection && !sec.protect(psk_prot, ffi->pass_provider, ffi->context)) {
+            if (has_protection && !sec.protect(psk_prot, psk_password, ffi->context)) {
                 return RNP_ERROR_BAD_PARAMETERS;
             }
             if (!ffi->secring->add_key(sec)) {
@@ -6977,10 +6999,13 @@ try {
 
     rnp::CertParams                    cert;
     rnp_key_protection_params_t        prim_prot = {};
+    std::string                        prim_password;
+    bool                               prim_has_protection = false;
     std::unique_ptr<rnp::KeygenParams> prim_keygen;
     if (jsoprimary) {
         cert.key_expiration = DEFAULT_KEY_EXPIRATION;
-        prim_keygen = parse_keygen_primary(ffi, *jsoprimary, cert, prim_prot);
+        prim_keygen = parse_keygen_primary(
+          ffi, *jsoprimary, cert, prim_prot, prim_password, prim_has_protection);
         if (!prim_keygen) {
             return RNP_ERROR_BAD_PARAMETERS;
         }
@@ -6990,6 +7015,8 @@ try {
     rnp::Key *                         prim_sec = nullptr;
     rnp::BindingParams                 binding;
     rnp_key_protection_params_t        sub_prot = {};
+    std::string                        sub_password;
+    bool                               sub_has_protection = false;
     std::unique_ptr<rnp::KeygenParams> sub_keygen;
     if (jsosub) {
         if (!jsoprimary) {
@@ -7024,7 +7051,8 @@ try {
             jsosub->erase("primary");
         }
         binding.key_expiration = DEFAULT_KEY_EXPIRATION;
-        sub_keygen = parse_keygen_sub(ffi, *jsosub, binding, sub_prot);
+        sub_keygen =
+          parse_keygen_sub(ffi, *jsosub, binding, sub_prot, sub_password, sub_has_protection);
         if (!sub_keygen) {
             return RNP_ERROR_BAD_PARAMETERS;
         }
@@ -7056,7 +7084,14 @@ try {
     // generate primary key
     pgp::Fingerprint fp;
     if (prim_keygen) {
-        ret = gen_json_primary_key(ffi, *prim_keygen, cert, prim_prot, fp, !sub_keygen);
+        ret = gen_json_primary_key(ffi,
+                                   *prim_keygen,
+                                   cert,
+                                   prim_prot,
+                                   prim_password,
+                                   prim_has_protection,
+                                   fp,
+                                   !sub_keygen);
         if (ret) {
             return ret;
         }
@@ -7071,7 +7106,15 @@ try {
     }
 
     /* Generate subkey */
-    ret = gen_json_subkey(ffi, *sub_keygen, binding, sub_prot, *prim_pub, *prim_sec, fp);
+    ret = gen_json_subkey(ffi,
+                          *sub_keygen,
+                          binding,
+                          sub_prot,
+                          sub_password,
+                          sub_has_protection,
+                          *prim_pub,
+                          *prim_sec,
+                          fp);
     if (ret) {
         if (jsoprimary) {
             /* do not leave generated primary key in keyring */
@@ -7081,8 +7124,7 @@ try {
         return ret;
     }
     /* Protect the primary key now */
-    if (prim_prot.symm_alg &&
-        !prim_sec->protect(prim_prot, ffi->pass_provider, ffi->context)) {
+    if (prim_has_protection && !prim_sec->protect(prim_prot, prim_password, ffi->context)) {
         ffi->pubring->remove_key(*prim_pub);
         ffi->secring->remove_key(*prim_sec);
         return RNP_ERROR_BAD_PARAMETERS;
@@ -7455,20 +7497,34 @@ try {
         return RNP_ERROR_NULL_POINTER;
     }
     op->request().password.assign(password, password + strlen(password) + 1);
+    op->request().has_password = true;
+    /* An explicit password always takes precedence over the deprecated provider request. */
+    op->request().request_password = false;
     return RNP_SUCCESS;
 }
 FFI_GUARD
 
+#ifndef RNP_NO_DEPRECATED
 rnp_result_t
 rnp_op_generate_set_request_password(rnp_op_generate_t op, bool request)
 try {
-    if (!op || !request) {
+    if (!op) {
         return RNP_ERROR_NULL_POINTER;
     }
-    op->request().request_password = request;
-    return RNP_SUCCESS;
+    if (!request) {
+        op->request().request_password = false;
+        return RNP_SUCCESS;
+    }
+    FFI_LOG(op->ffi,
+            "The password provider is only used for existing credentials; use "
+            "rnp_op_generate_set_protection_password() with an explicit password");
+    /* Remember the request so execution fails with RNP_ERROR_NOT_SUPPORTED instead of
+     * silently generating an unprotected key. */
+    op->request().request_password = true;
+    return RNP_ERROR_NOT_SUPPORTED;
 }
 FFI_GUARD
+#endif
 
 rnp_result_t
 rnp_op_generate_set_protection_cipher(rnp_op_generate_t op, const char *cipher)
@@ -7911,6 +7967,13 @@ try {
     if (ret) {
         return ret;
     }
+    if (op->request().request_password && !op->request().has_password) {
+        FFI_LOG(op->ffi,
+                "The password provider is not used for new key protection; call "
+                "rnp_op_generate_set_protection_password()");
+        op->abort_execution();
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
 
     if (rnp::check_public_key_subject(
           op->ffi->context.profile,
@@ -7930,9 +7993,8 @@ try {
         op->abort_execution();
         return RNP_ERROR_DEPRECATED_ALGORITHM;
     }
-    rnp::Key                pub;
-    rnp::Key                sec;
-    pgp_password_provider_t prov;
+    rnp::Key pub;
+    rnp::Key sec;
 #if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
     const bool psk = op->request().keygen.alg() == PGP_PKA_PERSISTENT_SYMMETRIC;
 #else
@@ -7974,12 +8036,11 @@ try {
     }
 
     /* encrypt secret key if requested */
-    if (!op->request().password.empty()) {
-        prov = {rnp_password_provider_string, (void *) op->request().password.data()};
-    } else if (op->request().request_password) {
-        prov = {rnp_password_cb_bounce, op->ffi};
-    }
-    if (prov.callback && !sec.protect(op->request().protection, prov, op->ffi->context)) {
+    if (op->request().has_password &&
+        !sec.protect(
+          op->request().protection,
+          std::string(op->request().password.data(), op->request().password.size() - 1),
+          op->ffi->context)) {
         FFI_LOG(op->ffi, "failed to encrypt the key");
         ret = RNP_ERROR_BAD_PARAMETERS;
         goto done;
@@ -7992,7 +8053,9 @@ try {
     }
     ret = RNP_SUCCESS;
 done:
-    op->request().password.clear();
+    /* The explicit password is kept for the lifetime of the operation so that
+     * re-execution protects the key consistently; it is wiped when the operation is
+     * destroyed (and the secure allocator scrubs the released memory). */
     if (ret && op->result().gen_pub) {
         op->ffi->pubring->remove_key(*op->result().gen_pub);
         op->result().gen_pub = NULL;
@@ -10762,7 +10825,9 @@ try {
     pgp_key_pkt_t *   decrypted_key = NULL;
     const std::string pass = password;
     if (key->encrypted()) {
-        pgp_password_ctx_t ctx(PGP_OP_PROTECT, key);
+        /* The existing password is required to decrypt the key before re-protecting it;
+         * this is an existing credential, so it comes from the password provider. */
+        pgp_password_ctx_t ctx(PGP_OP_UNLOCK, key);
         decrypted_key = pgp_decrypt_seckey(*key, handle->ffi->pass_provider, ctx);
         if (!decrypted_key) {
             return RNP_ERROR_GENERIC;
@@ -10895,7 +10960,9 @@ try {
     pgp_key_pkt_t *   decrypted_key = NULL;
     const std::string pass = password;
     if (key->encrypted()) {
-        pgp_password_ctx_t ctx(PGP_OP_PROTECT, key);
+        /* The existing password is required to decrypt the key before re-protecting it;
+         * this is an existing credential, so it comes from the password provider. */
+        pgp_password_ctx_t ctx(PGP_OP_UNLOCK, key);
         decrypted_key = pgp_decrypt_seckey(*key, handle->ffi->pass_provider, ctx);
         if (!decrypted_key) {
             return RNP_ERROR_GENERIC;

@@ -366,10 +366,8 @@ class Key {
      **/
     bool lock() noexcept;
     /** @brief Add protection to an unlocked key, i.e. encrypt its secret data with specified
-     *         parameters. */
-    bool protect(const rnp_key_protection_params_t &protection,
-                 const pgp_password_provider_t &    password_provider,
-                 SecurityContext &                  ctx);
+     *         parameters. The new password is always explicit; it is never obtained from the
+     *         password provider. */
     bool protect(const rnp_key_protection_params_t &protection,
                  const std::string &                new_password,
                  SecurityContext &                  ctx);

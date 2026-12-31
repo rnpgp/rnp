@@ -1458,13 +1458,15 @@ TEST_F(rnp_tests, psk_generate_key_json_protected)
 {
     rnp_ffi_t ffi = NULL;
     assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
-    psk_set_pass_provider(ffi, "password");
 
+    /* The new protection password is supplied explicitly in the JSON; no password
+     * provider is needed to generate the protected key. */
     char *results = NULL;
     assert_rnp_success(rnp_generate_key_json(
       ffi,
       "{\"primary\":{\"type\":\"Persistent Symmetric\",\"length\":256,"
-      "\"protection\":{\"argon2_t\":1,\"argon2_p\":1,\"argon2_m_kib\":64}}}",
+      "\"protection\":{\"password\":\"password\",\"argon2_t\":1,\"argon2_p\":1,"
+      "\"argon2_m_kib\":64}}}",
       &results));
     ASSERT_NE(results, nullptr);
     auto jso = nlohmann::ordered_json::parse(results);
@@ -1481,7 +1483,13 @@ TEST_F(rnp_tests, psk_generate_key_json_protected)
     assert_rnp_success(rnp_key_is_protected(key, &protected_flag));
     EXPECT_TRUE(protected_flag);
     assert_rnp_failure(rnp_key_unlock(key, "wrong"));
+    /* unlocking an existing protected key uses the explicit password or the provider */
     assert_rnp_success(rnp_key_unlock(key, "password"));
+    assert_rnp_success(rnp_key_lock(key));
+    psk_set_pass_provider(ffi, "wrong");
+    assert_rnp_failure(rnp_key_unlock(key, NULL));
+    psk_set_pass_provider(ffi, "password");
+    assert_rnp_success(rnp_key_unlock(key, NULL));
     assert_rnp_success(rnp_key_lock(key));
 
     rnp_output_t sec = NULL;

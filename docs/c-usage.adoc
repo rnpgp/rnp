@@ -47,8 +47,8 @@ Location: https://github.com/rnpgp/rnp/blob/main/src/examples/generate.c
 This example is composed from 2 functions:
 
 * `ffi_generate_keys()`: Demonstrates how to generate and save different key types
-   (RSA and EDDSA/Curve25519) using JSON key description.
-   Also demonstrates usage of the password provider.
+   (RSA and EDDSA/Curve25519) using JSON key description. The new protection passwords are
+   supplied explicitly in the JSON description.
 +
 Keyrings will be saved to files `pubring.pgp` and `secring.pgp` in the current directory.
 You can use `rnp --list-packets pubring.pgp` to check the properties of the generated key(s).
@@ -127,6 +127,30 @@ This example dumps OpenPGP packet information from the input stream
 command-line interface.
 
 The resulting human-readable text or JSON is printed to `stdout`.
+
+== Password handling
+
+The FFI uses one contract for passwords and other credentials:
+
+* The password provider callback set with `rnp_ffi_set_pass_provider()` is used only to
+  retrieve credentials for material that already exists: unlocking, unprotecting, signing
+  with, decrypting with or re-protecting an existing protected secret key, decrypting
+  symmetrically encrypted data, and authorizing existing hardware token objects (OpenPGP
+  card PIN, PKCS#11 PIN, TPM auth value). The callback is never used to choose a new
+  password for material being created or protected.
+* New passwords are always supplied explicitly: `rnp_op_generate_set_protection_password()`
+  for generated keys and subkeys, `rnp_key_protect()` / `rnp_key_protect_ex()` for key
+  protection, `rnp_op_encrypt_add_password()` for symmetric encryption, the `"password"`
+  member of the `"protection"` object of `rnp_generate_key_json()`, and the `password`
+  argument of `rnp_generate_key_ex()` and the `rnp_generate_key_*()` shortcuts (where
+  `NULL` means an unprotected key). Passing `NULL` to the APIs that require a new password
+  returns `RNP_ERROR_NULL_POINTER`; it never falls back to the provider.
+* APIs that take an existing password, such as `rnp_key_unlock()` and
+  `rnp_key_unprotect()`, use a non-NULL explicit password as-is (taking precedence over
+  the provider) and consult the provider when the argument is `NULL`.
+* Applications that want to prompt for a new password can call `rnp_request_password()`,
+  which invokes the configured callback explicitly with a caller-supplied context, and
+  then pass the returned string to the creation API.
 
 == Thread safety
 

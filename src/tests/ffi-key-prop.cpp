@@ -1550,3 +1550,385 @@ TEST_F(rnp_tests, test_ffi_rnp_key_get_primary_fprint)
     // cleanup
     rnp_ffi_destroy(ffi);
 }
+
+/* Regression test for rnpgp/rnp#930: consistent FFI password handling.
+ *
+ * Contract:
+ *  - the password provider retrieves EXISTING credentials only (key unlock,
+ *    unprotect, sign/decrypt paths, symmetric decryption);
+ *  - new passwords for material being created or protected must be supplied
+ *    explicitly and the provider is never consulted for them;
+ *  - explicit existing-password arguments take precedence over the provider;
+ *  - NULL existing-password arguments fall back to the provider.
+ */
+typedef struct pass_probe_t {
+    std::string              password;
+    std::vector<std::string> contexts;
+    bool                     fail{false};
+} pass_probe_t;
+
+static bool
+pass_probe_cb(rnp_ffi_t        ffi,
+              void *           app_ctx,
+              rnp_key_handle_t key,
+              const char *     pgp_context,
+              char *           buf,
+              size_t           buf_len)
+{
+    auto *probe = static_cast<pass_probe_t *>(app_ctx);
+    probe->contexts.emplace_back(pgp_context ? pgp_context : "");
+    if (probe->fail || (probe->password.size() >= buf_len)) {
+        return false;
+    }
+    memcpy(buf, probe->password.data(), probe->password.size() + 1);
+    return true;
+}
+
+TEST_F(rnp_tests, test_ffi_password_contract)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(rnp_ffi_set_key_provider(ffi, unused_getkeycb, NULL));
+
+    pass_probe_t probe;
+    assert_rnp_success(rnp_ffi_set_pass_provider(ffi, pass_probe_cb, &probe));
+
+    bool flag = false;
+
+    /* 1. Key generation: the provider never supplies the new protection password. */
+    rnp_op_generate_t gen = NULL;
+    assert_rnp_success(rnp_op_generate_create(&gen, ffi, "RSA"));
+    assert_rnp_success(rnp_op_generate_set_bits(gen, 1024));
+    assert_rnp_success(rnp_op_generate_set_userid(gen, "password-contract@rnp"));
+    assert_rnp_success(rnp_op_generate_clear_usage(gen));
+    assert_rnp_success(rnp_op_generate_add_usage(gen, "sign"));
+    assert_rnp_success(rnp_op_generate_add_usage(gen, "certify"));
+    assert_int_equal(rnp_op_generate_set_protection_password(gen, NULL),
+                     RNP_ERROR_NULL_POINTER);
+
+    /* the deprecated provider request is rejected and fails execution safely */
+    probe.password = "provider-pass";
+    probe.contexts.clear();
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+    assert_int_equal(rnp_op_generate_set_request_password(NULL, true), RNP_ERROR_NULL_POINTER);
+    assert_int_equal(rnp_op_generate_set_request_password(gen, true), RNP_ERROR_NOT_SUPPORTED);
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+    assert_int_equal(rnp_op_generate_execute(gen), RNP_ERROR_NOT_SUPPORTED);
+    assert_true(probe.contexts.empty());
+    rnp_key_handle_t key = NULL;
+    assert_rnp_failure(rnp_op_generate_get_key(gen, &key));
+    assert_null(key);
+
+    /* explicit new password: generation succeeds without any provider call */
+    assert_rnp_success(rnp_op_generate_set_protection_password(gen, "key-pass"));
+    assert_rnp_success(rnp_op_generate_execute(gen));
+    assert_true(probe.contexts.empty());
+    assert_rnp_success(rnp_op_generate_get_key(gen, &key));
+    assert_non_null(key);
+    assert_rnp_success(rnp_key_is_protected(key, &flag));
+    assert_true(flag);
+    assert_rnp_success(rnp_key_is_locked(key, &flag));
+    assert_true(flag);
+
+    /* explicit existing password takes precedence over the provider */
+    assert_rnp_failure(rnp_key_unlock(key, "wrong"));
+    assert_true(probe.contexts.empty());
+    assert_rnp_success(rnp_key_unlock(key, "key-pass"));
+    assert_true(probe.contexts.empty());
+    assert_rnp_success(rnp_key_lock(key));
+
+    /* NULL existing password falls back to the provider with "unlock" */
+    probe.password = "wrong";
+    probe.contexts.clear();
+    assert_rnp_failure(rnp_key_unlock(key, NULL));
+    assert_int_equal(probe.contexts.size(), 1);
+    assert_string_equal(probe.contexts[0].c_str(), "unlock");
+    probe.password = "key-pass";
+    probe.contexts.clear();
+    assert_rnp_success(rnp_key_unlock(key, NULL));
+    assert_int_equal(probe.contexts.size(), 1);
+    assert_string_equal(probe.contexts[0].c_str(), "unlock");
+    assert_rnp_success(rnp_key_lock(key));
+
+    /* re-execution keeps protecting with the explicit password */
+    probe.contexts.clear();
+    assert_rnp_success(rnp_op_generate_execute(gen));
+    assert_true(probe.contexts.empty());
+    rnp_key_handle_t key2 = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(gen, &key2));
+    assert_non_null(key2);
+    assert_rnp_success(rnp_key_is_protected(key2, &flag));
+    assert_true(flag);
+    probe.password = "key-pass";
+    assert_rnp_success(rnp_key_unlock(key2, NULL));
+    assert_rnp_success(rnp_key_lock(key2));
+    assert_rnp_success(rnp_op_generate_destroy(gen));
+
+    /* rnp_generate_key_*(): NULL leaves the key unprotected, an explicit password
+     * protects it; the provider is never consulted for either. */
+    rnp_key_handle_t shortcut_key = NULL;
+    probe.password = "provider-pass";
+    probe.contexts.clear();
+    assert_rnp_success(
+      rnp_generate_key_rsa(ffi, 1024, 0, "shortcut-unprotected@rnp", NULL, &shortcut_key));
+    assert_non_null(shortcut_key);
+    assert_true(probe.contexts.empty());
+    assert_rnp_success(rnp_key_is_protected(shortcut_key, &flag));
+    assert_false(flag);
+    rnp_key_handle_destroy(shortcut_key);
+    shortcut_key = NULL;
+    assert_rnp_success(rnp_generate_key_rsa(
+      ffi, 1024, 0, "shortcut-protected@rnp", "shortcut-pass", &shortcut_key));
+    assert_non_null(shortcut_key);
+    assert_true(probe.contexts.empty());
+    assert_rnp_success(rnp_key_is_protected(shortcut_key, &flag));
+    assert_true(flag);
+    assert_rnp_success(rnp_key_unlock(shortcut_key, "shortcut-pass"));
+    assert_rnp_success(rnp_key_lock(shortcut_key));
+    rnp_key_handle_destroy(shortcut_key);
+    shortcut_key = NULL;
+
+    /* 2. rnp_key_protect()/protect_ex(): new password explicit, existing password from
+     *    the provider with the "unlock" context. */
+    rnp_op_generate_t ugen = NULL;
+    assert_rnp_success(rnp_op_generate_create(&ugen, ffi, "RSA"));
+    assert_rnp_success(rnp_op_generate_set_bits(ugen, 1024));
+    assert_rnp_success(rnp_op_generate_set_userid(ugen, "unprotected-contract@rnp"));
+    assert_rnp_success(rnp_op_generate_execute(ugen));
+    rnp_key_handle_t ukey = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(ugen, &ukey));
+    assert_non_null(ukey);
+    assert_rnp_success(rnp_op_generate_destroy(ugen));
+    assert_rnp_success(rnp_key_is_protected(ukey, &flag));
+    assert_false(flag);
+
+    probe.password = "provider-pass";
+    probe.contexts.clear();
+    assert_int_equal(rnp_key_protect(ukey, NULL, NULL, NULL, NULL, 0), RNP_ERROR_NULL_POINTER);
+    assert_int_equal(rnp_key_protect_ex(ukey, NULL, NULL), RNP_ERROR_NULL_POINTER);
+    assert_true(probe.contexts.empty());
+    assert_rnp_success(rnp_key_protect_ex(ukey, "old-pass", NULL));
+    assert_true(probe.contexts.empty());
+    assert_rnp_success(rnp_key_lock(ukey));
+
+    /* wrong existing password from the provider fails re-protection */
+    probe.password = "bad-pass";
+    probe.contexts.clear();
+    assert_rnp_failure(rnp_key_protect(ukey, "new-pass", NULL, NULL, NULL, 0));
+    assert_int_equal(probe.contexts.size(), 1);
+    assert_string_equal(probe.contexts[0].c_str(), "unlock");
+    assert_rnp_success(rnp_key_unlock(ukey, "old-pass"));
+    assert_rnp_success(rnp_key_lock(ukey));
+
+    /* correct existing password from the provider allows setting the new password */
+    probe.password = "old-pass";
+    probe.contexts.clear();
+    assert_rnp_success(rnp_key_protect(ukey, "new-pass", NULL, NULL, NULL, 0));
+    assert_int_equal(probe.contexts.size(), 1);
+    assert_string_equal(probe.contexts[0].c_str(), "unlock");
+    assert_rnp_failure(rnp_key_unlock(ukey, "old-pass"));
+    assert_rnp_success(rnp_key_unlock(ukey, "new-pass"));
+    assert_rnp_success(rnp_key_lock(ukey));
+
+    /* 3. unlock/unprotect: explicit takes precedence, NULL uses the provider */
+    probe.password = "wrong";
+    probe.contexts.clear();
+    assert_rnp_failure(rnp_key_unprotect(ukey, NULL));
+    assert_int_equal(probe.contexts.size(), 1);
+    assert_string_equal(probe.contexts[0].c_str(), "unprotect");
+    assert_rnp_success(rnp_key_unprotect(ukey, "new-pass"));
+    assert_int_equal(probe.contexts.size(), 1);
+    assert_rnp_success(rnp_key_is_protected(ukey, &flag));
+    assert_false(flag);
+    assert_rnp_success(rnp_key_protect(ukey, "new-pass", NULL, NULL, NULL, 0));
+    assert_rnp_success(rnp_key_lock(ukey));
+    probe.password = "new-pass";
+    probe.contexts.clear();
+    assert_rnp_success(rnp_key_unprotect(ukey, NULL));
+    assert_int_equal(probe.contexts.size(), 1);
+    assert_string_equal(probe.contexts[0].c_str(), "unprotect");
+    assert_rnp_success(rnp_key_is_protected(ukey, &flag));
+    assert_false(flag);
+
+    /* 4. Symmetric encryption: new password explicit; decrypt uses the provider. */
+    const char * plaintext = "password contract test";
+    rnp_input_t  input = NULL;
+    rnp_output_t output = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) plaintext, strlen(plaintext), false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    rnp_op_encrypt_t enc = NULL;
+    assert_rnp_success(rnp_op_encrypt_create(&enc, ffi, input, output));
+    probe.password = "enc-pass";
+    probe.contexts.clear();
+    assert_int_equal(rnp_op_encrypt_add_password(enc, NULL, NULL, 0, NULL),
+                     RNP_ERROR_NULL_POINTER);
+    assert_true(probe.contexts.empty());
+    assert_int_equal(rnp_op_encrypt_add_password(enc, "", NULL, 0, NULL),
+                     RNP_ERROR_BAD_PARAMETERS);
+    assert_rnp_success(rnp_op_encrypt_add_password(enc, "enc-pass", NULL, 0, NULL));
+    assert_true(probe.contexts.empty());
+    assert_rnp_success(rnp_op_encrypt_set_cipher(enc, "AES256"));
+    assert_rnp_success(rnp_op_encrypt_execute(enc));
+    assert_rnp_success(rnp_op_encrypt_destroy(enc));
+    assert_rnp_success(rnp_input_destroy(input));
+    uint8_t *encbuf = NULL;
+    size_t   enclen = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &encbuf, &enclen, true));
+    assert_rnp_success(rnp_output_destroy(output));
+
+    probe.password = "wrong";
+    probe.contexts.clear();
+    assert_rnp_success(rnp_input_from_memory(&input, encbuf, enclen, false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_failure(rnp_decrypt(ffi, input, output));
+    assert_true(!probe.contexts.empty());
+    assert_string_equal(probe.contexts[0].c_str(), "decrypt (symmetric)");
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+
+    probe.password = "enc-pass";
+    probe.contexts.clear();
+    assert_rnp_success(rnp_input_from_memory(&input, encbuf, enclen, false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_decrypt(ffi, input, output));
+    assert_true(!probe.contexts.empty());
+    assert_string_equal(probe.contexts[0].c_str(), "decrypt (symmetric)");
+    uint8_t *decbuf = NULL;
+    size_t   declen = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &decbuf, &declen, true));
+    assert_int_equal(declen, strlen(plaintext));
+    assert_memory_equal(decbuf, plaintext, declen);
+    rnp_buffer_destroy(decbuf);
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+    rnp_buffer_destroy(encbuf);
+
+    /* 5. Signing uses the provider only to unlock the existing key. */
+    const char *  msg = "sign me";
+    rnp_op_sign_t sign = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) msg, strlen(msg), false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_op_sign_create(&sign, ffi, input, output));
+    assert_rnp_success(rnp_op_sign_add_signature(sign, key, NULL));
+    probe.password = "wrong";
+    probe.contexts.clear();
+    assert_rnp_failure(rnp_op_sign_execute(sign));
+    assert_true(!probe.contexts.empty());
+    assert_string_equal(probe.contexts[0].c_str(), "sign");
+    rnp_op_sign_destroy(sign);
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+
+    probe.password = "key-pass";
+    probe.contexts.clear();
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) msg, strlen(msg), false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_op_sign_create(&sign, ffi, input, output));
+    assert_rnp_success(rnp_op_sign_add_signature(sign, key, NULL));
+    assert_rnp_success(rnp_op_sign_execute(sign));
+    assert_true(!probe.contexts.empty());
+    assert_string_equal(probe.contexts[0].c_str(), "sign");
+    rnp_op_sign_destroy(sign);
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+
+    /* after an explicit unlock the provider is not needed for signing */
+    probe.password = "wrong";
+    probe.contexts.clear();
+    assert_rnp_success(rnp_key_unlock(key, "key-pass"));
+    assert_true(probe.contexts.empty());
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) msg, strlen(msg), false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_op_sign_create(&sign, ffi, input, output));
+    assert_rnp_success(rnp_op_sign_add_signature(sign, key, NULL));
+    assert_rnp_success(rnp_op_sign_execute(sign));
+    assert_true(probe.contexts.empty());
+    rnp_op_sign_destroy(sign);
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+
+    /* 6. Decrypting with a protected key uses the provider for "decrypt". */
+    rnp_op_generate_t subgen = NULL;
+    assert_rnp_success(rnp_op_generate_subkey_create(&subgen, ffi, key2, "ECDH"));
+    assert_rnp_success(rnp_op_generate_set_curve(subgen, "NIST P-256"));
+    assert_rnp_success(rnp_op_generate_set_protection_password(subgen, "key-pass"));
+    probe.password = "key-pass";
+    probe.contexts.clear();
+    assert_rnp_success(rnp_op_generate_execute(subgen));
+    /* the provider was used only to unlock the existing primary key */
+    assert_int_equal(probe.contexts.size(), 1);
+    assert_string_equal(probe.contexts[0].c_str(), "add subkey");
+    rnp_key_handle_t subkey = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(subgen, &subkey));
+    assert_non_null(subkey);
+    assert_rnp_success(rnp_op_generate_destroy(subgen));
+
+    const char *keymsg = "encrypted to key";
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) keymsg, strlen(keymsg), false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_op_encrypt_create(&enc, ffi, input, output));
+    assert_rnp_success(rnp_op_encrypt_add_recipient(enc, subkey));
+    assert_rnp_success(rnp_op_encrypt_execute(enc));
+    assert_rnp_success(rnp_op_encrypt_destroy(enc));
+    assert_rnp_success(rnp_input_destroy(input));
+    uint8_t *keyenc = NULL;
+    size_t   keyenclen = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &keyenc, &keyenclen, true));
+    assert_rnp_success(rnp_output_destroy(output));
+
+    assert_rnp_success(rnp_key_lock(subkey));
+    probe.password = "wrong";
+    probe.contexts.clear();
+    assert_rnp_success(rnp_input_from_memory(&input, keyenc, keyenclen, false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_failure(rnp_decrypt(ffi, input, output));
+    assert_true(!probe.contexts.empty());
+    assert_string_equal(probe.contexts[0].c_str(), "decrypt");
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+
+    probe.password = "key-pass";
+    probe.contexts.clear();
+    assert_rnp_success(rnp_input_from_memory(&input, keyenc, keyenclen, false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_decrypt(ffi, input, output));
+    assert_true(!probe.contexts.empty());
+    assert_string_equal(probe.contexts[0].c_str(), "decrypt");
+    decbuf = NULL;
+    declen = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &decbuf, &declen, true));
+    assert_int_equal(declen, strlen(keymsg));
+    assert_memory_equal(decbuf, keymsg, declen);
+    rnp_buffer_destroy(decbuf);
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+
+    /* after an explicit unlock the provider is not needed for decryption */
+    probe.password = "wrong";
+    probe.contexts.clear();
+    assert_rnp_success(rnp_key_unlock(subkey, "key-pass"));
+    assert_true(probe.contexts.empty());
+    assert_rnp_success(rnp_input_from_memory(&input, keyenc, keyenclen, false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_decrypt(ffi, input, output));
+    assert_true(probe.contexts.empty());
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+    rnp_buffer_destroy(keyenc);
+
+    rnp_key_handle_destroy(subkey);
+    rnp_key_handle_destroy(key2);
+    rnp_key_handle_destroy(ukey);
+    rnp_key_handle_destroy(key);
+    rnp_ffi_destroy(ffi);
+}

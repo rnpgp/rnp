@@ -515,8 +515,12 @@ struct DecryptResult {
 
 /** Typed request for key generation operations. */
 struct KeygenRequest {
-    bool                        primary{false};
-    bool                        request_password{false};
+    bool primary{false};
+    /* Set by the deprecated rnp_op_generate_set_request_password(true); makes execution
+     * fail rather than silently generating an unprotected key. */
+    bool request_password{false};
+    bool has_password{false};
+    /* NUL-terminated explicit protection password; wiped with the request. */
     rnp::secure_vector<char>    password;
     rnp::KeygenParams           keygen;
     rnp_key_protection_params_t protection{};

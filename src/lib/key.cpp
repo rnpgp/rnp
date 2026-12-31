@@ -1868,21 +1868,6 @@ Key::lock() noexcept
 
 bool
 Key::protect(const rnp_key_protection_params_t &protection,
-             const pgp_password_provider_t &    password_provider,
-             SecurityContext &                  sctx)
-{
-    pgp_password_ctx_t ctx(PGP_OP_PROTECT, this);
-
-    // ask the provider for a password
-    secure_array<char, MAX_PASSWORD_LENGTH> password;
-    if (!pgp_request_password(&password_provider, &ctx, password.data(), password.size())) {
-        return false;
-    }
-    return protect(pkt_, protection, password.data(), sctx);
-}
-
-bool
-Key::protect(const rnp_key_protection_params_t &protection,
              const std::string &                new_password,
              SecurityContext &                  ctx)
 {
