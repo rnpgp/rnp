@@ -473,12 +473,6 @@ pgp_packet_body_t::data() noexcept
     return data_.data();
 }
 
-uint8_t *
-pgp_packet_body_t::cur() noexcept
-{
-    return data_.data() + pos_;
-}
-
 size_t
 pgp_packet_body_t::size() const noexcept
 {
@@ -494,7 +488,7 @@ pgp_packet_body_t::left() const noexcept
 void
 pgp_packet_body_t::skip(size_t bt) noexcept
 {
-    pos_ += bt;
+    pos_ += std::min(bt, left());
 }
 
 void
@@ -516,10 +510,10 @@ pgp_packet_body_t::get(uint8_t &val) noexcept
 bool
 pgp_packet_body_t::get(uint16_t &val) noexcept
 {
-    if (pos_ + 2 > data_.size()) {
+    if (left() < 2) {
         return false;
     }
-    val = read_uint16(data_.data() + pos_);
+    val = read_uint16(&data_[pos_]);
     pos_ += 2;
     return true;
 }
@@ -527,10 +521,10 @@ pgp_packet_body_t::get(uint16_t &val) noexcept
 bool
 pgp_packet_body_t::get(uint32_t &val) noexcept
 {
-    if (pos_ + 4 > data_.size()) {
+    if (left() < 4) {
         return false;
     }
-    val = read_uint32(data_.data() + pos_);
+    val = read_uint32(&data_[pos_]);
     pos_ += 4;
     return true;
 }
@@ -543,10 +537,10 @@ pgp_packet_body_t::get(uint8_t *val, size_t len) noexcept
          * undefined behavior - callers may pass data() of an empty vector. */
         return true;
     }
-    if (pos_ + len > data_.size()) {
+    if (len > left()) {
         return false;
     }
-    memcpy(val, data_.data() + pos_, len);
+    memcpy(val, &data_[pos_], len);
     pos_ += len;
     return true;
 }
@@ -554,10 +548,10 @@ pgp_packet_body_t::get(uint8_t *val, size_t len) noexcept
 bool
 pgp_packet_body_t::get(std::vector<uint8_t> &val, size_t len)
 {
-    if (pos_ + len > data_.size()) {
+    if (len > left()) {
         return false;
     }
-    val.assign(data_.data() + pos_, data_.data() + pos_ + len);
+    val.assign(data_.begin() + pos_, data_.begin() + pos_ + len);
     pos_ += len;
     return true;
 }

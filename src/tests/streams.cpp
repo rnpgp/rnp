@@ -1758,19 +1758,19 @@ TEST_F(rnp_tests, test_stream_dumper_subpackets)
     const std::string    policy = "https://example.com/policy";
     std::vector<uint8_t> policybody = {uint8_t(PGP_SIG_SUBPKT_POLICY_URI)};
     policybody.insert(policybody.end(), policy.begin(), policy.end());
-    auto policysub = pgp::pkt::sigsub::Raw::create(policybody.data(), policybody.size(), true);
+    auto policysub = pgp::pkt::sigsub::Raw::create(policybody, true);
     assert_non_null(policysub);
     sig.add_subpkt(std::move(policysub));
     /* the pre-RFC 9580 preferred AEAD algorithms subpacket (type 34), which is still
      * dumped via the algorithm names */
-    const uint8_t legacyaead[] = {
+    const std::vector<uint8_t> legacyaead = {
       uint8_t(PGP_SIG_SUBPKT_PREFERRED_AEAD), PGP_AEAD_EAX, PGP_AEAD_OCB, PGP_AEAD_GCM};
-    auto legacyaeadsub = pgp::pkt::sigsub::Raw::create(legacyaead, sizeof(legacyaead), false);
+    auto legacyaeadsub = pgp::pkt::sigsub::Raw::create(legacyaead, false);
     assert_non_null(legacyaeadsub);
     sig.add_subpkt(std::move(legacyaeadsub), false);
     /* a subpacket type rnp does not parse, dumped as hex */
-    const uint8_t unknown[] = {0x5f, 0x01, 0x02, 0x03};
-    auto          unknownsub = pgp::pkt::sigsub::Raw::create(unknown, sizeof(unknown), false);
+    const std::vector<uint8_t> unknown = {0x5f, 0x01, 0x02, 0x03};
+    auto                       unknownsub = pgp::pkt::sigsub::Raw::create(unknown, false);
     assert_non_null(unknownsub);
     sig.add_subpkt(std::move(unknownsub), false);
     /* Ed25519 signature material is 64 octets, no MPI encoding */

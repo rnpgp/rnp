@@ -40,6 +40,30 @@ namespace pkt {
 
 namespace sigsub {
 
+/* Read the next len bytes as a string */
+static bool
+get_string(pgp_packet_body_t &pkt, std::string &val, size_t len)
+{
+    std::vector<uint8_t> data;
+    if (!pkt.get(data, len)) {
+        return false;
+    }
+    val.assign(data.begin(), data.end());
+    return true;
+}
+
+/* Read a fingerprint, which takes the rest of the subpacket */
+static bool
+get_fingerprint(pgp_packet_body_t &pkt, pgp::Fingerprint &val)
+{
+    std::vector<uint8_t> data;
+    if (!pkt.get(data, pkt.left())) {
+        return false;
+    }
+    val = pgp::Fingerprint(data.data(), data.size());
+    return true;
+}
+
 /* Raw unparsed subpacket */
 Raw::Raw(uint8_t rawtype, bool hashed, bool critical)
     : hashed_(hashed), raw_type_(rawtype), critical_(critical), type_(Type::Unknown)
@@ -62,25 +86,26 @@ Raw::check_size(size_t size) const noexcept
 };
 
 bool
-Raw::parse_data(const uint8_t *data, size_t size)
+Raw::parse_data(pgp_packet_body_t &pkt)
 {
     return true;
 };
 
 bool
-Raw::parse(const uint8_t *data, size_t size, size_t depth)
+Raw::parse(const std::vector<uint8_t> &data, size_t depth)
 {
     parse_depth_ = depth;
-    if (!check_size(size)) {
-        RNP_LOG("wrong len %zu of subpacket type %" PRIu8, size, raw_type_);
+    if (!check_size(data.size())) {
+        RNP_LOG("wrong len %zu of subpacket type %" PRIu8, data.size(), raw_type_);
         return false;
     }
-    if (!parse_data(data, size)) {
+    pgp_packet_body_t pkt(data);
+    if (!parse_data(pkt)) {
         if (!subpacket_spec(raw_type_).lenient_parse) {
             return false;
         }
     }
-    data_.assign(data, data + size);
+    data_ = data;
     return true;
 }
 
@@ -129,9 +154,9 @@ Raw::create(Type type, bool hashed, bool critical)
 }
 
 RawPtr
-Raw::create(const uint8_t *data, size_t size, bool hashed, size_t depth)
+Raw::create(const std::vector<uint8_t> &data, bool hashed, size_t depth)
 {
-    if (!size) {
+    if (data.empty()) {
         RNP_LOG("got subpacket with 0 length");
         return nullptr;
     }
@@ -141,7 +166,7 @@ Raw::create(const uint8_t *data, size_t size, bool hashed, size_t depth)
     /* Unknown subpacket (including the critical one) is kept as unparsed Raw subpacket,
      * so the signature can still be loaded. Signature with the unknown critical subpacket
      * is marked as invalid during the validation, see RFC 9580: 5.2.3.16. */
-    if (!sub || !sub->parse(data + 1, size - 1, depth)) {
+    if (!sub || !sub->parse({data.begin() + 1, data.end()}, depth)) {
         return nullptr;
     }
     return sub;
@@ -168,10 +193,9 @@ Time::check_size(size_t size) const noexcept
 }
 
 bool
-Time::parse_data(const uint8_t *data, size_t size)
+Time::parse_data(pgp_packet_body_t &pkt)
 {
-    time_ = read_uint32(data);
-    return true;
+    return pkt.get(time_);
 }
 
 /* Creation time signature subpacket */
@@ -210,9 +234,13 @@ Bool::check_size(size_t size) const noexcept
 }
 
 bool
-Bool::parse_data(const uint8_t *data, size_t size)
+Bool::parse_data(pgp_packet_body_t &pkt)
 {
-    value_ = data[0];
+    uint8_t val = 0;
+    if (!pkt.get(val)) {
+        return false;
+    }
+    value_ = val;
     return true;
 }
 
@@ -239,11 +267,9 @@ Trust::check_size(size_t size) const noexcept
 }
 
 bool
-Trust::parse_data(const uint8_t *data, size_t size)
+Trust::parse_data(pgp_packet_body_t &pkt)
 {
-    level_ = data[0];
-    amount_ = data[1];
-    return true;
+    return pkt.get(level_) && pkt.get(amount_);
 }
 
 RawPtr
@@ -260,10 +286,9 @@ String::write_data()
 }
 
 bool
-String::parse_data(const uint8_t *data, size_t size)
+String::parse_data(pgp_packet_body_t &pkt)
 {
-    value_.assign(data, data + size);
-    return true;
+    return get_string(pkt, value_, pkt.left());
 }
 
 /* Regular expression signature subpacket */
@@ -295,10 +320,9 @@ Preferred::check_size(size_t size) const noexcept
 }
 
 bool
-Preferred::parse_data(const uint8_t *data, size_t size)
+Preferred::parse_data(pgp_packet_body_t &pkt)
 {
-    algs_.assign(data, data + size);
-    return true;
+    return pkt.get(algs_, pkt.left());
 }
 
 /* Preferred symmetric algorithms */
@@ -352,10 +376,8 @@ PreferredAEADv6::clone() const
 void
 RevocationKey::write_data()
 {
-    data_.resize(2 + fp_.size());
-    data_[0] = rev_class_;
-    data_[1] = alg_;
-    memcpy(data_.data() + 2, fp_.data(), fp_.size());
+    data_ = {rev_class_, static_cast<uint8_t>(alg_)};
+    data_.insert(data_.end(), fp_.vec().begin(), fp_.vec().end());
 }
 
 bool
@@ -365,11 +387,13 @@ RevocationKey::check_size(size_t size) const noexcept
 }
 
 bool
-RevocationKey::parse_data(const uint8_t *data, size_t size)
+RevocationKey::parse_data(pgp_packet_body_t &pkt)
 {
-    rev_class_ = data[0];
-    alg_ = static_cast<pgp_pubkey_alg_t>(data[1]);
-    fp_ = pgp::Fingerprint(data + 2, size - 2);
+    uint8_t alg = 0;
+    if (!pkt.get(rev_class_) || !pkt.get(alg) || !get_fingerprint(pkt, fp_)) {
+        return false;
+    }
+    alg_ = static_cast<pgp_pubkey_alg_t>(alg);
     return true;
 }
 
@@ -393,10 +417,9 @@ IssuerKeyID::check_size(size_t size) const noexcept
 }
 
 bool
-IssuerKeyID::parse_data(const uint8_t *data, size_t size)
+IssuerKeyID::parse_data(pgp_packet_body_t &pkt)
 {
-    memcpy(keyid_.data(), data, keyid_.size());
-    return true;
+    return pkt.get(keyid_);
 }
 
 RawPtr
@@ -411,14 +434,12 @@ NotationData::write_data()
 {
     assert(name_.size() <= 0xffff);
     assert(value_.size() <= 0xffff);
-    uint16_t nlen = name_.size();
-    uint16_t vlen = value_.size();
-    data_.resize(8 + nlen + vlen);
-    memcpy(data_.data(), flags_.data(), 4);
-    write_uint16(data_.data() + 4, nlen);
-    write_uint16(data_.data() + 6, vlen);
-    memcpy(data_.data() + 8, name_.data(), nlen);
-    memcpy(data_.data() + 8 + nlen, value_.data(), vlen);
+    data_.assign(flags_.begin(), flags_.end());
+    data_.resize(8);
+    write_uint16(&data_[4], name_.size());
+    write_uint16(&data_[6], value_.size());
+    data_.insert(data_.end(), name_.begin(), name_.end());
+    data_.insert(data_.end(), value_.begin(), value_.end());
 }
 
 bool
@@ -428,17 +449,19 @@ NotationData::check_size(size_t size) const noexcept
 }
 
 bool
-NotationData::parse_data(const uint8_t *data, size_t size)
+NotationData::parse_data(pgp_packet_body_t &pkt)
 {
-    size_t nlen = read_uint16(data + 4);
-    size_t vlen = read_uint16(data + 6);
-    if (size != nlen + vlen + 8) {
+    std::array<uint8_t, 4> flags{};
+    uint16_t               nlen = 0;
+    uint16_t               vlen = 0;
+    if (!pkt.get(flags.data(), flags.size()) || !pkt.get(nlen) || !pkt.get(vlen)) {
         return false;
     }
-    memcpy(flags_.data(), data, 4);
-    name_.assign(data + 8, data + 8 + nlen);
-    value_.assign(data + 8 + nlen, data + 8 + nlen + vlen);
-    return true;
+    if (pkt.left() != static_cast<size_t>(nlen) + vlen) {
+        return false;
+    }
+    flags_ = flags;
+    return get_string(pkt, name_, nlen) && pkt.get(value_, vlen);
 }
 
 void
@@ -492,10 +515,9 @@ Flags::check_size(size_t size) const noexcept
 }
 
 bool
-Flags::parse_data(const uint8_t *data, size_t size)
+Flags::parse_data(pgp_packet_body_t &pkt)
 {
-    flags_ = data[0];
-    return true;
+    return pkt.get(flags_);
 }
 
 /* Key server preferences signature subpacket */
@@ -543,11 +565,12 @@ KeyFlags::write_data()
 }
 
 bool
-KeyFlags::parse_data(const uint8_t *data, size_t size)
+KeyFlags::parse_data(pgp_packet_body_t &pkt)
 {
     flags32_ = 0;
-    for (size_t i = 0; (i < size) && (i < 4); i++) {
-        flags32_ |= static_cast<uint32_t>(data[i]) << (8 * i);
+    uint8_t val = 0;
+    for (size_t i = 0; (i < 4) && pkt.get(val); i++) {
+        flags32_ |= static_cast<uint32_t>(val) << (8 * i);
     }
     return true;
 }
@@ -569,9 +592,8 @@ SignersUserID::clone() const
 void
 RevocationReason::write_data()
 {
-    data_.resize(1 + reason_.size());
-    data_[0] = static_cast<uint8_t>(code_);
-    memcpy(data_.data() + 1, reason_.data(), reason_.size());
+    data_ = {static_cast<uint8_t>(code_)};
+    data_.insert(data_.end(), reason_.begin(), reason_.end());
 }
 
 bool
@@ -581,11 +603,14 @@ RevocationReason::check_size(size_t size) const noexcept
 }
 
 bool
-RevocationReason::parse_data(const uint8_t *data, size_t size)
+RevocationReason::parse_data(pgp_packet_body_t &pkt)
 {
-    code_ = static_cast<pgp_revocation_type_t>(data[0]);
-    reason_.assign(data + 1, data + size);
-    return true;
+    uint8_t code = 0;
+    if (!pkt.get(code)) {
+        return false;
+    }
+    code_ = static_cast<pgp_revocation_type_t>(code);
+    return get_string(pkt, reason_, pkt.left());
 }
 
 RawPtr
@@ -632,14 +657,13 @@ EmbeddedSignature::check_size(size_t size) const noexcept
 }
 
 bool
-EmbeddedSignature::parse_data(const uint8_t *data, size_t size)
+EmbeddedSignature::parse_data(pgp_packet_body_t &pkt)
 {
     if (parse_depth_ >= MAX_EMBEDDED_SIGNATURE_DEPTH) {
         RNP_LOG("embedded signature nesting is too deep: %zu", parse_depth_);
         return false;
     }
-    pgp_packet_body_t pkt(data, size);
-    Signature         sig;
+    Signature sig;
     if (sig.parse(pkt, parse_depth_ + 1)) {
         return false;
     }
@@ -676,9 +700,8 @@ EmbeddedSignature::clone() const
 void
 IssuerFingerprint::write_data()
 {
-    data_.resize(fp_.size() + 1);
-    data_[0] = version_;
-    memcpy(data_.data() + 1, fp_.data(), fp_.size());
+    data_ = {version_};
+    data_.insert(data_.end(), fp_.vec().begin(), fp_.vec().end());
 }
 
 bool
@@ -688,11 +711,9 @@ IssuerFingerprint::check_size(size_t size) const noexcept
 }
 
 bool
-IssuerFingerprint::parse_data(const uint8_t *data, size_t size)
+IssuerFingerprint::parse_data(pgp_packet_body_t &pkt)
 {
-    version_ = data[0];
-    fp_ = pgp::Fingerprint(data + 1, size - 1);
-    return true;
+    return pkt.get(version_) && get_fingerprint(pkt, fp_);
 }
 
 RawPtr
@@ -706,9 +727,8 @@ IssuerFingerprint::clone() const
 void
 IntendedRecipientFingerprint::write_data()
 {
-    data_.resize(fp_.size() + 1);
-    data_[0] = version_;
-    memcpy(data_.data() + 1, fp_.data(), fp_.size());
+    data_ = {version_};
+    data_.insert(data_.end(), fp_.vec().begin(), fp_.vec().end());
 }
 
 bool
@@ -718,11 +738,9 @@ IntendedRecipientFingerprint::check_size(size_t size) const noexcept
 }
 
 bool
-IntendedRecipientFingerprint::parse_data(const uint8_t *data, size_t size)
+IntendedRecipientFingerprint::parse_data(pgp_packet_body_t &pkt)
 {
-    version_ = data[0];
-    fp_ = pgp::Fingerprint(data + 1, size - 1);
-    return true;
+    return pkt.get(version_) && get_fingerprint(pkt, fp_);
 }
 
 RawPtr
@@ -735,14 +753,14 @@ IntendedRecipientFingerprint::clone() const
 /* Replacement key signature subpacket (draft-ietf-openpgp-replacementkey) */
 
 bool
-ReplacementKey::parse_data(const uint8_t *data, size_t size)
+ReplacementKey::parse_data(pgp_packet_body_t &pkt)
 {
     targets_.clear();
     record_count_ = 0;
     malformed_ = false;
     empty_body_ = false;
     raw_tail_.clear();
-    if (!size) {
+    if (!pkt.get(class_)) {
         /* No class octet. Type 100 is the TEMPORARY code point and remains
          * available to private uses, so an empty or malformed body must not
          * fail parsing of the enclosing signature; keep the subpacket as
@@ -752,30 +770,28 @@ ReplacementKey::parse_data(const uint8_t *data, size_t size)
         empty_body_ = true;
         return true;
     }
-    class_ = data[0];
     const bool backward = class_ & FLAG_BACKWARD_REFERENCES;
-    size_t     off = 1;
-    while (off < size) {
-        const uint8_t reclen = data[off];
-        if (static_cast<size_t>(reclen) > size - off - 1) {
+    uint8_t    reclen = 0;
+    while (pkt.get(reclen)) {
+        std::vector<uint8_t> rec;
+        if (!pkt.get(rec, reclen)) {
             /* An overrunning record length leaves the remaining body
              * unparsable. The record length is authoritative (draft section
              * 4), so keep the remaining bytes verbatim and mark the subpacket
              * malformed rather than failing the signature. */
             RNP_LOG("malformed replacement-key target record (length %" PRIu8 ")", reclen);
             malformed_ = true;
-            raw_tail_.assign(data + off, data + size);
+            pkt.skip_back(1);
+            pkt.get(raw_tail_, pkt.left());
             break;
         }
         record_count_++;
-        const uint8_t *rec = data + off + 1;
-        if (!reclen) {
+        if (rec.empty()) {
             /* Zero-length record: malformed target record, ignored per the
              * draft. Kept verbatim as an empty body for round-tripping. */
             Target target;
             target.raw_present = true;
             targets_.push_back(std::move(target));
-            off += 1;
             continue;
         }
         const uint8_t version = rec[0];
@@ -796,18 +812,18 @@ ReplacementKey::parse_data(const uint8_t *data, size_t size)
         }
         Target target;
         target.version = version;
-        if (fplen && reclen >= 1 + fplen + IMPRINT_LEN) {
-            target.fingerprint.assign(rec + 1, rec + 1 + fplen);
+        if (fplen && rec.size() >= 1 + fplen + IMPRINT_LEN) {
+            auto imprint = rec.begin() + 1 + fplen;
+            target.fingerprint.assign(rec.begin() + 1, imprint);
             /* Any octets beyond the imprint are ignored, per the draft. */
-            target.imprint.assign(rec + 1 + fplen, rec + 1 + fplen + IMPRINT_LEN);
+            target.imprint.assign(imprint, imprint + IMPRINT_LEN);
         } else {
             /* Unknown version, or a record too short for the known layout:
              * keep the body verbatim so a round-trip preserves the octets. */
-            target.raw.assign(rec, rec + reclen);
+            target.raw = std::move(rec);
             target.raw_present = true;
         }
         targets_.push_back(std::move(target));
-        off += 1 + reclen;
     }
     if (!record_count_) {
         /* Either the class octet alone or a trailing byte that could not be
