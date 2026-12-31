@@ -118,6 +118,33 @@ validate_key(rnp::RNG &rng, const ec::Key &key, bool secret)
         botan_privkey_check_key(bskey.get(), rng.handle(), 0)) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
+    rnp::botan::Pubkey derived;
+    if (botan_privkey_export_pubkey(&derived.get(), bskey.get())) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    {
+        auto curve = ec::Curve::get(key.curve);
+        if (!curve) {
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+        size_t order = curve->bytes();
+        if ((key.p.size() != 2 * order + 1) || (key.p[0] != 0x04)) {
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+        rnp::bn px(&key.p[1], order);
+        rnp::bn py(&key.p[1 + order], order);
+        rnp::bn dx;
+        rnp::bn dy;
+        int     cmp = 0;
+        if (!px || !py || !dx || !dy ||
+            botan_pubkey_get_field(dx.get(), derived.get(), "public_x") ||
+            botan_pubkey_get_field(dy.get(), derived.get(), "public_y") ||
+            botan_mp_cmp(&cmp, dx.get(), px.get()) || cmp ||
+            botan_mp_cmp(&cmp, dy.get(), py.get()) || cmp) {
+            RNP_LOG("EC public key does not match the secret key");
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+    }
     return RNP_SUCCESS;
 }
 

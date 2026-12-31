@@ -39,7 +39,8 @@
  *                        CERTS [CERTS...]
  *   rnpsop validate-userid [--addr-spec-only] [--validate-at=DATE] [--]
  *                          USERID CERTS [CERTS...]
- *   rnpsop extract-cert [--no-armor] [--] [KEYS...]
+ *   rnpsop extract-cert [--no-armor] [--confirm-key-password=PASSWORD...]
+ *                        [--] [KEYS...]
  *   rnpsop armor
  *   rnpsop dearmor
  *   rnpsop inline-detach [--no-armor] --signatures-out=SIGNATURES
@@ -66,8 +67,8 @@
  *   rnpsop change-key-password [--no-armor] [--new-key-password=PASSWORD]
  *                              [--old-key-password=PASSWORD...]
  *   rnpsop update-key [--no-armor] [--signing-only] [--revoke-deprecated-keys]
- *                     [--no-added-capabilities] [--with-key-password=PASSWORD...]
- *                     [--merge-certs=CERTS...]
+ *                     [--no-added-capabilities] [--profile=PROFILE]
+ *                     [--with-key-password=PASSWORD...] [--merge-certs=CERTS...]
  *
  * The tool is fully stateless: it reads all OpenPGP material from the
  * files (or @ENV:/@FD: designators) named on the command line and never
@@ -134,6 +135,7 @@ enum sop_err : int {
     SOP_OUTPUT_EXISTS = 59,
     SOP_MISSING_INPUT = 61,
     SOP_KEY_IS_PROTECTED = 67,
+    SOP_KEY_IS_NOT_PROTECTED = 68,
     SOP_UNSUPPORTED_SUBCOMMAND = 69,
     SOP_UNSUPPORTED_SPECIAL_PREFIX = 71,
     SOP_AMBIGUOUS_INPUT = 73,
@@ -2440,6 +2442,8 @@ handle_sop_option(cli::SopOptions &opts, uint64_t subcommand, const cli::ParsedO
     case cli::SOP_OPT_SIGN_WITH:
         opts.sign_args.push_back(parsed.value);
         return SOP_OK;
+    case cli::SOP_OPT_CONFIRM_KEY_PASSWORD:
+        return read_password_option(parsed.value, opts.confirm_key_passwords);
     case cli::SOP_OPT_PROFILE:
         opts.profile = parsed.value;
         opts.has_profile = true;
@@ -2789,6 +2793,15 @@ cmd_list_profiles(int argc, char **argv)
             if ((profiles[i].usage & rnp::ProfileUsageEncrypt) &&
                 profiles[i].encrypt_summary) {
                 print_profile_line(profiles[i], profiles[i].encrypt_summary, false);
+            }
+        }
+        return SOP_OK;
+    }
+    if (sub == "update-key") {
+        for (size_t i = 0; i < count; i++) {
+            if ((profiles[i].usage & rnp::ProfileUsageUpdateKey) &&
+                profiles[i].update_summary) {
+                print_profile_line(profiles[i], profiles[i].update_summary, false);
             }
         }
         return SOP_OK;
@@ -4585,8 +4598,24 @@ cmd_update_key(int argc, char **argv)
     }
     bool &                    armor = opts.armor;
     bool &                    signing_only = opts.signing_only;
+    bool &                    has_profile = opts.has_profile;
+    std::string &             profile = opts.profile;
     std::vector<std::string> &key_passwords = opts.key_passwords;
     std::vector<std::string> &merge_certs = opts.merge_certs;
+
+    const rnp::BuiltinProfileSpec *update_profile =
+      rnp::find_builtin_profile_for("default", rnp::ProfileUsageUpdateKey);
+    if (!update_profile) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    if (has_profile) {
+        update_profile =
+          rnp::find_builtin_profile_for(profile.c_str(), rnp::ProfileUsageUpdateKey);
+        if (!update_profile) {
+            warn_msg("unsupported profile '%s'", profile.c_str());
+            return SOP_UNSUPPORTED_PROFILE;
+        }
+    }
 
     std::vector<uint8_t> blob;
     int                  err = read_stdin(blob);
@@ -4599,6 +4628,9 @@ cmd_update_key(int argc, char **argv)
     }
     RnpFfi ffi;
     if (!ffi.ok()) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    if (apply_profile_rules(ffi.get(), *update_profile) != SOP_OK) {
         return SOP_UNSPECIFIED_FAILURE;
     }
 
@@ -5086,6 +5118,43 @@ cmd_inline_verify(int argc, char **argv)
     return SOP_OK;
 }
 
+/* Validate the protection state of one secret key component for extract-cert.
+ * With confirm enabled, the component must be password-protected and unlocked by
+ * one of the supplied passwords; without it, report whether it is protected. */
+static int
+extract_cert_check_component(rnp_key_handle_t                key,
+                             const std::string &             fpr,
+                             const std::vector<std::string> &confirm_passwords,
+                             bool &                          protected_key)
+{
+    protected_key = false;
+    bool have_secret = false;
+    if (rnp_key_have_secret(key, &have_secret) || !have_secret) {
+        return SOP_OK;
+    }
+    if (rnp_key_is_protected(key, &protected_key)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    if (confirm_passwords.empty()) {
+        return SOP_OK;
+    }
+    if (!protected_key) {
+        warn_msg("secret key material for %s is not password-protected", fpr.c_str());
+        return SOP_KEY_IS_NOT_PROTECTED;
+    }
+    if (!unlock_key_with_passwords(key, confirm_passwords)) {
+        warn_msg("failed to unlock key %s with any supplied password", fpr.c_str());
+        return SOP_KEY_IS_PROTECTED;
+    }
+    bool valid = false;
+    if (rnp_key_validate_material(key, &valid) || !valid) {
+        warn_msg("key material for %s is invalid or does not match its public key",
+                 fpr.c_str());
+        return SOP_BAD_DATA;
+    }
+    return SOP_OK;
+}
+
 static int
 cmd_extract_cert(int argc, char **argv)
 {
@@ -5097,6 +5166,7 @@ cmd_extract_cert(int argc, char **argv)
         return parse_err;
     }
     bool &                            armor = opts.armor;
+    std::vector<std::string> &        confirm_passwords = opts.confirm_key_passwords;
     std::vector<std::string> &        positional = positionals;
     std::vector<std::vector<uint8_t>> blobs(positional.size());
     if (positional.empty()) {
@@ -5119,7 +5189,7 @@ cmd_extract_cert(int argc, char **argv)
         return SOP_UNSPECIFIED_FAILURE;
     }
     RnpOutput out;
-    if (rnp_output_to_stdout(&out.out)) {
+    if (rnp_output_to_memory(&out.out, 0)) {
         return SOP_UNSPECIFIED_FAILURE;
     }
     for (size_t i = 0; i < blobs.size(); i++) {
@@ -5137,6 +5207,34 @@ cmd_extract_cert(int argc, char **argv)
             if (rnp_locate_key(ffi.get(), "fingerprint", fpr.c_str(), &key.key) || !key.key) {
                 return SOP_UNSPECIFIED_FAILURE;
             }
+            bool locked = false;
+            bool component_protected = false;
+            err = extract_cert_check_component(
+              key.key, fpr, confirm_passwords, component_protected);
+            if (err != SOP_OK) {
+                return err;
+            }
+            locked = locked || component_protected;
+            size_t subcount = 0;
+            if (!rnp_key_get_subkey_count(key.key, &subcount)) {
+                for (size_t j = 0; j < subcount; j++) {
+                    RnpKey sub;
+                    if (rnp_key_get_subkey_at(key.key, j, &sub.key) || !sub.key) {
+                        continue;
+                    }
+                    err = extract_cert_check_component(
+                      sub.key, fpr, confirm_passwords, component_protected);
+                    if (err != SOP_OK) {
+                        return err;
+                    }
+                    locked = locked || component_protected;
+                }
+            }
+            if (confirm_passwords.empty() && locked) {
+                warn_msg("key %s is locked; public key material was not verified with a "
+                         "password",
+                         fpr.c_str());
+            }
             uint32_t flags = RNP_KEY_EXPORT_PUBLIC | RNP_KEY_EXPORT_SUBKEYS;
             if (armor) {
                 flags |= RNP_KEY_EXPORT_ARMORED;
@@ -5147,7 +5245,11 @@ cmd_extract_cert(int argc, char **argv)
             }
         }
     }
-    return SOP_OK;
+    std::vector<uint8_t> exported;
+    if (!output_get_bytes(out.out, exported)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    return write_stdout(exported);
 }
 
 static int

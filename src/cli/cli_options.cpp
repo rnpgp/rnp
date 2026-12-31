@@ -2154,6 +2154,18 @@ build_rnpsop_options()
                             2,
                             "Read the key password from PASSWORD."));
     t.back().subcommands = sop_bits({SOP_CMD_GENERATE_KEY});
+    t.push_back(make_option(App::Rnpsop,
+                            SOP_OPT_CONFIRM_KEY_PASSWORD,
+                            "confirm-key-password",
+                            '\0',
+                            Arity::Required,
+                            ValueKind::String,
+                            "PASSWORD",
+                            sop,
+                            2,
+                            "Confirm that the password unlocks the secret key material.",
+                            OPTION_REPEATABLE));
+    t.back().subcommands = sop_bits({SOP_CMD_EXTRACT_CERT});
     {
         OptionSpec as_simple =
           with_choices(make_option(App::Rnpsop,
@@ -2235,7 +2247,8 @@ build_rnpsop_options()
                               "draft-dkg-openpgp-compat-2026-02"}));
     t.back().value.error_format = "unsupported profile '%s'";
     t.back().value.invalid_error_code = 89;
-    t.back().subcommands = sop_bits({SOP_CMD_ENCRYPT, SOP_CMD_GENERATE_KEY});
+    t.back().subcommands =
+      sop_bits({SOP_CMD_ENCRYPT, SOP_CMD_GENERATE_KEY, SOP_CMD_UPDATE_KEY});
     t.push_back(make_option(App::Rnpsop,
                             SOP_OPT_SESSION_KEY_OUT,
                             "session-key-out",

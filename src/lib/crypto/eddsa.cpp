@@ -73,6 +73,10 @@ load_secret_key(rnp::botan::Privkey &seckey, const ec::Key &keydata)
     return true;
 }
 
+#if BOTAN_VERSION_CODE >= BOTAN_VERSION_CODE_FOR(3, 6, 0)
+static int view_raw_to_vector(botan_view_ctx ctx, const uint8_t buf[], size_t len);
+#endif
+
 rnp_result_t
 validate_key(rnp::RNG &rng, const ec::Key &key, bool secret)
 {
@@ -90,6 +94,22 @@ validate_key(rnp::RNG &rng, const ec::Key &key, bool secret)
         botan_privkey_check_key(bskey.get(), rng.handle(), 0)) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
+#if BOTAN_VERSION_CODE >= BOTAN_VERSION_CODE_FOR(3, 6, 0)
+    std::vector<uint8_t> key_bits;
+    if (botan_privkey_view_raw(bskey.get(), &key_bits, view_raw_to_vector) ||
+        (key_bits.size() != 2 * ED25519_KEY_LEN) ||
+        memcmp(key_bits.data() + ED25519_KEY_LEN, key.p.data() + 1, ED25519_KEY_LEN)) {
+        RNP_LOG("EdDSA public key does not match the secret key");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+#else
+    uint8_t key_bits[2 * ED25519_KEY_LEN];
+    if (botan_privkey_ed25519_get_privkey(bskey.get(), key_bits) ||
+        memcmp(key_bits + ED25519_KEY_LEN, key.p.data() + 1, ED25519_KEY_LEN)) {
+        RNP_LOG("EdDSA public key does not match the secret key");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+#endif
     return RNP_SUCCESS;
 }
 

@@ -8330,6 +8330,11 @@ class RnpSop(unittest.TestCase):
         for alias in ['compatibility', 'performance', 'security', 'rfc4880', 'rfc9580',
                       'rfc9980', 'librepgp']:
             self.assertIn(alias, out)
+        ret, out, err = self.sop_run(['list-profiles', 'update-key'])
+        self.assertEqual(ret, 0, err)
+        self.assertTrue(out.startswith('default:'))
+        self.assertIn('weak self-signature hashes', out)
+        self.assertEqual(len(out.strip().splitlines()), 1)
         ret, _, err = self.sop_run(['list-profiles'])
         self.assertEqual(ret, 19)
         ret, _, err = self.sop_run(['list-profiles', 'nosuchsubcommand'])
@@ -9301,6 +9306,15 @@ class RnpSop(unittest.TestCase):
             tsk_data)
         self.assertEqual(ret, 61)
         self.assertEqual(out, b'')
+        # the default update-key profile is supported and other profiles are not
+        ret, out, err = self.sop_run_bytes(['update-key', '--profile=default'], tsk_data)
+        self.assertEqual(ret, 0, err)
+        self.assertIn(b'-----BEGIN PGP PRIVATE KEY BLOCK-----', out)
+        for profile in ['rfc4880', 'bogus']:
+            ret, out, err = self.sop_run_bytes(
+                ['update-key', '--profile=' + profile], tsk_data)
+            self.assertEqual(ret, 89)
+            self.assertEqual(out, b'')
 
     def test_change_key_password(self):
         tsk_clear, tsk_locked, tsk_changed = reg_workfiles(
@@ -10003,6 +10017,58 @@ class RnpSop(unittest.TestCase):
         # missing input file
         ret, _, err = self.sop_run(['extract-cert', tsk1 + '.nonexistent'])
         self.assertEqual(ret, 61)
+        # --confirm-key-password requires all secret key material to be locked
+        ret, tsk1_data, err = self.sop_run_bytes(
+            ['generate-key', 'Extract Confirm <extract@rnp>'])
+        self.assertEqual(ret, 0, err)
+        ret, out, err = self.sop_run_bytes(
+            ['extract-cert', '--confirm-key-password=@ENV:CERT_PW'], tsk1_data,
+            extra_env={'CERT_PW': 'extractpass'})
+        self.assertEqual(ret, 68)
+        self.assertEqual(out, b'')
+        self.assertIn('not password-protected', err)
+        # lock the key and check the confirmation paths
+        ret, locked, err = self.sop_run_bytes(
+            ['change-key-password', '--new-key-password=@ENV:CERT_PW'], tsk1_data,
+            extra_env={'CERT_PW': 'extractpass'})
+        self.assertEqual(ret, 0, err)
+        self.assertIn(b'-----BEGIN PGP PRIVATE KEY BLOCK-----', locked)
+        # without the option a locked key produces the certificate and a warning
+        ret, out, err = self.sop_run_bytes(['extract-cert'], locked)
+        self.assertEqual(ret, 0, err)
+        self.assertIn(b'-----BEGIN PGP PUBLIC KEY BLOCK-----', out)
+        self.assertNotIn(b'PRIVATE KEY BLOCK', out)
+        self.assertIn('not verified with a password', err)
+        # wrong password is rejected with nothing on standard output
+        ret, out, err = self.sop_run_bytes(
+            ['extract-cert', '--confirm-key-password=@ENV:CERT_PW'], locked,
+            extra_env={'CERT_PW': 'wrong'})
+        self.assertEqual(ret, 67)
+        self.assertEqual(out, b'')
+        # matching password confirms the key; trailing whitespace is trimmed
+        for password in ['extractpass', 'extractpass\n']:
+            ret, out, err = self.sop_run_bytes(
+                ['extract-cert', '--confirm-key-password=@ENV:CERT_PW'], locked,
+                extra_env={'CERT_PW': password})
+            self.assertEqual(ret, 0, err)
+            self.assertIn(b'-----BEGIN PGP PUBLIC KEY BLOCK-----', out)
+            self.assertNotIn(b'PRIVATE KEY BLOCK', out)
+        # multiple passwords are tried in order
+        ret, out, err = self.sop_run_bytes(
+            ['extract-cert', '--confirm-key-password=@ENV:BAD',
+             '--confirm-key-password=@ENV:CERT_PW'], locked,
+            extra_env={'BAD': 'wrong', 'CERT_PW': 'extractpass'})
+        self.assertEqual(ret, 0, err)
+        self.assertIn(b'-----BEGIN PGP PUBLIC KEY BLOCK-----', out)
+        # one unlocked key in the input makes confirmation fail
+        ret, other_tsk, err = self.sop_run_bytes(
+            ['generate-key', 'Extract Other <other@rnp>'])
+        self.assertEqual(ret, 0, err)
+        ret, out, err = self.sop_run_bytes(
+            ['extract-cert', '--confirm-key-password=@ENV:CERT_PW'], locked + other_tsk,
+            extra_env={'CERT_PW': 'extractpass'})
+        self.assertEqual(ret, 68)
+        self.assertEqual(out, b'')
 
     def test_special_designators(self):
         src, sig = reg_workfiles('designator', '.txt', '.sig')

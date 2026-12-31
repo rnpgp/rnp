@@ -10708,6 +10708,21 @@ try {
 FFI_GUARD
 
 rnp_result_t
+rnp_key_validate_material(rnp_key_handle_t handle, bool *result)
+try {
+    if (handle == NULL || result == NULL)
+        return RNP_ERROR_NULL_POINTER;
+    auto *key = handle->sec ? handle->sec : handle->pub;
+    if (!key || !key->material()) {
+        return RNP_ERROR_NO_SUITABLE_KEY;
+    }
+    key->material()->validate(handle->ffi->context, true);
+    *result = key->material()->valid();
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
 rnp_key_protect(rnp_key_handle_t handle,
                 const char *     password,
                 const char *     cipher,

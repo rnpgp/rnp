@@ -4204,6 +4204,20 @@ RNP_API rnp_result_t rnp_key_unlock(rnp_key_handle_t key, const char *password);
  **/
 RNP_API rnp_result_t rnp_key_is_protected(rnp_key_handle_t key, bool *result);
 
+/** validate the key material of a key
+ *
+ *  Checks that the key parameters are internally consistent. If the key has
+ *  unlocked secret key material, the secret material is also checked to
+ *  correspond to the public key material.
+ *
+ *  @param key key handle, cannot be NULL.
+ *  @param result pointer to hold the result. This will be set to true if the
+ *         key material is valid, or false otherwise. Must not be NULL.
+ *  @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if key or result is NULL, or
+ *          RNP_ERROR_NO_SUITABLE_KEY if the key has no key material.
+ **/
+RNP_API rnp_result_t rnp_key_validate_material(rnp_key_handle_t key, bool *result);
+
 /** protect the key
  *
  *  This can be used to set a new password on a key or to protect an unprotected

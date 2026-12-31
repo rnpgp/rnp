@@ -246,6 +246,13 @@ x25519_validate_key_native(rnp::RNG *rng, const pgp_x25519_key_t *key, bool secr
             botan_privkey_check_key(priv_key.get(), rng->handle(), 0)) {
             return RNP_ERROR_BAD_PARAMETERS;
         }
+        uint8_t pub[X25519_KEY_LEN] = {0};
+        size_t  publen = sizeof(pub);
+        if (botan_pk_op_key_agreement_export_public(priv_key.get(), pub, &publen) ||
+            (publen != sizeof(pub)) || memcmp(pub, key->pub.data(), X25519_KEY_LEN)) {
+            RNP_LOG("X25519 public key does not match the secret key");
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
     }
     return RNP_SUCCESS;
 }
@@ -436,6 +443,13 @@ x448_validate_key_native(rnp::RNG *rng, const pgp_x448_key_t *key, bool secret)
         rnp::botan::Privkey priv_key;
         if (botan_privkey_load_x448(&priv_key.get(), key->priv.data()) ||
             botan_privkey_check_key(priv_key.get(), rng->handle(), 0)) {
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+        uint8_t pub[X448_KEY_LEN] = {0};
+        size_t  publen = sizeof(pub);
+        if (botan_pk_op_key_agreement_export_public(priv_key.get(), pub, &publen) ||
+            (publen != sizeof(pub)) || memcmp(pub, key->pub.data(), X448_KEY_LEN)) {
+            RNP_LOG("X448 public key does not match the secret key");
             return RNP_ERROR_BAD_PARAMETERS;
         }
     }

@@ -107,6 +107,9 @@ Options:
 *--no-armor*:::
 Do not ASCII-armor the output.
 
+*--confirm-key-password* PASSWORD:::
+Confirm that the password unlocks the secret key material.
+
 === armor
 
 ASCII-armor an OpenPGP packet stream read from standard input.
@@ -359,6 +362,9 @@ Do not ASCII-armor the output.
 
 *--with-key-password* PASSWORD:::
 Read a key password from PASSWORD.
+
+*--profile* PROFILE:::
+Use the named profile.
 
 *--signing-only*:::
 Generate or update a signing-only key.
