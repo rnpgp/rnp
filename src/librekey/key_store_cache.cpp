@@ -1026,6 +1026,9 @@ can_cache_key(const Key &key)
     if (key.format != KeyFormat::GPG) {
         return false;
     }
+    if (!key.raw_extras().empty()) {
+        return false;
+    }
     if (key.is_secret() || key.has_secret()) {
         return false;
     }
@@ -1074,6 +1077,9 @@ can_cache_key(const Key &key)
         if (sig.raw.tag() != PGP_PKT_SIGNATURE) {
             return false;
         }
+        if (sig.sig.unparsed()) {
+            return false;
+        }
     }
     for (const auto &sigid : KeyStoreCacheAccess::keysigs(key)) {
         auto it = sigs_map.find(sigid);
@@ -1101,6 +1107,8 @@ can_cache_key(const Key &key)
     return true;
 }
 
+size_t packet_header_size(const uint8_t *data, size_t len);
+
 bool
 write_key_pkt(Writer &w, const pgp_key_pkt_t &pkt)
 {
@@ -1114,6 +1122,7 @@ write_key_pkt(Writer &w, const pgp_key_pkt_t &pkt)
     w.u32((uint32_t) pkt.v3_days);
     w.u32((uint32_t) pkt.v5_pub_len);
     w.vec(pkt.pub_data);
+    w.vec(pkt.raw_packet.data(), pkt.raw_packet.size());
     return w.ok();
 }
 
@@ -1145,6 +1154,10 @@ read_key_pkt(Reader &r, pgp_key_pkt_t &pkt)
     if (!r.vec(pub_data) || pub_data.empty()) {
         return false;
     }
+    std::vector<uint8_t> raw_packet;
+    if (!r.vec(raw_packet)) {
+        return false;
+    }
     if (alg == (uint32_t) PGP_PKA_NOTHING) {
         return false;
     }
@@ -1161,6 +1174,9 @@ read_key_pkt(Reader &r, pgp_key_pkt_t &pkt)
     pkt.v3_days = (uint16_t) v3_days;
     pkt.v5_pub_len = v5_pub_len;
     pkt.pub_data = std::move(pub_data);
+    if (!raw_packet.empty()) {
+        pkt.set_raw_packet(raw_packet.data(), raw_packet.size());
+    }
     pkt.material = pgp::KeyMaterial::create(pkt.alg);
     if (!pkt.material) {
         RNP_LOG("keyring cache: unsupported key algorithm %u", alg);
@@ -1191,7 +1207,45 @@ read_key_pkt(Reader &r, pgp_key_pkt_t &pkt)
     if (pkt.material->secret()) {
         return false;
     }
+    if (!raw_packet.empty()) {
+        size_t hdr = packet_header_size(raw_packet.data(), raw_packet.size());
+        if (!hdr || (get_packet_type(raw_packet[0]) != (int) tag) ||
+            (raw_packet.size() != hdr + pkt.pub_data.size())) {
+            RNP_LOG("keyring cache: invalid raw key packet");
+            return false;
+        }
+    }
     return true;
+}
+
+size_t
+packet_header_size(const uint8_t *data, size_t len)
+{
+    if ((len < 2) || !(data[0] & 0x80)) {
+        return 0;
+    }
+    if (data[0] & 0x40) {
+        if (data[1] < 192) {
+            return 2;
+        }
+        if (data[1] < 224) {
+            return 3;
+        }
+        if (data[1] < 255) {
+            return 0; /* partial length packet */
+        }
+        return 6;
+    }
+    switch (data[0] & 0x03) {
+    case 0:
+        return 2;
+    case 1:
+        return 3;
+    case 2:
+        return 5;
+    default:
+        return 0;
+    }
 }
 
 bool
@@ -1232,6 +1286,11 @@ write_signature(Writer &w, const Signature &sig)
         w.vec(data);
     }
     w.u8((uint8_t) sig.raw.tag());
+    size_t hdr_len = spkt.raw_header_len();
+    if (!hdr_len && !sig.raw.data().empty()) {
+        hdr_len = packet_header_size(sig.raw.data().data(), sig.raw.data().size());
+    }
+    w.u32((uint32_t) hdr_len);
     w.vec(sig.raw.data().data(), sig.raw.data().size());
     return w.ok();
 }
@@ -1298,13 +1357,22 @@ read_signature(Reader &r)
         spkt.subpkts.items.push_back(std::move(sub));
     }
     uint8_t              raw_tag = 0;
+    uint32_t             raw_hdr_len = 0;
     std::vector<uint8_t> raw_data;
-    if (!r.u8(raw_tag) || !r.vec(raw_data)) {
+    if (!r.u8(raw_tag) || !r.u32(raw_hdr_len) || !r.vec(raw_data)) {
         return nullptr;
     }
-    if (raw_tag != PGP_PKT_SIGNATURE) {
+    if ((raw_tag != PGP_PKT_SIGNATURE) || (raw_hdr_len > raw_data.size())) {
         return nullptr;
     }
+    if (!raw_data.empty()) {
+        if (!raw_hdr_len ||
+            (packet_header_size(raw_data.data(), raw_data.size()) != raw_hdr_len) ||
+            (get_packet_type(raw_data[0]) != PGP_PKT_SIGNATURE)) {
+            return nullptr;
+        }
+    }
+    spkt.set_raw_packet(raw_data.data(), raw_data.size(), raw_hdr_len);
     RawPacket  raw(raw_data.data(), raw_data.size(), (pgp_pkt_type_t) raw_tag);
     pgp::SigID sigid = spkt.get_id();
     auto       sig =
@@ -1330,6 +1398,7 @@ write_key(Writer &w, const Key &key)
     for (const auto &uid : uids) {
         w.u32((uint32_t) uid.pkt.tag);
         w.vec(uid.pkt.uid);
+        w.vec(uid.pkt.raw_packet);
     }
     const auto &                             sigs_map = KeyStoreCacheAccess::sigs_map(key);
     const auto &                             sigs = KeyStoreCacheAccess::sigs(key);
@@ -1408,15 +1477,24 @@ read_key(Reader &r, Key &key)
     for (uint32_t idx = 0; idx < uid_count; idx++) {
         uint32_t             tag = 0;
         std::vector<uint8_t> uid;
-        if (!r.u32(tag) || !r.vec(uid)) {
+        std::vector<uint8_t> raw;
+        if (!r.u32(tag) || !r.vec(uid) || !r.vec(raw)) {
             return false;
         }
         if ((tag != PGP_PKT_USER_ID) && (tag != PGP_PKT_USER_ATTR)) {
             return false;
         }
+        if (!raw.empty()) {
+            size_t hdr = packet_header_size(raw.data(), raw.size());
+            if (!hdr || (get_packet_type(raw[0]) != (int) tag) ||
+                (raw.size() != hdr + uid.size())) {
+                return false;
+            }
+        }
         pgp_userid_pkt_t upkt;
         upkt.tag = (pgp_pkt_type_t) tag;
         upkt.uid = std::move(uid);
+        upkt.raw_packet = std::move(raw);
         uid_pkts.push_back(std::move(upkt));
     }
 
@@ -1538,6 +1616,9 @@ write_payload(Writer &w, const KeyStore &store, uint64_t eval_time, bool &valida
         return false;
     }
     if (store.format == KeyFormat::GPG && !store.blobs.empty()) {
+        return false;
+    }
+    if (!store.raw_packets.empty()) {
         return false;
     }
     if ((store.format == KeyFormat::KBX) && store.blobs.empty()) {

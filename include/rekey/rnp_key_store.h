@@ -81,6 +81,9 @@ class KeyStore {
     std::list<Key>                           keys;
     KeyFingerprintMap                        keybyfp;
     std::vector<std::unique_ptr<kbx_blob_t>> blobs;
+    /* raw packets preserved as read when they could not be parsed (e.g. malformed or
+     * unsupported primary keys skipped during a permissive load) */
+    std::vector<pgp_raw_packet_t> raw_packets;
 
     ~KeyStore();
     KeyStore(SecurityContext &ctx) : path(""), format(KeyFormat::Unknown), secctx(ctx){};

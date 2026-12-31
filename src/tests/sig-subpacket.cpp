@@ -123,17 +123,27 @@ TEST_F(rnp_tests, sig_unhashed_malformed_subpacket_skipped)
     /* issue #1479: unhashed subpackets are not protected by the signature, so a
      * malformed one must not fail the whole signature parse */
     auto         bytes = build_sig_with_malformed_subpkt(false);
+    auto         orig = bytes;
     pgp_source_t src;
     assert_rnp_success(init_mem_src(&src, bytes.data(), bytes.size(), false));
     pgp::pkt::Signature sig;
     assert_rnp_success(sig.parse(src));
     src.close();
+    /* the skipped malformed subpacket is preserved in the raw packet bytes */
+    assert_true(sig.has_raw());
+    assert_true(sig.write() == orig);
     /* the same malformation in the hashed area still fails the parse */
     bytes = build_sig_with_malformed_subpkt(true);
+    orig = bytes;
     assert_rnp_success(init_mem_src(&src, bytes.data(), bytes.size(), false));
     pgp::pkt::Signature sig2;
     assert_rnp_failure(sig2.parse(src));
     src.close();
+    /* the unparsed signature keeps its raw bytes and can be written back */
+    assert_true(sig2.has_raw());
+    sig2.mark_unparsed();
+    assert_true(sig2.unparsed());
+    assert_true(sig2.write() == orig);
 }
 
 /* Build a v4 RSA/SHA256 signature packet carrying a creation-time subpacket
