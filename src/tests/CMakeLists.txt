@@ -143,6 +143,7 @@ set(RNP_TEST_SOURCES
   key-unlock.cpp
   key-validate.cpp
   keyring-cache.cpp
+  keyring-perf.cpp
   large-packet.cpp
   large-mpi.cpp
   load-g23.cpp

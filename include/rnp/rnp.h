@@ -107,9 +107,10 @@ typedef uint32_t rnp_result_t;
 #define RNP_LOAD_SAVE_PERMISSIVE (1U << 8)
 #define RNP_LOAD_SAVE_SINGLE (1U << 9)
 #define RNP_LOAD_SAVE_BASE64 (1U << 10)
-/** Do not use or create the parsed-keyring cache for this load. */
+/** Do not use or create the keyring cache (parsed keys and validation results) for this
+ *  load. */
 #define RNP_LOAD_SAVE_NO_CACHE (1U << 11)
-/** Ignore an existing parsed-keyring cache, parse the keyring and rewrite the cache. */
+/** Ignore an existing keyring cache, parse and validate the keyring and rewrite the cache. */
 #define RNP_LOAD_SAVE_REBUILD_CACHE (1U << 12)
 
 /**
@@ -1027,8 +1028,11 @@ RNP_API rnp_result_t rnp_supported_features(const char *type, char **result);
  *        security settings by disabling them or marking as insecure. After creation of FFI
  *        object default rules are added, however caller may add more strict rules or
  *        completely overwrite rule table by calling rnp_remove_security_rule().
- *        Note: key signature validation status is cached, so rules should be changed before
- *        keyrings are loaded or keyring should be reloaded after updating rules.
+ *        Note: key signature validation status is cached in memory and in the keyring
+ *        cache, so rules should be changed before keyrings are loaded or keyrings should
+ *        be reloaded after updating rules. The keyring cache keys validation results by a
+ *        digest of the active profile, so a changed profile causes validation to be
+ *        recomputed when the keyring is reloaded.
  *
  * @param ffi initialized FFI object.
  * @param type type of the feature, cannot be NULL. Supported values are
@@ -1369,7 +1373,8 @@ RNP_API rnp_result_t rnp_get_security_decision_at(rnp_ffi_t ffi,
  * function; rules added directly via rnp_add_security_rule() are left
  * untouched. As with rnp_add_security_rule(), the preset should be applied
  * before keyrings are loaded, or keyrings should be reloaded afterwards,
- * because signature validation results are cached.
+ * because signature validation results are cached; the keyring cache digest
+ * covers the profile so a changed preset invalidates persisted validation.
  *
  * @param ffi initialized FFI object, cannot be NULL.
  * @param preset one of RNP_SECURITY_PRESET_CLASSICAL, RNP_SECURITY_PRESET_HYBRID
@@ -1681,15 +1686,26 @@ RNP_API rnp_result_t rnp_set_timestamp(rnp_ffi_t ffi, uint64_t time);
  * When input was created with rnp_input_from_path() and names a regular file in GPG or
  * KBX format, a parsed-keyring cache is kept next to it as <keyring>.cache. The cache
  * holds the parsed public key packets, user IDs and signature packets together with a
- * fingerprint index, keyed by the SHA-256 hash of the keyring file and the librnp
- * version. It is validated on every load and discarded in favour of a full parse when
- * the keyring changed, the librnp version differs, or the cache is corrupt, truncated
- * or structurally invalid. Secret key material is never written to the cache, and
- * signature and trust status are not cached: they are computed by the normal
- * validation code on demand. The cache is written atomically with the permissions of
- * the keyring file. Set the environment variable RNP_NO_KEYRING_CACHE to a non-empty
- * value other than "0" (or pass RNP_LOAD_SAVE_NO_CACHE) to disable the cache, and
- * pass RNP_LOAD_SAVE_REBUILD_CACHE to reparse the keyring and rewrite the cache.
+ * fingerprint index, and the validation results of key signatures whose signer key is
+ * part of the keyring. It is keyed by the SHA-256 hash of the keyring file and by the
+ * librnp version, build features and crypto backend; validation results are
+ * additionally keyed by a digest of the active security profile (rules, default
+ * verdict and evaluation-time mode) and are restored only while the current FFI
+ * timestamp (or system time) lies within a validity horizon derived from every
+ * signature and key expiration and every policy rule time window. A changed keyring
+ * (including added or removed revocations, certifications or signer keys), changed
+ * rules or profile, time moved outside the horizon, or a corrupt, truncated or
+ * structurally invalid cache causes cached validation results to be discarded and
+ * recomputed by the normal validation code. Validation results that depend on a signer
+ * key outside the keyring are never cached, and key trust and validity projections are
+ * recomputed from the restored signature results rather than persisted. Secret key
+ * material is never written to the cache. Keyring parsing results are discarded in
+ * favour of a full parse when the keyring hash or librnp build differs or the cache is
+ * corrupt. The cache is written atomically with the permissions of the keyring file.
+ * Set the environment variable RNP_NO_KEYRING_CACHE to a non-empty value other than "0"
+ * (or pass RNP_LOAD_SAVE_NO_CACHE) to disable both the parsed-keyring and validation
+ * cache, and pass RNP_LOAD_SAVE_REBUILD_CACHE to reparse the keyring and rewrite the
+ * cache.
  *
  * @param ffi
  * @param format the key format of the data (GPG, KBX, G10). Must not be NULL.
