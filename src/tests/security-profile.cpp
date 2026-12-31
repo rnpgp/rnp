@@ -260,6 +260,15 @@ expected_fips_rules()
                                        PGP_PKA_PERSISTENT_SYMMETRIC,
                                        rnp::SecurityLevel::Disabled,
                                        0));
+    for (auto s2k : {rnp::S2K_TYPE_SIMPLE,
+                     rnp::S2K_TYPE_SALTED,
+                     rnp::S2K_TYPE_ARGON2,
+                     rnp::S2K_TYPE_EXPERIMENTAL}) {
+        auto rule =
+          make_security_rule(rnp::FeatureType::S2k, -1, rnp::SecurityLevel::Disabled, 0);
+        rule.s2k_type = static_cast<uint8_t>(s2k);
+        rules.push_back(rule);
+    }
     {
         rnp::SecurityRule rule(rnp::FeatureType::PublicKey,
                                -1,
@@ -373,6 +382,356 @@ TEST_F(rnp_tests, test_security_profile_compiled_rule_sets)
         }
         assert_non_null(rnp::builtin_profile_by_id(rows[i].profile));
     }
+}
+
+TEST_F(rnp_tests, test_security_fips_s2k_policy)
+{
+    const uint64_t now = 1800000000;
+    auto           fips = rnp::compile_security_profile(rnp::BuiltinProfile::Fips);
+
+    /* Non-approved S2K mechanisms are Disabled at all times for key
+     * protection (encrypt) and decryption. */
+    for (auto s2k : {rnp::S2K_TYPE_SIMPLE,
+                     rnp::S2K_TYPE_SALTED,
+                     rnp::S2K_TYPE_ARGON2,
+                     rnp::S2K_TYPE_EXPERIMENTAL}) {
+        for (auto action : {rnp::SecurityAction::Encrypt,
+                            rnp::SecurityAction::Decrypt,
+                            rnp::SecurityAction::Any}) {
+            auto decision = rnp::check_s2k_subject(fips, s2k, 0, action, now);
+            EXPECT_EQ(decision.verdict, rnp::SecurityVerdict::Deny);
+            EXPECT_EQ(decision.level, rnp::SecurityLevel::Disabled);
+            EXPECT_EQ(decision.origin, rnp::RuleOrigin::Fips);
+            EXPECT_EQ(decision.source, "fips");
+            EXPECT_FALSE(decision.override);
+        }
+    }
+
+    /* Iterated-and-salted S2K is the approved mechanism, subject to the S2K
+     * KDF hash being an approved hash. */
+    for (auto action : {rnp::SecurityAction::Encrypt, rnp::SecurityAction::Decrypt}) {
+        EXPECT_EQ(
+          rnp::check_s2k_subject(fips, rnp::S2K_TYPE_ITERATED, 65536, action, now).verdict,
+          rnp::SecurityVerdict::Allow);
+    }
+    EXPECT_EQ(
+      rnp::check_hash_subject(
+        fips, PGP_HASH_SHA256, rnp::SecurityAction::Encrypt, rnp::SecurityUsage::S2kKdf, now)
+        .verdict,
+      rnp::SecurityVerdict::Allow);
+    EXPECT_EQ(
+      rnp::check_hash_subject(
+        fips, PGP_HASH_SHA1, rnp::SecurityAction::Decrypt, rnp::SecurityUsage::S2kKdf, now)
+        .verdict,
+      rnp::SecurityVerdict::Deny);
+    EXPECT_EQ(
+      rnp::check_hash_subject(
+        fips, PGP_HASH_MD5, rnp::SecurityAction::Encrypt, rnp::SecurityUsage::S2kKdf, now)
+        .verdict,
+      rnp::SecurityVerdict::Deny);
+
+    /* An explicit override relaxes the denial for its subject only. */
+    rnp::SecurityRule allow_argon2(rnp::FeatureType::S2k, -1, rnp::SecurityLevel::Default);
+    allow_argon2.s2k_type = rnp::S2K_TYPE_ARGON2;
+    allow_argon2.verdict = rnp::SecurityVerdict::Allow;
+    allow_argon2.override = true;
+    allow_argon2.origin = rnp::RuleOrigin::AdminSet;
+    allow_argon2.source = "test";
+    fips.add_rule(allow_argon2);
+    EXPECT_EQ(
+      rnp::check_s2k_subject(fips, rnp::S2K_TYPE_ARGON2, 0, rnp::SecurityAction::Encrypt, now)
+        .verdict,
+      rnp::SecurityVerdict::Allow);
+    EXPECT_EQ(
+      rnp::check_s2k_subject(fips, rnp::S2K_TYPE_SIMPLE, 0, rnp::SecurityAction::Encrypt, now)
+        .verdict,
+      rnp::SecurityVerdict::Deny);
+
+    /* FFI subject evaluation with the named FIPS policy and a policy-file
+     * override for Argon2. */
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    char *err = NULL;
+    assert_rnp_success(rnp_ffi_apply_security_profile(
+      ffi, "fips", RNP_SECURITY_ORIGIN_ADMIN_SET, "test-fips", &err));
+    assert_null(err);
+    auto evaluate =
+      [&](const char *s2k_type, const char *operation, uint32_t *verdict, char **origin) {
+          rnp_security_subject_t subject{};
+          subject.type = "s2k";
+          subject.s2k_type = s2k_type;
+          subject.operation = operation;
+          *verdict = RNP_SECURITY_VERDICT_ALLOW;
+          assert_rnp_success(rnp_security_evaluate_subject(
+            ffi, &subject, now, verdict, NULL, NULL, origin, NULL));
+      };
+    uint32_t verdict = 0;
+    char *   origin = NULL;
+    evaluate("argon2", "encrypt", &verdict, &origin);
+    EXPECT_EQ(verdict, RNP_SECURITY_VERDICT_DENY);
+    /* Rules from the named FIPS profile keep the built-in fips origin. */
+    EXPECT_STREQ(origin, "fips");
+    rnp_buffer_destroy(origin);
+    evaluate("iterated", "decrypt", &verdict, &origin);
+    EXPECT_EQ(verdict, RNP_SECURITY_VERDICT_ALLOW);
+    rnp_buffer_destroy(origin);
+    evaluate("experimental", "decrypt", &verdict, &origin);
+    EXPECT_EQ(verdict, RNP_SECURITY_VERDICT_DENY);
+    rnp_buffer_destroy(origin);
+
+    const char *override_policy =
+      "{\"version\":2,\"rules\":[{\"kind\":\"s2k\",\"type\":\"argon2\","
+      "\"verdict\":\"allow\",\"override\":true}]}";
+    assert_rnp_success(rnp_load_security_policy_json(
+      ffi, override_policy, RNP_SECURITY_ORIGIN_POLICY_FILE, "override.json", &err));
+    assert_null(err);
+    evaluate("argon2", "encrypt", &verdict, &origin);
+    EXPECT_EQ(verdict, RNP_SECURITY_VERDICT_ALLOW);
+    rnp_buffer_destroy(origin);
+    evaluate("argon2", "decrypt", &verdict, &origin);
+    EXPECT_EQ(verdict, RNP_SECURITY_VERDICT_ALLOW);
+    rnp_buffer_destroy(origin);
+    rnp_ffi_destroy(ffi);
+}
+
+static std::vector<uint8_t>
+export_secret_key(rnp_key_handle_t key)
+{
+    std::vector<uint8_t> result;
+    rnp_output_t         output = NULL;
+    EXPECT_EQ(rnp_output_to_memory(&output, 0), RNP_SUCCESS);
+    EXPECT_EQ(rnp_key_export(key, output, RNP_KEY_EXPORT_SECRET), RNP_SUCCESS);
+    uint8_t *buf = NULL;
+    size_t   len = 0;
+    EXPECT_EQ(rnp_output_memory_get_buf(output, &buf, &len, false), RNP_SUCCESS);
+    if (buf && len) {
+        result.assign(buf, buf + len);
+    }
+    rnp_output_destroy(output);
+    return result;
+}
+
+/* Import a secret key protected with a mechanism the FIPS profile rejects,
+ * verify that unlocking/unprotecting is refused, then load an explicit override
+ * rule and verify that the same operations succeed. */
+static void
+check_rejected_fips_s2k_key(const std::string &         fingerprint,
+                            const std::vector<uint8_t> &blob,
+                            const char *                override_policy)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password"));
+    char *err = NULL;
+#if !defined(RNP_FIPS_MODE)
+    assert_rnp_success(rnp_ffi_apply_security_profile(
+      ffi, "fips", RNP_SECURITY_ORIGIN_ADMIN_SET, "test-fips", &err));
+    assert_null(err);
+#endif
+    rnp_input_t input = NULL;
+    assert_rnp_success(rnp_input_from_memory(&input, blob.data(), blob.size(), true));
+    assert_rnp_success(rnp_import_keys(
+      ffi, input, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SECRET_KEYS, NULL));
+    rnp_input_destroy(input);
+    rnp_key_handle_t key = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "fingerprint", fingerprint.c_str(), &key));
+    assert_non_null(key);
+    assert_int_equal(rnp_key_unlock(key, "password"), RNP_ERROR_DEPRECATED_ALGORITHM);
+    assert_int_equal(rnp_key_unprotect(key, "password"), RNP_ERROR_DEPRECATED_ALGORITHM);
+    assert_rnp_success(rnp_load_security_policy_json(
+      ffi, override_policy, RNP_SECURITY_ORIGIN_POLICY_FILE, "override.json", &err));
+    assert_null(err);
+    assert_rnp_success(rnp_key_unlock(key, "password"));
+    assert_rnp_success(rnp_key_lock(key));
+    assert_rnp_success(rnp_key_unprotect(key, "password"));
+    rnp_key_handle_destroy(key);
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, test_security_fips_s2k_key_enforcement)
+{
+    /* Fixture keys protected with mechanisms the FIPS profile rejects. The
+     * fixture FFI carries explicit override rules so the keys can be created
+     * in FIPS and non-FIPS builds alike; the checking FFIs start without them. */
+    rnp_ffi_t fixture = NULL;
+    assert_rnp_success(rnp_ffi_create(&fixture, "GPG", "GPG"));
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(fixture, ffi_string_password_provider, (void *) "password"));
+    const char *fixture_policy =
+      "{\"version\":2,\"rules\":["
+      "{\"kind\":\"s2k\",\"type\":\"simple\",\"verdict\":\"allow\",\"override\":true},"
+      "{\"kind\":\"s2k\",\"type\":\"salted\",\"verdict\":\"allow\",\"override\":true},"
+      "{\"kind\":\"s2k\",\"type\":\"argon2\",\"verdict\":\"allow\",\"override\":true},"
+      "{\"type\":\"hash\",\"algorithm\":\"SHA1\",\"verdict\":\"allow\",\"override\":true}"
+      "]}";
+    char *err = NULL;
+    assert_rnp_success(rnp_load_security_policy_json(
+      fixture, fixture_policy, RNP_SECURITY_ORIGIN_ADMIN_SET, "fixture.json", &err));
+    assert_null(err);
+    rnp_key_handle_t fixture_key = NULL;
+    assert_rnp_success(
+      rnp_generate_key_ec(fixture, "NIST P-256", "fips-s2k@test", NULL, &fixture_key));
+    char *fp = NULL;
+    assert_rnp_success(rnp_key_get_fprint(fixture_key, &fp));
+    assert_non_null(fp);
+    std::string fingerprint(fp);
+    rnp_buffer_destroy(fp);
+
+    rnp_protection_params_t simple = {};
+    simple.cipher = "AES256";
+    simple.hash = "SHA256";
+    simple.s2k_type = "Simple";
+    assert_rnp_success(rnp_key_protect_ex(fixture_key, "password", &simple));
+    auto simple_blob = export_secret_key(fixture_key);
+    assert_false(simple_blob.empty());
+
+    rnp_protection_params_t salted = simple;
+    salted.s2k_type = "Salted";
+    assert_rnp_success(rnp_key_protect_ex(fixture_key, "password", &salted));
+    auto salted_blob = export_secret_key(fixture_key);
+    assert_false(salted_blob.empty());
+
+    assert_rnp_success(rnp_key_protect(fixture_key, "password", "AES256", NULL, "SHA1", 0));
+    auto sha1_blob = export_secret_key(fixture_key);
+    assert_false(sha1_blob.empty());
+
+#if defined(ENABLE_CRYPTO_REFRESH)
+    rnp_protection_params_t argon2 = {};
+    argon2.cipher = "AES256";
+    argon2.aead_alg = "GCM";
+    argon2.s2k_type = "Argon2";
+    argon2.argon2_t = 1;
+    argon2.argon2_p = 1;
+    argon2.argon2_m_kib = 8192;
+    assert_rnp_success(rnp_key_protect_ex(fixture_key, "password", &argon2));
+    auto argon2_blob = export_secret_key(fixture_key);
+    assert_false(argon2_blob.empty());
+#endif
+    rnp_key_handle_destroy(fixture_key);
+    rnp_ffi_destroy(fixture);
+
+    check_rejected_fips_s2k_key(
+      fingerprint,
+      simple_blob,
+      "{\"version\":2,\"rules\":[{\"kind\":\"s2k\",\"type\":\"simple\","
+      "\"verdict\":\"allow\",\"override\":true}]}");
+    check_rejected_fips_s2k_key(
+      fingerprint,
+      salted_blob,
+      "{\"version\":2,\"rules\":[{\"kind\":\"s2k\",\"type\":\"salted\","
+      "\"verdict\":\"allow\",\"override\":true}]}");
+    check_rejected_fips_s2k_key(
+      fingerprint,
+      sha1_blob,
+      "{\"version\":2,\"rules\":[{\"type\":\"hash\",\"algorithm\":\"SHA1\","
+      "\"verdict\":\"allow\",\"override\":true}]}");
+#if defined(ENABLE_CRYPTO_REFRESH)
+    check_rejected_fips_s2k_key(
+      fingerprint,
+      argon2_blob,
+      "{\"version\":2,\"rules\":[{\"kind\":\"s2k\",\"type\":\"argon2\","
+      "\"verdict\":\"allow\",\"override\":true}]}");
+#endif
+
+    /* Accepted and rejected protection paths on a clean FIPS profile. */
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password"));
+#if !defined(RNP_FIPS_MODE)
+    assert_rnp_success(rnp_ffi_apply_security_profile(
+      ffi, "fips", RNP_SECURITY_ORIGIN_ADMIN_SET, "test-fips", &err));
+    assert_null(err);
+#endif
+    rnp_key_handle_t key = NULL;
+    assert_rnp_success(rnp_generate_key_ec(ffi, "NIST P-256", "fips-s2k-ok@test", NULL, &key));
+    /* Accepted: iterated-and-salted S2K with AES-256 and SHA-256. */
+    assert_rnp_success(rnp_key_protect(key, "password", "AES256", NULL, "SHA256", 0));
+    assert_rnp_success(rnp_key_unlock(key, "password"));
+    assert_rnp_success(rnp_key_lock(key));
+    assert_rnp_success(rnp_key_unprotect(key, "password"));
+    /* Rejected: non-approved S2K KDF hash and S2K mechanisms. */
+    assert_int_equal(rnp_key_protect(key, "password", "AES256", NULL, "SHA1", 0),
+                     RNP_ERROR_DEPRECATED_ALGORITHM);
+    assert_rnp_success(rnp_key_protect(key, "password", "AES256", NULL, "SHA256", 0));
+    rnp_protection_params_t params = {};
+    params.cipher = "AES256";
+    params.hash = "SHA256";
+    params.s2k_type = "Simple";
+    assert_int_equal(rnp_key_protect_ex(key, "password", &params),
+                     RNP_ERROR_DEPRECATED_ALGORITHM);
+    params.s2k_type = "Salted";
+    assert_int_equal(rnp_key_protect_ex(key, "password", &params),
+                     RNP_ERROR_DEPRECATED_ALGORITHM);
+#if defined(ENABLE_CRYPTO_REFRESH)
+    params.s2k_type = "Argon2";
+    params.aead_alg = "GCM";
+    params.argon2_t = 1;
+    params.argon2_p = 1;
+    params.argon2_m_kib = 8192;
+    assert_int_equal(rnp_key_protect_ex(key, "password", &params),
+                     RNP_ERROR_DEPRECATED_ALGORITHM);
+#endif
+    /* The rejected re-protection attempts left the key unchanged. */
+    assert_rnp_success(rnp_key_unlock(key, "password"));
+    rnp_key_handle_destroy(key);
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, test_security_fips_s2k_skesk)
+{
+#if !defined(ENABLE_CRYPTO_REFRESH)
+    GTEST_SKIP() << "Argon2 SKESK requires ENABLE_CRYPTO_REFRESH";
+#else
+    /* RFC 9580 A.12.1: Argon2 SKESK protected with the password "password".
+     * The FIPS profile refuses the Argon2 S2K on decryption; an explicit
+     * override rule re-enables it. */
+    const char *password = "password";
+    const char *vector = "data/RFC9580/A.12.1.v4-skesk-argon2-aes128.asc";
+    auto        decrypt = [&](const char *override_policy) {
+        rnp_ffi_t ffi = NULL;
+        assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+        assert_rnp_success(
+          rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) password));
+        char *err = NULL;
+#if !defined(RNP_FIPS_MODE)
+        assert_rnp_success(rnp_ffi_apply_security_profile(
+          ffi, "fips", RNP_SECURITY_ORIGIN_ADMIN_SET, "test-fips", &err));
+        assert_null(err);
+#endif
+        if (override_policy) {
+            assert_rnp_success(rnp_load_security_policy_json(
+              ffi, override_policy, RNP_SECURITY_ORIGIN_POLICY_FILE, "override.json", &err));
+            assert_null(err);
+        }
+        rnp_input_t     input = NULL;
+        rnp_output_t    output = NULL;
+        rnp_op_verify_t verify = NULL;
+        assert_rnp_success(rnp_input_from_path(&input, vector));
+        assert_rnp_success(rnp_output_to_memory(&output, 0));
+        assert_rnp_success(rnp_op_verify_create(&verify, ffi, input, output));
+        rnp_result_t ret = rnp_op_verify_execute(verify);
+        if (override_policy) {
+            assert_rnp_success(ret);
+            uint8_t *buf = NULL;
+            size_t   len = 0;
+            assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+            assert_int_equal(len, 13);
+            std::string plain(reinterpret_cast<const char *>(buf), len);
+            assert_string_equal(plain.c_str(), "Hello, world!");
+        } else {
+            assert_rnp_failure(ret);
+        }
+        rnp_op_verify_destroy(verify);
+        rnp_output_destroy(output);
+        rnp_input_destroy(input);
+        rnp_ffi_destroy(ffi);
+    };
+    decrypt(NULL);
+    decrypt("{\"version\":2,\"rules\":[{\"kind\":\"s2k\",\"type\":\"argon2\","
+            "\"verdict\":\"allow\",\"override\":true}]}");
+#endif
 }
 
 TEST_F(rnp_tests, test_security_profile_precedence_and_overrides)

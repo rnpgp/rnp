@@ -332,7 +332,9 @@ KeygenParams::generate(BindingParams &                binding,
 
     /* decrypt the primary seckey if needed (for signatures) */
     KeyLocker primlock(primary_sec);
-    if (primary_sec.encrypted() && !primary_sec.unlock(password_provider, PGP_OP_ADD_SUBKEY)) {
+    if (primary_sec.encrypted() &&
+        (primary_sec.check_protection_policy(ctx(), SecurityAction::Decrypt) ||
+         !primary_sec.unlock(password_provider, PGP_OP_ADD_SUBKEY, &ctx()))) {
         RNP_LOG("Failed to unlock primary key.");
         return false;
     }

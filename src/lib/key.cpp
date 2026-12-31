@@ -140,6 +140,48 @@ pgp_decrypt_seckey_pgp(const RawPacket &raw, const pgp_key_pkt_t &pubkey, const 
     }
 }
 
+rnp_result_t
+check_key_protection_policy(const SecurityProfile &     profile,
+                            const pgp_key_protection_t &protection,
+                            SecurityAction              action,
+                            uint64_t                    time)
+{
+    const pgp_s2k_t &s2k = protection.s2k;
+    if (s2k.usage == PGP_S2KU_NONE) {
+        return RNP_SUCCESS;
+    }
+    uint64_t iterations = 0;
+    if (s2k.specifier == PGP_S2KS_ITERATED_AND_SALTED) {
+        /* in-memory packets may carry either the encoded wire byte (as parsed)
+         * or the decoded count (as set when protecting a key) */
+        iterations = s2k.iterations < 256 ?
+                       pgp_s2k_decode_iterations(static_cast<uint8_t>(s2k.iterations)) :
+                       s2k.iterations;
+    }
+    SecurityVerdict verdict =
+      check_s2k_subject(profile, static_cast<int>(s2k.specifier), iterations, action, time)
+        .verdict;
+    /* Argon2 and the experimental GNU S2K do not derive the key with a
+     * registry hash; hash_alg is unused there (and may be unknown). */
+    const bool uses_hash = (s2k.specifier != PGP_S2KS_EXPERIMENTAL) &&
+                           (static_cast<unsigned>(s2k.specifier) != S2K_TYPE_ARGON2) &&
+                           (s2k.hash_alg != PGP_HASH_UNKNOWN);
+    if (uses_hash) {
+        SecurityVerdict hverdict =
+          check_hash_subject(profile, s2k.hash_alg, action, SecurityUsage::S2kKdf, time)
+            .verdict;
+        if (security_verdict_rank(hverdict) > security_verdict_rank(verdict)) {
+            verdict = hverdict;
+        }
+    }
+    /* Creation refuses warn and deny; consumption accepts warn findings and
+     * refuses only deny. */
+    const bool refused = (action == SecurityAction::Encrypt) ?
+                           (verdict != SecurityVerdict::Allow) :
+                           (verdict == SecurityVerdict::Deny);
+    return refused ? RNP_ERROR_DEPRECATED_ALGORITHM : RNP_SUCCESS;
+}
+
 /* Note that this function essentially serves two purposes.
  * - In the case of a protected key, it requests a password and
  *   uses it to decrypt the key and fill in key->key.seckey.
@@ -149,11 +191,19 @@ pgp_decrypt_seckey_pgp(const RawPacket &raw, const pgp_key_pkt_t &pubkey, const 
 pgp_key_pkt_t *
 pgp_decrypt_seckey(const Key &                    key,
                    const pgp_password_provider_t &provider,
-                   const pgp_password_ctx_t &     ctx)
+                   const pgp_password_ctx_t &     ctx,
+                   const SecurityContext *        sec_ctx)
 {
     // sanity checks
     if (!key.is_secret()) {
         RNP_LOG("invalid args");
+        return NULL;
+    }
+    if (sec_ctx && check_key_protection_policy(sec_ctx->profile,
+                                               key.pkt().sec_protection,
+                                               SecurityAction::Decrypt,
+                                               sec_ctx->time())) {
+        RNP_LOG("Key protection parameters are disallowed by the security profile");
         return NULL;
     }
     int tries = provider.max_tries;
@@ -226,6 +276,12 @@ Key::write_sec_rawpkt(const std::string &password, SecurityContext &ctx)
 bool
 Key::write_sec_rawpkt(pgp_key_pkt_t &seckey, const std::string &password, SecurityContext &ctx)
 {
+    if (check_key_protection_policy(
+          ctx.profile, seckey.sec_protection, SecurityAction::Encrypt, ctx.time())) {
+        RNP_LOG("Refusing to protect key: S2K parameters are disallowed by the security "
+                "profile");
+        return false;
+    }
     // encrypt+write the key in the appropriate format
     try {
         /* the packet is being rewritten, so any raw bytes captured when reading it are no
@@ -348,10 +404,16 @@ pgp_key_set_expiration(Key *                          key,
         }
 
         /* unlock secret key if needed; token keys are unlocked by the card */
-        if (!seckey->is_on_token() && !seckey->has_tpm() && seckey->is_locked() &&
-            !seckey->unlock(prov)) {
-            RNP_LOG("Failed to unlock secret key");
-            return RNP_ERROR_BAD_PASSWORD;
+        if (!seckey->is_on_token() && !seckey->has_tpm() && seckey->is_locked()) {
+            if (const rnp_result_t policy =
+                  seckey->check_protection_policy(ctx, SecurityAction::Decrypt)) {
+                RNP_LOG("Key protection parameters are disallowed by the security profile");
+                return policy;
+            }
+            if (!seckey->unlock(prov, PGP_OP_UNLOCK, &ctx)) {
+                RNP_LOG("Failed to unlock secret key");
+                return RNP_ERROR_BAD_PASSWORD;
+            }
         }
 
         pgp::pkt::Signature newsig;
@@ -422,17 +484,29 @@ pgp_subkey_set_expiration(Key *                          sub,
     }
 
     KeyLocker primlock(*primsec);
-    if (!primsec->is_on_token() && !primsec->has_tpm() && primsec->is_locked() &&
-        !primsec->unlock(prov)) {
-        RNP_LOG("Failed to unlock primary key");
-        return RNP_ERROR_BAD_PASSWORD;
+    if (!primsec->is_on_token() && !primsec->has_tpm() && primsec->is_locked()) {
+        if (const rnp_result_t policy =
+              primsec->check_protection_policy(ctx, SecurityAction::Decrypt)) {
+            RNP_LOG("Key protection parameters are disallowed by the security profile");
+            return policy;
+        }
+        if (!primsec->unlock(prov, PGP_OP_UNLOCK, &ctx)) {
+            RNP_LOG("Failed to unlock primary key");
+            return RNP_ERROR_BAD_PASSWORD;
+        }
     }
     bool      subsign = secsub->can_sign();
     KeyLocker sublock(*secsub);
-    if (subsign && !secsub->is_on_token() && !secsub->has_tpm() && secsub->is_locked() &&
-        !secsub->unlock(prov)) {
-        RNP_LOG("Failed to unlock subkey");
-        return RNP_ERROR_BAD_PASSWORD;
+    if (subsign && !secsub->is_on_token() && !secsub->has_tpm() && secsub->is_locked()) {
+        if (const rnp_result_t policy =
+              secsub->check_protection_policy(ctx, SecurityAction::Decrypt)) {
+            RNP_LOG("Key protection parameters are disallowed by the security profile");
+            return policy;
+        }
+        if (!secsub->unlock(prov, PGP_OP_UNLOCK, &ctx)) {
+            RNP_LOG("Failed to unlock subkey");
+            return RNP_ERROR_BAD_PASSWORD;
+        }
     }
 
     try {
@@ -1855,7 +1929,9 @@ Key::add_raw_extra(const RawPacket &pkt)
 }
 
 bool
-Key::unlock(const pgp_password_provider_t &provider, pgp_op_t op)
+Key::unlock(const pgp_password_provider_t &provider,
+            pgp_op_t                       op,
+            const SecurityContext *        sec_ctx)
 {
     // sanity checks
     if (!usable_for(PGP_OP_UNLOCK)) {
@@ -1865,9 +1941,13 @@ Key::unlock(const pgp_password_provider_t &provider, pgp_op_t op)
     if (!is_locked()) {
         return true;
     }
+    if (sec_ctx && check_protection_policy(*sec_ctx, SecurityAction::Decrypt)) {
+        RNP_LOG("Key protection parameters are disallowed by the security profile");
+        return false;
+    }
 
     pgp_password_ctx_t ctx(op, this);
-    pgp_key_pkt_t *    decrypted_seckey = pgp_decrypt_seckey(*this, provider, ctx);
+    pgp_key_pkt_t *    decrypted_seckey = pgp_decrypt_seckey(*this, provider, ctx, sec_ctx);
     if (!decrypted_seckey) {
         return false;
     }
@@ -1876,6 +1956,12 @@ Key::unlock(const pgp_password_provider_t &provider, pgp_op_t op)
     pkt_.material = std::move(decrypted_seckey->material);
     delete decrypted_seckey;
     return true;
+}
+
+rnp_result_t
+Key::check_protection_policy(const SecurityContext &ctx, SecurityAction action) const
+{
+    return check_key_protection_policy(ctx.profile, pkt_.sec_protection, action, ctx.time());
 }
 
 bool
@@ -1902,17 +1988,22 @@ Key::lock() noexcept
 bool
 Key::protect(const rnp_key_protection_params_t &protection,
              const std::string &                new_password,
-             SecurityContext &                  ctx)
+             SecurityContext &                  ctx,
+             rnp_result_t *                     error)
 {
-    return protect(pkt_, protection, new_password, ctx);
+    return protect(pkt_, protection, new_password, ctx, error);
 }
 
 bool
 Key::protect(pgp_key_pkt_t &                    decrypted,
              const rnp_key_protection_params_t &protection,
              const std::string &                new_password,
-             SecurityContext &                  ctx)
+             SecurityContext &                  ctx,
+             rnp_result_t *                     error)
 {
+    if (error) {
+        *error = RNP_SUCCESS;
+    }
     if (!is_secret()) {
         RNP_LOG("Warning: this is not a secret key");
         return false;
@@ -1922,6 +2013,7 @@ Key::protect(pgp_key_pkt_t &                    decrypted,
         RNP_LOG("Decrypted secret key must be provided");
         return false;
     }
+    const pgp_key_protection_t old_protection = pkt_.sec_protection;
 
 #if defined(ENABLE_CRYPTO_REFRESH)
     /* v6 keys are protected with AEAD encryption and Argon2 (RFC 9580) */
@@ -1949,6 +2041,7 @@ Key::protect(pgp_key_pkt_t &                    decrypted,
         /* reject parameters which would silently truncate or produce a key which
          * cannot be unlocked later, see pgp_s2k_argon2_params_valid() */
         if (!pgp_s2k_argon2_params_valid(argon2_t, argon2_p, argon2_m)) {
+            pkt_.sec_protection = old_protection;
             return false;
         }
         auto &s2k = pkt_.sec_protection.s2k;
@@ -1976,6 +2069,16 @@ Key::protect(pgp_key_pkt_t &                    decrypted,
         }
         pkt_.sec_protection.s2k.iterations = pgp_s2k_round_iterations(iter);
     }
+    if (const rnp_result_t policy = check_key_protection_policy(
+          ctx.profile, pkt_.sec_protection, SecurityAction::Encrypt, ctx.time())) {
+        RNP_LOG("Refusing to protect key: S2K parameters are disallowed by the security "
+                "profile");
+        pkt_.sec_protection = old_protection;
+        if (error) {
+            *error = policy;
+        }
+        return false;
+    }
     if (!ownpkt) {
         /* decrypted is assumed to be temporary variable so we may modify it */
         decrypted.sec_protection = pkt_.sec_protection;
@@ -2002,10 +2105,15 @@ Key::unprotect(const pgp_password_provider_t &password_provider, SecurityContext
         pkt_.sec_protection.s2k.usage = PGP_S2KU_NONE;
         return write_sec_rawpkt(pkt_, "", secctx);
     }
+    if (check_protection_policy(secctx, SecurityAction::Decrypt)) {
+        RNP_LOG("Key protection parameters are disallowed by the security profile");
+        return false;
+    }
 
     pgp_password_ctx_t ctx(PGP_OP_UNPROTECT, this);
 
-    pgp_key_pkt_t *decrypted_seckey = pgp_decrypt_seckey(*this, password_provider, ctx);
+    pgp_key_pkt_t *decrypted_seckey =
+      pgp_decrypt_seckey(*this, password_provider, ctx, &secctx);
     if (!decrypted_seckey) {
         return false;
     }

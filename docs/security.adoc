@@ -54,7 +54,8 @@ policy explanation commands can select on any subset of its facets:
 | `integrity` | Integrity protection of an encrypted message: `mdc`, `aead`,
   `none`
 | `seipd_version` | SEIPD packet version (1 or 2)
-| `s2k_type` | S2K specifier: `simple`, `salted`, `iterated`, `argon2`
+| `s2k_type` | S2K specifier: `simple`, `salted`, `iterated`, `argon2`,
+  `experimental`
 | `s2k_iterations` | S2K iteration count
 | `created` | Claimed creation time of a signature subject, matched by the
   `created_before` / `created_after` rule predicates
@@ -380,7 +381,8 @@ Each rule object accepts the following fields (version 1 fields first):
 | `key_usage` | v2 | Key usage (`sign`, `certify`, `encrypt`, `authenticate`).
 | `integrity` / `mode` | v2 | Integrity mode (`mdc`, `aead`, `none`).
 | `seipd_version` | v2 | SEIPD version (1 or 2).
-| `s2k_type` | v2 | S2K type (`simple`, `salted`, `iterated`, `argon2`).
+| `s2k_type` | v2 | S2K type (`simple`, `salted`, `iterated`, `argon2`,
+  `experimental`).
 | `min_s2k_iterations`, `max_s2k_iterations` | v2 | S2K iteration bounds.
 | `created_before`, `created_after` | v2 | Signature-subject creation time
   predicates. `created_before` matches only known earlier times;
@@ -627,6 +629,9 @@ FIPS validation. Operators seeking FIPS compliance must:
 
 . Install OpenSSL 3.x configured with the FIPS provider module.
 . Ensure the OpenSSL installation they link against is itself validated.
+. Activate the FIPS provider in the process (for example through
+  `openssl.cnf` with the `fips` provider and `default_properties = fips=yes`)
+  and verify the runtime boundary with `rnp_get_fips_provider_status()`.
 . Operate the resulting binary within the OpenSSL FIPS provider's
   approved security policy.
 
@@ -678,6 +683,48 @@ legacy PKCS#1 v1.5 PKESK encryption (RSA encryption is `Insecure` by default,
 while ElGamal is `Disabled` as listed above); an explicit override rule can
 enable RSA encryption where an application requires it.
 
+==== FIPS-approved S2K
+
+The FIPS profile also disables the non-approved string-to-key (S2K)
+mechanisms at all times, for key protection (`SecurityAction::Encrypt`) and
+for decryption (`SecurityAction::Decrypt`):
+
+* `argon2` (specifier 4) — not FIPS-approved;
+* `simple` (0) and `salted` (1) — no iteration work factor, and simple S2K
+  has no salt;
+* `experimental` (101, private/experimental S2K) — not a standardized KDF.
+
+The iterated-and-salted S2K (`iterated`, specifier 3) is the approved
+mechanism. Its S2K KDF hash is evaluated too, so the FIPS hash rows apply:
+MD5, SHA-1, RIPEMD-160 and SM3 are refused, while SHA-2 and SHA-3 hashes
+(for example SHA-256) remain available.
+
+Enforcement covers secret key protection (`rnp_key_protect()`,
+`rnp_key_protect_ex()`, and protection applied during key generation),
+secret key decryption (unlocking, unprotecting and re-protecting an existing
+protected key), and password-based SKESK packets when encrypting and
+decrypting messages. Version 6 secret keys are protected with Argon2 per
+RFC 9580, so protecting them in FIPS mode requires an explicit override;
+version 4 keys use iterated-and-salted S2K. A key that is already unlocked
+before a policy change is not re-checked until it is locked again.
+
+As with the algorithm rules, an explicit override rule re-enables a
+mechanism according to policy. For example, to allow Argon2 key protection
+and decryption in a FIPS build:
+
+[source,json]
+----
+{"version":2,"rules":[
+  {"kind":"s2k","type":"argon2","verdict":"allow","override":true}
+]}
+----
+
+Load it with `rnp_load_security_policy_json()` or through a policy file
+(`rnp --policy-file` or `RNP_SECURITY_POLICY_FILE`). The same `kind: s2k`
+rules apply to key protection and decryption in any build that loads them;
+the built-in `fips` profile rows are what make the denials the default in an
+`ENABLE_FIPS_MODE=On` build.
+
 === Querying FIPS mode at runtime
 
 Callers can detect whether the loaded `rnp` library was built with
@@ -695,7 +742,37 @@ if (rnp_is_fips_mode_enabled(ffi, &fips_enabled) == RNP_SUCCESS) {
 
 This reflects the compile-time setting only; it does not reflect runtime
 modifications to the security profile or whether the OpenSSL FIPS
-provider is actually loaded into the process.
+provider is actually available or loaded into the process.
+
+The runtime OpenSSL FIPS provider boundary is reported separately:
+
+[source,c]
+----
+#include <rnp/rnp.h>
+
+size_t provider_available = 0;
+size_t provider_active = 0;
+if (rnp_get_fips_provider_status(&provider_available, &provider_active) == RNP_SUCCESS) {
+    // provider_available == 1 if the OpenSSL 3.x "fips" provider module
+    //                        can be loaded by this process
+    // provider_active == 1 if the default library context enforces
+    //                       fips=yes (operations resolve to the FIPS provider)
+}
+----
+
+`rnp` does not load or activate the OpenSSL FIPS provider itself: the
+operator configures OpenSSL (for example `openssl.cnf` with the `fips`
+provider section and `default_properties = fips=yes`) before the process
+starts. `provider_available` reports whether the provider module is
+available (`OSSL_PROVIDER_available`, which may load the module to probe
+it); `provider_active` reports whether the OpenSSL default library context
+enforces FIPS properties (`EVP_default_properties_is_fips_enabled`). Both
+are 0 for Botan, LibreSSL and OpenSSL 1.1.x builds, which have no OpenSSL 3
+provider model.
+
+`rnp --capabilities` reports the same boundary in its JSON document: the
+`fipsMode` field mirrors `rnp_is_fips_mode_enabled()`, and the
+`fipsProvider` object carries `available` and `active`.
 
 === Limitations
 
@@ -704,11 +781,14 @@ This is a *policy* layer, not a *validation*. In particular:
 * Constant-time guarantees are the OpenSSL FIPS provider's
   responsibility, not `rnp`'s.
 * Key zeroisation depends on the allocator and provider.
-* Argon2 is not FIPS-approved; users requiring FIPS-strict S2K should
-  prefer PBKDF2 (this enforcement is not yet implemented and will land
-  in a follow-up).
-* The FIPS provider must be separately installed, configured, and
-  validated by the operator.
+* Argon2, simple, salted and experimental S2K are not FIPS-approved and are
+  rejected by the FIPS profile by default; an explicit override rule can
+  re-enable them according to policy. Iterated-and-salted S2K with an
+  approved hash is the FIPS-approved alternative.
+* The FIPS provider must be separately installed, configured, activated and
+  validated by the operator. Neither `ENABLE_FIPS_MODE=On` nor the policy
+  layer loads the provider; use `rnp_get_fips_provider_status()` or
+  `rnp --capabilities` to verify the runtime boundary.
 
 == Parallel public-key operations
 

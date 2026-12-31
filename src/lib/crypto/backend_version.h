@@ -35,6 +35,21 @@ const char *backend_string();
 
 const char *backend_version();
 
+/** Runtime FIPS provider status of the crypto backend.
+ *
+ *  rnp does not load or activate the OpenSSL FIPS provider itself: the
+ *  operator installs and configures it (for example through openssl.cnf) and
+ *  sets the FIPS default properties. `available` reports whether the OpenSSL
+ *  3.x "fips" provider module can be loaded in this process; `active` reports
+ *  whether the default library context enforces FIPS properties (fips=yes).
+ *  Both are false for backends without an OpenSSL 3 provider model. */
+struct FipsProviderStatus {
+    bool available{false};
+    bool active{false};
+};
+
+FipsProviderStatus fips_provider_status();
+
 bool backend_init(void **param);
 
 void backend_finish(void *param);

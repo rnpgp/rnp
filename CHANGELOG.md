@@ -63,6 +63,13 @@
   subkey (for example DSA primary with a 4096-bit ElGamal subkey), and the
   expert DSA + ElGamal / DSA + RSA prompts ask for the subkey size separately.
   (#1164)
+* Add `rnp_get_fips_provider_status()` to report the runtime OpenSSL FIPS
+  provider boundary: whether the OpenSSL 3.x `fips` provider module is
+  available and whether the default library context enforces `fips=yes`.
+  `rnp --capabilities` reports the compile-time FIPS-mode switch as
+  `fipsMode` and the runtime provider state as `fipsProvider.available` and
+  `fipsProvider.active`. rnp does not load or activate the FIPS provider
+  itself. (#2920)
 * Add the `draft-dkg-openpgp-compat-2026-02` key generation profile to
   `rnpsop generate-key` and `rnp_op_generate_set_profile()`. It generates a
   version 4 certificate with a NIST P-384 ECDSA primary key (certify, sign),
@@ -605,6 +612,16 @@
 
 #### Security
 
+* Enforce FIPS-approved S2K mechanisms in `ENABLE_FIPS_MODE=On` builds: the
+  FIPS security profile disables the non-approved Argon2, simple, salted and
+  experimental S2K specifiers at all times, and evaluates the S2K KDF hash,
+  for both secret key protection and decryption (unlock, unprotect and
+  re-protection) and for password-based SKESK encryption and decryption.
+  Iterated-and-salted S2K with an approved hash remains available; an
+  explicit override rule (for example
+  `{"kind":"s2k","type":"argon2","verdict":"allow","override":true}`)
+  re-enables a mechanism according to policy. The policy engine now also
+  accepts `experimental` as an `s2k_type`. (#2920)
 * Ignore unknown non-critical packets (type IDs 40-63) and padding packets wherever they are
   encountered in key sequences and messages, as required by RFC 9580 sections 4.3 and 5.14.
   Unknown critical packets still invalidate the whole sequence. (#2561)

@@ -86,6 +86,21 @@ entry claims an algorithm the build does not support, or when a consumer
 drifts from the registry. The published per-backend capability matrix built on
 top of it is tracked separately (#2645).
 
+The report also carries the FIPS boundary at the document top level,
+separately from the per-algorithm `fipsProhibited` flag:
+
+* `fipsMode` is `true` when rnp was compiled with `-DENABLE_FIPS_MODE=On`
+  (the same value reported by `rnp_is_fips_mode_enabled()`); it selects the
+  built-in FIPS security profile, including the FIPS-approved S2K rules.
+* `fipsProvider` is an object with `available` and `active` booleans for the
+  runtime OpenSSL FIPS provider boundary, matching
+  `rnp_get_fips_provider_status()`. `available` is `true` when the OpenSSL
+  3.x `fips` provider module can be loaded by the process; `active` is `true`
+  when the OpenSSL default library context enforces `fips=yes`. Both are
+  `false` for Botan, LibreSSL and OpenSSL 1.1.x builds. The compile-time
+  switch does not load or activate the provider; the operator configures it
+  (see <<provider-model>> and `docs/security.adoc`).
+
 == Platforms
 
 === LibreSSL
@@ -295,6 +310,7 @@ imported, for example with
 `RNP_LOG_CONSOLE=1 rnpkeys --import key.asc`. A release build writes the log
 only when the `RNP_LOG_CONSOLE` variable is set to a value other than `0`.
 
+[[provider-model]]
 == Provider and legacy model
 
 OpenSSL 3.x introduced the provider system: algorithms live in loadable
@@ -302,6 +318,20 @@ modules (`default`, `legacy`, `fips`) that the application loads at startup.
 rnp auto-loads `default` always and `legacy` when one of IDEA, Blowfish,
 CAST5, or pre-3.0.7 RIPEMD-160 is enabled (`OPENSSL_LOAD_LEGACY` in
 `src/lib/crypto/backend_version.cpp`).
+
+rnp does not auto-load or activate the `fips` provider: the operator installs
+OpenSSL 3.x with a validated FIPS provider module, configures it (for example
+`openssl.cnf` with a `fips` provider section and
+`default_properties = fips=yes`), and verifies it at runtime. Two queries
+report the boundary: `rnp_get_fips_provider_status()` returns whether the
+`fips` provider module is available (`OSSL_PROVIDER_available`) and whether
+the default library context enforces `fips=yes`
+(`EVP_default_properties_is_fips_enabled`), and `rnp --capabilities` prints
+the same values as `fipsProvider.available` and `fipsProvider.active`
+together with the compile-time `fipsMode` build switch. A build with
+`-DENABLE_FIPS_MODE=On` tightens the rnp security profile (including the
+FIPS-approved S2K rules); it does not by itself provide or activate a
+validated cryptographic module. See `docs/security.adoc`.
 
 LibreSSL does not have a provider system. It keeps the OpenSSL 1.1 model
 where every algorithm is compiled into libcrypto directly. rnp handles

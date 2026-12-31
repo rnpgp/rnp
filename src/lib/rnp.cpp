@@ -28,6 +28,7 @@
 #include "crypto/common.h"
 #include "crypto/ec.h"
 #include "crypto/ecdh.h"
+#include "crypto/backend_version.h"
 #include "key.hpp"
 #include "smartcard.hpp"
 #include "userid.hpp"
@@ -2428,6 +2429,19 @@ try {
 #else
     *enabled = 0;
 #endif
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_get_fips_provider_status(size_t *provider_available, size_t *provider_active)
+try {
+    if (!provider_available || !provider_active) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    auto status = rnp::fips_provider_status();
+    *provider_available = status.available ? 1 : 0;
+    *provider_active = status.active ? 1 : 0;
     return RNP_SUCCESS;
 }
 FFI_GUARD
@@ -6198,10 +6212,16 @@ rnp_key_get_revocation(rnp_ffi_t            ffi,
     }
     /* unlock the secret key if needed; token keys are unlocked by the card */
     rnp::KeyLocker revlock(*revoker);
-    if (!revoker->is_on_token() && !revoker->has_tpm() && revoker->is_locked() &&
-        !revoker->unlock(ffi->pass_provider)) {
-        FFI_LOG(ffi, "Failed to unlock secret key");
-        return RNP_ERROR_BAD_PASSWORD;
+    if (!revoker->is_on_token() && !revoker->has_tpm() && revoker->is_locked()) {
+        if (rnp_result_t policy =
+              revoker->check_protection_policy(ffi->context, rnp::SecurityAction::Decrypt)) {
+            FFI_LOG(ffi, "Key protection parameters are disallowed by the security profile");
+            return policy;
+        }
+        if (!revoker->unlock(ffi->pass_provider, PGP_OP_UNLOCK, &ffi->context)) {
+            FFI_LOG(ffi, "Failed to unlock secret key");
+            return RNP_ERROR_BAD_PASSWORD;
+        }
     }
     try {
         revoker->gen_revocation(
@@ -8415,9 +8435,18 @@ try {
         return RNP_ERROR_NO_SUITABLE_KEY;
     }
     rnp::KeyLocker seclock(*secret_key);
-    if (!secret_key->is_on_token() && !secret_key->has_tpm() && secret_key->is_locked() &&
-        !secret_key->unlock(handle->ffi->pass_provider, PGP_OP_ADD_USERID)) {
-        return RNP_ERROR_BAD_PASSWORD;
+    if (!secret_key->is_on_token() && !secret_key->has_tpm() && secret_key->is_locked()) {
+        if (rnp_result_t policy = secret_key->check_protection_policy(
+              handle->ffi->context, rnp::SecurityAction::Decrypt)) {
+            FFI_LOG(handle->ffi,
+                    "Key protection parameters are disallowed by the security "
+                    "profile");
+            return policy;
+        }
+        if (!secret_key->unlock(
+              handle->ffi->pass_provider, PGP_OP_ADD_USERID, &handle->ffi->context)) {
+            return RNP_ERROR_BAD_PASSWORD;
+        }
     }
     /* add and certify userid */
     if (rnp::check_hash_subject(handle->ffi->context.profile,
@@ -8498,9 +8527,18 @@ try {
     auto *public_key = get_key_prefer_public(handle);
     /* Note: add_photo_cert() rejects G10 and non-primary keys. */
     rnp::KeyLocker seclock(*secret_key);
-    if (!secret_key->is_on_token() && !secret_key->has_tpm() && secret_key->is_locked() &&
-        !secret_key->unlock(handle->ffi->pass_provider, PGP_OP_ADD_USERID)) {
-        return RNP_ERROR_BAD_PASSWORD;
+    if (!secret_key->is_on_token() && !secret_key->has_tpm() && secret_key->is_locked()) {
+        if (rnp_result_t policy = secret_key->check_protection_policy(
+              handle->ffi->context, rnp::SecurityAction::Decrypt)) {
+            FFI_LOG(handle->ffi,
+                    "Key protection parameters are disallowed by the security "
+                    "profile");
+            return policy;
+        }
+        if (!secret_key->unlock(
+              handle->ffi->pass_provider, PGP_OP_ADD_USERID, &handle->ffi->context)) {
+            return RNP_ERROR_BAD_PASSWORD;
+        }
     }
     std::vector<uint8_t> image((const uint8_t *) photo, (const uint8_t *) photo + photo_size);
     secret_key->add_photo_cert(
@@ -9177,10 +9215,17 @@ try {
     }
     /* Unlock if needed */
     rnp::KeyLocker seclock(*signer);
-    if (!signer->has_tpm() && signer->is_locked() &&
-        !signer->unlock(sig->ffi->pass_provider)) {
-        FFI_LOG(sig->ffi, "Failed to unlock secret key");
-        return RNP_ERROR_BAD_PASSWORD;
+    if (!signer->has_tpm() && signer->is_locked()) {
+        if (rnp_result_t policy = signer->check_protection_policy(
+              sig->ffi->context, rnp::SecurityAction::Decrypt)) {
+            FFI_LOG(sig->ffi,
+                    "Key protection parameters are disallowed by the security profile");
+            return policy;
+        }
+        if (!signer->unlock(sig->ffi->pass_provider, PGP_OP_UNLOCK, &sig->ffi->context)) {
+            FFI_LOG(sig->ffi, "Failed to unlock secret key");
+            return RNP_ERROR_BAD_PASSWORD;
+        }
     }
     /* Sign */
     const pgp_userid_pkt_t *uidptr = nullptr;
@@ -10890,13 +10935,22 @@ try {
     if (key->is_on_token() || key->has_tpm()) {
         return RNP_ERROR_KEY_ON_TOKEN;
     }
+    if (key->is_locked()) {
+        if (rnp_result_t policy = key->check_protection_policy(handle->ffi->context,
+                                                               rnp::SecurityAction::Decrypt)) {
+            FFI_LOG(handle->ffi,
+                    "Key protection parameters are disallowed by the security "
+                    "profile");
+            return policy;
+        }
+    }
     bool ok = false;
     if (password) {
         pgp_password_provider_t prov(rnp_password_provider_string,
                                      reinterpret_cast<void *>(const_cast<char *>(password)));
-        ok = key->unlock(prov);
+        ok = key->unlock(prov, PGP_OP_UNLOCK, &handle->ffi->context);
     } else {
-        ok = key->unlock(handle->ffi->pass_provider);
+        ok = key->unlock(handle->ffi->pass_provider, PGP_OP_UNLOCK, &handle->ffi->context);
     }
     if (!ok) {
         // likely a bad password
@@ -10976,19 +11030,32 @@ try {
     pgp_key_pkt_t *   decrypted_key = NULL;
     const std::string pass = password;
     if (key->encrypted()) {
+        if (rnp_result_t policy = key->check_protection_policy(handle->ffi->context,
+                                                               rnp::SecurityAction::Decrypt)) {
+            FFI_LOG(handle->ffi,
+                    "Key protection parameters are disallowed by the security "
+                    "profile");
+            return policy;
+        }
         /* The existing password is required to decrypt the key before re-protecting it;
          * this is an existing credential, so it comes from the password provider. */
         pgp_password_ctx_t ctx(PGP_OP_UNLOCK, key);
-        decrypted_key = pgp_decrypt_seckey(*key, handle->ffi->pass_provider, ctx);
+        decrypted_key =
+          pgp_decrypt_seckey(*key, handle->ffi->pass_provider, ctx, &handle->ffi->context);
         if (!decrypted_key) {
             return RNP_ERROR_GENERIC;
         }
     }
-    bool res = decrypted_key ?
-                 key->protect(*decrypted_key, protection, pass, handle->ffi->context) :
-                 key->protect(protection, pass, handle->ffi->context);
+    rnp_result_t policy_error = RNP_SUCCESS;
+    bool         res =
+      decrypted_key ?
+                key->protect(*decrypted_key, protection, pass, handle->ffi->context, &policy_error) :
+                key->protect(protection, pass, handle->ffi->context, &policy_error);
     delete decrypted_key;
-    return res ? RNP_SUCCESS : RNP_ERROR_GENERIC;
+    if (!res) {
+        return policy_error ? policy_error : RNP_ERROR_GENERIC;
+    }
+    return RNP_SUCCESS;
 }
 FFI_GUARD
 
@@ -11111,10 +11178,18 @@ try {
     pgp_key_pkt_t *   decrypted_key = NULL;
     const std::string pass = password;
     if (key->encrypted()) {
+        if (rnp_result_t policy = key->check_protection_policy(handle->ffi->context,
+                                                               rnp::SecurityAction::Decrypt)) {
+            FFI_LOG(handle->ffi,
+                    "Key protection parameters are disallowed by the security "
+                    "profile");
+            return policy;
+        }
         /* The existing password is required to decrypt the key before re-protecting it;
          * this is an existing credential, so it comes from the password provider. */
         pgp_password_ctx_t ctx(PGP_OP_UNLOCK, key);
-        decrypted_key = pgp_decrypt_seckey(*key, handle->ffi->pass_provider, ctx);
+        decrypted_key =
+          pgp_decrypt_seckey(*key, handle->ffi->pass_provider, ctx, &handle->ffi->context);
         if (!decrypted_key) {
             return RNP_ERROR_GENERIC;
         }
@@ -11161,6 +11236,16 @@ try {
     } else {
         sp.s2k.iterations = 0;
     }
+    if (rnp_result_t policy = rnp::check_key_protection_policy(handle->ffi->context.profile,
+                                                               target.sec_protection,
+                                                               rnp::SecurityAction::Encrypt,
+                                                               handle->ffi->context.time())) {
+        FFI_LOG(handle->ffi,
+                "Refusing to protect key: S2K parameters are disallowed by the "
+                "security profile");
+        delete decrypted_key;
+        return policy;
+    }
 
     /* write_sec_rawpkt encrypts the secret material (in place for an
      * unprotected key) and refreshes the Key's raw packet, which unlock,
@@ -11192,6 +11277,15 @@ try {
     }
     if (key->is_on_token() || key->has_tpm()) {
         return RNP_ERROR_KEY_ON_TOKEN;
+    }
+    if (key->is_locked()) {
+        if (rnp_result_t policy = key->check_protection_policy(handle->ffi->context,
+                                                               rnp::SecurityAction::Decrypt)) {
+            FFI_LOG(handle->ffi,
+                    "Key protection parameters are disallowed by the security "
+                    "profile");
+            return policy;
+        }
     }
     bool ok = false;
     if (password) {
@@ -12231,8 +12325,14 @@ try {
     if (sec->is_on_token()) {
         return RNP_ERROR_KEY_ON_TOKEN;
     }
-    if (sec->is_locked() && !sec->unlock(token->ffi->pass_provider)) {
-        return RNP_ERROR_BAD_PASSWORD;
+    if (sec->is_locked()) {
+        if (rnp_result_t policy = sec->check_protection_policy(token->ffi->context,
+                                                               rnp::SecurityAction::Decrypt)) {
+            return policy;
+        }
+        if (!sec->unlock(token->ffi->pass_provider, PGP_OP_UNLOCK, &token->ffi->context)) {
+            return RNP_ERROR_BAD_PASSWORD;
+        }
     }
     if (!sec->material() || !sec->material()->secret()) {
         return RNP_ERROR_NO_SUITABLE_KEY;
