@@ -327,7 +327,7 @@ jobs:
           export PATH=${VCPKG_DIR_U}/installed/${{ matrix.arch_triplet }}/bin:$PATH
           # Keep the requested toolset for VS2022; VS2026 images may not ship
           # v143, so use their default toolset.
-          cmake_args=(-B build -G "$CMAKE_GENERATOR" -A "${{ matrix.arch.name }}")
+          cmake_args=(-B build -G "$CMAKE_GENERATOR" -A "${{ matrix.arch_name }}")
           if [[ "$CMAKE_GENERATOR" != *"18 2026"* ]] && [ -n "${{ matrix.toolset }}" ]; then
             cmake_args+=(-T "${{ matrix.toolset }}")
           fi
@@ -347,7 +347,7 @@ jobs:
           export PATH=${VCPKG_DIR_U}/installed/${{ matrix.arch_triplet }}/bin:$PATH
           # Keep the requested toolset for VS2022; VS2026 images may not ship
           # v143, so use their default toolset.
-          cmake_args=(-B build -G "$CMAKE_GENERATOR" -A "${{ matrix.arch.name }}")
+          cmake_args=(-B build -G "$CMAKE_GENERATOR" -A "${{ matrix.arch_name }}")
           if [[ "$CMAKE_GENERATOR" != *"18 2026"* ]] && [ -n "${{ matrix.toolset }}" ]; then
             cmake_args+=(-T "${{ matrix.toolset }}")
           fi
