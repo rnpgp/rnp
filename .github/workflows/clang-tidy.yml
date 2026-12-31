@@ -102,6 +102,7 @@ jobs:
       - name: Fetch base branch for change filter
         if: github.event_name == 'pull_request'
         run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git fetch --no-tags --depth=1 origin \
             "${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}"
 
