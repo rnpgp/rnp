@@ -1,6 +1,7 @@
 import copy
 from cli_common import run_proc
 
+
 class GnuPG(object):
     def __init__(self, homedir, gpg_path):
         self.__gpg = gpg_path
@@ -50,12 +51,12 @@ class GnuPG(object):
     def copy(self):
         return copy.deepcopy(self)
 
-    def _run(self, cmd, params, batch_input = None):
+    def _run(self, cmd, params, batch_input=None):
         retcode, out, err = run_proc(cmd, params, batch_input)
         self.__log = (err or '') + (out or '')
         return retcode == 0
 
-    def list_keys(self, secret = False):
+    def list_keys(self, secret=False):
         params = ['--list-secret-keys'] if secret else ['--list-keys']
         params = params + self.common_params
         return self._run(self.__gpg, params)
@@ -75,13 +76,13 @@ class GnuPG(object):
             params += ['--pinentry-mode', 'loopback', '--export-secret-key']
             params += ['--passphrase', self.password]
         else:
-           params = ['--export']
+            params = ['--export']
 
         params = self.common_params + \
             params + ['-o', out_filename, self.userid]
         return self._run(self.__gpg, params)
 
-    def import_key(self, filename, secret = False):
+    def import_key(self, filename, secret=False):
         params = self.common_params
         if secret:
             params += ['--trust-model', 'always']

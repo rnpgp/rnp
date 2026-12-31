@@ -27,11 +27,12 @@ GPGDIR = ''
 RMWORKDIR = False
 SMALL_ITERATIONS = 100
 LARGE_ITERATIONS = 5
-LARGESIZE = 1024*1024*100
+LARGESIZE = 1024 * 1024 * 100
 SMALLSIZE = 0
 SMALLFILE = 'smalltest.txt'
 LARGEFILE = 'largetest.txt'
 PASSWORD = 'password'
+
 
 def setup(workdir):
     # Searching for rnp and gnupg
@@ -45,7 +46,7 @@ def setup(workdir):
     if workdir:
         WORKDIR = workdir
     else:
-        WORKDIR = tempfile.mkdtemp(prefix = 'rnpptmp')
+        WORKDIR = tempfile.mkdtemp(prefix='rnpptmp')
         RMWORKDIR = True
 
     logging.debug('Setting up test in {} ...'.format(WORKDIR))
@@ -64,24 +65,24 @@ def setup(workdir):
     run_proc(RNPK, params)
     os.close(pipe)
 
-
     # Importing keys to GnuPG so it can build trustdb and so on
     run_proc(GPG, ['--batch', '--passphrase', '', '--homedir', GPGDIR, '--import',
                    os.path.join(RNPDIR, 'pubring.gpg'), os.path.join(RNPDIR, 'secring.gpg')])
 
     # Generating small file for tests
     SMALLSIZE = 3312
-    st = 'lorem ipsum dol ' * (SMALLSIZE//16+1)
+    st = 'lorem ipsum dol ' * (SMALLSIZE // 16 + 1)
     with open(os.path.join(WORKDIR, SMALLFILE), 'w+') as small_file:
         small_file.write(st)
 
     # Generating large file for tests
     print('Generating large file of size {}'.format(size_to_readable(LARGESIZE)))
 
-    st = '0123456789ABCDEF' * (1024//16)
+    st = '0123456789ABCDEF' * (1024 // 16)
     with open(os.path.join(WORKDIR, LARGEFILE), 'w') as fd:
         for i in range(0, LARGESIZE // 1024):
             fd.write(st)
+
 
 def run_iterated(iterations, func, src, dst, *args):
     runtime = 0
@@ -93,10 +94,11 @@ def run_iterated(iterations, func, src, dst, *args):
         os.remove(dst)
 
     res = runtime / iterations
-    #print '{} average run time: {}'.format(func.__name__, res)
+    # print '{} average run time: {}'.format(func.__name__, res)
     return res
 
-def rnp_symencrypt_file(src, dst, cipher, zlevel = 6, zalgo = 'zip', armor = False):
+
+def rnp_symencrypt_file(src, dst, cipher, zlevel=6, zalgo='zip', armor=False):
     params = ['--homedir', RNPDIR, '--password', PASSWORD, '--cipher', cipher,
               '-z', str(zlevel), '--' + zalgo, '-c', src, '--output', dst]
     if armor:
@@ -105,13 +107,15 @@ def rnp_symencrypt_file(src, dst, cipher, zlevel = 6, zalgo = 'zip', armor = Fal
     if ret != 0:
         raise_err('rnp symmetric encryption failed')
 
+
 def rnp_decrypt_file(src, dst):
     ret = run_proc_fast(RNP, ['--homedir', RNPDIR, '--password', PASSWORD, '--decrypt', src,
                               '--output', dst])
     if ret != 0:
         raise_err('rnp decryption failed')
 
-def gpg_symencrypt_file(src, dst, cipher = 'AES', zlevel = 6, zalgo = 1, armor = False):
+
+def gpg_symencrypt_file(src, dst, cipher='AES', zlevel=6, zalgo=1, armor=False):
     params = ['--homedir', GPGDIR, '-c', '-z', str(zlevel), '--s2k-count', '524288',
               '--compress-algo', str(zalgo), '--batch', '--passphrase', PASSWORD,
               '--cipher-algo', cipher, '--output', dst, src]
@@ -121,12 +125,14 @@ def gpg_symencrypt_file(src, dst, cipher = 'AES', zlevel = 6, zalgo = 1, armor =
     if ret != 0:
         raise_err('gpg symmetric encryption failed for cipher ' + cipher)
 
+
 def gpg_decrypt_file(src, dst, keypass):
     ret = run_proc_fast(GPG, ['--homedir', GPGDIR, '--pinentry-mode=loopback', '--batch',
                               '--yes', '--passphrase', keypass, '--trust-model', 'always',
                               '-o', dst, '-d', src])
     if ret != 0:
         raise_err('gpg decryption failed')
+
 
 def print_test_results(fsize, rnptime, gpgtime, operation):
     if not rnptime or not gpgtime:
@@ -158,6 +164,7 @@ def print_test_results(fsize, rnptime, gpgtime, operation):
             percents = (gpgspeed - rnpspeed) / gpgspeed * 100
             logging.info('{:<30}: RNP is {:>3.0f}% SLOWER then GnuPG ({})'.format(
                 operation, percents, spdstr))
+
 
 def get_file_params(filetype):
     if filetype == 'small':
@@ -257,13 +264,13 @@ class Benchmark(object):
         os.remove(inenc)
 
         # 3. Signing
-        #print '\n#3. Signing\n'
+        # print '\n#3. Signing\n'
         # 4. Verification
-        #print '\n#4. Verification\n'
+        # print '\n#4. Verification\n'
         # 5. Cleartext signing
-        #print '\n#5. Cleartext signing and verification\n'
+        # print '\n#5. Cleartext signing and verification\n'
         # 6. Detached signature
-        #print '\n#6. Detached signing and verification\n'
+        # print '\n#6. Detached signing and verification\n'
 
 # Usage ./cli_perf.py [working_directory]
 #
@@ -282,16 +289,16 @@ if __name__ == '__main__':
     # parse options
     parser = ArgumentParser(description="RNP benchmarking")
     parser.add_argument("-b", "--bench", dest="benchmarks",
-                      help="Name of the comma-separated benchmarks to run", metavar="benchmarks")
+                        help="Name of the comma-separated benchmarks to run", metavar="benchmarks")
     parser.add_argument("-w", "--workdir", dest="workdir",
-                      help="Working directory to use", metavar="workdir")
+                        help="Working directory to use", metavar="workdir")
     parser.add_argument("-l", "--list", help="Print list of available benchmarks and exit",
                         action="store_true")
     args = parser.parse_args()
 
     # get list of benchmarks to run
-    bench_methods = [ x[0] for x in inspect.getmembers(Benchmark,
-            predicate=lambda x: inspect.ismethod(x) or inspect.isfunction(x))]
+    bench_methods = [x[0] for x in inspect.getmembers(Benchmark,
+                                                      predicate=lambda x: inspect.ismethod(x) or inspect.isfunction(x))]
     print(bench_methods)
 
     if args.list:

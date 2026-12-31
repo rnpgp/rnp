@@ -100,7 +100,7 @@ def extract_brace_block(text, marker_re):
         elif ch == "}":
             depth -= 1
             if depth == 0:
-                return text[start + 1 : idx]
+                return text[start + 1:idx]
     return None
 
 
@@ -122,7 +122,7 @@ def extract_c_string_assignment(text, name):
                 escaped = True
             elif ch == '"':
                 in_string = False
-                used.append(text[start + 1 : idx])
+                used.append(text[start + 1:idx])
                 start = None
         else:
             if ch == '"':
@@ -200,7 +200,7 @@ def man_option_blocks(text, option):
         if not re.search(r"\*--" + re.escape(option) + r"\*", stripped.split("::", 1)[0]):
             continue
         block = []
-        for next_line in lines[idx + 1 :]:
+        for next_line in lines[idx + 1:]:
             nxt = next_line.strip()
             if nxt.startswith("=="):
                 break

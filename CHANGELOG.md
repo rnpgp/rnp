@@ -434,6 +434,12 @@
   prebuilt tarballs; it is now omitted only when the probe finds `dlsym` in
   libc.
 
+* Bring the Python CLI test scripts (`src/tests/cli_*.py`, `gnupg.py`, `rnp.py`)
+  into PEP8 compliance: fix comparisons to `None`/`False`, split multiple
+  statements per line, convert lambda assignments to nested functions, and
+  normalize spacing, blank lines and continuation indentation, with no change
+  to test behavior. (#640)
+
 #### Changed
 
 * Make FFI password handling consistent (issue #930): the password provider callback is

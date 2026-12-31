@@ -5,6 +5,7 @@ from cli_common import (
 import os
 import copy
 
+
 class Rnp(object):
     def __init__(self, homedir, rnp_path, rnpkey_path):
         self.__gpg = rnp_path
@@ -59,12 +60,12 @@ class Rnp(object):
     def copy(self):
         return copy.deepcopy(self)
 
-    def _run(self, cmd, params, batch_input = None):
+    def _run(self, cmd, params, batch_input=None):
         retcode, out, err = run_proc(cmd, params, batch_input)
         self.__log = (err or '') + (out or '')
         return retcode == 0
 
-    def list_keys(self, secret = False):
+    def list_keys(self, secret=False):
         params = ['--list-keys', '--secret'] if secret else ['--list-keys']
         params = params + self.common_params
         return self._run(self.key_mgm_bin, params)
@@ -83,7 +84,7 @@ class Rnp(object):
             os.close(pipe)
         return ret
 
-    def export_key(self, output, secure = False):
+    def export_key(self, output, secure=False):
         params = self.common_params
         params += ["--output", output]
         params += ["--userid", self.userid]
@@ -94,7 +95,7 @@ class Rnp(object):
         params += [self.userid]
         return self._run(self.key_mgm_bin, params)
 
-    def import_key(self, filename, secure = False):
+    def import_key(self, filename, secure=False):
         params = self.common_params
         params += ['--import-key', filename]
         return self._run(self.key_mgm_bin, params)
