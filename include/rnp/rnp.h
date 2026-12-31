@@ -5208,7 +5208,8 @@ RNP_API rnp_result_t rnp_op_sign_detached_create(rnp_op_sign_t *op,
  *
  *         A timestamp signature notarizes another OpenPGP signature. RFC 9580, 5.2.1.14
  *         only states that a timestamp signature "is only meaningful for the timestamp
- *         contained in it" and does not define the hash construction. RNP uses the timestamp-signature construction matching the existing
+ *         contained in it" and does not define the hash construction. RNP uses the
+ *         timestamp-signature construction matching the existing
  *         test_stream_signatures/signature-timestamp.asc vector:
  *
  *         - @p input must contain exactly one OpenPGP signature packet (binary or
