@@ -3310,7 +3310,9 @@ class Misc(unittest.TestCase):
         self.assertEqual(ret, 0, 'Failed to import keys with --permissive option')
 
         # List imported keys and sigs
-        params = ['--homedir', RNPDIR, '--list-keys=gpg', '--with-sigs']
+        # The malformed signature is preserved by the permissive import, so reading the
+        # keyring back requires the permissive flag as well.
+        params = ['--homedir', RNPDIR, '--permissive', '--list-keys=gpg', '--with-sigs']
         ret, out, _ = run_proc(RNPK, params)
         self.assertEqual(ret, 0, PKT_LIST_FAILED)
         compare_file_any(allow_y2k38_on_32bit(data_path('test_cli_rnpkeys/pubring-malf-cert-permissive-import.txt')),
