@@ -525,7 +525,7 @@ class RevocationKey : public Raw {
 /* Issuer Key ID signature subpacet */
 class IssuerKeyID : public Raw {
   private:
-    KeyID keyid_;
+    KeyID keyid_{};
 
   protected:
     void write_data() override;

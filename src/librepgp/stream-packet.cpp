@@ -388,7 +388,7 @@ stream_parse_marker(pgp_source_t &src)
             return res;
         }
         if ((pkt.size() != PGP_MARKER_LEN) ||
-            memcmp(pkt.data(), PGP_MARKER_CONTENTS, PGP_MARKER_LEN)) {
+            memcmp(pkt.data(), PGP_MARKER_CONTENTS, PGP_MARKER_LEN) != 0) {
             return RNP_ERROR_BAD_FORMAT;
         }
         return RNP_SUCCESS;
@@ -680,7 +680,7 @@ pgp_packet_body_t::get(pgp_s2k_t &s2k) noexcept
             return false;
         }
         uint8_t gnu[3] = {0};
-        if (!get(gnu, 3) || memcmp(gnu, "GNU", 3)) {
+        if (!get(gnu, 3) || (memcmp(gnu, "GNU", 3) != 0)) {
             RNP_LOG("Unknown experimental s2k. Skipping.");
             pos_ = data_.size();
             s2k.gpg_ext_num = PGP_S2K_GPG_NONE;

@@ -269,6 +269,8 @@ struct StrengthFacts {
     }
 };
 
+/* Aggregate rows of the registry table in alg_registry.cpp. */
+// cppcheck-suppress-begin uninitMemberVarNoCtor
 struct AlgInfo {
     const char *name;    /* canonical rnp/FFI algorithm name (RNP_ALGNAME_* spelling) */
     const char *display; /* packet-dump display name; NULL = name */
@@ -289,6 +291,7 @@ struct AlgInfo {
     const char *   aliases[MAX_ALIASES]; /* CLI aliases, NULL terminated; may be empty */
     StrengthFacts  strength;             /* explicit strength facts; zero = derive */
 };
+// cppcheck-suppress-end uninitMemberVarNoCtor
 
 /** @return whether `type` is one of the public-key (signing or KEM) types. */
 bool is_public_key(AlgType type);

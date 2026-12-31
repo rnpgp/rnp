@@ -19,6 +19,8 @@ EDE3 = "EDE3"
 ede3 = "ede3"
 ffrom = "ffrom"
 clen = "clen"
+# cppcheck include flag used in ci/static_analysis.py
+Iinclude = "Iinclude"
 __THW_INTEL__ = "__THW_INTEL__"
 unexpect_eof = "unexpect_eof"
 unexpect_char = "unexpect_char"

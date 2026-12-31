@@ -63,7 +63,7 @@ class ec_key_t {
     }
 
   protected:
-    pgp_curve_t curve_;
+    pgp_curve_t curve_{};
 };
 
 class ecdh_kem_public_key_t : public ec_key_t {

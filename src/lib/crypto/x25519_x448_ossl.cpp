@@ -34,10 +34,10 @@
 #include <openssl/err.h>
 #include <string.h>
 
-static const std::vector<uint8_t> hkdf_x25519_info_str = {
+static constexpr uint8_t hkdf_x25519_info_str[] = {
   'O', 'p', 'e', 'n', 'P', 'G', 'P', ' ', 'X', '2', '5', '5', '1', '9'};
 #if defined(ENABLE_CRYPTO_REFRESH)
-static const std::vector<uint8_t> hkdf_x448_info_str = {
+static constexpr uint8_t hkdf_x448_info_str[] = {
   'O', 'p', 'e', 'n', 'P', 'G', 'P', ' ', 'X', '4', '4', '8'};
 #endif
 
@@ -47,7 +47,8 @@ x_hkdf(std::vector<uint8_t> &      derived_key,
        const std::vector<uint8_t> &recipient_pubkey_material,
        const uint8_t *             shared_key,
        size_t                      shared_key_len,
-       const std::vector<uint8_t> &info_str)
+       const uint8_t *             info_str,
+       size_t                      info_len)
 {
     auto kdf = rnp::Hkdf::create(PGP_HASH_SHA256);
     derived_key.resize(pgp_key_size(PGP_SA_AES_128)); // 128-bit AES key wrap
@@ -65,8 +66,8 @@ x_hkdf(std::vector<uint8_t> &      derived_key,
                         0, // no salt
                         kdf_input.data(),
                         kdf_input.size(),
-                        info_str.data(),
-                        info_str.size(),
+                        info_str,
+                        info_len,
                         derived_key.data(),
                         derived_key.size());
 }
@@ -193,7 +194,8 @@ x25519_native_encrypt(rnp::RNG *                  rng,
            pubkey,
            shared_key.data(),
            shared_key.size(),
-           hkdf_x25519_info_str);
+           hkdf_x25519_info_str,
+           sizeof(hkdf_x25519_info_str));
 
     ret = rfc3394_wrap(encrypted->enc_sess_key, in, in_len, derived_key);
     if (ret != RNP_SUCCESS) {
@@ -232,7 +234,8 @@ x25519_decrypt_with_secret(rnp::secure_bytes &           out,
            recipient_pubkey,
            shared_secret,
            shared_secret_len,
-           hkdf_x25519_info_str);
+           hkdf_x25519_info_str,
+           sizeof(hkdf_x25519_info_str));
     std::vector<uint8_t> tmp_out;
     rnp_result_t         ret = rfc3394_unwrap(tmp_out, encrypted.enc_sess_key, derived_key);
     secure_clear(derived_key.data(), derived_key.size());
@@ -374,7 +377,8 @@ x448_native_encrypt(rnp::RNG *                  rng,
            pubkey,
            shared_key.data(),
            shared_key.size(),
-           hkdf_x448_info_str);
+           hkdf_x448_info_str,
+           sizeof(hkdf_x448_info_str));
 
     ret = rfc3394_wrap(encrypted->enc_sess_key, in, in_len, derived_key);
     if (ret != RNP_SUCCESS) {
@@ -413,7 +417,8 @@ x448_decrypt_with_secret(rnp::secure_bytes &         out,
            recipient_pubkey,
            shared_secret,
            shared_secret_len,
-           hkdf_x448_info_str);
+           hkdf_x448_info_str,
+           sizeof(hkdf_x448_info_str));
     std::vector<uint8_t> tmp_out;
     rnp_result_t         ret = rfc3394_unwrap(tmp_out, encrypted.enc_sess_key, derived_key);
     secure_clear(derived_key.data(), derived_key.size());

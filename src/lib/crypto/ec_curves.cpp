@@ -40,6 +40,8 @@ namespace ec {
  * Order of the elements in this array corresponds to
  * values in pgp_curve_t enum.
  */
+/* Constant curve table; a startup allocation failure is unrecoverable. */
+// NOLINTNEXTLINE(cert-err58-cpp)
 static const Curve ec_curves[] = {
   {PGP_CURVE_UNKNOWN, 0, {0}, NULL, NULL},
 

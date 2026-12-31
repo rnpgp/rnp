@@ -93,7 +93,7 @@ Hash_OpenSSL::Hash_OpenSSL(const Hash_OpenSSL &src) : Hash(src.alg_)
 }
 
 std::unique_ptr<Hash_OpenSSL>
-Hash_OpenSSL::create(pgp_hash_alg_t alg)
+Hash_OpenSSL::create(pgp_hash_alg_t alg) // cppcheck-suppress duplInheritedMember
 {
     return std::unique_ptr<Hash_OpenSSL>(new Hash_OpenSSL(alg));
 }

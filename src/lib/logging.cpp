@@ -348,9 +348,14 @@ log_set_callback(void (*cb)(void *, const char *), void *userdata)
     }
 }
 
+/* printf-style logging API; C-compatible varargs are the format API. */
 void
-log_write(
-  const char *func, const char *filename, int line_num, const char *format, ...) noexcept
+log_write( // NOLINT(cert-dcl50-cpp)
+  const char *func,
+  const char *filename,
+  int         line_num,
+  const char *format,
+  ...) noexcept
 {
     va_list args;
     va_start(args, format);
@@ -358,8 +363,9 @@ log_write(
     va_end(args);
 }
 
+/* printf-style logging API; C-compatible varargs are the format API. */
 void
-log_write_fp(FILE *      fp,
+log_write_fp(FILE *      fp, // NOLINT(cert-dcl50-cpp)
              const char *func,
              const char *filename,
              int         line_num,
@@ -372,8 +378,9 @@ log_write_fp(FILE *      fp,
     va_end(args);
 }
 
+/* printf-style logging API; C-compatible varargs are the format API. */
 void
-log_write_plain(const char *format, ...) noexcept
+log_write_plain(const char *format, ...) noexcept // NOLINT(cert-dcl50-cpp)
 {
     va_list args;
     va_start(args, format);
@@ -381,8 +388,9 @@ log_write_plain(const char *format, ...) noexcept
     va_end(args);
 }
 
+/* printf-style logging API; C-compatible varargs are the format API. */
 void
-log_write_fp_plain(FILE *fp, const char *format, ...) noexcept
+log_write_fp_plain(FILE *fp, const char *format, ...) noexcept // NOLINT(cert-dcl50-cpp)
 {
     va_list args;
     va_start(args, format);

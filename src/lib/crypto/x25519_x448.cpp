@@ -33,10 +33,10 @@
 #include <cstdio>
 #include <string.h>
 
-static const std::vector<uint8_t> hkdf_x25519_info_str = {
+static constexpr uint8_t hkdf_x25519_info_str[] = {
   'O', 'p', 'e', 'n', 'P', 'G', 'P', ' ', 'X', '2', '5', '5', '1', '9'};
 #if defined(ENABLE_CRYPTO_REFRESH)
-static const std::vector<uint8_t> hkdf_x448_info_str = {
+static constexpr uint8_t hkdf_x448_info_str[] = {
   'O', 'p', 'e', 'n', 'P', 'G', 'P', ' ', 'X', '4', '4', '8'};
 #endif
 
@@ -46,7 +46,8 @@ x_hkdf(std::vector<uint8_t> &      derived_key,
        const std::vector<uint8_t> &recipient_pubkey_material,
        const uint8_t *             shared_key,
        size_t                      shared_key_len,
-       const std::vector<uint8_t> &info_str)
+       const uint8_t *             info_str,
+       size_t                      info_len)
 {
     auto kdf = rnp::Hkdf::create(PGP_HASH_SHA256);
     derived_key.resize(pgp_key_size(PGP_SA_AES_128)); // 128-bit AES key wrap
@@ -64,8 +65,8 @@ x_hkdf(std::vector<uint8_t> &      derived_key,
                         0, // no salt
                         kdf_input.data(),
                         kdf_input.size(),
-                        info_str.data(),
-                        info_str.size(),
+                        info_str,
+                        info_len,
                         derived_key.data(),
                         derived_key.size());
 }
@@ -134,7 +135,8 @@ x25519_native_encrypt(rnp::RNG *                  rng,
            pubkey,
            shared_key.data(),
            shared_key.size(),
-           hkdf_x25519_info_str);
+           hkdf_x25519_info_str,
+           sizeof(hkdf_x25519_info_str));
 
     return aes_kw_enc(derived_key, in, in_len, encrypted->enc_sess_key);
 }
@@ -169,7 +171,8 @@ x25519_decrypt_with_secret(rnp::secure_bytes &           out,
            recipient_pubkey,
            shared_secret,
            shared_secret_len,
-           hkdf_x25519_info_str);
+           hkdf_x25519_info_str,
+           sizeof(hkdf_x25519_info_str));
     std::vector<uint8_t> tmp_out;
     rnp_result_t         ret = aes_kw_dec(
       derived_key, encrypted.enc_sess_key.data(), encrypted.enc_sess_key.size(), tmp_out);
@@ -249,7 +252,7 @@ x25519_validate_key_native(rnp::RNG *rng, const pgp_x25519_key_t *key, bool secr
         uint8_t pub[X25519_KEY_LEN] = {0};
         size_t  publen = sizeof(pub);
         if (botan_pk_op_key_agreement_export_public(priv_key.get(), pub, &publen) ||
-            (publen != sizeof(pub)) || memcmp(pub, key->pub.data(), X25519_KEY_LEN)) {
+            (publen != sizeof(pub)) || (memcmp(pub, key->pub.data(), X25519_KEY_LEN) != 0)) {
             RNP_LOG("X25519 public key does not match the secret key");
             return RNP_ERROR_BAD_PARAMETERS;
         }
@@ -334,7 +337,8 @@ x448_native_encrypt(rnp::RNG *                  rng,
            pubkey,
            shared_key.data(),
            shared_key.size(),
-           hkdf_x448_info_str);
+           hkdf_x448_info_str,
+           sizeof(hkdf_x448_info_str));
 
     return aes_kw_enc(derived_key, in, in_len, encrypted->enc_sess_key);
 }
@@ -369,7 +373,8 @@ x448_decrypt_with_secret(rnp::secure_bytes &         out,
            recipient_pubkey,
            shared_secret,
            shared_secret_len,
-           hkdf_x448_info_str);
+           hkdf_x448_info_str,
+           sizeof(hkdf_x448_info_str));
     std::vector<uint8_t> tmp_out;
     rnp_result_t         ret = aes_kw_dec(
       derived_key, encrypted.enc_sess_key.data(), encrypted.enc_sess_key.size(), tmp_out);
@@ -448,7 +453,7 @@ x448_validate_key_native(rnp::RNG *rng, const pgp_x448_key_t *key, bool secret)
         uint8_t pub[X448_KEY_LEN] = {0};
         size_t  publen = sizeof(pub);
         if (botan_pk_op_key_agreement_export_public(priv_key.get(), pub, &publen) ||
-            (publen != sizeof(pub)) || memcmp(pub, key->pub.data(), X448_KEY_LEN)) {
+            (publen != sizeof(pub)) || (memcmp(pub, key->pub.data(), X448_KEY_LEN) != 0)) {
             RNP_LOG("X448 public key does not match the secret key");
             return RNP_ERROR_BAD_PARAMETERS;
         }

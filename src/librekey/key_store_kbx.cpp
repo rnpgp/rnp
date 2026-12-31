@@ -115,7 +115,7 @@ kbx_header_blob_t::parse()
     idx += 2;
 
     // blob should contains a magic KBXf
-    if (memcmp(image_.data() + idx, "KBXf", 4)) {
+    if (memcmp(image_.data() + idx, "KBXf", 4) != 0) {
         RNP_LOG("The first blob hasn't got a KBXf magic string");
         return false;
     }

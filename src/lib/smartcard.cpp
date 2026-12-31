@@ -266,9 +266,6 @@ parse_tlvs(const uint8_t *data, size_t len, std::vector<Tlv> &tlvs)
 {
     size_t pos = 0;
     while (pos < len) {
-        if (pos >= len) {
-            return false;
-        }
         uint16_t tag = data[pos++];
         if ((tag & 0x1f) == 0x1f) {
             if (pos >= len) {

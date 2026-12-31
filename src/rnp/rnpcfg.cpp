@@ -220,6 +220,18 @@ rnp_cfg::get_cstr(const std::string &key) const
     return (dynamic_cast<const rnp_cfg_str_val &>(*vals_.at(key))).val().c_str();
 }
 
+static int
+parse_int_value(const std::string &str)
+{
+    errno = 0;
+    char *     end = nullptr;
+    const long value = strtol(str.c_str(), &end, 10);
+    if ((end == str.c_str()) || (errno == ERANGE) || (value < INT_MIN) || (value > INT_MAX)) {
+        return 0;
+    }
+    return static_cast<int>(value);
+}
+
 int
 rnp_cfg::get_int(const std::string &key, int def) const
 {
@@ -233,7 +245,7 @@ rnp_cfg::get_int(const std::string &key, int def) const
     case RNP_CFG_VAL_BOOL:
         return (dynamic_cast<const rnp_cfg_bool_val &>(*val)).val();
     case RNP_CFG_VAL_STRING:
-        return atoi((dynamic_cast<const rnp_cfg_str_val &>(*val)).val().c_str());
+        return parse_int_value((dynamic_cast<const rnp_cfg_str_val &>(*val)).val());
     default:
         return def;
     }
@@ -253,7 +265,7 @@ rnp_cfg::get_bool(const std::string &key) const
         return (dynamic_cast<const rnp_cfg_bool_val &>(*val)).val();
     case RNP_CFG_VAL_STRING: {
         const std::string &str = (dynamic_cast<const rnp_cfg_str_val &>(*val)).val();
-        return !strcasecmp(str.c_str(), "true") || (atoi(str.c_str()) > 0);
+        return !strcasecmp(str.c_str(), "true") || (parse_int_value(str) > 0);
     }
     default:
         return false;
@@ -301,7 +313,7 @@ rnp_cfg::get_pswdtries() const
         if (numtries == "unlimited") {
             return INFINITE_ATTEMPTS;
         }
-        int num = atoi(numtries.c_str());
+        int num = parse_int_value(numtries);
         return (num > 0) ? num : MAX_PASSWORD_ATTEMPTS;
     }
     int num = get_int(CFG_NUMTRIES);

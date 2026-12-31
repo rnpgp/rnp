@@ -22,37 +22,41 @@
 # ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 # POSSIBILITY OF SUCH DAMAGE.
 
-# Static analysis via clang-tidy. Not a gate (warnings don't fail the build
-# today) — see TODO.rnp-roadmap/20-static-analysis.md for the plan to tighten
-# the configuration over time.
+# Static analysis via clang-tidy with per-backend baselines.
+#
+# clang-tidy runs directly over the production translation units in the CMake
+# compile database (no object build) and CI compares the fresh log against
+# ci/static-analysis/clang-tidy-<backend>.baseline. New high-severity
+# (correctness/UB/security) findings and baselined high-severity findings on
+# changed lines fail the job; the remaining legacy inventory is reported for
+# burn-down. Policy and local reproduction commands: docs/develop.adoc.
 name: clang-tidy
 
 on:
   # Tiered CI (integration gate): the full matrix runs on the merge queue
-  # (integrated state), on release branches, and nightly (where scheduled).
-  # Direct pushes to main are validated by the smoke tier (ubuntu/macos/
-  # windows-native fast legs). INERT until the owner enables the merge
-  # queue in branch protection - see merge-queue.yml setup checklist.
+  # (integrated state), on release branches, nightly (where scheduled), and
+  # on pull requests that touch code, so new high-severity findings are
+  # caught before merge. INERT until the owner enables the merge queue in
+  # branch protection - see merge-queue.yml setup checklist.
   merge_group:
     types: [checks_requested]
   push:
     branches:
       - 'release/**'
+  pull_request:
     paths-ignore:
       - '/*.sh'
       - '/.*'
       - '/_*'
       - 'Brewfile'
       - 'docs/**'
-      - 'include/**'
       - '**.adoc'
       - '**.md'
       - '**.nix'
       - 'flake.lock'
       - '.github/workflows/*.yml'
       - '!.github/workflows/clang-tidy.yml'
-  # clang-tidy is advisory static analysis; it runs on the merge queue,
-  # on release branches, and stays dispatchable on demand.
+  workflow_dispatch:
 
 concurrency:
   group: '${{ github.workflow }}-${{ github.job }}-${{ github.head_ref || github.ref_name }}'
@@ -78,13 +82,15 @@ jobs:
       - name: Install dependencies
         run: |
           apt-get -y update
-          # Debian sid moves fast and drops pinned LLVM versions; use the
-          # unversioned packages, which always track the current default
+          # Pin the LLVM 22 toolchain: the baselines were recorded with
+          # clang-tidy 22 and compared by major.minor family. A newer LLVM
+          # would fail the gate until the baselines are regenerated.
           DEBIAN_FRONTEND=noninteractive apt-get -y install \
-              build-essential clang clang-tidy \
-              cmake ninja-build git \
+              build-essential clang-22 clang-tidy-22 \
+              cmake ninja-build git python3 \
               zlib1g-dev libbz2-dev \
               libbotan-3-dev libssl-dev
+          clang-tidy-22 --version
 
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -93,47 +99,47 @@ jobs:
           submodules: true
           persist-credentials: false
 
+      - name: Fetch base branch for change filter
+        if: github.event_name == 'pull_request'
+        run: |
+          git fetch --no-tags --depth=1 origin \
+            "${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}"
+
       - name: Configure
         env:
-          CC: clang
-          CXX: clang++
+          CC: clang-22
+          CXX: clang++-22
         run: |
+          # Only the compile database is needed: clang-tidy analyses each
+          # translation unit directly. Tests are out of scope for this job
+          # (covered by compiler warnings, sanitizers and the test suites).
           cmake -B build -G Ninja \
                 -DCMAKE_BUILD_TYPE=Release \
                 -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-                -DCMAKE_CXX_CLANG_TIDY="clang-tidy;-p;build" \
+                -DBUILD_TESTING=OFF \
+                -DDOWNLOAD_GTEST=OFF \
                 -DCRYPTO_BACKEND=${{ matrix.backend }} \
-                -DENABLE_CRYPTO_REFRESH=ON \
-                -DBUILD_TESTING=ON .
+                -DENABLE_CRYPTO_REFRESH=ON .
 
-      - name: Build (clang-tidy runs per-translation-unit)
-        env:
-          # Warnings don't fail the build yet — the existing codebase has
-          # too many findings to flip this on all at once. Tighten
-          # incrementally by adding checks to .clang-tidy.
-          LC_ALL: C.UTF-8
-        run: cmake --build build --parallel "$(nproc)" 2>&1 | tee clang-tidy.log || true
-
-      - name: Summarise clang-tidy findings
-        if: always()
-        continue-on-error: true
+      - name: Run clang-tidy and gate findings
+        shell: bash
         run: |
-          {
-            echo "## clang-tidy summary"
-            echo ""
-            if [ ! -f clang-tidy.log ]; then
-              echo "_Build did not produce clang-tidy.log (configure or build step may have failed)._"
-              exit 0
-            fi
-            total=$(grep -cE "warning: .* \[" clang-tidy.log || echo 0)
-            echo "Total findings: **${total}**"
-            echo ""
-            echo "Top 10 check categories:"
-            echo ""
-            grep -oE "\[[a-z0-9.-]+\]$" clang-tidy.log | sort | uniq -c | sort -rn | head -10 | \
-              awk '{printf "- %s: %s\n", $2, $1}' || \
-              echo "_No findings recorded._"
-          } >> "$GITHUB_STEP_SUMMARY"
+          set -eu
+          diff_args=()
+          if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ]; then
+            diff_args=(--diff-base "origin/${GITHUB_BASE_REF}")
+          fi
+          python3 ci/static_analysis.py run-clang-tidy \
+            --build-dir build \
+            --configuration "backend=${{ matrix.backend }}" \
+            --clang-tidy clang-tidy-22 \
+            --jobs "$(nproc)" \
+            --output clang-tidy.log
+          python3 ci/static_analysis.py check \
+            --log clang-tidy.log \
+            --baseline "ci/static-analysis/clang-tidy-${{ matrix.backend }}.baseline" \
+            --summary "${GITHUB_STEP_SUMMARY}" \
+            "${diff_args[@]}"
 
       - name: Upload full log
         if: always()

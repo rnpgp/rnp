@@ -213,8 +213,11 @@ set_pass_fd(FILE **file, int passfd)
     return true;
 }
 
+/* printf-style prompt; C-compatible varargs are the format API. */
 static bool
-cli_rnp_get_confirmation(const cli_rnp_t *rnp, const char *msg, ...)
+cli_rnp_get_confirmation(const cli_rnp_t *rnp, // NOLINT(cert-dcl50-cpp)
+                         const char *     msg,
+                         ...)
 {
     char    reply[10];
     va_list ap;
@@ -1123,7 +1126,7 @@ cli_rnp_t::is_cv25519_subkey(rnpffi::Key &key)
         if (key.is_primary()) {
             return false;
         }
-        if (strcmp(key.alg().c_str(), RNP_ALGNAME_ECDH)) {
+        if (strcmp(key.alg().c_str(), RNP_ALGNAME_ECDH) != 0) {
             return false;
         }
         return !strcmp(key.curve().c_str(), "Curve25519");

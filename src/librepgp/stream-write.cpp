@@ -90,17 +90,17 @@ typedef struct pgp_dest_packet_param_t {
 } pgp_dest_packet_param_t;
 
 typedef struct pgp_dest_compressed_param_t {
-    pgp_dest_packet_param_t pkt;
-    pgp_compression_type_t  alg;
+    pgp_dest_packet_param_t pkt{};
+    pgp_compression_type_t  alg{};
     union {
         z_stream z;
 #ifdef HAVE_BZLIB_H
         bz_stream bz;
 #endif
     };
-    bool    zstarted;                        /* whether we initialize zlib/bzip2  */
-    uint8_t cache[PGP_INPUT_CACHE_SIZE / 2]; /* pre-allocated cache for compression */
-    size_t  len;                             /* number of bytes cached */
+    bool    zstarted{};                        /* whether we initialize zlib/bzip2  */
+    uint8_t cache[PGP_INPUT_CACHE_SIZE / 2]{}; /* pre-allocated cache for compression */
+    size_t  len{};                             /* number of bytes cached */
 } pgp_dest_compressed_param_t;
 
 typedef struct pgp_dest_encrypted_param_t {
@@ -152,25 +152,25 @@ typedef struct pgp_dest_encrypted_param_t {
 
 typedef struct pgp_dest_signer_info_t {
     pgp_one_pass_sig_t onepass;
-    rnp::Key *         key;
-    pgp_hash_alg_t     halg;
-    int64_t            sigcreate;
-    uint64_t           sigexpire;
+    rnp::Key *         key{}; /* not used before set by the caller */
+    pgp_hash_alg_t     halg{};
+    int64_t            sigcreate{};
+    uint64_t           sigexpire{};
 #if defined(ENABLE_CRYPTO_REFRESH)
     std::vector<uint8_t> salt;
 #endif
 } pgp_dest_signer_info_t;
 
 typedef struct pgp_dest_signed_param_t {
-    pgp_dest_t *             writedst; /* destination to write to */
-    rnp_ctx_t *              ctx;      /* rnp operation context with additional parameters */
-    pgp_password_provider_t *password_provider;   /* password provider from write handler */
+    pgp_dest_t *             writedst{}; /* destination to write to */
+    rnp_ctx_t *              ctx{};      /* rnp operation context with additional parameters */
+    pgp_password_provider_t *password_provider{}; /* password provider from write handler */
     std::vector<pgp_dest_signer_info_t> siginfos; /* list of  pgp_dest_signer_info_t */
-    rnp::HashList        hashes;    /* hashes to pass raw data through and then sign */
-    std::vector<uint8_t> txt_line;  /* pending line for canonical text signatures */
-    bool                 clr_start; /* we are on the start of the line */
-    uint8_t              clr_buf[CT_BUF_LEN]; /* buffer to hold partial line data */
-    size_t               clr_buflen;          /* number of bytes in buffer */
+    rnp::HashList        hashes;      /* hashes to pass raw data through and then sign */
+    std::vector<uint8_t> txt_line;    /* pending line for canonical text signatures */
+    bool                 clr_start{}; /* we are on the start of the line */
+    uint8_t              clr_buf[CT_BUF_LEN]{}; /* buffer to hold partial line data */
+    size_t               clr_buflen{};          /* number of bytes in buffer */
 
     pgp_literal_hdr_t lhdr{}; /* literal packet header, needed for v5 sigs */
     bool              has_lhdr = false;
@@ -2534,9 +2534,9 @@ class DestPipeline {
          * cannot run the new node's destructor and finalize a partial chain. */
         nodes_.reserve(nodes_.size() + 1);
         std::unique_ptr<Node> node(new Node(std::forward<Args>(args)...));
-        Node &                ref = *node;
+        Node *                raw = node.get();
         nodes_.push_back(std::move(node));
-        return ref;
+        return *raw;
     }
 
     size_t

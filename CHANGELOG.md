@@ -441,8 +441,15 @@
   armored combinations, interleaved encrypted and signed layers, unknown
   non-critical packets, and malformed-input fixtures kept separate from the
   valid-message results in the Markdown and JSON outputs. (#2918)
-* Add an advisory `cppcheck` GitHub Actions workflow that reports warning,
+* Add a `cppcheck` GitHub Actions workflow that reports warning,
   performance and portability findings in the job log and step summary. (#1493)
+* Turn the `cppcheck` and `clang-tidy` workflows into baseline-gated checks:
+  record per-tool/configuration baselines under `ci/static-analysis/`, fail on
+  new high-severity findings and on high-severity findings on changed lines,
+  and report the remaining legacy inventory for burn-down. Resolve the initial
+  high-severity clang-tidy findings (explicit string-comparison results,
+  checked integer parsing, widening casts, copy-constructor base
+  initialization, and static initialization of constant tables). (#2917)
 * Return an `errors` array from `rnp_import_keys()` describing keys or key
   components that failed to parse or were skipped, with input offset, packet
   tag/type, error description and the owning key fingerprint when known. (#1167)

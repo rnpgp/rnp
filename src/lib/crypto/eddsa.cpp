@@ -98,7 +98,7 @@ validate_key(rnp::RNG &rng, const ec::Key &key, bool secret)
     std::vector<uint8_t> key_bits;
     if (botan_privkey_view_raw(bskey.get(), &key_bits, view_raw_to_vector) ||
         (key_bits.size() != 2 * ED25519_KEY_LEN) ||
-        memcmp(key_bits.data() + ED25519_KEY_LEN, key.p.data() + 1, ED25519_KEY_LEN)) {
+        (memcmp(key_bits.data() + ED25519_KEY_LEN, key.p.data() + 1, ED25519_KEY_LEN) != 0)) {
         RNP_LOG("EdDSA public key does not match the secret key");
         return RNP_ERROR_BAD_PARAMETERS;
     }

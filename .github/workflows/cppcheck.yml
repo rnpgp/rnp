@@ -1,7 +1,13 @@
 name: cppcheck
 
-# Static analysis via cppcheck. Advisory: findings are reported in the job log
-# and step summary without failing the pull request.
+# Static analysis via cppcheck with a checked-in baseline.
+#
+# CI compares the fresh log against ci/static-analysis/cppcheck.baseline and
+# fails on new high-severity (error/warning) findings and on baselined
+# high-severity findings located on lines changed relative to the base
+# branch. The remaining legacy inventory (performance/portability and any
+# baselined correctness findings) is reported in the job summary for
+# burn-down. Policy and local reproduction commands: docs/develop.adoc.
 on:
   push:
     branches:
@@ -18,37 +24,47 @@ permissions:
 jobs:
   cppcheck:
     runs-on: ubuntu-latest
+    # Debian sid ships cppcheck 2.23.0, the version the baseline was recorded
+    # with (same container image as clang-tidy). A version-family change fails
+    # the gate until the baseline is regenerated.
+    container: ghcr.io/rnpgp/ci-rnp-debian-sid-amd64 # zizmor: ignore[unpinned-images]
     if: "!contains(github.event.head_commit.message, 'skip ci')"
     timeout-minutes: 30
     steps:
+      - name: Install dependencies
+        run: |
+          apt-get -y update
+          DEBIAN_FRONTEND=noninteractive apt-get -y install cppcheck python3 git
+          cppcheck --version
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
           persist-credentials: false
-      - name: Install cppcheck
+      - name: Run static-analysis script tests
+        run: python3 -m unittest ci/tests/test_static_analysis.py
+      - name: Fetch base branch for change filter
+        if: github.event_name == 'pull_request'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y cppcheck
-      - name: Run cppcheck
+          git fetch --no-tags --depth=1 origin \
+            "${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}"
+      - name: Run cppcheck and gate findings
+        shell: bash
         run: |
           set -eu
-          cppcheck --version
-          cppcheck --enable=warning,performance,portability \
-            --language=c++ --std=c++20 --inline-suppr \
-            --suppress=missingIncludeSystem \
-            -Iinclude -Isrc -Isrc/lib -Isrc/common \
-            --quiet --template='{file}:{line}: {severity}: {message} [{id}]' \
-            src/lib src/librepgp src/common src/cli src/rnp src/rnpkeys src/rnpsop \
-            > cppcheck.log 2>&1 || true
-          cat cppcheck.log
-          findings=$(grep -cE ': (warning|performance|portability): ' cppcheck.log || true)
-          {
-            echo "## cppcheck summary"
-            echo ""
-            echo "Findings: **${findings}**"
-            if [ "${findings}" -gt 0 ]; then
-              echo ""
-              echo "Top categories:"
-              grep -oE '\[[a-zA-Z0-9_-]+\]$' cppcheck.log | sort | uniq -c | sort -rn | head -10 || true
-            fi
-          } >> "${GITHUB_STEP_SUMMARY}"
+          python3 ci/static_analysis.py run-cppcheck --jobs "$(nproc)" --output cppcheck.log
+          diff_args=()
+          if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ]; then
+            diff_args=(--diff-base "origin/${GITHUB_BASE_REF}")
+          fi
+          python3 ci/static_analysis.py check \
+            --log cppcheck.log \
+            --baseline ci/static-analysis/cppcheck.baseline \
+            --summary "${GITHUB_STEP_SUMMARY}" \
+            "${diff_args[@]}"
+      - name: Upload cppcheck log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cppcheck-log
+          path: cppcheck.log
+          retention-days: 14

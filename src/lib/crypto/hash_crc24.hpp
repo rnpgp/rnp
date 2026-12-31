@@ -37,6 +37,7 @@ class CRC24_RNP : public CRC24 {
   public:
     virtual ~CRC24_RNP();
 
+    // cppcheck-suppress duplInheritedMember
     static std::unique_ptr<CRC24_RNP> create();
 
     void                   add(const void *buf, size_t len) override;

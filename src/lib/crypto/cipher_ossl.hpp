@@ -32,10 +32,13 @@
 
 class Cipher_OpenSSL : public Cipher {
   public:
+    // Static factory narrowing the parent factory's return type.
+    // cppcheck-suppress duplInheritedMember
     static std::unique_ptr<Cipher_OpenSSL> encryption(pgp_symm_alg_t    cipher,
                                                       pgp_cipher_mode_t mode,
                                                       size_t            tag_size,
                                                       bool              disable_padding);
+    // cppcheck-suppress duplInheritedMember
     static std::unique_ptr<Cipher_OpenSSL> decryption(pgp_symm_alg_t    cipher,
                                                       pgp_cipher_mode_t mode,
                                                       size_t            tag_size,

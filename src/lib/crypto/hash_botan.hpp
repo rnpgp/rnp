@@ -41,6 +41,7 @@ class Hash_Botan : public Hash {
   public:
     virtual ~Hash_Botan();
 
+    // cppcheck-suppress duplInheritedMember
     static std::unique_ptr<Hash_Botan> create(pgp_hash_alg_t alg);
     std::unique_ptr<Hash>              clone() const override;
 
@@ -57,6 +58,7 @@ class CRC24_Botan : public CRC24 {
   public:
     virtual ~CRC24_Botan();
 
+    // cppcheck-suppress duplInheritedMember
     static std::unique_ptr<CRC24_Botan> create();
 
     void                   add(const void *buf, size_t len) override;

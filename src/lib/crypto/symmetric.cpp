@@ -184,7 +184,7 @@ pgp_cipher_cfb_finish(pgp_crypt_t *crypt)
         crypt->cfb.obj = nullptr;
     }
     const size_t ctx_size = sizeof(*crypt);
-    botan_scrub_mem((uint8_t *) crypt, ctx_size);
+    botan_scrub_mem(reinterpret_cast<uint8_t *>(crypt), ctx_size);
     return 0;
 }
 

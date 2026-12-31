@@ -5256,6 +5256,16 @@ try {
     rnp_decryption_kp_param_t kparam(op);
     rnp::KeyProvider          kprov(
       ffi_decrypt_key_provider, &kparam, ffi_decrypt_hidden_search_finished);
+    /* The handle points at kparam only during this synchronous execution;
+     * clear it on every exit path, including exceptions. */
+    struct KparamScope {
+        rnp_op_verify_t op;
+        ~KparamScope()
+        {
+            op->decrypt_kparam = nullptr;
+        }
+    } kparam_scope{op};
+    // cppcheck-suppress autoVariables
     op->decrypt_kparam = &kparam;
 
     handler.key_provider = &kprov;
@@ -5631,7 +5641,7 @@ try {
     if (!op || !operation) {
         return RNP_ERROR_NULL_POINTER;
     }
-    if (strcmp(operation, "verify") && strcmp(operation, "decrypt")) {
+    if ((strcmp(operation, "verify") != 0) && (strcmp(operation, "decrypt") != 0)) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
     op->request().receipt_operation = operation;
