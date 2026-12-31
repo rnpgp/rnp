@@ -1666,20 +1666,21 @@ TEST_F(rnp_tests, test_ffi_signatures_dump)
     /* json_object_put removed: jso */
     rnp_signature_handle_destroy(sighandle);
 
-    /* attempt to validate a timestamp signature instead of detached */
+    /* validate a timestamp signature (signature type 0x40) via detached verification */
+    load_keys_gpg(ffi, "data/test_stream_signatures/pubkey-timestamp.asc");
     assert_rnp_success(rnp_input_from_path(&input, "data/test_stream_signatures/source.txt"));
     assert_rnp_success(
       rnp_input_from_path(&signature, "data/test_stream_signatures/signature-timestamp.asc"));
     /* call verify detached to obtain signatures */
     assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, input, signature));
-    assert_int_equal(rnp_op_verify_execute(verify), RNP_ERROR_SIGNATURE_INVALID);
+    assert_rnp_success(rnp_op_verify_execute(verify));
     /* get signature and check it */
     sig_count = 0;
     assert_rnp_success(rnp_op_verify_get_signature_count(verify, &sig_count));
     assert_int_equal(sig_count, 1);
     /* get signature handle  */
     assert_rnp_success(rnp_op_verify_get_signature_at(verify, 0, &sig));
-    assert_int_equal(rnp_op_verify_signature_get_status(sig), RNP_ERROR_SIGNATURE_INVALID);
+    assert_rnp_success(rnp_op_verify_signature_get_status(sig));
     assert_rnp_success(rnp_op_verify_signature_get_handle(sig, &sighandle));
     assert_non_null(sighandle);
     /* check signature type */
@@ -1687,7 +1688,7 @@ TEST_F(rnp_tests, test_ffi_signatures_dump)
     assert_string_equal(sigtype, "timestamp");
     rnp_buffer_destroy(sigtype);
     /* make sure validity status could be checked */
-    assert_int_equal(rnp_signature_is_valid(sighandle, 0), RNP_ERROR_SIGNATURE_INVALID);
+    assert_rnp_success(rnp_signature_is_valid(sighandle, 0));
     /* cleanup, making sure that sighandle doesn't depend on verify */
     assert_rnp_success(rnp_op_verify_destroy(verify));
     assert_rnp_success(rnp_input_destroy(input));
@@ -8213,7 +8214,7 @@ TEST_F(rnp_tests, test_result_to_string)
       {RNP_ERROR_ACCESS, RNP_ERROR_WRITE},
       {RNP_ERROR_BAD_STATE, RNP_ERROR_SIGNATURE_UNKNOWN},
       {RNP_ERROR_NOT_ENOUGH_DATA, RNP_ERROR_EOF},
-      {RNP_ERROR_SIG_ERROR, RNP_ERROR_SIG_WRONG_SIGNER},
+      {RNP_ERROR_SIG_ERROR, RNP_ERROR_SIG_NOT_TIMESTAMP},
       {RNP_ERROR_DEPRECATED_ALGORITHM, RNP_ERROR_DEPRECATED_ALGORITHM}};
 
     for (auto &range : error_codes) {
@@ -8296,6 +8297,7 @@ TEST_F(rnp_tests, test_result_to_string)
       {RNP_ERROR_SIG_UNUSABLE_KEY, "Signer key is not usable for verification"},
       {RNP_ERROR_SIG_UNHANDLED_CRITICAL, "Unhandled critical signature subpacket"},
       {RNP_ERROR_SIG_WRONG_SIGNER, "Signature is issued by another key"},
+      {RNP_ERROR_SIG_NOT_TIMESTAMP, "Not a timestamp signature"},
       {RNP_ERROR_DEPRECATED_ALGORITHM, "Algorithm is deprecated by the security profile"},
       {RNP_ERROR_AUTHENTICATION_FAILED, "Authentication of the encrypted data failed"},
       {RNP_ERROR_OUTPUT_LIMIT_EXCEEDED, "Decrypted output exceeds the configured limit"},

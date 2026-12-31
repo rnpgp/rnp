@@ -303,6 +303,11 @@ typedef struct pgp_source_signed_param_t {
     std::vector<rnp::SignatureInfo> siginfos;   /* signature validation info */
     rnp::HashList                   hashes;     /* hash contexts */
     rnp::HashList                   txt_hashes; /* hash contexts for text-mode sigs */
+    /* Hash contexts for timestamp signatures (type 0x40). They are never fed document
+     * data: a timestamp signature hashes only its own hashed subpacket area and trailer
+     * (standalone construction, see Signature::is_timestamp()). The embedded/target
+     * signature is covered because it lives in the hashed subpacket area. */
+    rnp::HashList standalone_hashes;
 #if defined(ENABLE_CRYPTO_REFRESH)
     /* canonical cleartext hash input, buffered for v6 cleartext signatures */
     std::vector<uint8_t> clr_data;
@@ -1300,6 +1305,12 @@ encrypted_src_close(pgp_source_t *src)
 static void
 add_hash_for_sig(pgp_source_signed_param_t *param, pgp_sig_type_t stype, pgp_hash_alg_t halg)
 {
+    /* Timestamp signatures hash no document data: keep their hash contexts separate so
+     * signed_src_update() never feeds them (standalone hash construction). */
+    if (stype == PGP_SIG_TIMESTAMP) {
+        param->standalone_hashes.add_alg(halg);
+        return;
+    }
     /* Cleartext always uses param->hashes instead of param->txt_hashes */
     if (!param->cleartext && (stype == PGP_SIG_TEXT)) {
         param->txt_hashes.add_alg(halg);
@@ -1314,6 +1325,10 @@ add_hash_for_sig_v6(pgp_source_signed_param_t *param,
                     pgp_hash_alg_t             halg,
                     std::vector<uint8_t>       salt)
 {
+    if (stype == PGP_SIG_TIMESTAMP) {
+        param->standalone_hashes.add_alg(halg, salt);
+        return;
+    }
     /* Cleartext always uses param->hashes instead of param->txt_hashes */
     if (!param->cleartext && (stype == PGP_SIG_TEXT)) {
         param->txt_hashes.add_alg(halg, salt);
@@ -1325,6 +1340,16 @@ add_hash_for_sig_v6(pgp_source_signed_param_t *param,
 static const rnp::Hash *
 get_hash_for_sig(pgp_source_signed_param_t &param, rnp::SignatureInfo &sinfo)
 {
+    /* Timestamp signatures (type 0x40) are hashed like standalone signatures: only the
+     * signature header/hashed subpackets and trailer, with no document data. */
+    if (sinfo.sig->type() == PGP_SIG_TIMESTAMP) {
+#if defined(ENABLE_CRYPTO_REFRESH)
+        if (sinfo.sig->version == PGP_V6) {
+            return param.standalone_hashes.get(sinfo.sig->halg, sinfo.sig->salt);
+        }
+#endif
+        return param.standalone_hashes.get(sinfo.sig->halg);
+    }
     /* Cleartext always uses param->hashes instead of param->txt_hashes */
 #if defined(ENABLE_CRYPTO_REFRESH)
     if (sinfo.sig->version == PGP_V6) {
@@ -1343,8 +1368,15 @@ get_hash_for_sig(pgp_source_signed_param_t &param, rnp::SignatureInfo &sinfo)
 static void
 signed_validate_signature(pgp_source_signed_param_t &param, rnp::SignatureInfo &sinfo)
 {
-    /* Check signature type */
-    if (!sinfo.sig->is_document()) {
+    /* Check signature type. Signed-data verification accepts document signatures
+     * (0x00/0x01) and timestamp signatures (0x40). In self-contained timestamp
+     * verification mode (ctx->timestamp_only) only timestamp signatures are accepted. */
+    if (param.handler->ctx && param.handler->ctx->timestamp_only &&
+        (sinfo.sig->type() != PGP_SIG_TIMESTAMP)) {
+        RNP_LOG("Not a timestamp signature: type %d", (int) sinfo.sig->type());
+        sinfo.validity.add_error(RNP_ERROR_SIG_NOT_TIMESTAMP);
+    }
+    if (!sinfo.sig->is_data_signature()) {
         RNP_LOG("Invalid document signature type: %d", (int) sinfo.sig->type());
         sinfo.validity.add_error(RNP_ERROR_SIG_NOT_DOCUMENT);
     }

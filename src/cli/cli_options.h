@@ -147,6 +147,7 @@ enum OptionId : int {
     RNP_OPT_ARMOR,
     RNP_OPT_DETACH,
     RNP_OPT_TEXT,
+    RNP_OPT_TIMESTAMP,
     RNP_OPT_HASH,
     RNP_OPT_PASS_FD,
     RNP_OPT_PASSWORD,

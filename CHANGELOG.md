@@ -4,6 +4,13 @@
 
 #### Added
 
+* Support OpenPGP timestamp signatures (signature type 0x40): add
+  `rnp_op_sign_timestamp_create()` / `rnp_op_verify_timestamp_create()` and the
+  CLI `rnp --sign --timestamp`, with `rnp --verify` accepting timestamp
+  signatures without a source file. Following the timestamp-signature construction used by the existing test vector
+  convention, the timestamped signature is embedded in a critical hashed
+  Embedded Signature subpacket and the timestamp signature is hashed like a
+  standalone signature (no document data). (#1363)
 * Add `rnp --unwrap` and the `RNP_VERIFY_UNWRAP` flag to process only the
   outermost OpenPGP stream layer, allowing encrypted, compressed and signed
   layers of a message to be unwrapped one at a time. (#1644)

@@ -119,6 +119,10 @@ size_t normalize_max_threads(size_t requested);
  *    If both are false then attached signing is used.
  *  - sig_text : create canonical text document signatures (type 0x01) for attached and
  *    detached signatures.
+ *  - timestamp : create timestamp signatures (type 0x40). The input source holds the
+ *    signature being timestamped; it is embedded in a hashed Embedded Signature subpacket
+ *    and the timestamp signature is hashed as a standalone signature (no document data is
+ *    hashed), following the timestamp-signature construction used by the existing fixture.
  *  - halg : hash algorithm used to calculate signature(s)
  *  - signers : list of rnp_signer_info_t structures describing signing key and parameters
  *  - sigcreate, sigexpire : default signature(s) creation and expiration times
@@ -126,6 +130,8 @@ size_t normalize_max_threads(size_t requested);
  *
  *  For data decryption and/or verification there is not much of fields:
  *  - discard: discard the output data (i.e. just decrypt and/or verify signatures)
+ *  - timestamp_only: only timestamp signatures (type 0x40) are accepted; used by
+ *    self-contained timestamp signature verification, where no detached source is hashed.
  *
  *  Threading:
  *  - max_threads: upper bound on the number of threads (including the calling
@@ -143,6 +149,8 @@ typedef struct rnp_ctx_t {
     bool           clearsign{}; /* cleartext signature */
     bool           detached{};  /* detached signature */
     bool           sig_text{};  /* canonical text document signature */
+    bool           timestamp{}; /* timestamp signature (type 0x40) creation */
+    bool           timestamp_only{};    /* accept only timestamp signatures (type 0x40) */
     char           literal_format{'b'}; /* literal data packet format: 'b' or 'u' */
     pgp_hash_alg_t halg;                /* hash algorithm */
     pgp_symm_alg_t ealg;                /* encryption algorithm */

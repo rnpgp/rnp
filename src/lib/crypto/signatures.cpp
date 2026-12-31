@@ -380,13 +380,16 @@ signature_validate(const pgp::pkt::Signature & sig,
      * operation verdict is the weakest element. Revocation signatures are
      * never rejected by policy: rejecting a revocation would leave a revoked
      * key usable. */
-    auto action =
-      sig.is_document() ? rnp::SecurityAction::VerifyData : rnp::SecurityAction::VerifyKey;
+    /* Timestamp signatures (0x40) are data signatures for policy purposes even though
+     * their hash covers no document data; see Signature::is_timestamp(). */
+    const bool signs_data = sig.is_data_signature();
+    auto       action =
+      signs_data ? rnp::SecurityAction::VerifyData : rnp::SecurityAction::VerifyKey;
     const bool revocation = (sig.type() == PGP_SIG_REV_KEY) ||
                             (sig.type() == PGP_SIG_REV_SUBKEY) ||
                             (sig.type() == PGP_SIG_REV_CERT);
     rnp::SecurityUsage hash_usage =
-      sig.is_document() ? rnp::SecurityUsage::SignatureData : rnp::SecurityUsage::SignatureKey;
+      signs_data ? rnp::SecurityUsage::SignatureData : rnp::SecurityUsage::SignatureKey;
 #if defined(ENABLE_CRYPTO_REFRESH)
     if ((sig.version == PGP_V6) && rnp::public_key_pqc_category(sig.palg)) {
         hash_usage = rnp::SecurityUsage::SignatureV6;

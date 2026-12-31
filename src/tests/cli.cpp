@@ -607,6 +607,168 @@ TEST_F(rnp_tests, test_cli_rnp)
     }
 }
 
+TEST_F(rnp_tests, test_cli_timestamp_signature)
+{
+    char *      dir = make_temp_dir();
+    std::string sig = rnp::path::append(dir, "hello.txt.sig");
+    std::string ts = rnp::path::append(dir, "hello.txt.ts.sig");
+    std::string ts_arm = rnp::path::append(dir, "hello.txt.ts.asc");
+    std::string tampered = rnp::path::append(dir, "hello.txt.ts.tampered.sig");
+
+    /* create the target detached signature */
+    assert_int_equal(0,
+                     call_rnp("rnp",
+                              "--homedir",
+                              KEYS "/1",
+                              "--password",
+                              "password",
+                              "-u",
+                              "key0-uid0",
+                              "--sign",
+                              "--detach",
+                              "--output",
+                              sig.c_str(),
+                              "--overwrite",
+                              FILES "/hello.txt",
+                              NULL));
+    assert_true(rnp_file_exists(sig.c_str()));
+
+    /* timestamp the signature (binary and armored) */
+    assert_int_equal(0,
+                     call_rnp("rnp",
+                              "--homedir",
+                              KEYS "/1",
+                              "--password",
+                              "password",
+                              "-u",
+                              "key1-uid0",
+                              "--sign",
+                              "--timestamp",
+                              "--output",
+                              ts.c_str(),
+                              "--overwrite",
+                              sig.c_str(),
+                              NULL));
+    assert_true(rnp_file_exists(ts.c_str()));
+    assert_int_equal(0,
+                     call_rnp("rnp",
+                              "--homedir",
+                              KEYS "/1",
+                              "--password",
+                              "password",
+                              "-u",
+                              "key1-uid0",
+                              "--sign",
+                              "--timestamp",
+                              "--armor",
+                              "--output",
+                              ts_arm.c_str(),
+                              "--overwrite",
+                              sig.c_str(),
+                              NULL));
+    assert_true(rnp_file_exists(ts_arm.c_str()));
+
+    /* verify a timestamp signature without any source file, and with --source */
+    assert_int_equal(0, call_rnp("rnp", "--homedir", KEYS "/1", "--verify", ts.c_str(), NULL));
+    assert_int_equal(
+      0, call_rnp("rnp", "--homedir", KEYS "/1", "--verify", ts_arm.c_str(), NULL));
+    assert_int_equal(0,
+                     call_rnp("rnp",
+                              "--homedir",
+                              KEYS "/1",
+                              "--verify",
+                              "--source",
+                              FILES "/hello.txt",
+                              ts.c_str(),
+                              NULL));
+
+    /* the target detached signature still verifies */
+    assert_int_equal(0,
+                     call_rnp("rnp",
+                              "--homedir",
+                              KEYS "/1",
+                              "--verify",
+                              "--source",
+                              FILES "/hello.txt",
+                              sig.c_str(),
+                              NULL));
+
+    /* a tampered timestamp signature is rejected */
+    std::vector<uint8_t> tsdata = file_to_vec(ts);
+    assert_true(tsdata.size() > 20);
+    tsdata[tsdata.size() - 10] ^= 0x01;
+    {
+        std::ofstream out(tampered.c_str(), std::ios::binary);
+        out.write((const char *) tsdata.data(), tsdata.size());
+    }
+    assert_int_not_equal(
+      0, call_rnp("rnp", "--homedir", KEYS "/1", "--verify", tampered.c_str(), NULL));
+
+    /* error cases */
+    assert_int_not_equal(
+      0, call_rnp("rnp", "--homedir", KEYS "/1", "--timestamp", sig.c_str(), NULL));
+    assert_int_not_equal(0,
+                         call_rnp("rnp",
+                                  "--homedir",
+                                  KEYS "/1",
+                                  "--password",
+                                  "password",
+                                  "--sign",
+                                  "--timestamp",
+                                  "--text",
+                                  sig.c_str(),
+                                  NULL));
+    assert_int_not_equal(0,
+                         call_rnp("rnp",
+                                  "--homedir",
+                                  KEYS "/1",
+                                  "--password",
+                                  "password",
+                                  "-u",
+                                  "key1-uid0",
+                                  "--sign",
+                                  "--timestamp",
+                                  FILES "/hello.txt",
+                                  "--output",
+                                  "-",
+                                  NULL));
+    assert_int_not_equal(0,
+                         call_rnp("rnp",
+                                  "--homedir",
+                                  KEYS "/1",
+                                  "--password",
+                                  "password",
+                                  "--clearsign",
+                                  "--timestamp",
+                                  sig.c_str(),
+                                  NULL));
+    assert_int_not_equal(0,
+                         call_rnp("rnp",
+                                  "--homedir",
+                                  KEYS "/1",
+                                  "--password",
+                                  "password",
+                                  "-r",
+                                  "key0-uid0",
+                                  "--encrypt",
+                                  "--sign",
+                                  "--timestamp",
+                                  sig.c_str(),
+                                  NULL));
+
+    /* existing timestamp test vector with its signer key */
+    assert_int_equal(0,
+                     call_rnp("rnp",
+                              "--keyfile",
+                              "data/test_stream_signatures/pubkey-timestamp.asc",
+                              "--verify",
+                              "data/test_stream_signatures/signature-timestamp.asc",
+                              NULL));
+
+    delete_recursively(dir);
+    free(dir);
+}
+
 TEST_F(rnp_tests, test_cli_legacy_encryption_policy)
 {
 #if defined(RNP_FIPS_MODE)

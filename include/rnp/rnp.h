@@ -3599,6 +3599,7 @@ RNP_API rnp_result_t rnp_signature_error_count(rnp_signature_handle_t sig, size_
  *        RNP_ERROR_SIG_UNUSABLE_KEY : key is not usable for verification, i.e. wrong key flags
  *        RNP_ERROR_SIG_UNHANDLED_CRITICAL : unknown critical signature subpacket
  *        RNP_ERROR_SIG_WRONG_SIGNER : signature is issued by another key
+ *        RNP_ERROR_SIG_NOT_TIMESTAMP : non-timestamp signature in timestamp verification
  *
  * @return RNP_SUCCESS on success or some other value in case of error.
  */
@@ -5114,6 +5115,46 @@ RNP_API rnp_result_t rnp_op_sign_detached_create(rnp_op_sign_t *op,
                                                  rnp_input_t    input,
                                                  rnp_output_t   signature);
 
+/** @brief Create timestamp signing operation context (OpenPGP signature type 0x40).
+ *
+ *         A timestamp signature notarizes another OpenPGP signature. RFC 9580, 5.2.1.14
+ *         only states that a timestamp signature "is only meaningful for the timestamp
+ *         contained in it" and does not define the hash construction. RNP uses the timestamp-signature construction matching the existing
+ *         test_stream_signatures/signature-timestamp.asc vector:
+ *
+ *         - @p input must contain exactly one OpenPGP signature packet (binary or
+ *           armored): the signature being timestamped. It is embedded in the timestamp
+ *           signature's hashed subpacket area as a critical Embedded Signature subpacket
+ *           (type 32), so the timestamp signature cryptographically covers the exact
+ *           target signature bytes, and modifying them invalidates the timestamp
+ *           signature.
+ *         - The timestamp signature is hashed like a standalone signature: no document
+ *           data is hashed, only the signature header, its hashed subpackets and the
+ *           signature trailer. The bytes read from @p input are therefore not hashed as
+ *           document data.
+ *         - Signers are added with rnp_op_sign_add_signature(). A key carrying the RFC
+ *           9580 timestamping key flag is recommended for timestamping practice, though
+ *           any signing-capable key is accepted. Hash, creation time, expiration time and
+ *           armoring settings work as for other sign operations.
+ *         - Cleartext and canonical text modes do not apply: setting text mode with
+ *           rnp_op_sign_set_text(op, true) makes execute() fail with
+ *           RNP_ERROR_BAD_PARAMETERS. Compression, file name and file mtime settings are
+ *           ignored because a timestamp signature has no literal data packet.
+ *
+ *         Output receives one timestamp signature packet per signer (one ASCII-armored
+ *         PGP SIGNATURE block when rnp_op_sign_set_armor() is true).
+ *  @param op pointer to opaque signing context
+ *  @param ffi
+ *  @param input stream with the signature to be timestamped. Could not be NULL.
+ *  @param output stream to write the timestamp signature(s) to. Could not be NULL.
+ *  @return RNP_SUCCESS or error code if failed. At execute time RNP_ERROR_BAD_FORMAT is
+ *          returned when @p input does not contain exactly one signature packet.
+ */
+RNP_API rnp_result_t rnp_op_sign_timestamp_create(rnp_op_sign_t *op,
+                                                  rnp_ffi_t      ffi,
+                                                  rnp_input_t    input,
+                                                  rnp_output_t   output);
+
 /** @brief Add information about the signature so it could be calculated later in execute
  *         function call. Multiple signatures could be added.
  *  @param op opaque signing context. Must be successfully initialized with one of the
@@ -5301,17 +5342,56 @@ RNP_API rnp_result_t rnp_op_verify_create(rnp_op_verify_t *op,
                                           rnp_output_t     output);
 
 /** @brief Create verification operation context for detached signature.
+ *
+ *         Timestamp signatures (type 0x40) are accepted as well: they are verified with
+ *         the standalone hash construction (no document data is hashed), so @p input
+ *         is ignored for them. To verify a self-contained timestamp signature without
+ *         any data source, rnp_op_verify_timestamp_create() can be used instead.
  *  @param op pointer to opaque verification context. When no longer needed must be destroyed
  *            via the rnp_op_verify_destroy() call.
  *  @param ffi
  *  @param input stream with raw data. Could not be NULL.
- *  @param signature stream with detached signature data
+ *  @param signature stream with detached signature data (or timestamp signature data)
  *  @return RNP_SUCCESS or error code if failed
  */
 RNP_API rnp_result_t rnp_op_verify_detached_create(rnp_op_verify_t *op,
                                                    rnp_ffi_t        ffi,
                                                    rnp_input_t      input,
                                                    rnp_input_t      signature);
+
+/** @brief Create verification operation context for self-contained timestamp signatures
+ *         (OpenPGP signature type 0x40).
+ *
+ *         A timestamp signature hashes no document data (standalone construction; see
+ *         rnp_op_sign_timestamp_create()), so no detached source stream is needed. The
+ *         signature in @p signature may be binary or armored. Only timestamp signatures
+ *         (type 0x40) can be valid in this mode: any other signature type is marked
+ *         invalid with RNP_ERROR_SIG_NOT_TIMESTAMP in its error list. Combine with
+ *         RNP_VERIFY_REQUIRE_ALL_SIGS (rnp_op_verify_set_flags()) to require every
+ *         signature in a multi-signature input to be valid. A hashed Embedded Signature
+ *         subpacket, when present, is covered by the timestamp signature's hash, so any
+ *         modification of the embedded target signature invalidates the timestamp
+ *         signature.
+ *
+ *         Verify the result with rnp_op_verify_execute(); enumerate signatures with
+ *         rnp_op_verify_get_signature_count()/rnp_op_verify_get_signature_at(), and read
+ *         details (type "timestamp", signer, creation time, hash) from the signature
+ *         handle. rnp_op_verify_get_receipt() reports mode "timestamp".
+ *
+ *         rnp_op_verify_detached_create() also accepts timestamp signatures and verifies
+ *         them with the same construction (its data input is ignored for them); attached
+ *         signed messages containing timestamp signatures are handled by
+ *         rnp_op_verify_create().
+ *  @param op pointer to opaque verification context. When no longer needed must be destroyed
+ *            via the rnp_op_verify_destroy() call.
+ *  @param ffi
+ *  @param signature stream with timestamp signature data (binary or armored). Could not be
+ *         NULL.
+ *  @return RNP_SUCCESS or error code if failed
+ */
+RNP_API rnp_result_t rnp_op_verify_timestamp_create(rnp_op_verify_t *op,
+                                                    rnp_ffi_t        ffi,
+                                                    rnp_input_t      signature);
 
 /**
  * @brief Set additional flags which control data verification/decryption process.

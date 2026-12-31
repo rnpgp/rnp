@@ -325,6 +325,9 @@ handle_rnp_option(cli::RnpOptions &opts, const cli::ParsedOption &parsed)
     case cli::RNP_OPT_TEXT:
         opts.text = true;
         return 0;
+    case cli::RNP_OPT_TIMESTAMP:
+        opts.timestamp = true;
+        return 0;
     case cli::RNP_OPT_HASH: {
         std::string normalized;
         if (!cli_rnp_normalize_hash(parsed.value, normalized)) {
@@ -665,6 +668,9 @@ rnp_options_to_cfg(const cli::RnpOptions &opts, rnp_cfg &cfg)
     if (opts.text) {
         cfg.set_bool(CFG_TEXT, true);
     }
+    if (opts.timestamp) {
+        cfg.set_bool(CFG_TIMESTAMP, true);
+    }
     if (opts.allow_weak_hash) {
         cfg.set_bool(CFG_WEAK_HASH, true);
     }
@@ -961,6 +967,24 @@ rnp_main(int argc, char **argv)
     if (options.for_your_eyes_only && options.set_filename.present()) {
         ERR_MSG("--for-your-eyes-only cannot be combined with --set-filename.");
         return cli::map_exit_code(cli::App::Rnp, cli::CliStatus::InvalidArgument);
+    }
+    if (options.timestamp) {
+        if (options.cleartext) {
+            ERR_MSG("--timestamp cannot be combined with --clearsign.");
+            return cli::map_exit_code(cli::App::Rnp, cli::CliStatus::InvalidArgument);
+        }
+        if (options.encrypt_pk || options.encrypt_sk) {
+            ERR_MSG("--timestamp cannot be combined with encryption.");
+            return cli::map_exit_code(cli::App::Rnp, cli::CliStatus::InvalidArgument);
+        }
+        if (options.text) {
+            ERR_MSG("--timestamp cannot be combined with --text.");
+            return cli::map_exit_code(cli::App::Rnp, cli::CliStatus::InvalidArgument);
+        }
+        if (!options.sign_needed) {
+            ERR_MSG("--timestamp requires --sign.");
+            return cli::map_exit_code(cli::App::Rnp, cli::CliStatus::InvalidArgument);
+        }
     }
     switch (options.command) {
     case cli::RnpCommand::Version:

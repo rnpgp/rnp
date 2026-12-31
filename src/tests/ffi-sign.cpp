@@ -26,6 +26,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
 #include <memory>
 #include <set>
 #include <string>
@@ -1031,5 +1032,421 @@ TEST_F(rnp_tests, test_ffi_external_signer_secret_key_toggle)
     assert_rnp_success(rnp_output_destroy(voutput));
 
     assert_rnp_success(rnp_key_handle_destroy(key));
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}
+
+static std::vector<uint8_t>
+ffi_make_detached_sig(rnp_ffi_t ffi, rnp_key_handle_t key, const std::string &msg)
+{
+    rnp_input_t          input = NULL;
+    rnp_output_t         output = NULL;
+    rnp_op_sign_t        op = NULL;
+    std::vector<uint8_t> result;
+    EXPECT_EQ(rnp_input_from_memory(&input, (const uint8_t *) msg.data(), msg.size(), false),
+              RNP_SUCCESS);
+    EXPECT_EQ(rnp_output_to_memory(&output, 0), RNP_SUCCESS);
+    EXPECT_EQ(rnp_op_sign_detached_create(&op, ffi, input, output), RNP_SUCCESS);
+    EXPECT_EQ(rnp_op_sign_set_hash(op, "SHA256"), RNP_SUCCESS);
+    EXPECT_EQ(rnp_op_sign_add_signature(op, key, NULL), RNP_SUCCESS);
+    EXPECT_EQ(rnp_op_sign_execute(op), RNP_SUCCESS);
+    uint8_t *buf = NULL;
+    size_t   len = 0;
+    EXPECT_EQ(rnp_output_memory_get_buf(output, &buf, &len, false), RNP_SUCCESS);
+    if (buf && len) {
+        result.assign(buf, buf + len);
+    }
+    EXPECT_EQ(rnp_op_sign_destroy(op), RNP_SUCCESS);
+    EXPECT_EQ(rnp_input_destroy(input), RNP_SUCCESS);
+    EXPECT_EQ(rnp_output_destroy(output), RNP_SUCCESS);
+    return result;
+}
+
+static std::vector<uint8_t>
+ffi_make_timestamp_sig(rnp_ffi_t                   ffi,
+                       rnp_key_handle_t            key,
+                       const std::vector<uint8_t> &target,
+                       bool                        armor,
+                       rnp_result_t                expected = RNP_SUCCESS)
+{
+    rnp_input_t          input = NULL;
+    rnp_output_t         output = NULL;
+    rnp_op_sign_t        op = NULL;
+    std::vector<uint8_t> result;
+    EXPECT_EQ(rnp_input_from_memory(&input, target.data(), target.size(), false), RNP_SUCCESS);
+    EXPECT_EQ(rnp_output_to_memory(&output, 0), RNP_SUCCESS);
+    EXPECT_EQ(rnp_op_sign_timestamp_create(&op, ffi, input, output), RNP_SUCCESS);
+    EXPECT_EQ(rnp_op_sign_set_hash(op, "SHA256"), RNP_SUCCESS);
+    EXPECT_EQ(rnp_op_sign_set_creation_time(op, 1700000000), RNP_SUCCESS);
+    if (armor) {
+        EXPECT_EQ(rnp_op_sign_set_armor(op, true), RNP_SUCCESS);
+    }
+    EXPECT_EQ(rnp_op_sign_add_signature(op, key, NULL), RNP_SUCCESS);
+    EXPECT_EQ(rnp_op_sign_execute(op), expected);
+    if (expected == RNP_SUCCESS) {
+        uint8_t *buf = NULL;
+        size_t   len = 0;
+        EXPECT_EQ(rnp_output_memory_get_buf(output, &buf, &len, false), RNP_SUCCESS);
+        if (buf && len) {
+            result.assign(buf, buf + len);
+        }
+    }
+    EXPECT_EQ(rnp_op_sign_destroy(op), RNP_SUCCESS);
+    EXPECT_EQ(rnp_input_destroy(input), RNP_SUCCESS);
+    EXPECT_EQ(rnp_output_destroy(output), RNP_SUCCESS);
+    return result;
+}
+
+static size_t
+ffi_packet_body_offset(const std::vector<uint8_t> &pkt)
+{
+    EXPECT_FALSE(pkt.empty());
+    if (pkt.empty()) {
+        return 0;
+    }
+    if (pkt[0] & 0x40) {
+        /* new format packet header */
+        switch (pkt[0] & 3) {
+        case 0:
+            return 2;
+        case 1:
+            return 3;
+        case 2:
+            return 5;
+        default:
+            return 1;
+        }
+    }
+    /* old format packet header */
+    switch (pkt[0] & 3) {
+    case 0:
+        return 2;
+    case 1:
+        return 3;
+    case 2:
+        return 5;
+    default:
+        return 1;
+    }
+}
+
+TEST_F(rnp_tests, test_ffi_timestamp_signature)
+{
+    rnp_ffi_t ffi = NULL;
+    test_ffi_init(&ffi);
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password"));
+    rnp_key_handle_t signer = NULL;
+    rnp_key_handle_t tskey = NULL;
+    assert_rnp_success(rnp_locate_key(ffi, "userid", "key0-uid0", &signer));
+    assert_rnp_success(rnp_locate_key(ffi, "userid", "key1-uid0", &tskey));
+
+    std::string ts_keyid;
+    {
+        char *keyid = NULL;
+        assert_rnp_success(rnp_key_get_keyid(tskey, &keyid));
+        ts_keyid = keyid;
+        rnp_buffer_destroy(keyid);
+    }
+
+    /* invalid arguments */
+    rnp_input_t     empty_input = NULL;
+    rnp_output_t    mem_output = NULL;
+    rnp_op_sign_t   bad_sign_op = NULL;
+    rnp_op_verify_t bad_verify_op = NULL;
+    assert_int_equal(rnp_op_sign_timestamp_create(NULL, ffi, NULL, NULL),
+                     RNP_ERROR_NULL_POINTER);
+    assert_rnp_success(rnp_output_to_memory(&mem_output, 0));
+    assert_rnp_success(rnp_input_from_memory(&empty_input, (const uint8_t *) "", 0, false));
+    assert_rnp_success(
+      rnp_op_sign_timestamp_create(&bad_sign_op, ffi, empty_input, mem_output));
+    assert_rnp_success(rnp_op_sign_destroy(bad_sign_op));
+    assert_int_equal(rnp_op_verify_timestamp_create(NULL, ffi, empty_input),
+                     RNP_ERROR_NULL_POINTER);
+    assert_int_equal(rnp_op_verify_timestamp_create(&bad_verify_op, ffi, NULL),
+                     RNP_ERROR_NULL_POINTER);
+    assert_rnp_success(rnp_input_destroy(empty_input));
+    assert_rnp_success(rnp_output_destroy(mem_output));
+
+    /* create a detached signature over a message */
+    const std::string    msg = "timestamp signature test message";
+    std::vector<uint8_t> target = ffi_make_detached_sig(ffi, signer, msg);
+    assert_false(target.empty());
+
+    /* roundtrip: timestamp the detached signature, binary and armored */
+    std::vector<uint8_t> ts = ffi_make_timestamp_sig(ffi, tskey, target, false);
+    std::vector<uint8_t> ts_armored = ffi_make_timestamp_sig(ffi, tskey, target, true);
+    assert_false(ts.empty());
+    assert_true(ts_armored.size() > ts.size());
+    assert_true(
+      std::string(ts_armored.begin(), ts_armored.end()).find("BEGIN PGP SIGNATURE") !=
+      std::string::npos);
+
+    for (const auto &ts_data : {ts, ts_armored}) {
+        rnp_input_t     input = NULL;
+        rnp_op_verify_t verify = NULL;
+        assert_rnp_success(
+          rnp_input_from_memory(&input, ts_data.data(), ts_data.size(), false));
+        assert_rnp_success(rnp_op_verify_timestamp_create(&verify, ffi, input));
+        assert_rnp_success(rnp_op_verify_execute(verify));
+        size_t count = 0;
+        assert_rnp_success(rnp_op_verify_get_signature_count(verify, &count));
+        assert_int_equal(count, 1);
+        rnp_op_verify_signature_t vsig = NULL;
+        assert_rnp_success(rnp_op_verify_get_signature_at(verify, 0, &vsig));
+        assert_rnp_success(rnp_op_verify_signature_get_status(vsig));
+        rnp_signature_handle_t handle = NULL;
+        assert_rnp_success(rnp_op_verify_signature_get_handle(vsig, &handle));
+        assert_non_null(handle);
+        char *sigtype = NULL;
+        assert_rnp_success(rnp_signature_get_type(handle, &sigtype));
+        assert_string_equal(sigtype, "timestamp");
+        rnp_buffer_destroy(sigtype);
+        uint32_t creation = 0;
+        assert_rnp_success(rnp_signature_get_creation(handle, &creation));
+        assert_int_equal(creation, 1700000000);
+        char *keyid = NULL;
+        assert_rnp_success(rnp_signature_get_keyid(handle, &keyid));
+        assert_string_equal(keyid, ts_keyid.c_str());
+        rnp_buffer_destroy(keyid);
+        char *hash = NULL;
+        assert_rnp_success(rnp_signature_get_hash_alg(handle, &hash));
+        assert_string_equal(hash, "SHA256");
+        rnp_buffer_destroy(hash);
+        assert_rnp_success(rnp_signature_is_valid(handle, 0));
+        assert_rnp_success(rnp_signature_handle_destroy(handle));
+        assert_rnp_success(rnp_op_verify_destroy(verify));
+        assert_rnp_success(rnp_input_destroy(input));
+    }
+
+    /* the embedded target signature must be reproduced verbatim in the hashed area */
+    const size_t body_off = ffi_packet_body_offset(target);
+    auto emb_pos = std::search(ts.begin(), ts.end(), target.begin() + body_off, target.end());
+    assert_true(emb_pos != ts.end());
+
+    /* tampered timestamp signature: flip a byte of the timestamp signature material */
+    {
+        std::vector<uint8_t> tampered = ts;
+        tampered[tampered.size() - 10] ^= 0x01;
+        rnp_input_t     input = NULL;
+        rnp_op_verify_t verify = NULL;
+        assert_rnp_success(
+          rnp_input_from_memory(&input, tampered.data(), tampered.size(), false));
+        assert_rnp_success(rnp_op_verify_timestamp_create(&verify, ffi, input));
+        assert_int_equal(rnp_op_verify_execute(verify), RNP_ERROR_SIGNATURE_INVALID);
+        size_t count = 0;
+        assert_rnp_success(rnp_op_verify_get_signature_count(verify, &count));
+        assert_int_equal(count, 1);
+        rnp_op_verify_signature_t vsig = NULL;
+        assert_rnp_success(rnp_op_verify_get_signature_at(verify, 0, &vsig));
+        assert_int_equal(rnp_op_verify_signature_get_status(vsig),
+                         RNP_ERROR_SIGNATURE_INVALID);
+        assert_rnp_success(rnp_op_verify_destroy(verify));
+        assert_rnp_success(rnp_input_destroy(input));
+    }
+
+    /* tampered embedded signature: flipping a byte inside the embedded target signature
+     * changes the hashed subpacket area and invalidates the timestamp signature */
+    {
+        std::vector<uint8_t> tampered = ts;
+        size_t               emb_off = (size_t)(emb_pos - ts.begin());
+        tampered[emb_off + (target.size() - body_off) - 5] ^= 0x01;
+        rnp_input_t     input = NULL;
+        rnp_op_verify_t verify = NULL;
+        assert_rnp_success(
+          rnp_input_from_memory(&input, tampered.data(), tampered.size(), false));
+        assert_rnp_success(rnp_op_verify_timestamp_create(&verify, ffi, input));
+        assert_int_equal(rnp_op_verify_execute(verify), RNP_ERROR_SIGNATURE_INVALID);
+        assert_rnp_success(rnp_op_verify_destroy(verify));
+        assert_rnp_success(rnp_input_destroy(input));
+    }
+
+    /* the target detached signature still verifies on its own */
+    {
+        rnp_input_t     data = NULL;
+        rnp_input_t     sig = NULL;
+        rnp_op_verify_t verify = NULL;
+        assert_rnp_success(
+          rnp_input_from_memory(&data, (const uint8_t *) msg.data(), msg.size(), false));
+        assert_rnp_success(rnp_input_from_memory(&sig, target.data(), target.size(), false));
+        assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, data, sig));
+        assert_rnp_success(rnp_op_verify_execute(verify));
+        assert_rnp_success(rnp_op_verify_destroy(verify));
+        assert_rnp_success(rnp_input_destroy(data));
+        assert_rnp_success(rnp_input_destroy(sig));
+    }
+
+    /* timestamp signatures are also accepted by the detached verification API; the data
+     * input is not hashed for them */
+    {
+        rnp_input_t     data = NULL;
+        rnp_input_t     sig = NULL;
+        rnp_op_verify_t verify = NULL;
+        assert_rnp_success(
+          rnp_input_from_memory(&data, (const uint8_t *) msg.data(), msg.size(), false));
+        assert_rnp_success(rnp_input_from_memory(&sig, ts.data(), ts.size(), false));
+        assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, data, sig));
+        assert_rnp_success(rnp_op_verify_execute(verify));
+        size_t count = 0;
+        assert_rnp_success(rnp_op_verify_get_signature_count(verify, &count));
+        assert_int_equal(count, 1);
+        rnp_op_verify_signature_t vsig = NULL;
+        assert_rnp_success(rnp_op_verify_get_signature_at(verify, 0, &vsig));
+        assert_rnp_success(rnp_op_verify_signature_get_status(vsig));
+        assert_rnp_success(rnp_op_verify_destroy(verify));
+        assert_rnp_success(rnp_input_destroy(data));
+        assert_rnp_success(rnp_input_destroy(sig));
+    }
+
+    /* error cases for timestamp creation */
+    {
+        /* empty input */
+        assert_true(
+          ffi_make_timestamp_sig(ffi, tskey, {}, false, RNP_ERROR_BAD_FORMAT).empty());
+        /* plain data is not a signature */
+        std::vector<uint8_t> plain(msg.begin(), msg.end());
+        assert_true(
+          ffi_make_timestamp_sig(ffi, tskey, plain, false, RNP_ERROR_BAD_FORMAT).empty());
+        /* more than one signature in the input */
+        std::vector<uint8_t> two = target;
+        two.insert(two.end(), target.begin(), target.end());
+        assert_true(
+          ffi_make_timestamp_sig(ffi, tskey, two, false, RNP_ERROR_BAD_FORMAT).empty());
+    }
+    {
+        /* canonical text mode is not applicable */
+        rnp_input_t   input = NULL;
+        rnp_output_t  output = NULL;
+        rnp_op_sign_t op = NULL;
+        assert_rnp_success(rnp_input_from_memory(&input, target.data(), target.size(), false));
+        assert_rnp_success(rnp_output_to_memory(&output, 0));
+        assert_rnp_success(rnp_op_sign_timestamp_create(&op, ffi, input, output));
+        assert_rnp_success(rnp_op_sign_set_text(op, true));
+        assert_rnp_success(rnp_op_sign_add_signature(op, tskey, NULL));
+        assert_int_equal(rnp_op_sign_execute(op), RNP_ERROR_BAD_PARAMETERS);
+        assert_rnp_success(rnp_op_sign_destroy(op));
+        assert_rnp_success(rnp_input_destroy(input));
+        assert_rnp_success(rnp_output_destroy(output));
+    }
+    {
+        /* a signer is required */
+        rnp_input_t   input = NULL;
+        rnp_output_t  output = NULL;
+        rnp_op_sign_t op = NULL;
+        assert_rnp_success(rnp_input_from_memory(&input, target.data(), target.size(), false));
+        assert_rnp_success(rnp_output_to_memory(&output, 0));
+        assert_rnp_success(rnp_op_sign_timestamp_create(&op, ffi, input, output));
+        assert_int_equal(rnp_op_sign_execute(op), RNP_ERROR_BAD_PARAMETERS);
+        assert_rnp_success(rnp_op_sign_destroy(op));
+        assert_rnp_success(rnp_input_destroy(input));
+        assert_rnp_success(rnp_output_destroy(output));
+    }
+    {
+        /* timestamp verification rejects ordinary (non-timestamp) signatures */
+        rnp_input_t     input = NULL;
+        rnp_op_verify_t verify = NULL;
+        assert_rnp_success(rnp_input_from_memory(&input, target.data(), target.size(), false));
+        assert_rnp_success(rnp_op_verify_timestamp_create(&verify, ffi, input));
+        assert_int_equal(rnp_op_verify_execute(verify), RNP_ERROR_SIGNATURE_INVALID);
+        size_t count = 0;
+        assert_rnp_success(rnp_op_verify_get_signature_count(verify, &count));
+        assert_int_equal(count, 1);
+        rnp_op_verify_signature_t vsig = NULL;
+        assert_rnp_success(rnp_op_verify_get_signature_at(verify, 0, &vsig));
+        assert_int_equal(rnp_op_verify_signature_get_status(vsig),
+                         RNP_ERROR_SIGNATURE_INVALID);
+        rnp_signature_handle_t handle = NULL;
+        assert_rnp_success(rnp_op_verify_signature_get_handle(vsig, &handle));
+        size_t errc = 0;
+        assert_rnp_success(rnp_signature_error_count(handle, &errc));
+        bool not_timestamp = false;
+        for (size_t i = 0; i < errc; i++) {
+            rnp_result_t err = RNP_SUCCESS;
+            assert_rnp_success(rnp_signature_error_at(handle, i, &err));
+            if (err == RNP_ERROR_SIG_NOT_TIMESTAMP) {
+                not_timestamp = true;
+            }
+        }
+        assert_true(not_timestamp);
+        assert_rnp_success(rnp_signature_handle_destroy(handle));
+        assert_rnp_success(rnp_op_verify_destroy(verify));
+        assert_rnp_success(rnp_input_destroy(input));
+    }
+
+    /* existing timestamp test vector: verified positively against the
+     * signer certificate included in pubkey-timestamp.asc */
+    {
+        rnp_ffi_t ffi2 = NULL;
+        assert_rnp_success(rnp_ffi_create(&ffi2, "GPG", "GPG"));
+        assert_true(load_keys_gpg(ffi2, "data/test_stream_signatures/pubkey-timestamp.asc"));
+        std::vector<uint8_t> fixture =
+          file_to_vec("data/test_stream_signatures/signature-timestamp.asc");
+        assert_false(fixture.empty());
+        rnp_input_t     input = NULL;
+        rnp_op_verify_t verify = NULL;
+        assert_rnp_success(
+          rnp_input_from_memory(&input, fixture.data(), fixture.size(), false));
+        assert_rnp_success(rnp_op_verify_timestamp_create(&verify, ffi2, input));
+        assert_rnp_success(rnp_op_verify_execute(verify));
+        size_t count = 0;
+        assert_rnp_success(rnp_op_verify_get_signature_count(verify, &count));
+        assert_int_equal(count, 1);
+        rnp_op_verify_signature_t vsig = NULL;
+        assert_rnp_success(rnp_op_verify_get_signature_at(verify, 0, &vsig));
+        assert_rnp_success(rnp_op_verify_signature_get_status(vsig));
+        rnp_signature_handle_t handle = NULL;
+        assert_rnp_success(rnp_op_verify_signature_get_handle(vsig, &handle));
+        char *sigtype = NULL;
+        assert_rnp_success(rnp_signature_get_type(handle, &sigtype));
+        assert_string_equal(sigtype, "timestamp");
+        rnp_buffer_destroy(sigtype);
+        uint32_t creation = 0;
+        assert_rnp_success(rnp_signature_get_creation(handle, &creation));
+        assert_int_equal(creation, 1535389094);
+        char *keyid = NULL;
+        assert_rnp_success(rnp_signature_get_keyid(handle, &keyid));
+        assert_string_equal(keyid, "2D727CC768697734");
+        rnp_buffer_destroy(keyid);
+        assert_rnp_success(rnp_signature_is_valid(handle, 0));
+        assert_rnp_success(rnp_signature_handle_destroy(handle));
+        assert_rnp_success(rnp_op_verify_destroy(verify));
+        assert_rnp_success(rnp_input_destroy(input));
+
+        /* the same vector is accepted by detached verification with a data source */
+        std::vector<uint8_t> source = file_to_vec("data/test_stream_signatures/source.txt");
+        rnp_input_t          data = NULL;
+        rnp_input_t          sig = NULL;
+        assert_rnp_success(rnp_input_from_memory(&data, source.data(), source.size(), false));
+        assert_rnp_success(rnp_input_from_memory(&sig, fixture.data(), fixture.size(), false));
+        assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi2, data, sig));
+        assert_rnp_success(rnp_op_verify_execute(verify));
+        assert_rnp_success(rnp_op_verify_destroy(verify));
+        assert_rnp_success(rnp_input_destroy(data));
+        assert_rnp_success(rnp_input_destroy(sig));
+
+        assert_rnp_success(rnp_ffi_destroy(ffi2));
+    }
+
+    /* timestamp verification with an unknown signer reports the missing key */
+    {
+        rnp_input_t          input = NULL;
+        rnp_op_verify_t      verify = NULL;
+        std::vector<uint8_t> fixture =
+          file_to_vec("data/test_stream_signatures/signature-timestamp.asc");
+        assert_rnp_success(
+          rnp_input_from_memory(&input, fixture.data(), fixture.size(), false));
+        assert_rnp_success(rnp_op_verify_timestamp_create(&verify, ffi, input));
+        assert_int_equal(rnp_op_verify_execute(verify), RNP_ERROR_SIGNATURE_INVALID);
+        size_t count = 0;
+        assert_rnp_success(rnp_op_verify_get_signature_count(verify, &count));
+        assert_int_equal(count, 1);
+        rnp_op_verify_signature_t vsig = NULL;
+        assert_rnp_success(rnp_op_verify_get_signature_at(verify, 0, &vsig));
+        assert_int_equal(rnp_op_verify_signature_get_status(vsig), RNP_ERROR_KEY_NOT_FOUND);
+        assert_rnp_success(rnp_op_verify_destroy(verify));
+        assert_rnp_success(rnp_input_destroy(input));
+    }
+
+    assert_rnp_success(rnp_key_handle_destroy(signer));
+    assert_rnp_success(rnp_key_handle_destroy(tskey));
     assert_rnp_success(rnp_ffi_destroy(ffi));
 }

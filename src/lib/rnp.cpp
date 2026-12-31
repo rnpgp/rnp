@@ -935,6 +935,8 @@ rnp_result_to_string(rnp_result_t result)
         return "Unhandled critical signature subpacket";
     case RNP_ERROR_SIG_WRONG_SIGNER:
         return "Signature is issued by another key";
+    case RNP_ERROR_SIG_NOT_TIMESTAMP:
+        return "Not a timestamp signature";
     case RNP_ERROR_DEPRECATED_ALGORITHM:
         return "Algorithm is deprecated by the security profile";
     case RNP_ERROR_KEY_ON_TOKEN:
@@ -3834,7 +3836,8 @@ fill_sign_receipt(rnp::ffi::SignResult &       result,
     auto &receipt = result.receipt;
     receipt.reset();
     receipt.operation = "sign";
-    receipt.mode = request.clearsign ? "cleartext" :
+    receipt.mode = request.timestamp ? "timestamp" :
+                   request.clearsign ? "cleartext" :
                    request.detached  ? "detached" :
                                        "attached";
     receipt.policy_profile = receipt_policy_profile(ffi);
@@ -3942,12 +3945,12 @@ fill_verify_receipt(rnp_op_verify_t op, uint64_t started, uint64_t finished, rnp
     } else {
         receipt.operation = request.ignore_sigs ? "decrypt" : "verify";
     }
-    receipt.mode = request.detached ? "detached" : "inline";
+    receipt.mode = request.timestamp ? "timestamp" : request.detached ? "detached" : "inline";
     receipt.policy_profile = receipt_policy_profile(op->ffi);
     receipt.started = started;
     receipt.finished = finished;
     receipt_set_digests(receipt, result.input_digest, result.output_digest);
-    if (request.detached) {
+    if (request.detached && !request.timestamp) {
         receipt.has_source = true;
         receipt.source_sha256 = result.source_digest.sha256();
         receipt.source_size = result.source_digest.bytes();
@@ -4540,6 +4543,20 @@ try {
 FFI_GUARD
 
 rnp_result_t
+rnp_op_sign_timestamp_create(rnp_op_sign_t *op,
+                             rnp_ffi_t      ffi,
+                             rnp_input_t    input,
+                             rnp_output_t   output)
+try {
+    rnp_result_t res = rnp_op_sign_create(op, ffi, input, output);
+    if (!res) {
+        (*op)->request().timestamp = true;
+    }
+    return res;
+}
+FFI_GUARD
+
+rnp_result_t
 rnp_op_sign_add_signature(rnp_op_sign_t op, rnp_key_handle_t key, rnp_op_sign_signature_t *sig)
 try {
     if (!op) {
@@ -4972,6 +4989,19 @@ try {
 }
 FFI_GUARD
 
+rnp_result_t
+rnp_op_verify_timestamp_create(rnp_op_verify_t *op, rnp_ffi_t ffi, rnp_input_t signature)
+try {
+    if (!op || !ffi || !signature) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+
+    *op = new rnp_op_verify_st(ffi, signature, (rnp_output_t) nullptr);
+    (*op)->request().timestamp = true;
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
 static void
 ffi_decrypt_hidden_search_finished(void *stk)
 {
@@ -5181,6 +5211,23 @@ try {
     handler.ctx = &ctx;
 
     result.findings.clear();
+    /* Self-contained timestamp signature verification hashes no document data. The common
+     * detached verification path expects a data source, so hand it an empty one: the
+     * timestamp hash contexts are never fed bytes (see Signature::is_timestamp()). */
+    std::unique_ptr<rnp_input_st> timestamp_source;
+    if (op->request().timestamp && !op->detached_input) {
+        timestamp_source.reset(new (std::nothrow) rnp_input_st());
+        if (!timestamp_source) {
+            op->abort_execution();
+            return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+        }
+        ret = init_mem_src(&timestamp_source->src, "", 0, false);
+        if (ret) {
+            op->abort_execution();
+            return ret; // LCOV_EXCL_LINE
+        }
+        op->detached_input = timestamp_source.get();
+    }
     rnp::DigestSource input_src;
     rnp::DigestSource detached_src;
     rnp::DigestDest   output_dst;
@@ -5205,6 +5252,9 @@ try {
         output_dst.flush();
         input_src.close();
         detached_src.close();
+    }
+    if (timestamp_source) {
+        op->detached_input = nullptr;
     }
     /* For hidden recipients, patch used_recipient with the actual key id that was used.
      * kparam.last still points to the key that succeeded: the stream-parse loop breaks

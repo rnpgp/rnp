@@ -417,6 +417,17 @@ build_rnp_options()
                             commands,
                             4,
                             "Use canonical text document signature (signature type 0x01)."));
+    t.push_back(
+      make_option(App::Rnp,
+                  RNP_OPT_TIMESTAMP,
+                  "timestamp",
+                  '\0',
+                  Arity::None,
+                  ValueKind::Flag,
+                  nullptr,
+                  commands,
+                  4,
+                  "Create a timestamp signature (type 0x40) over the input signature."));
     t.push_back(make_option(App::Rnp,
                             RNP_OPT_USERID,
                             "userid",

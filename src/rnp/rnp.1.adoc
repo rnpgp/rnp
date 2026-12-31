@@ -128,6 +128,9 @@ By default, the signature is stored together with signed data. This option detac
 *--text*:::
 Create a canonical text document signature (OpenPGP signature type 0x01) instead of a binary document signature. LF and CRLF line endings are converted to CRLF for hashing; any other bytes, including extra CRs before LF and a trailing CR at end of file, are signed as-is.
 
+*--timestamp*:::
+Create a timestamp signature (OpenPGP signature type 0x40) over the signature read from _INPUT_FILE_ instead of signing data. The input must contain exactly one OpenPGP signature packet (binary or armored); it is embedded in a critical hashed Embedded Signature subpacket of the timestamp signature. A timestamp signature hashes no document data: it is computed like a standalone signature over its own hashed subpackets and trailer, so any change to the embedded signature invalidates the timestamp signature. The output contains only the timestamp signature (one per signer), using the same _file.ext.sig_ (or _file.ext.asc_ with *--armor*) naming as *--detach*. This construction matches the existing timestamp test vector; RFC 9580, 5.2.1.14 leaves the construction of type 0x40 unspecified. A key carrying the RFC 9580 timestamping key flag is recommended for timestamping. Cannot be combined with *--clearsign*, *--encrypt*, or *--text*.
+
 *--hash*:::
 You may want to use *--hash* option to override default hash algorithm settings. As with encryption, output may be converted to ascii via the *--armor* option. +
 +
@@ -176,6 +179,8 @@ Verify signature(s) without writing embedded data out, if any (unless option _--
 To verify the detached signature of a file _file.ext_, the detached signature file in the file name pattern of _file.ext.sig_ or _file.ext.asc_ must exist. +
 +
 Also you may use option *--source* to specify the exact source for the signed data. +
++
+Timestamp signatures (OpenPGP signature type 0x40) are self-contained: they hash no document data (standalone construction), so *rnp* verifies them without a source file and ignores any *--source* data. Any tampering with the timestamp signature or with its embedded target signature invalidates it. +
 +
 If data is encrypted, you may be asked for password as in the *--decrypt* command.
 
