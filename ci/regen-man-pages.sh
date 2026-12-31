@@ -8,7 +8,7 @@
 # (the roff files embed the component version).
 #
 # Usage: ci/regen-man-pages.sh [version]
-#   version defaults to the CMake-derived version (cmake/version.cmake).
+#   version defaults to the contents of version.txt.
 
 set -e
 
@@ -20,8 +20,8 @@ if ! command -v asciidoctor >/dev/null 2>&1; then
 fi
 
 VERSION="${1:-}"
-if [ -z "$VERSION" ]; then
-    VERSION=$(cmake -P cmake/version.cmake 2>/dev/null | tail -1)
+if [ -z "$VERSION" ] && [ -f version.txt ]; then
+    VERSION=$(tr -d '[:space:]' < version.txt)
 fi
 if [ -z "$VERSION" ]; then
     VERSION="0.0.0"

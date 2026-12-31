@@ -2,12 +2,12 @@
 .\"     Title: rnp
 .\"    Author: RNP
 .\" Generator: Asciidoctor 2.0.26
-.\"      Date: 2026-12-28
+.\"      Date: 2026-12-31
 .\"    Manual: RNP Manual
 .\"    Source: RNP 0.18.1
 .\"  Language: English
 .\"
-.TH "RNP" "1" "2026-12-28" "RNP 0.18.1" "RNP Manual"
+.TH "RNP" "1" "2026-12-31" "RNP 0.18.1" "RNP Manual"
 .ie \n(.g .ds Aq \(aq
 .el       .ds Aq '
 .ss \n[.ss] 0
@@ -106,7 +106,7 @@ If output file already exists, it will \fBnot\fP be overwritten, unless \fB\-\-o
 .sp
 Without the \fB\-\-armor\fP option, output will be in binary.
 .sp
-If \fICOMMAND\fP requires public or private keys, \fBrnp\fP will look for the keyrings in \fB~/.rnp\fP. The options \fB\-\-homedir\fP and \fB\-\-keyfile\fP override this (see below).
+If \fICOMMAND\fP requires public or private keys, \fBrnp\fP will look for the keyrings in \fB~/.rnp\fP. When the keystore format is not specified explicitly, RNP detects the layout in the homedir: \fBpubring.kbx\fP together with the \fBprivate\-keys\-v1.d\fP directory selects KBX public keys and G10 secret keys; otherwise \fBpubring.gpg\fP together with \fBsecring.gpg\fP selects the GPG format for both. The options \fB\-\-homedir\fP, \fB\-\-keyfile\fP and \fB\-\-keystore\-format\fP override the directory, file and format respectively (see below).
 .sp
 If \fICOMMAND\fP needs a password, \fBrnp\fP will ask for it via \fBstdin\fP or \fBtty\fP,
 unless the \fB\-\-password\fP or \fB\-\-pass\-fd\fP option was specified. A protected key
@@ -130,9 +130,9 @@ Displays version information. No options are expected.
 Prints the algorithm capability report for this build as a JSON document to the stdout: one entry per known algorithm with its type, OpenPGP algorithm identifier(s) and the specification assigning them, backend availability, build gates, policy status and NIST quantum security level. No options are expected.
 .RE
 .sp
-\fB\-\-explain\-policy\fP \fB\-\-operation\fP \fIOP\fP [\fB\-\-algorithm\fP \fIALG\fP]
+\fB\-\-explain\-policy\fP \fB\-\-operation\fP \fIOP\fP [\fB\-\-algorithm\fP \fIALG\fP] [descriptor attributes]
 .RS 4
-Prints the security policy rules in effect for the operation \fIOP\fP (\fIsign\fP, \fIverify\fP, \fIencrypt\fP, \fIdecrypt\fP or \fIgenerate\-key\fP, with \fIsign\-data\fP, \fIsign\-key\fP, \fIverify\-data\fP and \fIverify\-key\fP available for the specific actions) together with the origin of each rule. With \fB\-\-algorithm\fP, prints the decision for that algorithm and names the firing rule and its origin, which explains a specific rejection. Use \fB\-\-current\-time\fP to evaluate the policy at a chosen time, and \fB\-\-policy\-file\fP (or an environment policy) to include additional rules in the report.
+Prints the security policy rules in effect for the operation \fIOP\fP (\fIsign\fP, \fIverify\fP, \fIencrypt\fP, \fIdecrypt\fP or \fIgenerate\-key\fP, with \fIsign\-data\fP, \fIsign\-key\fP, \fIverify\-data\fP and \fIverify\-key\fP available for the specific actions) together with the origin of each rule. With \fB\-\-algorithm\fP or any descriptor attribute, prints the decision for that subject and names the firing rule, verdict and origin, which explains a specific rejection. Use \fB\-\-current\-time\fP to evaluate the policy at a chosen time, and \fB\-\-policy\-file\fP (or an environment policy) to include additional rules in the report.
 .RE
 .SS "ENCRYPTION AND SIGNING"
 .sp
@@ -228,6 +228,11 @@ By default, the signature is stored together with signed data. This option detac
 Create a canonical text document signature (OpenPGP signature type 0x01) instead of a binary document signature. LF and CRLF line endings are converted to CRLF for hashing; any other bytes, including extra CRs before LF and a trailing CR at end of file, are signed as\-is.
 .RE
 .sp
+\fB\-\-timestamp\fP
+.RS 4
+Create a timestamp signature (OpenPGP signature type 0x40) over the signature read from \fIINPUT_FILE\fP instead of signing data. The input must contain exactly one OpenPGP signature packet (binary or armored); it is embedded in a critical hashed Embedded Signature subpacket of the timestamp signature. A timestamp signature hashes no document data: it is computed like a standalone signature over its own hashed subpackets and trailer, so any change to the embedded signature invalidates the timestamp signature. The output contains only the timestamp signature (one per signer), using the same \fIfile.ext.sig\fP (or \fIfile.ext.asc\fP with \fB\-\-armor\fP) naming as \fB\-\-detach\fP. This construction matches the existing timestamp test vector; RFC 9580, 5.2.1.14 leaves the construction of type 0x40 unspecified. A key carrying the RFC 9580 timestamping key flag is recommended for timestamping. Cannot be combined with \fB\-\-clearsign\fP, \fB\-\-encrypt\fP, or \fB\-\-text\fP.
+.RE
+.sp
 \fB\-\-hash\fP
 .RS 4
 You may want to use \fB\-\-hash\fP option to override default hash algorithm settings. As with encryption, output may be converted to ascii via the \fB\-\-armor\fP option.
@@ -283,6 +288,14 @@ Hold the decrypted output in memory until the integrity of the encrypted data ha
 .RE
 .RE
 .sp
+\fB\-\-unwrap\fP
+.RS 4
+Process only the outermost OpenPGP stream layer. For example, decrypting
+an encrypted compressed signed message with \fB\-\-unwrap\fP outputs the compressed
+packet stream; running \fB\-\-unwrap\fP again decompresses it, and a further run
+verifies the signature and outputs the content.
+.RE
+.sp
 \fB\-v\fP, \fB\-\-verify\fP
 .RS 4
 Verify signature(s) without writing embedded data out, if any (unless option \fI\-\-output\fP is specified).
@@ -294,8 +307,18 @@ To verify the detached signature of a file \fIfile.ext\fP, the detached signatur
 Also you may use option \fB\-\-source\fP to specify the exact source for the signed data.
 .br
 .sp
+Timestamp signatures (OpenPGP signature type 0x40) are self\-contained: they hash no document data (standalone construction), so \fBrnp\fP verifies them without a source file and ignores any \fB\-\-source\fP data. Any tampering with the timestamp signature or with its embedded target signature invalidates it.
+.br
+.sp
 If data is encrypted, you may be asked for password as in the \fB\-\-decrypt\fP command.
 .RE
+.SS "OPERATION RECEIPTS"
+.sp
+The \fB\-\-sign\fP, \fB\-\-clearsign\fP, \fB\-\-encrypt\fP, \fB\-\-decrypt\fP and \fB\-\-verify\fP commands accept \fB\-\-receipt\fP \fIFILE\fP to write a canonical JSON operation receipt to \fIFILE\fP and its detached signature to \fIFILE.sig\fP. The receipt records the rnp version, the operation and its mode, the algorithm and hash, the key fingerprints involved, the policy profile in effect, the timestamps, and the SHA\-256 digest and byte size of the input and output. Detached verification receipts also record the digest and size of the signed data source. A failed verification is recorded with a \f(CRfailure\fP status and a \f(CRfailure_reason\fP.
+.sp
+The receipt is signed with the key used to sign the data. When the operation has no signing key (encryption without \fB\-\-sign\fP, decryption or verification), give the receipt signing key with \fB\-\-receipt\-key\fP \fIKEY\fP. The receipt signature is a detached binary OpenPGP signature using SHA\-256 and can be checked offline with \fBrnp \-\-verify\fP \fIFILE.sig\fP (also \fBrnp \-\-verify\fP \fIFILE.sig\fP \fIFILE\fP, or \fBrnp \-\-verify\fP \fIFILE.sig\fP \fB\-\-source\fP \fIFILE\fP).
+.sp
+The versioned receipt JSON schema is documented in \f(CRdocs/receipts.adoc\fP.
 .SS "OTHER COMMANDS"
 .sp
 \fB\-\-list\-packets\fP
@@ -675,6 +698,20 @@ By default RNP will store input filename (or empty string for \fBstdin\fP/\fBenv
 This option allows the user to override this filename. Special value \fB_CONSOLE\fP may be used for "for your eyes only"\-message. Refer to OpenPGP documentation for details.
 .RE
 .sp
+\fB\-\-for\-your\-eyes\-only\fP
+.RS 4
+Equivalent to \fB\-\-set\-filename\fP \fICONSOLE\fP, marking the message as "for your eyes only".
+When decrypting or verifying such a message, \fBrnp\fP refuses to write it to a file unless
+\fB\-\-force\fP is given; write it to standard output with \fB\-\-output \-\fP instead.
+Cannot be combined with \fB\-\-set\-filename\fP.
+.RE
+.sp
+\fB\-\-force\fP
+.RS 4
+Force an operation that is otherwise refused, such as writing a "for your eyes only"
+message to a file.
+.RE
+.sp
 \fB\-\-allow\-hidden\fP
 .RS 4
 Allow hidden recipient support.
@@ -703,7 +740,7 @@ By default \fBrnp\fP fails the operation when a keyring contains malformed mater
 .sp
 \fB\-\-policy\-file\fP \fIFILE\fP
 .RS 4
-Load additional security rules from a declarative JSON policy file. The rules are added to the built\-in profile rules and tagged with the \fIpolicy\-file\fP origin. The file is validated completely when loaded: malformed JSON, unknown fields, unknown algorithms, actions or levels, and invalid values are rejected with an error before any rule is applied. The file format and the rule origins are documented in the security chapter of the RNP documentation.
+Load additional security rules from a declarative JSON policy file (schema version 1 or 2). The rules are added to the built\-in profile rules and tagged with the \fIpolicy\-file\fP origin. Version 2 adds attribute predicates (\f(CRbits\fP, \f(CRcurve\fP, \f(CRversion\fP, strength, PQC class/category, \f(CRusage\fP, \f(CRkey_usage\fP, \f(CRintegrity\fP, SEIPD version, S2K type and iterations, \f(CRcreated_before\fP/\f(CRcreated_after\fP), \f(CRwarn\fP verdicts, \f(CRuntil\fP windows, the profile\-wide \f(CRdefault_verdict\fP and \f(CRevaluation_time\fP options, and a forward\-compatible \f(CRignore\fP list. The file is validated completely when loaded: malformed JSON, unknown fields, unknown algorithms, actions or levels, and invalid values are rejected with an error before any rule is applied. The file format and the rule origins are documented in the security chapter of the RNP documentation.
 .RE
 .sp
 \fB\-\-operation\fP \fIOP\fP
@@ -714,6 +751,66 @@ Selects the operation to explain with \fB\-\-explain\-policy\fP: \fIsign\fP, \fI
 \fB\-\-algorithm\fP \fIALG\fP
 .RS 4
 Selects the algorithm to explain with \fB\-\-explain\-policy\fP, for example \fISHA1\fP, \fICAST5\fP or \fIRSA\fP. The report names the firing rule, its origin and the resulting decision.
+.RE
+.sp
+\fB\-\-key\-bits\fP \fIBITS\fP
+.RS 4
+Selects the subject key or digest size in bits for \fB\-\-explain\-policy\fP.
+.RE
+.sp
+\fB\-\-curve\fP \fINAME\fP
+.RS 4
+Selects the subject curve name for \fB\-\-explain\-policy\fP.
+.RE
+.sp
+\fB\-\-key\-version\fP \fIVER\fP
+.RS 4
+Selects the subject key or packet version (4 or 6) for \fB\-\-explain\-policy\fP.
+.RE
+.sp
+\fB\-\-strength\fP \fIBITS\fP
+.RS 4
+Selects the subject security strength in bits for \fB\-\-explain\-policy\fP.
+.RE
+.sp
+\fB\-\-pqc\-category\fP \fIN\fP
+.RS 4
+Selects the subject NIST post\-quantum category (0\-5) for \fB\-\-explain\-policy\fP.
+.RE
+.sp
+\fB\-\-usage\fP \fIPURPOSE\fP
+.RS 4
+Selects the subject hash use/purpose for \fB\-\-explain\-policy\fP: \fIsignature\-data\fP, \fIsignature\-key\fP, \fIsignature\-v6\fP, \fIfingerprint\fP, \fIecdh\-kdf\fP, \fIs2k\-kdf\fP, \fIhmac\fP or \fIrandom\-bit\-generation\fP.
+.RE
+.sp
+\fB\-\-key\-usage\fP \fIUSAGE\fP
+.RS 4
+Selects the subject key usage for \fB\-\-explain\-policy\fP: \fIsign\fP, \fIcertify\fP, \fIencrypt\fP or \fIauthenticate\fP.
+.RE
+.sp
+\fB\-\-integrity\fP \fIMODE\fP
+.RS 4
+Selects the subject integrity mode for \fB\-\-explain\-policy\fP: \fImdc\fP, \fIaead\fP or \fInone\fP.
+.RE
+.sp
+\fB\-\-seipd\-version\fP \fIVER\fP
+.RS 4
+Selects the subject SEIPD version (1 or 2) for \fB\-\-explain\-policy\fP.
+.RE
+.sp
+\fB\-\-s2k\-type\fP \fITYPE\fP
+.RS 4
+Selects the subject S2K type for \fB\-\-explain\-policy\fP: \fIsimple\fP, \fIsalted\fP, \fIiterated\fP or \fIargon2\fP.
+.RE
+.sp
+\fB\-\-subject\-s2k\-iterations\fP \fINUM\fP
+.RS 4
+Selects the subject S2K iteration count for \fB\-\-explain\-policy\fP.
+.RE
+.sp
+\fB\-\-subject\-created\fP \fITIME\fP
+.RS 4
+Selects the subject creation timestamp for \fB\-\-explain\-policy\fP.
 .RE
 .SS "Option summary"
 .sp
@@ -827,6 +924,11 @@ Produce detached signature.
 Use canonical text document signature (signature type 0x01).
 .RE
 .sp
+\fB\-\-timestamp\fP
+.RS 4
+Create a timestamp signature (type 0x40) over the input signature.
+.RE
+.sp
 \fB\-u\fP, \fB\-\-userid\fP uid
 .RS 4
 Specify signing key(s) via uid/keyid/fingerprint.
@@ -865,6 +967,11 @@ Allow decryption of data without integrity protection.
 \fB\-\-authenticated\-output\fP
 .RS 4
 Hold decrypted output in memory until its integrity is verified (4 MiB limit).
+.RE
+.sp
+\fB\-\-unwrap\fP
+.RS 4
+Process only the outermost OpenPGP stream layer.
 .RE
 .sp
 \fB\-v\fP, \fB\-\-verify\fP
@@ -967,9 +1074,19 @@ Passphrase protecting a passphrase share.
 Write operation results to the specified file.
 .RE
 .sp
+\fB\-\-receipt\fP file
+.RS 4
+Write a signed operation receipt (JSON plus .sig) to file.
+.RE
+.sp
+\fB\-\-receipt\-key\fP key
+.RS 4
+Sign the operation receipt with the specified key.
+.RE
+.sp
 \fB\-\-numtries\fP num|unlimited
 .RS 4
-Number of password attempts, or \*(Aqunlimited\*(Aq.
+Number of password attempts, or \f(CRunlimited\fP.
 .RE
 .sp
 \fB\-\-s2k\-iterations\fP num
@@ -1017,6 +1134,16 @@ Override system\(cqs time.
 Override file name, stored inside of OpenPGP message.
 .RE
 .sp
+\fB\-\-for\-your\-eyes\-only\fP
+.RS 4
+Mark message as for your eyes only (store _CONSOLE as filename).
+.RE
+.sp
+\fB\-\-force\fP
+.RS 4
+Force operation (for example, writing a for\-your\-eyes\-only message to a file).
+.RE
+.sp
 \fB\-\-permissive\fP
 .RS 4
 Skip keys/signatures which fail to parse during keyring loading.
@@ -1024,7 +1151,7 @@ Skip keys/signatures which fail to parse during keyring loading.
 .sp
 \fB\-\-security\-profile\fP preset
 .RS 4
-Apply a post\-quantum security preset: classical, hybrid or pq\-only.
+Apply a named security policy preset: classical, hybrid, pq\-only, no\-pq, fips, or a \f(CR+\fP composition such as default+no\-pq.
 .RE
 .sp
 \fB\-\-policy\-file\fP file
@@ -1040,6 +1167,66 @@ Operation to explain with \-\-explain\-policy: sign, verify, encrypt, decrypt or
 \fB\-\-algorithm\fP alg
 .RS 4
 Algorithm to explain with \-\-explain\-policy.
+.RE
+.sp
+\fB\-\-key\-bits\fP bits
+.RS 4
+Subject key or digest size in bits for \-\-explain\-policy.
+.RE
+.sp
+\fB\-\-curve\fP name
+.RS 4
+Subject curve name for \-\-explain\-policy.
+.RE
+.sp
+\fB\-\-key\-version\fP ver
+.RS 4
+Subject key or packet version for \-\-explain\-policy (4 or 6).
+.RE
+.sp
+\fB\-\-strength\fP bits
+.RS 4
+Subject security strength in bits for \-\-explain\-policy.
+.RE
+.sp
+\fB\-\-pqc\-category\fP n
+.RS 4
+Subject post\-quantum NIST category for \-\-explain\-policy (0\-5).
+.RE
+.sp
+\fB\-\-usage\fP purpose
+.RS 4
+Subject hash use/purpose for \-\-explain\-policy.
+.RE
+.sp
+\fB\-\-key\-usage\fP usage
+.RS 4
+Subject key usage for \-\-explain\-policy.
+.RE
+.sp
+\fB\-\-integrity\fP mode
+.RS 4
+Subject integrity mode for \-\-explain\-policy: mdc, aead or none.
+.RE
+.sp
+\fB\-\-seipd\-version\fP ver
+.RS 4
+Subject SEIPD version for \-\-explain\-policy (1 or 2).
+.RE
+.sp
+\fB\-\-s2k\-type\fP type
+.RS 4
+Subject S2K type for \-\-explain\-policy.
+.RE
+.sp
+\fB\-\-subject\-s2k\-iterations\fP num
+.RS 4
+Subject S2K iteration count for \-\-explain\-policy.
+.RE
+.sp
+\fB\-\-subject\-created\fP time
+.RS 4
+Subject creation timestamp for \-\-explain\-policy.
 .RE
 .sp
 \fB\-\-allow\-old\-ciphers\fP
