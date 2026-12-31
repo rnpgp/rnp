@@ -372,9 +372,11 @@ def find_backend_prog(prog, botan_major, search_dirs):
             return found
     return None
 
-def rnp_genkey_rsa(userid, bits=3072, pswd=PASSWORD):
+def rnp_genkey_rsa(userid, bits=3072, pswd=PASSWORD, homedir=None):
+    if not homedir:
+        homedir = RNPDIR
     pipe = pswd_pipe(pswd)
-    ret, _, err = run_proc(RNPK, ['--numbits', str(bits), '--homedir', RNPDIR, '--pass-fd', str(pipe),
+    ret, _, err = run_proc(RNPK, ['--numbits', str(bits), '--homedir', homedir, '--pass-fd', str(pipe),
                                   '--notty', '--s2k-iterations', '50000', '--userid', userid, '--generate-key'])
     os.close(pipe)
     if ret != 0:
@@ -405,8 +407,10 @@ def rnp_params_insert_aead(params, pos, aead):
             params[pos + 1:pos + 1] = ['--aead-chunk-bits=' + str(aead[1])]
 
 def rnp_encrypt_file_ex(src, dst, recipients=None, passwords=None, aead=None, cipher=None,
-                        z=None, armor=False, s2k_iter=False, s2k_msec=False):
-    params = ['--homedir', RNPDIR, src, '--output', dst, '--allow-old-ciphers']
+                        z=None, armor=False, s2k_iter=False, s2k_msec=False, homedir=None):
+    if not homedir:
+        homedir = RNPDIR
+    params = ['--homedir', homedir, src, '--output', dst, '--allow-old-ciphers']
     # Recipients. None disables PK encryption, [] to use default key. Otherwise list of ids.
     if recipients != None:
         params[2:2] = ['--encrypt']
@@ -473,9 +477,11 @@ def rnp_decrypt_file(src, dst, password = PASSWORD, homedir = None):
     if ret != 0:
         raise_err('rnp decryption failed', out + err)
 
-def rnp_sign_file_ex(src, dst, signers, passwords, options = None):
+def rnp_sign_file_ex(src, dst, signers, passwords, options = None, homedir=None):
+    if not homedir:
+        homedir = RNPDIR
     pipe = pswd_pipe('\n'.join(passwords))
-    params = ['--homedir', RNPDIR, '--pass-fd', str(pipe), src]
+    params = ['--homedir', homedir, '--pass-fd', str(pipe), src]
     if dst: params += ['--output', dst]
     if 'cleartext' in options:
         params[4:4] = ['--clearsign']
@@ -493,10 +499,10 @@ def rnp_sign_file_ex(src, dst, signers, passwords, options = None):
         raise_err('rnp signing failed', err)
 
 
-def rnp_sign_file(src, dst, signers, passwords, armor=False):
+def rnp_sign_file(src, dst, signers, passwords, armor=False, homedir=None):
     options = []
     if armor: options += ['armor']
-    rnp_sign_file_ex(src, dst, signers, passwords, options)
+    rnp_sign_file_ex(src, dst, signers, passwords, options, homedir)
 
 
 def rnp_sign_detached(src, signers, passwords, armor=False):
@@ -509,8 +515,10 @@ def rnp_sign_cleartext(src, dst, signers, passwords):
     rnp_sign_file_ex(src, dst, signers, passwords, ['cleartext'])
 
 
-def rnp_verify_file(src, dst, signer=None):
-    params = ['--homedir', RNPDIR, '--verify-cat', src, '--output', dst]
+def rnp_verify_file(src, dst, signer=None, homedir=None):
+    if not homedir:
+        homedir = RNPDIR
+    params = ['--homedir', homedir, '--verify-cat', src, '--output', dst]
     ret, out, err = run_proc(RNP, params)
     if ret != 0:
         raise_err('rnp verification failed', err + out)
@@ -3947,10 +3955,15 @@ class Misc(unittest.TestCase):
         src, enc = reg_workfiles('lazysec', '.txt', '.pgp')
         with open(src, 'w+') as f:
             f.write('Encrypted and signed message')
-        rnp_encrypt_and_sign_file(src, enc, [KEY_ENCRYPT], [], [KEY_SIGN_GPG], [PASSWORD])
+        # Use RNPDIR2 so the test does not depend on the shared keyring left
+        # by earlier tests in the class.
+        rnp_genkey_rsa(KEY_ENCRYPT, homedir=RNPDIR2)
+        rnp_genkey_rsa(KEY_SIGN_GPG, homedir=RNPDIR2)
+        rnp_encrypt_and_sign_file(src, enc, [KEY_ENCRYPT], [], [KEY_SIGN_GPG], [PASSWORD],
+                                  homedir=RNPDIR2)
         # -v does not preload the secret keyring, but must decrypt the outer
         # layer by loading it on demand when the key provider asks for the key.
-        ret, out, err = run_proc(RNP, ['--homedir', RNPDIR, '--password', PASSWORD, '-v', enc])
+        ret, out, err = run_proc(RNP, ['--homedir', RNPDIR2, '--password', PASSWORD, '-v', enc])
         self.assertEqual(ret, 0, err)
         self.assertRegex(err, RE_RNP_GOOD_SIGNATURE)
         self.assertRegex(err, r'uid\s+signing@gpg')
@@ -7372,36 +7385,42 @@ class Encryption(unittest.TestCase):
         '''
         if not RNP_SM2:
             self.skipTest('SM2 is not supported or disabled')
-        clear_keyrings()
-        SM2_UID = 'sm2_generated@rnp'
-        # Generate an SM2 primary key with an SM2 encryption subkey (menu option 99)
-        ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--password', PASSWORD, '--notty',
-                                      '--userid', SM2_UID, '--generate-key', '--expert'], '99\n')
-        self.assertEqual(ret, 0, KEY_GEN_FAILED)
-        # Both the primary key and the subkey must be SM2 ones
-        ret, out, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--list-keys'])
-        self.assertEqual(ret, 0, KEY_LIST_FAILED)
-        self.assertRegex(out, r'(?s)2 keys found.*pub.*256/SM2.*' + SM2_UID +
-                         r'.*sub.*256/SM2.*')
-        # The SM2 key material is signed with the SM3 hash
-        params = ['--homedir', RNPDIR, '--list-packets', os.path.join(RNPDIR, PUBRING)]
-        ret, out, _ = run_proc(RNP, params)
-        self.assertEqual(ret, 0)
-        self.assertRegex(out, r'(?s)^.*public key algorithm: 99 \(SM2\).*')
-        self.assertRegex(out, r'(?s)^.*hash algorithm: 105 \(SM3\).*')
-        # Encrypt to the generated key and decrypt the message back
-        src, enc, dec = reg_workfiles('cleartext', '.txt', '.sm2', '.rnp')
-        random_text(src, 1000)
-        rnp_encrypt_file_ex(src, enc, [SM2_UID], None)
-        rnp_decrypt_file(enc, dec)
-        compare_files(src, dec, RNP_DATA_DIFFERS)
-        remove_files(enc, dec)
-        # Sign with the generated key and verify the signature
-        rnp_sign_file(src, enc, [SM2_UID], [PASSWORD])
-        rnp_verify_file(enc, dec, SM2_UID)
-        compare_files(src, dec, RNP_DATA_DIFFERS)
-        remove_files(src, enc, dec)
-        clear_keyrings()
+        rnpdir2 = RNPDIR + '2'
+        shutil.rmtree(rnpdir2, ignore_errors=True)
+        os.mkdir(rnpdir2, 0o700)
+        try:
+            SM2_UID = 'sm2_generated@rnp'
+            # Generate an SM2 primary key with an SM2 encryption subkey (menu option 99)
+            ret, _, err = run_proc(RNPK, ['--homedir', rnpdir2, '--password', PASSWORD,
+                                          '--notty', '--userid', SM2_UID,
+                                          '--generate-key', '--expert'], '99\n')
+            self.assertEqual(ret, 0, KEY_GEN_FAILED)
+            # Both the primary key and the subkey must be SM2 ones
+            ret, out, _ = run_proc(RNPK, ['--homedir', rnpdir2, '--list-keys'])
+            self.assertEqual(ret, 0, KEY_LIST_FAILED)
+            self.assertRegex(out, r'(?s)2 keys found.*pub.*256/SM2.*' + SM2_UID +
+                             r'.*sub.*256/SM2.*')
+            # The SM2 key material is signed with the SM3 hash
+            params = ['--homedir', rnpdir2, '--list-packets',
+                      os.path.join(rnpdir2, PUBRING)]
+            ret, out, _ = run_proc(RNP, params)
+            self.assertEqual(ret, 0)
+            self.assertRegex(out, r'(?s)^.*public key algorithm: 99 \(SM2\).*')
+            self.assertRegex(out, r'(?s)^.*hash algorithm: 105 \(SM3\).*')
+            # Encrypt to the generated key and decrypt the message back
+            src, enc, dec = reg_workfiles('cleartext', '.txt', '.sm2', '.rnp')
+            random_text(src, 1000)
+            rnp_encrypt_file_ex(src, enc, [SM2_UID], None, homedir=rnpdir2)
+            rnp_decrypt_file(enc, dec, homedir=rnpdir2)
+            compare_files(src, dec, RNP_DATA_DIFFERS)
+            remove_files(enc, dec)
+            # Sign with the generated key and verify the signature
+            rnp_sign_file(src, enc, [SM2_UID], [PASSWORD], homedir=rnpdir2)
+            rnp_verify_file(enc, dec, SM2_UID, homedir=rnpdir2)
+            compare_files(src, dec, RNP_DATA_DIFFERS)
+            remove_files(src, enc, dec)
+        finally:
+            shutil.rmtree(rnpdir2, ignore_errors=True)
 
     def test_sm4_encryption(self):
         '''
@@ -7973,7 +7992,7 @@ class SignDSA(Sign):
         Name-Email: {1}"""
 
     # {0} must be replaced by ID of the curve 1,2 or 3 (NIST-256,384,521)
-    RNP_GENERATE_DSA_PATTERN = "17\n{0}\n"
+    RNP_GENERATE_DSA_PATTERN = "17\n{0}\n{0}\n"
 
     @staticmethod
     def key_pfx(p): return "GnuPG_dsa_elgamal_%d_%d" % (p, p)
