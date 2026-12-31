@@ -1,7 +1,7 @@
 {
   "exit": 0,
   "stdout": [
-    "rfc4880: RSA 4096 primary (certify, sign) and RSA 4096 encryption subkey (aliases: default, compatibility)",
+    "rfc4880: RSA 4096 primary (certify, sign) and RSA 4096 encryption subkey (aliases: default, compatibility, librepgp, librepgp-compatibility, v5)",
     ""
   ],
   "stderr": []

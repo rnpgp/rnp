@@ -6,7 +6,7 @@
     "Backend: <BACKEND>",
     "Backend version: <BACKEND_VERSION>",
     "sopv interface version: 1.2",
-    "Targets: ~draft-dkg-openpgp-stateless-cli-16",
+    "Targets: draft-dkg-openpgp-stateless-cli-17",
     ""
   ],
   "stderr": []

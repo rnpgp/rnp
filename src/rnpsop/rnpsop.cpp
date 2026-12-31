@@ -106,6 +106,7 @@
 #include "cli/typed_options.h"
 #include "str-utils.h"
 #include "crypto/alg_registry.h"
+#include "key_capability_policy.hpp"
 #include "sec_profile_defs.hpp"
 
 /* The feature-indicator macros are emitted into rnp_export.h; accept both the
@@ -152,7 +153,7 @@ enum sop_err : int {
 static const char *PROGRAM_NAME = "rnpsop";
 /* highest version of the sopv interface which is covered completely */
 static const char *SOPV_VERSION = "1.2";
-static const char *SOP_SPEC = "~draft-dkg-openpgp-stateless-cli-16";
+static const char *SOP_SPEC = "draft-dkg-openpgp-stateless-cli-17";
 
 /* Resource limits for verification and decryption of untrusted messages (issue #2847).
  * Defaults come from rnp_resource_profile_init(); the RNPSOP_MAX_* environment variables
@@ -766,10 +767,26 @@ output_get_bytes(rnp_output_t out, std::vector<uint8_t> &data)
     return true;
 }
 
-/* Check that the data is a well-formed OpenPGP packet stream. */
+/* ---------- SOP packet stream classification ---------- */
+
+/*
+ * Shape of an OpenPGP packet stream as defined by draft
+ * draft-dkg-openpgp-stateless-cli-17 section 7 and section 11.4:
+ * SIGNATURES, CERTS, KEYS, CIPHERTEXT or INLINESIGNED.
+ */
+enum class SopStreamType {
+    Invalid = 0,
+    Signatures,
+    Certs,
+    Keys,
+    Ciphertext,
+    Inlinesigned,
+};
+
 static bool
-validate_openpgp_stream(const std::vector<uint8_t> &blob)
+dump_packet_tags(const std::vector<uint8_t> &blob, std::vector<int> &tags)
 {
+    tags.clear();
     if (blob.empty()) {
         return false;
     }
@@ -777,11 +794,178 @@ validate_openpgp_stream(const std::vector<uint8_t> &blob)
     if (rnp_input_from_memory(&in.in, blob.data(), blob.size(), true)) {
         return false;
     }
-    RnpOutput out;
-    if (rnp_output_to_null(&out.out)) {
+    char *       json = NULL;
+    rnp_result_t ret = rnp_dump_packets_to_json(in.in, 0, &json);
+    if (ret || !json) {
+        rnp_buffer_destroy(json);
         return false;
     }
-    return !rnp_dump_packets_to_output(in.in, out.out, 0);
+    bool ok = false;
+    try {
+        auto parsed = nlohmann::json::parse(json);
+        if (parsed.is_array()) {
+            ok = true;
+            for (const auto &item : parsed) {
+                if (!item.is_object() || !item.contains("header") ||
+                    !item["header"].is_object()) {
+                    ok = false;
+                    break;
+                }
+                const auto &header = item["header"];
+                if (!header.contains("tag") || !header["tag"].is_number_integer()) {
+                    ok = false;
+                    break;
+                }
+                tags.push_back(header["tag"].get<int>());
+            }
+        }
+    } catch (const std::exception &e) {
+        debug_msg("failed to parse packet dump: %s", e.what());
+        ok = false;
+    }
+    rnp_buffer_destroy(json);
+    if (!ok) {
+        tags.clear();
+    }
+    return ok;
+}
+
+static SopStreamType
+classify_packet_tags(const std::vector<int> &tags)
+{
+    if (tags.empty()) {
+        return SopStreamType::Invalid;
+    }
+    /* SIGNATURES: one or more Signature packets, nothing else. */
+    bool all_signatures = true;
+    for (int tag : tags) {
+        if (tag != 2) {
+            all_signatures = false;
+            break;
+        }
+    }
+    if (all_signatures) {
+        return SopStreamType::Signatures;
+    }
+    /* KEYS: Transferable Secret Keys start with a Secret-Key packet. */
+    if (tags[0] == 5) {
+        for (int tag : tags) {
+            switch (tag) {
+            case 5:  /* Secret-Key */
+            case 7:  /* Secret-Subkey */
+            case 14: /* Public-Subkey */
+            case 13: /* User ID */
+            case 17: /* User Attribute */
+            case 2:  /* Signature */
+                break;
+            default:
+                return SopStreamType::Invalid;
+            }
+        }
+        return SopStreamType::Keys;
+    }
+    /* CERTS: Transferable Public Keys start with a Public-Key packet. */
+    if (tags[0] == 6) {
+        for (int tag : tags) {
+            switch (tag) {
+            case 6:  /* Public-Key */
+            case 14: /* Public-Subkey */
+            case 13: /* User ID */
+            case 17: /* User Attribute */
+            case 2:  /* Signature */
+                break;
+            default:
+                return SopStreamType::Invalid;
+            }
+        }
+        return SopStreamType::Certs;
+    }
+    /* CIPHERTEXT: PKESKs and SKESKs followed by one encrypted data packet. */
+    {
+        const int last = tags[tags.size() - 1];
+        if ((last == 9) || (last == 18) || (last == 20)) {
+            bool ok = true;
+            for (size_t i = 0; (i + 1) < tags.size(); i++) {
+                if ((tags[i] != 1) && (tags[i] != 3)) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) {
+                return SopStreamType::Ciphertext;
+            }
+        }
+    }
+    /* INLINESIGNED: One-Pass Signature packets, one Literal Data packet,
+     * followed by the matching Signature packets. */
+    {
+        size_t ops = 0;
+        while ((ops < tags.size()) && (tags[ops] == 4)) {
+            ops++;
+        }
+        if (ops && ((ops + 1) < tags.size()) && (tags[ops] == 11) &&
+            ((tags.size() - ops - 1) == ops)) {
+            bool ok = true;
+            for (size_t i = ops + 1; i < tags.size(); i++) {
+                if (tags[i] != 2) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) {
+                return SopStreamType::Inlinesigned;
+            }
+        }
+    }
+    /* INLINESIGNED: a series of Signature packets followed by a Literal Data
+     * packet (a Signature-leading stream with another packet is inline-signed,
+     * not a detached SIGNATURES stream). */
+    if ((tags.size() >= 2) && (tags[tags.size() - 1] == 11)) {
+        bool ok = true;
+        for (size_t i = 0; (i + 1) < tags.size(); i++) {
+            if (tags[i] != 2) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok) {
+            return SopStreamType::Inlinesigned;
+        }
+    }
+    /* Compressed inline-signed messages are accepted as a single packet;
+     * RNP validates the contents after decompression. */
+    if ((tags.size() == 1) && (tags[0] == 8)) {
+        return SopStreamType::Inlinesigned;
+    }
+    return SopStreamType::Invalid;
+}
+
+static SopStreamType
+classify_sop_stream(const std::vector<uint8_t> &blob)
+{
+    std::vector<int> tags;
+    if (!dump_packet_tags(blob, tags)) {
+        return SopStreamType::Invalid;
+    }
+    return classify_packet_tags(tags);
+}
+
+static const char *
+armor_type_for_stream(SopStreamType type)
+{
+    switch (type) {
+    case SopStreamType::Signatures:
+        return "signature";
+    case SopStreamType::Certs:
+        return "public key";
+    case SopStreamType::Keys:
+        return "secret key";
+    case SopStreamType::Ciphertext:
+    case SopStreamType::Inlinesigned:
+        return "message";
+    default:
+        return NULL;
+    }
 }
 
 static bool
@@ -1250,9 +1434,10 @@ signer_in_authorities(rnp_signature_handle_t          sig,
 }
 
 /*
- * Import Transferable Secret Keys (or certificates) for
- * extract-cert. Returns the list of primary key fingerprints
- * found in the imported material.
+ * Import Transferable Secret Keys (KEYS, section 7.3 of the draft). Returns
+ * the list of primary key fingerprints found in the imported material. Every
+ * key in the input must be a Transferable Secret Key; mixed public and secret
+ * material is rejected with BAD_DATA.
  */
 static int
 import_keys(rnp_ffi_t                   ffi,
@@ -1270,7 +1455,7 @@ import_keys(rnp_ffi_t                   ffi,
         return SOP_BAD_DATA;
     }
     if (results) {
-        bool have_keys = false, have_secret = false;
+        bool have_secret = false;
         try {
             auto parsed = nlohmann::json::parse(results);
             if (parsed.is_object() && parsed.contains("keys") && parsed["keys"].is_array()) {
@@ -1279,11 +1464,8 @@ import_keys(rnp_ffi_t                   ffi,
                         !item["fingerprint"].is_string()) {
                         continue;
                     }
-                    have_keys = true;
-                    if (item.contains("secret") && item["secret"].is_string() &&
-                        item["secret"].get<std::string>() != "none") {
-                        have_secret = true;
-                    }
+                    bool has_secret = item.contains("secret") && item["secret"].is_string() &&
+                                      (item["secret"].get<std::string>() != "none");
                     std::string fpr = item["fingerprint"].get<std::string>();
                     RnpKey      key;
                     if (rnp_locate_key(ffi, "fingerprint", fpr.c_str(), &key.key)) {
@@ -1291,10 +1473,16 @@ import_keys(rnp_ffi_t                   ffi,
                     }
                     bool is_sub = false;
                     if (!key.key || rnp_key_is_sub(key.key, &is_sub) || is_sub) {
-                        /* skip subkeys : their public packets are exported
-                         * together with the primary key */
+                        /* skip subkeys : their packets are exported together
+                         * with the primary key */
                         continue;
                     }
+                    if (!has_secret) {
+                        warn_msg("KEYS input contains a key without secret key material");
+                        rnp_buffer_destroy(results);
+                        return SOP_BAD_DATA;
+                    }
+                    have_secret = true;
                     primary_fprs.push_back(fpr);
                 }
             }
@@ -1304,7 +1492,7 @@ import_keys(rnp_ffi_t                   ffi,
             return SOP_UNSPECIFIED_FAILURE;
         }
         rnp_buffer_destroy(results);
-        if (!have_keys || !have_secret) {
+        if (!have_secret) {
             /* KEYS input must contain Transferable Secret Keys, see
              * section 7.3 of the draft */
             warn_msg("no secret key material found in KEYS input");
@@ -1323,14 +1511,116 @@ struct Verification {
     std::string primary_fpr;
 };
 
+/* ---------- draft 13.2 strong-algorithm verification policy ---------- */
+
+/*
+ * Prohibit the weak hashes regardless of the historical-time rules of the
+ * default profile, matching the policy libsopv installs. Applying the rules
+ * to the context makes RNP reject weak signature hashes and weak binding or
+ * self signatures while validating the signer's certificate.
+ */
+static bool
+configure_verification_policy(rnp_ffi_t ffi)
+{
+    static const char *const weak_hashes[] = {"MD5", "SHA1", "RIPEMD160"};
+    for (auto hash : weak_hashes) {
+        if (rnp_add_security_rule(ffi,
+                                  RNP_FEATURE_HASH_ALG,
+                                  hash,
+                                  RNP_SECURITY_OVERRIDE | RNP_SECURITY_VERIFY_KEY |
+                                    RNP_SECURITY_VERIFY_DATA,
+                                  0,
+                                  RNP_SECURITY_PROHIBITED)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool
+key_algorithm_strong(rnp_key_handle_t key)
+{
+    if (!key) {
+        return false;
+    }
+    char *alg = NULL;
+    if (rnp_key_get_alg(key, &alg) || !alg) {
+        rnp_buffer_destroy(alg);
+        return false;
+    }
+    bool bits_checked = rnp::str_case_eq(alg, "RSA") || rnp::str_case_eq(alg, "DSA") ||
+                        rnp::str_case_eq(alg, "ELGAMAL");
+    rnp_buffer_destroy(alg);
+    if (!bits_checked) {
+        return true;
+    }
+    uint32_t bits = 0;
+    if (rnp_key_get_bits(key, &bits)) {
+        return false;
+    }
+    return bits == 0 || bits >= 2048;
+}
+
+/* A soft revocation only disqualifies signatures made after the revocation;
+ * a hard revocation disqualifies all of them. */
+static bool
+key_revocation_allows(rnp_key_handle_t key, uint32_t create)
+{
+    bool revoked = false;
+    if (rnp_key_is_revoked(key, &revoked) || !revoked) {
+        return true;
+    }
+    bool superseded = false;
+    bool retired = false;
+    if (rnp_key_is_superseded(key, &superseded) || rnp_key_is_retired(key, &retired)) {
+        return false;
+    }
+    if (!superseded && !retired) {
+        return false;
+    }
+    rnp_signature_handle_t rsig = NULL;
+    if (rnp_key_get_revocation_signature(key, &rsig) || !rsig) {
+        return false;
+    }
+    uint32_t rtime = 0;
+    bool     ok = !rnp_signature_get_creation(rsig, &rtime);
+    rnp_signature_handle_destroy(rsig);
+    return ok && (create < rtime);
+}
+
+static bool
+key_chain_allowed(rnp_ffi_t ffi, rnp_key_handle_t key, uint32_t create)
+{
+    if (!key_revocation_allows(key, create) || !key_algorithm_strong(key)) {
+        return false;
+    }
+    bool is_sub = false;
+    if (rnp_key_is_sub(key, &is_sub) || !is_sub) {
+        return true;
+    }
+    char *pfpr = NULL;
+    if (rnp_key_get_primary_fprint(key, &pfpr) || !pfpr) {
+        rnp_buffer_destroy(pfpr);
+        return false;
+    }
+    RnpKey primary;
+    bool   located = !rnp_locate_key(ffi, "fingerprint", pfpr, &primary.key) && primary.key;
+    rnp_buffer_destroy(pfpr);
+    if (!located) {
+        return false;
+    }
+    return key_revocation_allows(primary.key, create) && key_algorithm_strong(primary.key);
+}
+
 /*
  * Walk the signatures of a finished verification operation, keeping the
- * ones which satisfy the requirements of section 13.1 of the draft:
- * valid, made by a known signing-capable key, of type 0x00 or 0x01, and
- * created within the requested time window.
+ * ones which satisfy the requirements of section 13.2 of the draft:
+ * valid, made by a known signing-capable key with strong algorithms,
+ * of type 0x00 or 0x01, and created within the requested time window.
  */
 static void
 collect_verifications(rnp_op_verify_t            op,
+                      rnp_ffi_t                  ffi,
                       uint64_t                   not_before,
                       bool                       has_not_before,
                       uint64_t                   not_after,
@@ -1379,12 +1669,29 @@ collect_verifications(rnp_op_verify_t            op,
             continue;
         }
         rnp_buffer_destroy(type);
+        char *halg = NULL;
+        if (rnp_signature_get_hash_alg(handle.sig, &halg) || !halg) {
+            rnp_buffer_destroy(halg);
+            continue;
+        }
+        bool weak_hash = rnp::str_case_eq(halg, "MD5") || rnp::str_case_eq(halg, "SHA1") ||
+                         rnp::str_case_eq(halg, "RIPEMD160");
+        rnp_buffer_destroy(halg);
+        if (weak_hash) {
+            debug_msg("ignoring signature made with a weak hash algorithm");
+            continue;
+        }
         RnpKey key;
         if (rnp_op_verify_signature_get_key(sig, &key.key)) {
             continue;
         }
+        if (!key.key || !key_chain_allowed(ffi, key.key, create)) {
+            debug_msg("ignoring signature made by a weak or revoked key");
+            continue;
+        }
         char *fpr = NULL;
-        if (!key.key || rnp_key_get_fprint(key.key, &fpr) || !fpr) {
+        if (rnp_key_get_fprint(key.key, &fpr) || !fpr) {
+            rnp_buffer_destroy(fpr);
             continue;
         }
         std::string key_fpr(fpr);
@@ -2361,15 +2668,115 @@ signature_hash_is_weak(rnp_signature_handle_t sig)
     return weak;
 }
 
+/*
+ * Whether a self-signature advertises capabilities that update-key must
+ * remove (draft section 5.2.5): weak or deprecated algorithm preferences,
+ * unknown or deprecated Features bits, and unknown/deprecated AEAD choices.
+ * The predicate matches the library's update path (key_capability_policy.hpp).
+ */
 static bool
-key_sigs_have_weak_hash(rnp_key_handle_t key, bool subkey, const std::string &primary_fpr)
+signature_capabilities_need_cleanup(rnp_signature_handle_t sig)
+{
+    size_t count = 0;
+    if (!sig || rnp_signature_subpacket_count(sig, &count)) {
+        return false;
+    }
+    for (size_t i = 0; i < count; i++) {
+        rnp_sig_subpacket_t subpkt = NULL;
+        if (rnp_signature_subpacket_at(sig, i, &subpkt) || !subpkt) {
+            continue;
+        }
+        uint8_t type = 0;
+        bool    hashed = false;
+        bool    critical = false;
+        if (rnp_signature_subpacket_info(subpkt, &type, &hashed, &critical)) {
+            rnp_signature_subpacket_destroy(subpkt);
+            continue;
+        }
+        (void) hashed;
+        (void) critical;
+        uint8_t *data = NULL;
+        size_t   len = 0;
+        bool     has_data = !rnp_signature_subpacket_data(subpkt, &data, &len);
+        bool     bad = false;
+        switch (type) {
+        case 30: { /* Features */
+            const uint8_t features = (has_data && len) ? data[0] : 0;
+            const uint8_t mask = rnp::key_capability::supported_features_mask();
+            bad = (features & static_cast<uint8_t>(~mask)) != 0;
+            break;
+        }
+        case 11: /* Preferred symmetric algorithms */
+        case 21: /* Preferred hash algorithms */
+        case 22: /* Preferred compression algorithms */
+        case 34: /* Preferred AEAD algorithms (legacy) */
+            if (has_data) {
+                for (size_t j = 0; j < len; j++) {
+                    bool ok = false;
+                    if (type == 11) {
+                        ok = rnp::key_capability::algorithm_supported(
+                          rnp::registry::AlgType::SymmetricCipher, data[j]);
+                    } else if (type == 21) {
+                        ok = rnp::key_capability::algorithm_supported(
+                          rnp::registry::AlgType::Hash, data[j]);
+                    } else if (type == 22) {
+                        ok = rnp::key_capability::compression_algorithm_supported(data[j]);
+                    } else {
+                        ok = rnp::key_capability::aead_algorithm_supported(data[j]);
+                    }
+                    if (!ok) {
+                        bad = true;
+                        break;
+                    }
+                }
+            }
+            break;
+        case 39: /* Preferred AEAD Ciphersuites (RFC 9580) */
+#if defined(ENABLE_CRYPTO_REFRESH)
+            if (has_data) {
+                if (len % 2) {
+                    bad = true;
+                } else {
+                    for (size_t j = 0; j + 1 < len; j += 2) {
+                        if (!rnp::key_capability::algorithm_supported(
+                              rnp::registry::AlgType::SymmetricCipher, data[j]) ||
+                            !rnp::key_capability::aead_algorithm_supported(data[j + 1])) {
+                            bad = true;
+                            break;
+                        }
+                    }
+                }
+            }
+#endif
+            break;
+        default:
+            break;
+        }
+        if (data) {
+            rnp_buffer_destroy(data);
+        }
+        rnp_signature_subpacket_destroy(subpkt);
+        if (bad) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Evaluate pred() on the most recent self-signature of the requested type. */
+template <typename Pred>
+static bool
+key_latest_selfsig_matches(rnp_key_handle_t   key,
+                           bool               subkey,
+                           const std::string &primary_fpr,
+                           Pred               pred)
 {
     size_t count = 0;
     if (rnp_key_get_signature_count(key, &count)) {
         return false;
     }
     uint32_t latest = 0;
-    bool     latest_weak = false;
+    bool     latest_match = false;
     for (size_t i = 0; i < count; i++) {
         RnpSigHandle sig;
         if (rnp_key_get_signature_at(key, i, &sig.sig) || !sig.sig) {
@@ -2391,6 +2798,7 @@ key_sigs_have_weak_hash(rnp_key_handle_t key, bool subkey, const std::string &pr
         }
         char *fpr = NULL;
         if (rnp_key_get_fprint(signer.key, &fpr) || !fpr) {
+            rnp_buffer_destroy(fpr);
             continue;
         }
         bool is_self = rnp::str_case_eq(fpr, primary_fpr.c_str());
@@ -2404,14 +2812,31 @@ key_sigs_have_weak_hash(rnp_key_handle_t key, bool subkey, const std::string &pr
         }
         if (creation >= latest) {
             latest = creation;
-            latest_weak = signature_hash_is_weak(sig.sig);
+            latest_match = pred(sig.sig);
         }
     }
-    return latest_weak;
+    return latest_match;
 }
 
 static bool
-uid_selfsigs_have_weak_hash(rnp_key_handle_t primary, const std::string &primary_fpr)
+key_sigs_have_weak_hash(rnp_key_handle_t key, bool subkey, const std::string &primary_fpr)
+{
+    return key_latest_selfsig_matches(key, subkey, primary_fpr, signature_hash_is_weak);
+}
+
+static bool
+key_sigs_need_capability_cleanup(rnp_key_handle_t   key,
+                                 bool               subkey,
+                                 const std::string &primary_fpr)
+{
+    return key_latest_selfsig_matches(
+      key, subkey, primary_fpr, signature_capabilities_need_cleanup);
+}
+
+/* Evaluate pred() on the most recent self-certification of each User ID. */
+template <typename Pred>
+static bool
+uid_selfsigs_match(rnp_key_handle_t primary, const std::string &primary_fpr, Pred pred)
 {
     size_t count = 0;
     if (rnp_key_get_uid_count(primary, &count)) {
@@ -2424,7 +2849,7 @@ uid_selfsigs_have_weak_hash(rnp_key_handle_t primary, const std::string &primary
         }
         size_t   sigcount = 0;
         uint32_t latest = 0;
-        bool     latest_weak = false;
+        bool     latest_match = false;
         if (!rnp_uid_get_signature_count(uid, &sigcount)) {
             for (size_t j = 0; j < sigcount; j++) {
                 RnpSigHandle sig;
@@ -2446,6 +2871,9 @@ uid_selfsigs_have_weak_hash(rnp_key_handle_t primary, const std::string &primary
                 }
                 char *fpr = NULL;
                 if (rnp_key_get_fprint(signer.key, &fpr) || !fpr) {
+                    if (fpr) {
+                        rnp_buffer_destroy(fpr);
+                    }
                     continue;
                 }
                 bool is_self = rnp::str_case_eq(fpr, primary_fpr.c_str());
@@ -2459,16 +2887,28 @@ uid_selfsigs_have_weak_hash(rnp_key_handle_t primary, const std::string &primary
                 }
                 if (creation >= latest) {
                     latest = creation;
-                    latest_weak = signature_hash_is_weak(sig.sig);
+                    latest_match = pred(sig.sig);
                 }
             }
         }
         rnp_uid_handle_destroy(uid);
-        if (latest_weak) {
+        if (latest_match) {
             return true;
         }
     }
     return false;
+}
+
+static bool
+uid_selfsigs_have_weak_hash(rnp_key_handle_t primary, const std::string &primary_fpr)
+{
+    return uid_selfsigs_match(primary, primary_fpr, signature_hash_is_weak);
+}
+
+static bool
+uid_selfsigs_need_capability_cleanup(rnp_key_handle_t primary, const std::string &primary_fpr)
+{
+    return uid_selfsigs_match(primary, primary_fpr, signature_capabilities_need_cleanup);
 }
 
 static bool
@@ -2723,6 +3163,15 @@ handle_sop_option(cli::SopOptions &opts, uint64_t subcommand, const cli::ParsedO
                 return SOP_UNSPECIFIED_FAILURE;
             }
             opts.has_password = true;
+            return SOP_OK;
+        }
+        if (subcommand == cli::SOP_CMD_ENCRYPT) {
+            std::string pw;
+            int         err = read_encrypt_password_option(parsed.value, pw);
+            if (err != SOP_OK) {
+                return err;
+            }
+            opts.key_passwords.push_back(pw);
             return SOP_OK;
         }
         return read_password_option(parsed.value, opts.key_passwords);
@@ -3064,22 +3513,26 @@ apply_profile_rules(rnp_ffi_t ffi, const rnp::BuiltinProfileSpec &profile)
 static int
 cmd_list_profiles(int argc, char **argv)
 {
-    /* skip the universal --debug option */
-    int first = 2;
-    while ((first < argc) && (strcmp(argv[first], "--debug") == 0)) {
-        first++;
+    /* --debug is a universal option and may appear anywhere in the invocation */
+    std::vector<std::string> positionals;
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--debug") == 0) {
+            g_debug = true;
+            continue;
+        }
+        positionals.emplace_back(argv[i]);
     }
-    if (first >= argc) {
+    if (positionals.empty()) {
         warn_msg("list-profiles requires a subcommand argument");
         return SOP_MISSING_ARG;
     }
-    if ((first + 1) < argc) {
-        warn_msg("unsupported option '%s'", argv[first + 1]);
+    if (positionals.size() > 1) {
+        warn_msg("unsupported option '%s'", positionals[1].c_str());
         return SOP_UNSUPPORTED_OPTION;
     }
-    std::string sub = argv[first];
+    const std::string &sub = positionals[0];
     if (!is_known_subcommand(sub)) {
-        warn_msg("unsupported subcommand '%s'", argv[first]);
+        warn_msg("unsupported subcommand '%s'", sub.c_str());
         return SOP_UNSUPPORTED_SUBCOMMAND;
     }
     size_t                         count = 0;
@@ -3112,7 +3565,7 @@ cmd_list_profiles(int argc, char **argv)
         return SOP_OK;
     }
     /* the other rnpsop subcommands do not accept a --profile option */
-    warn_msg("subcommand '%s' does not accept a --profile option", argv[first]);
+    warn_msg("subcommand '%s' does not accept a --profile option", sub.c_str());
     return SOP_UNSUPPORTED_PROFILE;
 }
 
@@ -3123,6 +3576,9 @@ setup_cert_ffi(const std::vector<std::string> &      cert_args,
                std::vector<std::unique_ptr<RnpFfi>> &cert_ffis)
 {
     blobs.resize(cert_args.size());
+    if (!configure_verification_policy(ffi.get())) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
     for (size_t i = 0; i < cert_args.size(); i++) {
         int err = read_input(cert_args[i], blobs[i]);
         if (err != SOP_OK) {
@@ -3135,6 +3591,9 @@ setup_cert_ffi(const std::vector<std::string> &      cert_args,
         /* key store per CERTS argument, used for the "signers" output */
         cert_ffis[i] = std::unique_ptr<RnpFfi>(new RnpFfi());
         if (!cert_ffis[i]->ok()) {
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+        if (!configure_verification_policy(cert_ffis[i]->get())) {
             return SOP_UNSPECIFIED_FAILURE;
         }
         err = import_certs(cert_ffis[i]->get(), blobs[i]);
@@ -3219,13 +3678,15 @@ cmd_armor(int argc, char **argv)
         if (!output_get_bytes(out.out, bin)) {
             return SOP_UNSPECIFIED_FAILURE;
         }
-        if (!validate_openpgp_stream(bin)) {
+        if (classify_sop_stream(bin) == SopStreamType::Invalid) {
             warn_msg("invalid OpenPGP data");
             return SOP_BAD_DATA;
         }
         return write_stdout(blob);
     }
-    if (!validate_openpgp_stream(blob)) {
+    SopStreamType stream_type = classify_sop_stream(blob);
+    const char *  armor_type = armor_type_for_stream(stream_type);
+    if (!armor_type) {
         warn_msg("invalid OpenPGP data");
         return SOP_BAD_DATA;
     }
@@ -3235,7 +3696,7 @@ cmd_armor(int argc, char **argv)
         rnp_output_to_memory(&out.out, 0)) {
         return SOP_UNSPECIFIED_FAILURE;
     }
-    if (rnp_enarmor(in.in, out.out, NULL)) {
+    if (rnp_enarmor(in.in, out.out, armor_type)) {
         warn_msg("failed to ASCII-armor the input");
         return SOP_BAD_DATA;
     }
@@ -3270,7 +3731,7 @@ cmd_dearmor(int argc, char **argv)
         return err;
     }
     if (!starts_with_armor_header(blob) || is_cleartext_signed(blob)) {
-        if (!validate_openpgp_stream(blob)) {
+        if (classify_sop_stream(blob) == SopStreamType::Invalid) {
             warn_msg("invalid OpenPGP data");
             return SOP_BAD_DATA;
         }
@@ -3290,7 +3751,7 @@ cmd_dearmor(int argc, char **argv)
     if (!output_get_bytes(out.out, bin)) {
         return SOP_UNSPECIFIED_FAILURE;
     }
-    if (!validate_openpgp_stream(bin)) {
+    if (classify_sop_stream(bin) == SopStreamType::Invalid) {
         warn_msg("invalid OpenPGP data");
         return SOP_BAD_DATA;
     }
@@ -3720,8 +4181,16 @@ cmd_encrypt(int argc, char **argv)
     if (encrypt_profile && (apply_profile_rules(ffi.get(), *encrypt_profile) != SOP_OK)) {
         return SOP_UNSPECIFIED_FAILURE;
     }
-    if (encrypt_profile && ((encrypt_profile->id == rnp::BuiltinProfile::Rfc4880) ||
-                            (encrypt_profile->id == rnp::BuiltinProfile::LibrePgp))) {
+    /* The default and compatibility encrypt profiles accept RSA key transport,
+     * which the default library policy disables for new encryption. This keeps
+     * the default generate-key output (RSA) usable with the default encrypt
+     * profile as required by draft section 5.2.1. ElGamal stays available only
+     * under the explicit compatibility profile. */
+    const bool default_encrypt =
+      !encrypt_profile || (encrypt_profile->id == rnp::BuiltinProfile::Default);
+    const bool compat_encrypt =
+      encrypt_profile && (encrypt_profile->id == rnp::BuiltinProfile::Rfc4880);
+    if (default_encrypt || compat_encrypt) {
         size_t fips_enabled = 0;
         if (rnp_is_fips_mode_enabled(ffi.get(), &fips_enabled) ||
             rnp_add_security_rule(ffi.get(),
@@ -3733,7 +4202,7 @@ cmd_encrypt(int argc, char **argv)
             return SOP_UNSPECIFIED_FAILURE;
         }
         /* ElGamal remains disabled in FIPS builds even under the compatibility profile. */
-        if (!fips_enabled &&
+        if (compat_encrypt && !fips_enabled &&
             rnp_add_security_rule(ffi.get(),
                                   RNP_FEATURE_PK_ALG,
                                   "ELGAMAL",
@@ -4099,6 +4568,10 @@ cmd_decrypt(int argc, char **argv)
         warn_msg("invalid CIPHERTEXT input");
         return SOP_BAD_DATA;
     }
+    if (classify_sop_stream(ciphertext) != SopStreamType::Ciphertext) {
+        warn_msg("input is not a CIPHERTEXT message");
+        return SOP_BAD_DATA;
+    }
 
     struct SessionKey {
         std::string          cipher;
@@ -4259,6 +4732,7 @@ cmd_decrypt(int argc, char **argv)
             }
             if (want_verify) {
                 collect_verifications(op,
+                                      ffi.get(),
                                       verify_not_before,
                                       has_verify_not_before,
                                       verify_not_after,
@@ -4527,6 +5001,56 @@ done:
 #endif
 }
 
+/*
+ * Legacy (version 4, non-generate-profile) key generation without USERIDs.
+ * The library supplies its default User ID for version 4 primary keys, so the
+ * generated key still carries the self-certification needed by RNP.
+ */
+static int
+generate_v4_key_without_userid(rnp_ffi_t                      ffi,
+                               const rnp::BuiltinProfileSpec &profile,
+                               bool                           signing_only,
+                               bool                           has_password,
+                               const std::string &            password,
+                               RnpKey &                       primary)
+{
+    rnp_op_generate_t op = NULL;
+    rnp_op_generate_t subop = NULL;
+    int               err = SOP_UNSPECIFIED_FAILURE;
+    if (rnp_op_generate_create(&op, ffi, profile.generate_primary) ||
+        (profile.generate_primary_bits &&
+         rnp_op_generate_set_bits(op, profile.generate_primary_bits)) ||
+        rnp_op_generate_add_usage(op, "sign") || rnp_op_generate_add_usage(op, "certify") ||
+        rnp_op_generate_execute(op) || rnp_op_generate_get_key(op, &primary.key) ||
+        !primary.key) {
+        warn_msg("key generation failed");
+        goto done;
+    }
+    if (!signing_only && profile.generate_subkey) {
+        if (rnp_op_generate_subkey_create(&subop, ffi, primary.key, profile.generate_subkey) ||
+            (profile.generate_subkey_bits &&
+             rnp_op_generate_set_bits(subop, profile.generate_subkey_bits)) ||
+            (has_password &&
+             rnp_op_generate_set_protection_password(subop, password.c_str())) ||
+            rnp_op_generate_add_usage(subop, "encrypt") || rnp_op_generate_execute(subop)) {
+            warn_msg("key generation failed");
+            goto done;
+        }
+    }
+    if (has_password && rnp_key_protect(primary.key, password.c_str(), NULL, NULL, NULL, 0)) {
+        warn_msg("failed to protect the generated key");
+        goto done;
+    }
+    err = SOP_OK;
+done:
+    if ((err != SOP_OK) && primary.key) {
+        rnp_key_remove(primary.key, RNP_KEY_REMOVE_PUBLIC | RNP_KEY_REMOVE_SECRET);
+    }
+    rnp_op_generate_destroy(op);
+    rnp_op_generate_destroy(subop);
+    return err;
+}
+
 static int
 cmd_generate_key(int argc, char **argv)
 {
@@ -4560,10 +5084,6 @@ cmd_generate_key(int argc, char **argv)
             return SOP_EXPECTED_TEXT;
         }
     }
-    if (userids.empty() && gen_profile->generate_requires_userid) {
-        warn_msg("generate-key requires at least one USERID");
-        return SOP_BAD_DATA;
-    }
     RnpFfi ffi;
     if (!ffi.ok()) {
         return SOP_UNSPECIFIED_FAILURE;
@@ -4573,35 +5093,43 @@ cmd_generate_key(int argc, char **argv)
     }
     RnpKey primary;
     if (!gen_profile->generate_v6 && !gen_profile->generate_extra_subkey) {
-        rnp_result_t ret =
-          rnp_generate_key_ex(ffi.get(),
-                              gen_profile->generate_primary,
-                              signing_only ? NULL : gen_profile->generate_subkey,
-                              gen_profile->generate_primary_bits,
-                              gen_profile->generate_subkey_bits,
-                              NULL,
-                              NULL,
-                              userids[0].c_str(),
-                              has_password ? password.c_str() : NULL,
-                              &primary.key);
-        if (ret || !primary.key) {
-            warn_msg("key generation failed: %s", rnp_result_to_string(ret));
-            return SOP_UNSPECIFIED_FAILURE;
-        }
-        if (userids.size() > 1) {
-            if (has_password && rnp_key_unlock(primary.key, password.c_str())) {
-                warn_msg("failed to unlock the generated key");
+        if (userids.empty()) {
+            int gen_err = generate_v4_key_without_userid(
+              ffi.get(), *gen_profile, signing_only, has_password, password, primary);
+            if (gen_err != SOP_OK) {
+                return gen_err;
+            }
+        } else {
+            rnp_result_t ret =
+              rnp_generate_key_ex(ffi.get(),
+                                  gen_profile->generate_primary,
+                                  signing_only ? NULL : gen_profile->generate_subkey,
+                                  gen_profile->generate_primary_bits,
+                                  gen_profile->generate_subkey_bits,
+                                  NULL,
+                                  NULL,
+                                  userids[0].c_str(),
+                                  has_password ? password.c_str() : NULL,
+                                  &primary.key);
+            if (ret || !primary.key) {
+                warn_msg("key generation failed: %s", rnp_result_to_string(ret));
                 return SOP_UNSPECIFIED_FAILURE;
             }
-            for (size_t i = 1; i < userids.size(); i++) {
-                if (rnp_key_add_uid(primary.key,
-                                    userids[i].c_str(),
-                                    NULL,
-                                    0,
-                                    RNP_KEY_USAGE_CERTIFY | RNP_KEY_USAGE_SIGN,
-                                    false)) {
-                    warn_msg("failed to add userid '%s'", userids[i].c_str());
-                    return SOP_BAD_DATA;
+            if (userids.size() > 1) {
+                if (has_password && rnp_key_unlock(primary.key, password.c_str())) {
+                    warn_msg("failed to unlock the generated key");
+                    return SOP_UNSPECIFIED_FAILURE;
+                }
+                for (size_t i = 1; i < userids.size(); i++) {
+                    if (rnp_key_add_uid(primary.key,
+                                        userids[i].c_str(),
+                                        NULL,
+                                        0,
+                                        RNP_KEY_USAGE_CERTIFY | RNP_KEY_USAGE_SIGN,
+                                        false)) {
+                        warn_msg("failed to add userid '%s'", userids[i].c_str());
+                        return SOP_BAD_DATA;
+                    }
                 }
             }
         }
@@ -5192,16 +5720,20 @@ cmd_update_key(int argc, char **argv)
 
         bool primary_weak = key_sigs_have_weak_hash(primary.key, false, fpr) ||
                             uid_selfsigs_have_weak_hash(primary.key, fpr);
+        bool primary_caps = key_sigs_need_capability_cleanup(primary.key, false, fpr) ||
+                            uid_selfsigs_need_capability_cleanup(primary.key, fpr);
         uint32_t primary_new_exp = 0;
         bool     primary_exp = key_expiration_needs_renewal(primary.key, primary_new_exp);
         std::vector<bool>     sub_exp(subkeys.size(), false);
         std::vector<uint32_t> sub_new_exp(subkeys.size(), 0);
         std::vector<bool>     sub_weak(subkeys.size(), false);
-        bool                  any = primary_weak || primary_exp;
+        std::vector<bool>     sub_caps(subkeys.size(), false);
+        bool                  any = primary_weak || primary_caps || primary_exp;
         for (size_t i = 0; i < subkeys.size(); i++) {
             sub_exp[i] = key_expiration_needs_renewal(subkeys[i]->key, sub_new_exp[i]);
             sub_weak[i] = key_sigs_have_weak_hash(subkeys[i]->key, true, fpr);
-            any = any || sub_exp[i] || sub_weak[i];
+            sub_caps[i] = key_sigs_need_capability_cleanup(subkeys[i]->key, true, fpr);
+            any = any || sub_exp[i] || sub_weak[i] || sub_caps[i];
         }
 
         if (any) {
@@ -5215,7 +5747,7 @@ cmd_update_key(int argc, char **argv)
                 return SOP_KEY_IS_PROTECTED;
             }
             for (size_t i = 0; i < subkeys.size(); i++) {
-                if (!sub_exp[i] && !sub_weak[i]) {
+                if (!sub_exp[i] && !sub_weak[i] && !sub_caps[i]) {
                     continue;
                 }
                 bool sub_locked = false;
@@ -5230,7 +5762,7 @@ cmd_update_key(int argc, char **argv)
                     }
                 }
             }
-            if (primary_exp || primary_weak) {
+            if (primary_exp || primary_weak || primary_caps) {
                 uint32_t val =
                   primary_exp ? primary_new_exp : key_current_expiration(primary.key);
                 rnp_result_t ret = rnp_key_set_expiration(primary.key, val);
@@ -5244,7 +5776,7 @@ cmd_update_key(int argc, char **argv)
                 }
             }
             for (size_t i = 0; i < subkeys.size(); i++) {
-                if (!sub_exp[i] && !sub_weak[i]) {
+                if (!sub_exp[i] && !sub_weak[i] && !sub_caps[i]) {
                     continue;
                 }
                 uint32_t val =
@@ -5515,7 +6047,7 @@ cmd_verify(int argc, char **argv)
     }
     std::vector<Verification> verifications;
     collect_verifications(
-      op, not_before, has_not_before, not_after, has_not_after, verifications);
+      op, ffi.get(), not_before, has_not_before, not_after, has_not_after, verifications);
     rnp_op_verify_destroy(op);
     if (opts.has_receipt && (err != SOP_OK)) {
         return err;
@@ -5635,7 +6167,7 @@ cmd_inline_verify(int argc, char **argv)
     }
     std::vector<Verification> verifications;
     collect_verifications(
-      op, not_before, has_not_before, not_after, has_not_after, verifications);
+      op, ffi.get(), not_before, has_not_before, not_after, has_not_after, verifications);
     rnp_op_verify_destroy(op);
     if (opts.has_receipt && (err != SOP_OK)) {
         return err;
@@ -6083,6 +6615,32 @@ rnpsop_main(int argc, char **argv)
     if (argc < 2) {
         print_usage(stderr);
         return cli::map_exit_code(cli::App::Rnpsop, cli::CliStatus::NoArguments);
+    }
+    /* --debug is a universal option and may precede the subcommand. Move any
+     * leading occurrences after the subcommand so the shared parser sees
+     * them as options of that subcommand. */
+    std::vector<char *> args;
+    args.reserve(static_cast<size_t>(argc) + 1);
+    int first = 1;
+    while ((first < argc) && (strcmp(argv[first], "--debug") == 0)) {
+        first++;
+    }
+    if (first >= argc) {
+        print_usage(stderr);
+        return cli::map_exit_code(cli::App::Rnpsop, cli::CliStatus::NoArguments);
+    }
+    if (first > 1) {
+        args.push_back(argv[0]);
+        args.push_back(argv[first]);
+        for (int i = 1; i < first; i++) {
+            args.push_back(argv[i]);
+        }
+        for (int i = first + 1; i < argc; i++) {
+            args.push_back(argv[i]);
+        }
+        args.push_back(NULL);
+        argc = static_cast<int>(args.size()) - 1;
+        argv = args.data();
     }
     std::string sub = argv[1];
     if ((sub == "help") || (sub == "--help") || (sub == "-h")) {

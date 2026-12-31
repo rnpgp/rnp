@@ -1,6 +1,6 @@
 /* -*- mode: c; fill-column: 60; -*- */
 /* SPDX-License-Identifier: CC0-1.0 */
-/* Vendored from the draft-dkg-openpgp-stateless-cli-16 sopv.h (equivalent to
+/* Vendored from the draft-dkg-openpgp-stateless-cli-17 sopv.h (equivalent to
  * Appendix B); local edits: reworded a FIXME note, normalized the sop_ctx_new
  * prototype, added extern "C" guards for C++ consumers, and added the sopv
  * 1.2 validate-userid declarations.  The published 1.2 header omits a setter
