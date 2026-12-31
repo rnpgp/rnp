@@ -200,6 +200,9 @@ option(ENABLE_PQC_DBG_LOG "Enable debug logging for PQC")
 # preprocessor macro, which tightens the default security profile.
 option(ENABLE_FIPS_MODE "Build rnp with FIPS-compliant defaults (requires OpenSSL 3.x)")
 
+option(ENABLE_BOUNDS_CHECKS
+  "Check accesses to C++ standard library containers at run time." ON)
+
 set(ENABLE_DOC Auto CACHE STRING "Enable building documentation.")
 set_property(CACHE ENABLE_DOC PROPERTY STRINGS ${TRISTATE_VALUES})
 
@@ -310,6 +313,18 @@ else(MSVC)
     -Wno-missing-field-initializers
   )
 endif(MSVC)
+
+# Bounds checks of the C++ standard library which are meant for release builds:
+# an out-of-range access to a std::vector or a std::string stops the program
+# instead of reading or writing other memory. Each library ignores the macros of
+# the others.
+if(ENABLE_BOUNDS_CHECKS)
+  add_compile_definitions(
+    _GLIBCXX_ASSERTIONS
+    _LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST
+    _MSVC_STL_HARDENING=1
+  )
+endif()
 
 # set a few other things at the top level to prevent incompatibilities
 set(CMAKE_C_STANDARD 99)

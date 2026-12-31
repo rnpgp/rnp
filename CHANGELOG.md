@@ -581,6 +581,10 @@
   G10 formats, the encoded post-quantum composite private keys, and the G10 secret key
   s-expressions together with the output of a failed G10 decryption. Reported as
   GHSA-vxmv-743j-cx55 by Ana Bobillo.
+* Check accesses to C++ standard library containers at run time in all build types: an
+  out-of-range access to a `std::vector` or a `std::string` stops the program instead of
+  reading or writing other memory. The new `ENABLE_BOUNDS_CHECKS` CMake option turns the
+  checks off.
 
 #### FFI
 
