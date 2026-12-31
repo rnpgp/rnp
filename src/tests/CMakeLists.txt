@@ -267,6 +267,10 @@ target_link_libraries(rnp_tests
     ${RNP_TESTS_LIBS}
     Threads::Threads
 )
+if(ENABLE_TPM)
+  # tpm.cpp uses the ESAPI directly to extend a PCR when exercising TPM policies
+  target_link_libraries(rnp_tests PRIVATE PkgConfig::TSS2)
+endif()
 if (CRYPTO_BACKEND_LOWERCASE STREQUAL "openssl")
   target_link_libraries(rnp_tests PRIVATE OpenSSL::Crypto)
 endif()

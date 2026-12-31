@@ -105,4 +105,6 @@ jobs:
           mkdir -p "build/Testing/Temporary"
           cp "cmake/CTestCostData.txt" "build/Testing/Temporary"
           export PATH="$PWD/build/src/lib:$PATH"
-          ctest --parallel "${CORES}" --test-dir build --output-on-failure -R 'tpm'
+          # The TPM tests share the one swtpm instance (persistent object slots and
+          # PCR state), so run them serially.
+          ctest --test-dir build --output-on-failure -R 'tpm'

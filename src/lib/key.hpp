@@ -710,11 +710,12 @@ class Key {
      * @param hash hash algorithm to use (may be adjusted according to key and subkey
      *             algorithms)
      */
-    void add_sub_binding(Key &                subsec,
-                         Key &                subpub,
-                         const BindingParams &binding,
-                         pgp_hash_alg_t       hash,
-                         SecurityContext &    ctx);
+    void add_sub_binding(Key &                          subsec,
+                         Key &                          subpub,
+                         const BindingParams &          binding,
+                         pgp_hash_alg_t                 hash,
+                         SecurityContext &              ctx,
+                         const pgp_password_provider_t *provider = nullptr);
 
     /** @brief Refresh internal fields after primary key is updated */
     bool refresh_data(const SecurityContext &ctx);

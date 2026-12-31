@@ -30,6 +30,10 @@
 #include <vector>
 #include <rnp/rnp.h>
 #include <nlohmann/json.hpp>
+#if defined(ENABLE_TPM)
+#include <tss2/tss2_esys.h>
+#include <tss2/tss2_tctildr.h>
+#endif
 #include "rnp_tests.h"
 #include "support.h"
 #include "librepgp/stream-common.h"
@@ -44,7 +48,8 @@ rnp_result_t
 tpm_sign_detached(rnp_ffi_t             ffi,
                   rnp_key_handle_t      key,
                   const std::string &   msg,
-                  std::vector<uint8_t> &sig)
+                  std::vector<uint8_t> &sig,
+                  const char *          hash = NULL)
 {
     sig.clear();
     rnp_input_t   input = NULL;
@@ -57,6 +62,9 @@ tpm_sign_detached(rnp_ffi_t             ffi,
     }
     if (!ret) {
         ret = rnp_op_sign_detached_create(&op, ffi, input, output);
+    }
+    if (!ret && hash) {
+        ret = rnp_op_sign_set_hash(op, hash);
     }
     if (!ret) {
         ret = rnp_op_sign_add_signature(op, key, NULL);
@@ -304,6 +312,106 @@ tpm_test_configure(rnp_ffi_t ffi)
     return false;
 }
 
+std::string
+tpm_key_string(rnp_key_handle_t key, rnp_result_t (*getter)(rnp_key_handle_t, char **))
+{
+    char *       value = NULL;
+    rnp_result_t ret = getter(key, &value);
+    if (ret != RNP_SUCCESS) {
+        ADD_FAILURE() << "key getter failed: " << ret;
+        return "";
+    }
+    if (!value) {
+        ADD_FAILURE() << "key getter returned NULL";
+        return "";
+    }
+    std::string result = value;
+    rnp_buffer_destroy(value);
+    return result;
+}
+
+/* Count the persistent TPM handles through the ESAPI. */
+void
+tpm_count_persistent_handles(size_t &count)
+{
+    const char *       tcti = getenv("RNP_TEST_TPM_TCTI");
+    bool               external = tcti && *tcti;
+    TSS2_TCTI_CONTEXT *tcti_ctx = NULL;
+    ESYS_CONTEXT *     esys = NULL;
+    count = 0;
+    if (external) {
+        if (Tss2_TctiLdr_Initialize(tcti, &tcti_ctx) != TSS2_RC_SUCCESS) {
+            ADD_FAILURE() << "failed to initialize TPM TCTI";
+            return;
+        }
+        if (Esys_Initialize(&esys, tcti_ctx, NULL) != TSS2_RC_SUCCESS) {
+            ADD_FAILURE() << "failed to initialize TPM ESAPI";
+            Tss2_TctiLdr_Finalize(&tcti_ctx);
+            return;
+        }
+    } else if (Esys_Initialize(&esys, NULL, NULL) != TSS2_RC_SUCCESS) {
+        ADD_FAILURE() << "failed to initialize TPM ESAPI";
+        return;
+    }
+    UINT32      property = TPM2_PERSISTENT_FIRST;
+    TPMI_YES_NO more = TPM2_YES;
+    while (more) {
+        TPMS_CAPABILITY_DATA *cap = NULL;
+        TSS2_RC               rc = Esys_GetCapability(esys,
+                                        ESYS_TR_NONE,
+                                        ESYS_TR_NONE,
+                                        ESYS_TR_NONE,
+                                        TPM2_CAP_HANDLES,
+                                        property,
+                                        64,
+                                        &more,
+                                        &cap);
+        if ((rc != TSS2_RC_SUCCESS) || !cap) {
+            ADD_FAILURE() << "TPM2_GetCapability failed: 0x" << std::hex << rc;
+            break;
+        }
+        if (cap->capability != TPM2_CAP_HANDLES) {
+            ADD_FAILURE() << "TPM returned an unexpected capability";
+            Esys_Free(cap);
+            break;
+        }
+        count += cap->data.handles.count;
+        if (cap->data.handles.count) {
+            property = cap->data.handles.handle[cap->data.handles.count - 1] + 1;
+        } else {
+            more = TPM2_NO;
+        }
+        Esys_Free(cap);
+    }
+    Esys_Finalize(&esys);
+    if (external) {
+        Tss2_TctiLdr_Finalize(&tcti_ctx);
+    }
+}
+
+/* Extend PCR pcr with a SHA-256 value directly through the ESAPI, as an
+ * external actor changing the platform state would. */
+void
+tpm_extend_pcr(uint32_t pcr, const std::string &data)
+{
+    const char *tcti = getenv("RNP_TEST_TPM_TCTI");
+    assert_non_null(tcti);
+    assert_int_equal(data.size(), 32);
+    TSS2_TCTI_CONTEXT *tcti_ctx = NULL;
+    ESYS_CONTEXT *     esys = NULL;
+    assert_int_equal(Tss2_TctiLdr_Initialize(tcti, &tcti_ctx), TSS2_RC_SUCCESS);
+    assert_int_equal(Esys_Initialize(&esys, tcti_ctx, NULL), TSS2_RC_SUCCESS);
+    TPML_DIGEST_VALUES digests{};
+    digests.count = 1;
+    digests.digests[0].hashAlg = TPM2_ALG_SHA256;
+    memcpy(digests.digests[0].digest.sha256, data.data(), data.size());
+    TSS2_RC rc =
+      Esys_PCR_Extend(esys, pcr, ESYS_TR_PASSWORD, ESYS_TR_NONE, ESYS_TR_NONE, &digests);
+    assert_int_equal(rc, TSS2_RC_SUCCESS);
+    Esys_Finalize(&esys);
+    Tss2_TctiLdr_Finalize(&tcti_ctx);
+}
+
 } // namespace
 
 TEST_F(rnp_tests, test_ffi_tpm_missing_tpm)
@@ -491,5 +599,711 @@ TEST_F(rnp_tests, test_ffi_tpm_sign_decrypt)
         assert_rnp_success(rnp_ffi_destroy(sffi));
     }
 
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}
+
+TEST_F(rnp_tests, test_ffi_tpm_argument_validation)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    const std::string uid = "TPM args <tpm-args@rnp>";
+    rnp_key_handle_t  key = NULL;
+
+    assert_int_equal(
+      rnp_generate_key_tpm_ex(NULL, uid.c_str(), NULL, 0, NULL, NULL, NULL, &key),
+      RNP_ERROR_NULL_POINTER);
+    assert_int_equal(rnp_generate_key_tpm_ex(ffi, NULL, NULL, 0, NULL, NULL, NULL, &key),
+                     RNP_ERROR_NULL_POINTER);
+    assert_int_equal(
+      rnp_generate_key_tpm_ex(ffi, uid.c_str(), NULL, 0, NULL, NULL, NULL, NULL),
+      RNP_ERROR_NULL_POINTER);
+    assert_int_equal(rnp_generate_key_tpm_ex(ffi, "", NULL, 0, NULL, NULL, NULL, &key),
+                     RNP_ERROR_BAD_PARAMETERS);
+    assert_int_equal(
+      rnp_generate_key_tpm_ex(ffi, uid.c_str(), "NOPE", 0, NULL, NULL, NULL, &key),
+      RNP_ERROR_BAD_PARAMETERS);
+    assert_int_equal(
+      rnp_generate_key_tpm_ex(ffi, uid.c_str(), RNP_ALGNAME_ECDH, 0, NULL, NULL, NULL, &key),
+      RNP_ERROR_NOT_SUPPORTED);
+    assert_int_equal(
+      rnp_generate_key_tpm_ex(ffi, uid.c_str(), RNP_ALGNAME_EDDSA, 0, NULL, NULL, NULL, &key),
+      RNP_ERROR_NOT_SUPPORTED);
+    assert_int_equal(
+      rnp_generate_key_tpm_ex(ffi, uid.c_str(), RNP_ALGNAME_DSA, 0, NULL, NULL, NULL, &key),
+      RNP_ERROR_NOT_SUPPORTED);
+
+    /* RSA argument errors are reported before the TPM is accessed */
+    assert_int_equal(
+      rnp_generate_key_tpm_ex(ffi, uid.c_str(), RNP_ALGNAME_RSA, 1024, NULL, NULL, NULL, &key),
+      RNP_ERROR_BAD_PARAMETERS);
+    assert_int_equal(
+      rnp_generate_key_tpm_ex(
+        ffi, uid.c_str(), RNP_ALGNAME_RSA, 2048, "NIST P-256", NULL, NULL, &key),
+      RNP_ERROR_BAD_PARAMETERS);
+
+    /* ECC argument errors are reported before the TPM is accessed */
+    assert_int_equal(rnp_generate_key_tpm_ex(
+                       ffi, uid.c_str(), RNP_ALGNAME_ECDSA, 2048, NULL, NULL, NULL, &key),
+                     RNP_ERROR_BAD_PARAMETERS);
+    assert_int_equal(
+      rnp_generate_key_tpm_ex(
+        ffi, uid.c_str(), RNP_ALGNAME_ECDSA, 0, "bogus-curve", NULL, NULL, &key),
+      RNP_ERROR_BAD_PARAMETERS);
+    assert_int_equal(rnp_generate_key_tpm_ex(
+                       ffi, uid.c_str(), RNP_ALGNAME_ECDSA, 0, "NIST P-192", NULL, NULL, &key),
+                     RNP_ERROR_BAD_PARAMETERS);
+    assert_int_equal(
+      rnp_generate_key_tpm_ex(
+        ffi, uid.c_str(), RNP_ALGNAME_ECDSA, 0, "brainpoolP256r1", NULL, NULL, &key),
+      RNP_ERROR_NOT_SUPPORTED);
+    assert_int_equal(rnp_generate_key_tpm_ex(
+                       ffi, uid.c_str(), RNP_ALGNAME_ECDSA, 0, "Curve25519", NULL, NULL, &key),
+                     RNP_ERROR_NOT_SUPPORTED);
+    assert_int_equal(rnp_generate_key_tpm_ex(
+                       ffi, uid.c_str(), RNP_ALGNAME_ECDSA, 0, "Ed25519", NULL, NULL, &key),
+                     RNP_ERROR_NOT_SUPPORTED);
+
+    /* invalid policy configurations are rejected before the TPM is accessed */
+    const char *bad_policies[] = {
+      "{",
+      "[]",
+      "{}",
+      "{\"steps\":[]}",
+      "{\"steps\":[{\"type\":\"nope\"}]}",
+      "{\"steps\":[{\"type\":\"command-code\"}]}",
+      "{\"steps\":[{\"type\":\"command-code\",\"command\":\"nope\"}]}",
+      "{\"steps\":[{\"type\":\"pcr\"}]}",
+      "{\"steps\":[{\"type\":\"pcr\",\"pcr\":24}]}",
+      "{\"steps\":[{\"type\":\"pcr\",\"pcr\":-1}]}",
+      "{\"steps\":[{\"type\":\"pcr\",\"pcr\":16,\"hash\":\"md5\"}]}",
+      "{\"steps\":[{\"type\":\"pcr\",\"pcr\":16,\"digest\":\"00\"}]}",
+      "{\"steps\":[{\"type\":\"pcr\",\"pcr\":16,\"digest\":\"zz\"}]}",
+      "{\"steps\":[{\"type\":\"auth-value\",\"extra\":1}]}",
+      "{\"steps\":[{\"type\":\"auth-value\"}],\"extra\":1}",
+      "{\"steps\":[{\"type\":\"auth-value\"}]",
+    };
+    for (const char *policy : bad_policies) {
+        assert_int_equal(rnp_generate_key_tpm_ex(
+                           ffi, uid.c_str(), RNP_ALGNAME_RSA, 2048, NULL, NULL, policy, &key),
+                         RNP_ERROR_BAD_PARAMETERS);
+        assert_int_equal(rnp_generate_key_tpm_ex(
+                           ffi, uid.c_str(), RNP_ALGNAME_ECDSA, 0, NULL, NULL, policy, &key),
+                         RNP_ERROR_BAD_PARAMETERS);
+    }
+    assert_null(key);
+
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}
+
+TEST_F(rnp_tests, test_ffi_tpm_ec_sign_decrypt)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    if (!tpm_test_configure(ffi)) {
+        rnp_ffi_destroy(ffi);
+        GTEST_SKIP() << "No TPM reachable and RNP_TEST_TPM_TCTI is not set";
+    }
+
+    const std::string uid = "TPM ECDSA test <tpm-ec@rnp>";
+    rnp_key_handle_t  key = NULL;
+    rnp_result_t      ret = rnp_generate_key_tpm_ex(
+      ffi, uid.c_str(), RNP_ALGNAME_ECDSA, 0, "NIST P-256", tpm_auth_good, NULL, &key);
+    if ((ret == RNP_ERROR_KEY_ON_TOKEN) && !getenv("RNP_TEST_TPM_TCTI")) {
+        rnp_ffi_destroy(ffi);
+        GTEST_SKIP() << "No TPM reachable";
+    }
+    assert_rnp_success(ret);
+    assert_non_null(key);
+
+    assert_string_equal(tpm_key_string(key, rnp_key_get_alg).c_str(), "ECDSA");
+    assert_string_equal(tpm_key_string(key, rnp_key_get_curve).c_str(), "NIST P-256");
+    bool is_tpm = false;
+    assert_rnp_success(rnp_key_is_tpm(key, &is_tpm));
+    assert_true(is_tpm);
+    assert_string_equal(tpm_key_string(key, rnp_key_get_protection_type).c_str(), "TPM");
+
+    char *tinfo = NULL;
+    assert_rnp_success(rnp_key_get_tpm_info(key, &tinfo));
+    assert_non_null(tinfo);
+    std::string parent_hex;
+    std::string handle_hex;
+    {
+        auto jso = nlohmann::ordered_json::parse(tinfo);
+        assert_string_equal(jso.at("protection").get<std::string>().c_str(), "TPM");
+        assert_string_equal(jso.at("authorization").get<std::string>().c_str(), "user");
+        assert_false(jso.contains("policy"));
+        parent_hex = jso.at("parent").get<std::string>();
+        handle_hex = jso.at("handle").get<std::string>();
+        assert_int_equal(parent_hex.size(), 8);
+        assert_int_equal(handle_hex.size(), 8);
+    }
+    rnp_buffer_destroy(tinfo);
+
+    /* the ECDH encryption subkey is TPM-backed under the same storage parent */
+    rnp_key_handle_t sub = NULL;
+    assert_rnp_success(rnp_key_get_subkey_at(key, 0, &sub));
+    assert_non_null(sub);
+    bool sub_is_tpm = false;
+    assert_rnp_success(rnp_key_is_tpm(sub, &sub_is_tpm));
+    assert_true(sub_is_tpm);
+    assert_string_equal(tpm_key_string(sub, rnp_key_get_alg).c_str(), "ECDH");
+    assert_string_equal(tpm_key_string(sub, rnp_key_get_curve).c_str(), "NIST P-256");
+    char *subinfo = NULL;
+    assert_rnp_success(rnp_key_get_tpm_info(sub, &subinfo));
+    assert_non_null(subinfo);
+    {
+        auto jso = nlohmann::ordered_json::parse(subinfo);
+        assert_string_equal(jso.at("authorization").get<std::string>().c_str(), "user");
+        assert_string_equal(jso.at("parent").get<std::string>().c_str(), parent_hex.c_str());
+        assert_false(jso.at("handle").get<std::string>() == handle_hex);
+    }
+    rnp_buffer_destroy(subinfo);
+
+    /* the secret material cannot be re-protected locally */
+    assert_int_equal(rnp_key_unlock(key, tpm_auth_good), RNP_ERROR_KEY_ON_TOKEN);
+    assert_int_equal(rnp_key_unprotect(key, tpm_auth_good), RNP_ERROR_KEY_ON_TOKEN);
+    assert_int_equal(rnp_key_protect(key, tpm_auth_good, NULL, NULL, NULL, 0),
+                     RNP_ERROR_KEY_ON_TOKEN);
+
+    char *fprint = NULL;
+    assert_rnp_success(rnp_key_get_fprint(key, &fprint));
+    assert_non_null(fprint);
+    std::string fpr = fprint;
+    rnp_buffer_destroy(fprint);
+
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) tpm_auth_good));
+
+    const std::string    msg = "message signed by the TPM ECDSA key";
+    std::vector<uint8_t> sig;
+    assert_rnp_success(tpm_sign_detached(ffi, key, msg, sig));
+    assert_false(sig.empty());
+    assert_rnp_success(tpm_verify_detached(ffi, msg, sig));
+    const std::vector<uint8_t> good_sig = sig;
+
+    /* TPM 2.0 has no SHA-3 support */
+    sig.clear();
+    assert_int_equal(tpm_sign_detached(ffi, key, msg, sig, "SHA3-256"),
+                     RNP_ERROR_NOT_SUPPORTED);
+
+    /* the public key exports and verifies without touching the TPM */
+    std::vector<uint8_t> pubdata;
+    assert_rnp_success(tpm_export_key(key, RNP_KEY_EXPORT_PUBLIC, pubdata));
+    assert_false(pubdata.empty());
+    {
+        rnp_ffi_t vffi = NULL;
+        assert_rnp_success(rnp_ffi_create(&vffi, "GPG", "GPG"));
+        assert_rnp_success(tpm_import_key(vffi, pubdata, RNP_LOAD_SAVE_PUBLIC_KEYS));
+        assert_rnp_success(tpm_verify_detached(vffi, msg, good_sig));
+        rnp_key_handle_t vkey = NULL;
+        assert_rnp_success(rnp_locate_key(vffi, "fingerprint", fpr.c_str(), &vkey));
+        assert_non_null(vkey);
+        bool valid = false;
+        assert_rnp_success(rnp_key_is_valid(vkey, &valid));
+        assert_true(valid);
+        assert_rnp_success(rnp_key_validate_material(vkey, &valid));
+        assert_true(valid);
+        rnp_key_handle_destroy(vkey);
+        assert_rnp_success(rnp_ffi_destroy(vffi));
+    }
+
+    /* encryption to the ECDSA key selects the ECDH subkey and decrypts in the TPM */
+    assert_true(allow_legacy_encryption(ffi));
+    const std::string    emsg = "message decrypted by the TPM ECDH key";
+    std::vector<uint8_t> ciphertext;
+    assert_rnp_success(tpm_encrypt_memory(ffi, key, emsg, ciphertext));
+    assert_false(ciphertext.empty());
+    std::string plaintext;
+    assert_rnp_success(tpm_decrypt_memory(ffi, ciphertext, plaintext));
+    assert_string_equal(plaintext.c_str(), emsg.c_str());
+
+    /* a hidden-recipient PKESK keeps TPM-backed keys on the serial path */
+    assert_rnp_success(rnp_ffi_set_max_threads(ffi, 4));
+    std::vector<uint8_t> hidden_ct = ciphertext;
+    tpm_make_hidden(hidden_ct);
+    tpm_decrypt_hidden(ffi, hidden_ct, emsg);
+
+    /* a wrong auth value fails with RNP_ERROR_BAD_PASSWORD */
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) tpm_auth_bad));
+    sig.clear();
+    assert_int_equal(tpm_sign_detached(ffi, key, msg, sig), RNP_ERROR_BAD_PASSWORD);
+    plaintext.clear();
+    assert_int_equal(tpm_decrypt_memory(ffi, ciphertext, plaintext), RNP_ERROR_BAD_PASSWORD);
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) tpm_auth_good));
+
+    std::vector<uint8_t> secdata;
+    std::vector<uint8_t> subsecdata;
+    assert_rnp_success(tpm_export_key(key, RNP_KEY_EXPORT_SECRET, secdata));
+    assert_rnp_success(tpm_export_key(sub, RNP_KEY_EXPORT_SECRET, subsecdata));
+    assert_false(secdata.empty());
+    assert_false(subsecdata.empty());
+    rnp_key_handle_destroy(sub);
+    rnp_key_handle_destroy(key);
+
+    /* a missing TPM fails with RNP_ERROR_KEY_ON_TOKEN while the public key
+     * still verifies */
+    {
+        rnp_ffi_t bffi = NULL;
+        assert_rnp_success(rnp_ffi_create(&bffi, "GPG", "GPG"));
+        assert_rnp_success(tpm_import_key(bffi, pubdata, RNP_LOAD_SAVE_PUBLIC_KEYS));
+        assert_rnp_success(tpm_import_key(bffi, secdata, RNP_LOAD_SAVE_SECRET_KEYS));
+        assert_rnp_success(tpm_import_key(bffi, subsecdata, RNP_LOAD_SAVE_SECRET_KEYS));
+        assert_int_equal(rnp_ffi_set_tpm_tcti(bffi, "device:/nonexistent/rnp-tpm"),
+                         RNP_ERROR_KEY_ON_TOKEN);
+        assert_rnp_success(tpm_verify_detached(bffi, msg, good_sig));
+        assert_rnp_success(rnp_ffi_set_pass_provider(
+          bffi, ffi_string_password_provider, (void *) tpm_auth_good));
+        rnp_key_handle_t bkey = NULL;
+        assert_rnp_success(rnp_locate_key(bffi, "fingerprint", fpr.c_str(), &bkey));
+        assert_non_null(bkey);
+        std::vector<uint8_t> bsig;
+        assert_int_equal(tpm_sign_detached(bffi, bkey, msg, bsig), RNP_ERROR_KEY_ON_TOKEN);
+        plaintext.clear();
+        assert_int_equal(tpm_decrypt_memory(bffi, ciphertext, plaintext),
+                         RNP_ERROR_KEY_ON_TOKEN);
+        rnp_key_handle_destroy(bkey);
+        assert_rnp_success(rnp_ffi_destroy(bffi));
+    }
+
+    /* reload the exported ECDSA and ECDH stubs with the TPM available again */
+    {
+        rnp_ffi_t sffi = NULL;
+        assert_rnp_success(rnp_ffi_create(&sffi, "GPG", "GPG"));
+        assert_true(tpm_test_configure(sffi));
+        assert_rnp_success(tpm_import_key(sffi, pubdata, RNP_LOAD_SAVE_PUBLIC_KEYS));
+        assert_rnp_success(tpm_import_key(sffi, secdata, RNP_LOAD_SAVE_SECRET_KEYS));
+        assert_rnp_success(tpm_import_key(sffi, subsecdata, RNP_LOAD_SAVE_SECRET_KEYS));
+        assert_rnp_success(rnp_ffi_set_pass_provider(
+          sffi, ffi_string_password_provider, (void *) tpm_auth_good));
+        rnp_key_handle_t skey = NULL;
+        assert_rnp_success(rnp_locate_key(sffi, "fingerprint", fpr.c_str(), &skey));
+        assert_non_null(skey);
+        bool s_is_tpm = false;
+        assert_rnp_success(rnp_key_is_tpm(skey, &s_is_tpm));
+        assert_true(s_is_tpm);
+        assert_string_equal(tpm_key_string(skey, rnp_key_get_alg).c_str(), "ECDSA");
+        std::vector<uint8_t> sig2;
+        assert_rnp_success(tpm_sign_detached(sffi, skey, msg, sig2));
+        assert_rnp_success(tpm_verify_detached(sffi, msg, sig2));
+        plaintext.clear();
+        assert_rnp_success(tpm_decrypt_memory(sffi, ciphertext, plaintext));
+        assert_string_equal(plaintext.c_str(), emsg.c_str());
+        rnp_key_handle_destroy(skey);
+        assert_rnp_success(rnp_ffi_destroy(sffi));
+    }
+
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}
+
+TEST_F(rnp_tests, test_ffi_tpm_ec_curves)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    if (!tpm_test_configure(ffi)) {
+        rnp_ffi_destroy(ffi);
+        GTEST_SKIP() << "No TPM reachable and RNP_TEST_TPM_TCTI is not set";
+    }
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) tpm_auth_good));
+    assert_true(allow_legacy_encryption(ffi));
+
+    const char *curves[] = {"NIST P-256", "NIST P-384", "NIST P-521"};
+    for (const char *curve : curves) {
+        std::string      uid = std::string("TPM ") + curve + " <tpm-curve@rnp>";
+        rnp_key_handle_t key = NULL;
+        rnp_result_t     ret = rnp_generate_key_tpm_ex(
+          ffi, uid.c_str(), RNP_ALGNAME_ECDSA, 0, curve, tpm_auth_good, NULL, &key);
+        if ((ret == RNP_ERROR_KEY_ON_TOKEN) && !getenv("RNP_TEST_TPM_TCTI")) {
+            rnp_ffi_destroy(ffi);
+            GTEST_SKIP() << "No TPM reachable";
+        }
+        assert_rnp_success(ret);
+        assert_non_null(key);
+        assert_string_equal(tpm_key_string(key, rnp_key_get_curve).c_str(), curve);
+
+        const std::string    msg = std::string("signed on ") + curve;
+        std::vector<uint8_t> sig;
+        assert_rnp_success(tpm_sign_detached(ffi, key, msg, sig));
+        assert_rnp_success(tpm_verify_detached(ffi, msg, sig));
+
+        const std::string    emsg = std::string("encrypted on ") + curve;
+        std::vector<uint8_t> ciphertext;
+        assert_rnp_success(tpm_encrypt_memory(ffi, key, emsg, ciphertext));
+        std::string plaintext;
+        assert_rnp_success(tpm_decrypt_memory(ffi, ciphertext, plaintext));
+        assert_string_equal(plaintext.c_str(), emsg.c_str());
+        rnp_key_handle_destroy(key);
+    }
+
+    /* the default ECDSA curve is NIST P-256 */
+    rnp_key_handle_t key = NULL;
+    assert_rnp_success(rnp_generate_key_tpm_ex(ffi,
+                                               "TPM default <tpm-defcurve@rnp>",
+                                               RNP_ALGNAME_ECDSA,
+                                               0,
+                                               NULL,
+                                               tpm_auth_good,
+                                               NULL,
+                                               &key));
+    assert_string_equal(tpm_key_string(key, rnp_key_get_curve).c_str(), "NIST P-256");
+    rnp_key_handle_destroy(key);
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}
+
+TEST_F(rnp_tests, test_ffi_tpm_policy_auth)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    if (!tpm_test_configure(ffi)) {
+        rnp_ffi_destroy(ffi);
+        GTEST_SKIP() << "No TPM reachable and RNP_TEST_TPM_TCTI is not set";
+    }
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) tpm_auth_good));
+    assert_true(allow_legacy_encryption(ffi));
+
+    const std::string uid = "TPM policy auth <tpm-policy@rnp>";
+    const char *      pol_auth = R"({"steps":[{"type":"auth-value"}]})";
+    rnp_key_handle_t  key = NULL;
+    rnp_result_t      ret = rnp_generate_key_tpm_ex(
+      ffi, uid.c_str(), RNP_ALGNAME_RSA, 2048, NULL, tpm_auth_good, pol_auth, &key);
+    if ((ret == RNP_ERROR_KEY_ON_TOKEN) && !getenv("RNP_TEST_TPM_TCTI")) {
+        rnp_ffi_destroy(ffi);
+        GTEST_SKIP() << "No TPM reachable";
+    }
+    assert_rnp_success(ret);
+    assert_non_null(key);
+
+    char *tinfo = NULL;
+    assert_rnp_success(rnp_key_get_tpm_info(key, &tinfo));
+    assert_non_null(tinfo);
+    {
+        auto jso = nlohmann::ordered_json::parse(tinfo);
+        assert_string_equal(jso.at("protection").get<std::string>().c_str(), "TPM");
+        assert_string_equal(jso.at("authorization").get<std::string>().c_str(), "policy");
+        assert_string_equal(
+          jso.at("policy").at("steps").at(0).at("type").get<std::string>().c_str(),
+          "auth-value");
+    }
+    rnp_buffer_destroy(tinfo);
+
+    char *fprint = NULL;
+    assert_rnp_success(rnp_key_get_fprint(key, &fprint));
+    assert_non_null(fprint);
+    std::string fpr = fprint;
+    rnp_buffer_destroy(fprint);
+
+    const std::string    msg = "message signed with a policy session";
+    std::vector<uint8_t> sig;
+    assert_rnp_success(tpm_sign_detached(ffi, key, msg, sig));
+    assert_rnp_success(tpm_verify_detached(ffi, msg, sig));
+
+    const std::string    emsg = "message decrypted with a policy session";
+    std::vector<uint8_t> ciphertext;
+    assert_rnp_success(tpm_encrypt_memory(ffi, key, emsg, ciphertext));
+    std::string plaintext;
+    assert_rnp_success(tpm_decrypt_memory(ffi, ciphertext, plaintext));
+    assert_string_equal(plaintext.c_str(), emsg.c_str());
+
+    /* failed policy authorizations must flush their sessions */
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) tpm_auth_bad));
+    for (int i = 0; i < 8; i++) {
+        sig.clear();
+        assert_int_equal(tpm_sign_detached(ffi, key, msg, sig), RNP_ERROR_BAD_PASSWORD);
+        plaintext.clear();
+        assert_int_equal(tpm_decrypt_memory(ffi, ciphertext, plaintext),
+                         RNP_ERROR_BAD_PASSWORD);
+    }
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) tpm_auth_good));
+    sig.clear();
+    assert_rnp_success(tpm_sign_detached(ffi, key, msg, sig));
+    assert_rnp_success(tpm_verify_detached(ffi, msg, sig));
+
+    /* the policy configuration is stored in the stub and survives reload */
+    std::vector<uint8_t> pubdata;
+    std::vector<uint8_t> secdata;
+    assert_rnp_success(tpm_export_key(key, RNP_KEY_EXPORT_PUBLIC, pubdata));
+    assert_rnp_success(tpm_export_key(key, RNP_KEY_EXPORT_SECRET, secdata));
+    rnp_key_handle_destroy(key);
+    {
+        rnp_ffi_t sffi = NULL;
+        assert_rnp_success(rnp_ffi_create(&sffi, "GPG", "GPG"));
+        assert_true(tpm_test_configure(sffi));
+        assert_rnp_success(tpm_import_key(sffi, pubdata, RNP_LOAD_SAVE_PUBLIC_KEYS));
+        assert_rnp_success(tpm_import_key(sffi, secdata, RNP_LOAD_SAVE_SECRET_KEYS));
+        assert_rnp_success(rnp_ffi_set_pass_provider(
+          sffi, ffi_string_password_provider, (void *) tpm_auth_good));
+        rnp_key_handle_t skey = NULL;
+        assert_rnp_success(rnp_locate_key(sffi, "fingerprint", fpr.c_str(), &skey));
+        assert_non_null(skey);
+        char *sinfo = NULL;
+        assert_rnp_success(rnp_key_get_tpm_info(skey, &sinfo));
+        assert_non_null(sinfo);
+        {
+            auto jso = nlohmann::ordered_json::parse(sinfo);
+            assert_string_equal(jso.at("authorization").get<std::string>().c_str(), "policy");
+            assert_string_equal(
+              jso.at("policy").at("steps").at(0).at("type").get<std::string>().c_str(),
+              "auth-value");
+        }
+        rnp_buffer_destroy(sinfo);
+        std::vector<uint8_t> sig2;
+        assert_rnp_success(tpm_sign_detached(sffi, skey, msg, sig2));
+        assert_rnp_success(tpm_verify_detached(sffi, msg, sig2));
+        plaintext.clear();
+        assert_rnp_success(tpm_decrypt_memory(sffi, ciphertext, plaintext));
+        assert_string_equal(plaintext.c_str(), emsg.c_str());
+        rnp_key_handle_destroy(skey);
+        assert_rnp_success(rnp_ffi_destroy(sffi));
+    }
+
+    /* PolicyPassword: the auth value is supplied as a policy password */
+    const char *pol_password = R"({"steps":[{"type":"password"}]})";
+    key = NULL;
+    assert_rnp_success(rnp_generate_key_tpm_ex(ffi,
+                                               "TPM policy password <tpm-policy@rnp>",
+                                               RNP_ALGNAME_RSA,
+                                               2048,
+                                               NULL,
+                                               tpm_auth_good,
+                                               pol_password,
+                                               &key));
+    assert_rnp_success(tpm_sign_detached(ffi, key, msg, sig));
+    assert_rnp_success(tpm_verify_detached(ffi, msg, sig));
+    ciphertext.clear();
+    assert_rnp_success(tpm_encrypt_memory(ffi, key, emsg, ciphertext));
+    plaintext.clear();
+    assert_rnp_success(tpm_decrypt_memory(ffi, ciphertext, plaintext));
+    assert_string_equal(plaintext.c_str(), emsg.c_str());
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) tpm_auth_bad));
+    sig.clear();
+    assert_int_equal(tpm_sign_detached(ffi, key, msg, sig), RNP_ERROR_BAD_PASSWORD);
+    plaintext.clear();
+    assert_int_equal(tpm_decrypt_memory(ffi, ciphertext, plaintext), RNP_ERROR_BAD_PASSWORD);
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) tpm_auth_good));
+    rnp_key_handle_destroy(key);
+
+    /* PolicyCommandCode: a key restricted to signing can sign but not decrypt */
+    const char *pol_sign = R"({"steps":[{"type":"command-code","command":"sign"}]})";
+    key = NULL;
+    assert_rnp_success(rnp_generate_key_tpm_ex(ffi,
+                                               "TPM policy sign <tpm-policy@rnp>",
+                                               RNP_ALGNAME_RSA,
+                                               2048,
+                                               NULL,
+                                               tpm_auth_good,
+                                               pol_sign,
+                                               &key));
+    /* the command-code policy does not require the auth value */
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) tpm_auth_bad));
+    sig.clear();
+    assert_rnp_success(tpm_sign_detached(ffi, key, msg, sig));
+    assert_rnp_success(tpm_verify_detached(ffi, msg, sig));
+    ciphertext.clear();
+    assert_rnp_success(tpm_encrypt_memory(ffi, key, emsg, ciphertext));
+    plaintext.clear();
+    assert_int_equal(tpm_decrypt_memory(ffi, ciphertext, plaintext), RNP_ERROR_BAD_PASSWORD);
+    rnp_key_handle_destroy(key);
+
+    /* a decrypt-only command policy cannot certify the primary key, and the
+     * TPM key objects created for the failed key are released */
+    size_t handles_before = 0;
+    size_t handles_after = 0;
+    tpm_count_persistent_handles(handles_before);
+    const char *pol_dec = R"({"steps":[{"type":"command-code","command":"rsa-decrypt"}]})";
+    rnp_key_handle_t failkey = NULL;
+    assert_int_equal(rnp_generate_key_tpm_ex(ffi,
+                                             "TPM policy decrypt <tpm-policy@rnp>",
+                                             RNP_ALGNAME_RSA,
+                                             2048,
+                                             NULL,
+                                             tpm_auth_good,
+                                             pol_dec,
+                                             &failkey),
+                     RNP_ERROR_BAD_PASSWORD);
+    assert_null(failkey);
+    tpm_count_persistent_handles(handles_after);
+    assert_int_equal(handles_after, handles_before);
+
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}
+
+TEST_F(rnp_tests, test_ffi_tpm_policy_pcr)
+{
+    const char *tcti = getenv("RNP_TEST_TPM_TCTI");
+    if (!tcti || !*tcti) {
+        GTEST_SKIP() << "The PCR policy test requires RNP_TEST_TPM_TCTI";
+    }
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    if (!tpm_test_configure(ffi)) {
+        rnp_ffi_destroy(ffi);
+        GTEST_SKIP() << "No TPM reachable";
+    }
+    assert_true(allow_legacy_encryption(ffi));
+
+    /* A PCR-only policy needs no password provider at all. */
+    const char *     pol_pcr = R"({"steps":[{"type":"pcr","hash":"sha256","pcr":16}]})";
+    rnp_key_handle_t key = NULL;
+    rnp_result_t     ret = rnp_generate_key_tpm_ex(ffi,
+                                               "TPM policy pcr <tpm-policy@rnp>",
+                                               RNP_ALGNAME_RSA,
+                                               2048,
+                                               NULL,
+                                               NULL,
+                                               pol_pcr,
+                                               &key);
+    assert_rnp_success(ret);
+    assert_non_null(key);
+    const std::string    msg = "message signed under a PCR policy";
+    std::vector<uint8_t> sig;
+    assert_rnp_success(tpm_sign_detached(ffi, key, msg, sig));
+    assert_rnp_success(tpm_verify_detached(ffi, msg, sig));
+    const std::string    emsg = "message decrypted under a PCR policy";
+    std::vector<uint8_t> ciphertext;
+    assert_rnp_success(tpm_encrypt_memory(ffi, key, emsg, ciphertext));
+    std::string plaintext;
+    assert_rnp_success(tpm_decrypt_memory(ffi, ciphertext, plaintext));
+    assert_string_equal(plaintext.c_str(), emsg.c_str());
+
+    /* changing the bound PCR invalidates the policy */
+    tpm_extend_pcr(16, std::string(32, 'A'));
+    sig.clear();
+    assert_int_equal(tpm_sign_detached(ffi, key, msg, sig), RNP_ERROR_BAD_PASSWORD);
+    plaintext.clear();
+    assert_int_equal(tpm_decrypt_memory(ffi, ciphertext, plaintext), RNP_ERROR_BAD_PASSWORD);
+    rnp_key_handle_destroy(key);
+
+    /* PCR binding combined with the key auth value */
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) tpm_auth_good));
+    const char *pol_pcr_auth =
+      R"({"steps":[{"type":"pcr","hash":"sha256","pcr":16},{"type":"auth-value"}]})";
+    key = NULL;
+    ret = rnp_generate_key_tpm_ex(ffi,
+                                  "TPM policy pcr auth <tpm-policy@rnp>",
+                                  RNP_ALGNAME_RSA,
+                                  2048,
+                                  NULL,
+                                  tpm_auth_good,
+                                  pol_pcr_auth,
+                                  &key);
+    assert_rnp_success(ret);
+    assert_non_null(key);
+    assert_rnp_success(tpm_sign_detached(ffi, key, msg, sig));
+    assert_rnp_success(tpm_verify_detached(ffi, msg, sig));
+    ciphertext.clear();
+    assert_rnp_success(tpm_encrypt_memory(ffi, key, emsg, ciphertext));
+    plaintext.clear();
+    assert_rnp_success(tpm_decrypt_memory(ffi, ciphertext, plaintext));
+    assert_string_equal(plaintext.c_str(), emsg.c_str());
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) tpm_auth_bad));
+    sig.clear();
+    assert_int_equal(tpm_sign_detached(ffi, key, msg, sig), RNP_ERROR_BAD_PASSWORD);
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) tpm_auth_good));
+    tpm_extend_pcr(16, std::string(32, 'B'));
+    sig.clear();
+    assert_int_equal(tpm_sign_detached(ffi, key, msg, sig), RNP_ERROR_BAD_PASSWORD);
+    plaintext.clear();
+    assert_int_equal(tpm_decrypt_memory(ffi, ciphertext, plaintext), RNP_ERROR_BAD_PASSWORD);
+    rnp_key_handle_destroy(key);
+
+    /* an explicit PCR digest that does not match the current PCR value fails
+     * policy authorization during key certification */
+    size_t handles_before = 0;
+    size_t handles_after = 0;
+    tpm_count_persistent_handles(handles_before);
+    const char *pol_bad_digest =
+      R"({"steps":[{"type":"pcr","hash":"sha256","pcr":16,"digest":"0000000000000000000000000000000000000000000000000000000000000000"}]})";
+    rnp_key_handle_t failkey = NULL;
+    assert_int_equal(rnp_generate_key_tpm_ex(ffi,
+                                             "TPM policy bad pcr <tpm-policy@rnp>",
+                                             RNP_ALGNAME_RSA,
+                                             2048,
+                                             NULL,
+                                             NULL,
+                                             pol_bad_digest,
+                                             &failkey),
+                     RNP_ERROR_BAD_PASSWORD);
+    assert_null(failkey);
+    tpm_count_persistent_handles(handles_after);
+    assert_int_equal(handles_after, handles_before);
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}
+
+TEST_F(rnp_tests, test_ffi_tpm_policy_ec)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    if (!tpm_test_configure(ffi)) {
+        rnp_ffi_destroy(ffi);
+        GTEST_SKIP() << "No TPM reachable and RNP_TEST_TPM_TCTI is not set";
+    }
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) tpm_auth_good));
+    assert_true(allow_legacy_encryption(ffi));
+
+    const char *     pol_auth = R"({"steps":[{"type":"auth-value"}]})";
+    rnp_key_handle_t key = NULL;
+    rnp_result_t     ret = rnp_generate_key_tpm_ex(ffi,
+                                               "TPM policy ECDSA <tpm-policy@rnp>",
+                                               RNP_ALGNAME_ECDSA,
+                                               0,
+                                               "NIST P-256",
+                                               tpm_auth_good,
+                                               pol_auth,
+                                               &key);
+    if ((ret == RNP_ERROR_KEY_ON_TOKEN) && !getenv("RNP_TEST_TPM_TCTI")) {
+        rnp_ffi_destroy(ffi);
+        GTEST_SKIP() << "No TPM reachable";
+    }
+    assert_rnp_success(ret);
+    assert_non_null(key);
+
+    rnp_key_handle_t sub = NULL;
+    assert_rnp_success(rnp_key_get_subkey_at(key, 0, &sub));
+    assert_non_null(sub);
+    char *subinfo = NULL;
+    assert_rnp_success(rnp_key_get_tpm_info(sub, &subinfo));
+    assert_non_null(subinfo);
+    {
+        auto jso = nlohmann::ordered_json::parse(subinfo);
+        assert_string_equal(jso.at("authorization").get<std::string>().c_str(), "policy");
+        assert_string_equal(
+          jso.at("policy").at("steps").at(0).at("type").get<std::string>().c_str(),
+          "auth-value");
+    }
+    rnp_buffer_destroy(subinfo);
+
+    const std::string    msg = "message signed by a policy ECDSA key";
+    std::vector<uint8_t> sig;
+    assert_rnp_success(tpm_sign_detached(ffi, key, msg, sig));
+    assert_rnp_success(tpm_verify_detached(ffi, msg, sig));
+    const std::string    emsg = "message decrypted by a policy ECDH subkey";
+    std::vector<uint8_t> ciphertext;
+    assert_rnp_success(tpm_encrypt_memory(ffi, key, emsg, ciphertext));
+    std::string plaintext;
+    assert_rnp_success(tpm_decrypt_memory(ffi, ciphertext, plaintext));
+    assert_string_equal(plaintext.c_str(), emsg.c_str());
+
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) tpm_auth_bad));
+    sig.clear();
+    assert_int_equal(tpm_sign_detached(ffi, key, msg, sig), RNP_ERROR_BAD_PASSWORD);
+    plaintext.clear();
+    assert_int_equal(tpm_decrypt_memory(ffi, ciphertext, plaintext), RNP_ERROR_BAD_PASSWORD);
+    assert_rnp_success(
+      rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) tpm_auth_good));
+    rnp_key_handle_destroy(sub);
+    rnp_key_handle_destroy(key);
     assert_rnp_success(rnp_ffi_destroy(ffi));
 }

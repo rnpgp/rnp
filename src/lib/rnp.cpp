@@ -27,6 +27,7 @@
 
 #include "crypto/common.h"
 #include "crypto/ec.h"
+#include "crypto/ecdh.h"
 #include "key.hpp"
 #include "smartcard.hpp"
 #include "userid.hpp"
@@ -11578,21 +11579,36 @@ try {
 }
 FFI_GUARD
 
-rnp_result_t
-rnp_generate_key_tpm(
-  rnp_ffi_t ffi, const char *userid, uint32_t bits, const char *auth, rnp_key_handle_t *handle)
-try {
-    if ((ffi == NULL) || (userid == NULL) || (handle == NULL)) {
-        return RNP_ERROR_NULL_POINTER;
+#if defined(ENABLE_TPM)
+/* Release TPM key objects created for an OpenPGP key that could not be
+ * completed (for example a policy that denies the self-certification or a key
+ * storage failure), so failed attempts do not consume persistent TPM slots. */
+struct TpmKeyGuard {
+    std::vector<rnp::tpm::KeyInfo> keys;
+    bool                           keep{false};
+
+    ~TpmKeyGuard()
+    {
+        if (keep) {
+            return;
+        }
+        for (auto it = keys.rbegin(); it != keys.rend(); ++it) {
+            rnp::tpm::destroy_key(*it);
+        }
     }
-    *handle = NULL;
-#if !defined(ENABLE_TPM)
-    (void) bits;
-    (void) auth;
-    return RNP_ERROR_NOT_SUPPORTED;
-#else
-    if (!*userid || (strlen(userid) > MAX_ID_LENGTH)) {
-        FFI_LOG(ffi, "Invalid userid for a TPM-backed key");
+};
+
+static rnp_result_t
+tpm_generate_key_rsa(rnp_ffi_t         ffi,
+                     const char *      userid,
+                     uint32_t          bits,
+                     const char *      curve,
+                     const char *      auth,
+                     const char *      policy,
+                     rnp_key_handle_t *handle)
+{
+    if (curve && *curve) {
+        FFI_LOG(ffi, "The curve is not applicable to a TPM-backed RSA key");
         return RNP_ERROR_BAD_PARAMETERS;
     }
     if (!bits) {
@@ -11603,12 +11619,15 @@ try {
         return RNP_ERROR_BAD_PARAMETERS;
     }
     std::string            auth_str = auth ? auth : "";
+    std::string            policy_str = policy ? policy : "";
     rnp::tpm::KeyInfo      info;
     rnp::tpm::RsaPublicKey rsapub;
-    rnp_result_t           ret = rnp::tpm::create_rsa_key(bits, auth_str, info, rsapub);
+    rnp_result_t ret = rnp::tpm::create_rsa_key(bits, auth_str, policy_str, info, rsapub);
     if (ret) {
         return ret;
     }
+    TpmKeyGuard guard;
+    guard.keys.push_back(info);
     if (rsapub.n.empty()) {
         return RNP_ERROR_KEY_GENERATION; // LCOV_EXCL_LINE
     }
@@ -11668,7 +11687,205 @@ try {
         return RNP_ERROR_OUT_OF_MEMORY;
     }
     *handle = new rnp_key_handle_st(ffi, pub_added, sec_added);
+    guard.keep = true;
     return RNP_SUCCESS;
+}
+
+static rnp_result_t
+tpm_generate_key_ec(rnp_ffi_t         ffi,
+                    const char *      userid,
+                    uint32_t          bits,
+                    const char *      curve,
+                    const char *      auth,
+                    const char *      policy,
+                    rnp_key_handle_t *handle)
+{
+    if (bits) {
+        FFI_LOG(ffi, "RSA key size is not applicable to a TPM-backed ECDSA key");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    const char *curve_name = (curve && *curve) ? curve : DEFAULT_CURVE;
+    pgp_curve_t curve_id = pgp::ec::Curve::by_name(curve_name);
+    if ((curve_id == PGP_CURVE_UNKNOWN) || (curve_id == PGP_CURVE_MAX)) {
+        FFI_LOG(ffi, "Unsupported curve for a TPM-backed key: %s", curve_name);
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    std::string           auth_str = auth ? auth : "";
+    std::string           policy_str = policy ? policy : "";
+    rnp::tpm::KeyInfo     prim_info;
+    rnp::tpm::EcPublicKey prim_pub;
+    rnp::tpm::KeyInfo     sub_info;
+    rnp::tpm::EcPublicKey sub_pub;
+    rnp_result_t          ret = rnp::tpm::create_ec_key_pair(
+      curve_id, auth_str, policy_str, prim_info, prim_pub, sub_info, sub_pub);
+    if (ret) {
+        return ret;
+    }
+    TpmKeyGuard guard;
+    guard.keys.push_back(prim_info);
+    guard.keys.push_back(sub_info);
+    /* primary ECDSA key */
+    pgp_key_pkt_t secpkt;
+    secpkt.tag = PGP_PKT_SECRET_KEY;
+    secpkt.version = PGP_V4;
+    secpkt.creation_time = ffi->context.time();
+    secpkt.alg = PGP_PKA_ECDSA;
+    {
+        pgp::ec::Key eckey;
+        eckey.curve = curve_id;
+        eckey.p.assign(prim_pub.point.data(), prim_pub.point.size());
+        secpkt.material = pgp::KeyMaterial::create(PGP_PKA_ECDSA, eckey);
+        if (!secpkt.material) {
+            return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+        }
+    }
+    rnp::tpm::encode_stub(secpkt, prim_info);
+    secpkt.fill_hashed_data();
+
+    rnp::KeygenParams keygen(PGP_PKA_ECDSA, ffi->context);
+    keygen.set_version(PGP_V4);
+    keygen.set_hash(PGP_HASH_SHA256);
+    dynamic_cast<pgp::ECCKeyParams &>(keygen.key_params()).set_curve(curve_id);
+    keygen.check_defaults();
+    rnp::CertParams cert;
+    cert.userid = userid;
+    cert.flags = PGP_KF_CERTIFY | PGP_KF_SIGN;
+    cert.check_defaults(keygen);
+    if (!keygen.validate(cert)) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    rnp::Key                sec(secpkt);
+    rnp::Key                pub(sec, true);
+    pgp_password_provider_t prov(rnp_password_provider_string,
+                                 reinterpret_cast<void *>(&auth_str[0]));
+    sec.add_uid_cert(cert, keygen.hash(), ffi->context, &pub, &prov);
+    sec.mark_valid();
+    pub.mark_valid();
+    if (!pub.refresh_data(ffi->context) || !sec.refresh_data(ffi->context)) {
+        return RNP_ERROR_KEY_GENERATION;
+    }
+
+    /* ECDH encryption subkey */
+    pgp_key_pkt_t subsecpkt;
+    subsecpkt.tag = PGP_PKT_SECRET_SUBKEY;
+    subsecpkt.version = PGP_V4;
+    subsecpkt.creation_time = secpkt.creation_time;
+    subsecpkt.alg = PGP_PKA_ECDH;
+    {
+        pgp::ec::Key subeckey;
+        subeckey.curve = curve_id;
+        subeckey.p.assign(sub_pub.point.data(), sub_pub.point.size());
+        if (!pgp::ecdh::set_params(subeckey, curve_id)) {
+            FFI_LOG(ffi, "Unsupported ECDH curve for a TPM-backed key: %s", curve_name);
+            return RNP_ERROR_NOT_SUPPORTED;
+        }
+        subsecpkt.material = pgp::KeyMaterial::create(PGP_PKA_ECDH, subeckey);
+        if (!subsecpkt.material) {
+            return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+        }
+    }
+    rnp::tpm::encode_stub(subsecpkt, sub_info);
+    subsecpkt.fill_hashed_data();
+    rnp::KeygenParams subkeygen(PGP_PKA_ECDH, ffi->context);
+    subkeygen.set_version(PGP_V4);
+    subkeygen.check_defaults();
+    rnp::BindingParams binding;
+    binding.key_expiration = DEFAULT_KEY_EXPIRATION;
+    binding.flags = PGP_KF_ENCRYPT;
+    binding.check_defaults(subkeygen);
+    if (!subkeygen.validate(binding)) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    rnp::Key      subsec(subsecpkt, sec);
+    pgp_key_pkt_t subpubpkt(subsecpkt, true);
+    rnp::Key      subpub(subpubpkt, pub);
+    sec.add_sub_binding(subsec, subpub, binding, keygen.hash(), ffi->context, &prov);
+    subsec.mark_valid();
+    subpub.mark_valid();
+    if (!subpub.refresh_data(&pub, ffi->context) || !subsec.refresh_data(&sec, ffi->context)) {
+        return RNP_ERROR_KEY_GENERATION;
+    }
+    rnp::Key *pub_added = ffi->pubring->add_key(pub);
+    if (!pub_added) {
+        return RNP_ERROR_OUT_OF_MEMORY;
+    }
+    rnp::Key *sec_added = ffi->secring->add_key(sec);
+    if (!sec_added) {
+        ffi->pubring->remove_key(*pub_added);
+        return RNP_ERROR_OUT_OF_MEMORY;
+    }
+    rnp::Key *subpub_added = ffi->pubring->add_key(subpub);
+    if (!subpub_added) {
+        ffi->secring->remove_key(*sec_added);
+        ffi->pubring->remove_key(*pub_added);
+        return RNP_ERROR_OUT_OF_MEMORY;
+    }
+    rnp::Key *subsec_added = ffi->secring->add_key(subsec);
+    if (!subsec_added) {
+        ffi->pubring->remove_key(*subpub_added);
+        ffi->secring->remove_key(*sec_added);
+        ffi->pubring->remove_key(*pub_added);
+        return RNP_ERROR_OUT_OF_MEMORY;
+    }
+    *handle = new rnp_key_handle_st(ffi, pub_added, sec_added);
+    guard.keep = true;
+    return RNP_SUCCESS;
+}
+#endif
+
+rnp_result_t
+rnp_generate_key_tpm(
+  rnp_ffi_t ffi, const char *userid, uint32_t bits, const char *auth, rnp_key_handle_t *handle)
+try {
+    return rnp_generate_key_tpm_ex(
+      ffi, userid, RNP_ALGNAME_RSA, bits, NULL, auth, NULL, handle);
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_generate_key_tpm_ex(rnp_ffi_t         ffi,
+                        const char *      userid,
+                        const char *      alg,
+                        uint32_t          bits,
+                        const char *      curve,
+                        const char *      auth,
+                        const char *      policy,
+                        rnp_key_handle_t *handle)
+try {
+    if ((ffi == NULL) || (userid == NULL) || (handle == NULL)) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    *handle = NULL;
+#if !defined(ENABLE_TPM)
+    (void) alg;
+    (void) bits;
+    (void) curve;
+    (void) auth;
+    (void) policy;
+    return RNP_ERROR_NOT_SUPPORTED;
+#else
+    if (!*userid || (strlen(userid) > MAX_ID_LENGTH)) {
+        FFI_LOG(ffi, "Invalid userid for a TPM-backed key");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    pgp_pubkey_alg_t key_alg = PGP_PKA_RSA;
+    if (alg && *alg) {
+        int alg_id = pk_alg_id_by_name(alg);
+        if (alg_id < 0) {
+            FFI_LOG(ffi, "Unknown TPM key algorithm: %s", alg);
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+        key_alg = static_cast<pgp_pubkey_alg_t>(alg_id);
+    }
+    switch (key_alg) {
+    case PGP_PKA_RSA:
+        return tpm_generate_key_rsa(ffi, userid, bits, curve, auth, policy, handle);
+    case PGP_PKA_ECDSA:
+        return tpm_generate_key_ec(ffi, userid, bits, curve, auth, policy, handle);
+    default:
+        FFI_LOG(ffi, "TPM-backed keys do not support algorithm %s", alg ? alg : "");
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
 #endif
 }
 FFI_GUARD
@@ -11712,8 +11929,16 @@ try {
     nlohmann::ordered_json jso = nlohmann::ordered_json::object();
     if (!rnp::json::add(jso, "protection", "TPM") ||
         !rnp::json::add(jso, "handle", handle_str) ||
-        !rnp::json::add(jso, "parent", parent_str)) {
+        !rnp::json::add(jso, "parent", parent_str) ||
+        !rnp::json::add(jso, "authorization", info.policy.empty() ? "user" : "policy")) {
         return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+    }
+    if (!info.policy.empty()) {
+        try {
+            jso["policy"] = nlohmann::ordered_json::parse(info.policy);
+        } catch (const std::exception &) {
+            return RNP_ERROR_GENERIC;
+        }
     }
     return ret_str_value(rnp::json::dump_pretty(jso).c_str(), result);
 #endif
