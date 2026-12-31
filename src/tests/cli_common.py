@@ -15,8 +15,9 @@ CONSOLE_ENCODING = 'UTF-8'
 # accepts only Windows paths, while an MSYS/MinGW build needs /c/... paths.
 GPG_PATH_STYLE = 'native'
 
+
 class CLIError(Exception):
-    def __init__(self, message, log = None):
+    def __init__(self, message, log=None):
         super(CLIError, self).__init__(message)
         self.message = message
         self.log = log
@@ -26,18 +27,22 @@ class CLIError(Exception):
     def __str__(self):
         return self.message + '\n' + self.log
 
+
 def set_workdir(dir):
     global WORKDIR
     WORKDIR = dir
 
+
 def is_windows():
     return sys.platform.startswith('win') or sys.platform.startswith('msys')
+
 
 def set_gpg_path_style(style):
     ''' Select the path form expected by the gpg executable on Windows:
         'native' for a native Windows build, 'msys' for an MSYS/MinGW one. '''
     global GPG_PATH_STYLE
     GPG_PATH_STYLE = style
+
 
 def path_for_gpg(path):
     if not is_windows() or not path:
@@ -50,18 +55,22 @@ def path_for_gpg(path):
     # Native Windows gpg needs native paths (backslash separators only).
     return os.path.normpath(path)
 
-def raise_err(msg, log = None):
+
+def raise_err(msg, log=None):
     raise CLIError(msg, log)
 
-def size_to_readable(num, suffix = 'B'):
+
+def size_to_readable(num, suffix='B'):
     for unit in ['', 'K', 'M', 'G', 'T', 'P', 'E', 'Z']:
         if abs(num) < 1024.0:
             return "%3.1f%s%s" % (num, unit, suffix)
         num /= 1024.0
     return "%.1f%s%s" % (num, 'Yi', suffix)
 
+
 def list_upto(lst, count):
-    return (list(lst)*(count//len(lst)+1))[:count]
+    return (list(lst) * (count // len(lst) + 1))[:count]
+
 
 def pswd_pipe(password):
     pr, pw = os.pipe()
@@ -78,6 +87,7 @@ def pswd_pipe(password):
     os.close(pr)
     return prd
 
+
 def random_text(path, size):
     # Generate random text, with 50% probability good-compressible
     if random.randint(0, 10) < 5:
@@ -87,6 +97,7 @@ def random_text(path, size):
         st = ''.join(random.choice("abcdef0123456789 \t\r\n-,.") for _ in range(size))
     with open(path, 'w+') as f:
         f.write(st)
+
 
 def random_text_canonical(path, size):
     '''Generate random text containing only LF and CRLF line endings, so
@@ -105,11 +116,13 @@ def random_text_canonical(path, size):
     with open(path, 'wb') as f:
         f.write(data)
 
-def file_text(path, encoding = CONSOLE_ENCODING):
+
+def file_text(path, encoding=CONSOLE_ENCODING):
     with open(path, 'rb') as f:
         return f.read().decode(encoding).replace('\r\r', '\r')
 
-def find_utility(name, exitifnone = True):
+
+def find_utility(name, exitifnone=True):
     path = shutil.which(name)
     if not path and exitifnone:
         logging.error('Cannot find utility {}. Exiting.'.format(name))
@@ -117,7 +130,8 @@ def find_utility(name, exitifnone = True):
 
     return path
 
-def rnp_file_path(relpath, check = True):
+
+def rnp_file_path(relpath, check=True):
     global RNP_ROOT
     if not RNP_ROOT:
         pypath = os.path.dirname(__file__)
@@ -129,6 +143,7 @@ def rnp_file_path(relpath, check = True):
         raise NameError('rnp: file ' + relpath + ' not found')
 
     return fpath
+
 
 def _redact_sensitive_args(params):
     # Return a copy of params with password values replaced by '***', so the
@@ -153,6 +168,7 @@ def _redact_sensitive_args(params):
         redacted.append(param)
     return redacted
 
+
 def _extract_password_values(params):
     # Collect password/passphrase values from params so they can be redacted
     # from process output before logging. Returns a list of str values.
@@ -175,6 +191,7 @@ def _extract_password_values(params):
                 get_next = True
     return passwords
 
+
 def _redact_output(text, params):
     # Replace known password values in process output before logging.
     if not text:
@@ -184,15 +201,17 @@ def _redact_output(text, params):
             text = text.replace(pw, '***')
     return text
 
+
 def run_proc_windows(proc, params, stdin=None):
     exe = os.path.basename(proc)
     # Redact on the raw params so values are masked before the Windows quoting
     # below wraps whitespace-containing args (otherwise '"--password=x y"' leaks).
     redacted = _redact_sensitive_args(list(params))
+
     def _win_quote(items):
         items = list(map(lambda st: st.replace('"', '\\"'), items))
         # escape empty parameters/ones with spaces with quotes
-        return tuple(map(lambda st: st if (st and not any(x in st for x in [' ','\r','\t'])) else '"%s"' % st, items))
+        return tuple(map(lambda st: st if (st and not any(x in st for x in [' ', '\r', '\t'])) else '"%s"' % st, items))
     logging.debug((proc + ' ' + ' '.join(_win_quote([exe] + redacted))).strip())
     params = _win_quote([exe] + list(params))
     logging.debug('Working directory: ' + os.getcwd())
@@ -211,7 +230,7 @@ def run_proc_windows(proc, params, stdin=None):
     try:
         idx = params.index('--pass-fd')
         if idx < len(params):
-            passfd = int(params[idx+1])
+            passfd = int(params[idx + 1])
             passfo = os.fdopen(passfd, 'r', closefd=False)
     except (ValueError, OSError):
         # Ignore if pass-fd is invalid/could not be opened
@@ -278,16 +297,20 @@ def run_proc_windows(proc, params, stdin=None):
     logging.debug(_redact_output(out.strip(), params))
     return (retcode, out, err)
 
+
 if sys.version_info >= (3,):
     def decode_string_escape(s: str) -> str:
         return codecs.escape_decode(bytes(s, 'utf-8'))[0].decode()
+
     def _decode(s):
         return s
-else: # Python 2
+else:  # Python 2
     def decode_string_escape(s):
         return s.encode(CONSOLE_ENCODING).decode('decode_string_escape')
+
     def _decode(x):
         return x.decode(CONSOLE_ENCODING)
+
 
 def _gpg_path_args(proc, params):
     ''' Convert absolute path arguments to the form expected by gpg (#2150). '''
@@ -297,6 +320,7 @@ def _gpg_path_args(proc, params):
     return [path_for_gpg(param)
             if isinstance(param, str) and re.match(r'^[a-zA-Z]:[\\/]', param)
             else param for param in params]
+
 
 def _legacy_encryption_test_args(proc, params):
     '''Test fixtures contain legacy RSA/ElGamal keys. Existing CLI tests that
@@ -311,6 +335,7 @@ def _legacy_encryption_test_args(proc, params):
     if any(param in ('--encrypt', '-e') for param in params):
         return list(params) + ['--allow-legacy-encryption']
     return params
+
 
 def run_proc(proc, params, stdin=None):
     params = _legacy_encryption_test_args(proc, params)
@@ -333,6 +358,7 @@ def run_proc(proc, params, stdin=None):
     logging.debug(_redact_output(output.strip(), params))
 
     return (retcode, output, errout)
+
 
 def run_proc_fast(proc, params):
     with open(os.devnull, 'w') as devnull:

@@ -62,6 +62,7 @@ def write_fixture_file(path):
     with open(path, 'w+') as f:
         f.write('pass' 'word\n')
 
+
 # Supported features
 RNP_TWOFISH = True
 RNP_BRAINPOOL = True
@@ -88,9 +89,11 @@ RNP_G10 = os.getenv('RNP_TESTS_NO_G10') is None
 if sys.version_info >= (3,):
     unichr = chr
 
+
 def escape_regex(str):
-    return '^' + ''.join((c, "[\\x{:02X}]".format(ord(c)))[0 <= ord(c) <= 0x20 \
-        or c in ['[',']','(',')','|','"','$','.','*','^','$','\\','+','?','{','}']] for c in str) + '$'
+    return '^' + ''.join((c, "[\\x{:02X}]".format(ord(c)))[0 <= ord(c) <= 0x20
+                                                           or c in ['[', ']', '(', ')', '|', '"', '$', '.', '*', '^', '$', '\\', '+', '?', '{', '}']] for c in str) + '$'
+
 
 def time_t_is_greater_than_32bit() -> bool:
     if hasattr(ctypes, 'c_time_t'):
@@ -98,6 +101,7 @@ def time_t_is_greater_than_32bit() -> bool:
     else:
         # probably Python < 3.12, just guess based on sys.maxsize
         return sys.maxsize > 2 ** 32
+
 
 UNICODE_LATIN_CAPITAL_A_GRAVE = unichr(192)
 UNICODE_LATIN_SMALL_A_GRAVE = unichr(224)
@@ -126,7 +130,7 @@ WEIRD_USERID_SPACE = ' '
 WEIRD_USERID_QUOTE = '"'
 WEIRD_USERID_SPACE_AND_QUOTE = ' "'
 WEIRD_USERID_QUOTE_AND_SPACE = '" '
-WEIRD_USERID_TOO_LONG = 'x' * 125 + '@rnp' # totaling 129 (MAX_USER_ID + 1)
+WEIRD_USERID_TOO_LONG = 'x' * 125 + '@rnp'  # totaling 129 (MAX_USER_ID + 1)
 
 # Key userids
 KEY_ENCRYPT = 'encryption@rnp'
@@ -169,103 +173,103 @@ GPG_LOOPBACK = '--pinentry-mode=loopback'
 
 # Regexps
 RE_RSA_KEY = r'(?s)^' \
-r'# .*' \
-r':public key packet:\s+' \
-r'version 4, algo 1, created \d+, expires 0\s+' \
-r'pkey\[0\]: \[(\d{4}) bits\]\s+' \
-r'pkey\[1\]: \[17 bits\]\s+' \
-r'keyid: ([0-9A-F]{16})\s+' \
-r'# .*' \
-r':user ID packet: "(.+)"\s+' \
-r'# .*' \
-r':signature packet: algo 1, keyid \2\s+' \
-r'.*' \
-r'# .*' \
-r':public sub key packet:' \
-r'.*' \
-r':signature packet: algo 1, keyid \2\s+' \
-r'.*$'
+    r'# .*' \
+    r':public key packet:\s+' \
+    r'version 4, algo 1, created \d+, expires 0\s+' \
+    r'pkey\[0\]: \[(\d{4}) bits\]\s+' \
+    r'pkey\[1\]: \[17 bits\]\s+' \
+    r'keyid: ([0-9A-F]{16})\s+' \
+    r'# .*' \
+    r':user ID packet: "(.+)"\s+' \
+    r'# .*' \
+    r':signature packet: algo 1, keyid \2\s+' \
+    r'.*' \
+    r'# .*' \
+    r':public sub key packet:' \
+    r'.*' \
+    r':signature packet: algo 1, keyid \2\s+' \
+    r'.*$'
 
 RE_RSA_KEY_LIST = r'^\s*' \
-r'2 keys found\s+' \
-r'pub\s+RSA (\d{4})\s+\[.*\]\s+created \d{4}-\d{2}-\d{2}(?:, expires \d{4}-\d{2}-\d{2})?\s+' \
-r'fingerprint\s+([0-9a-z ]+)\s+' \
-r'uid\s+(.+)\s+' \
-r'sub\s+RSA \d{4}\s+\[.*\]\s+created \d{4}-\d{2}-\d{2}(?:, expires \d{4}-\d{2}-\d{2})?\s+' \
-r'fingerprint\s+([0-9a-z ]+)\s*$'
+    r'2 keys found\s+' \
+    r'pub\s+RSA (\d{4})\s+\[.*\]\s+created \d{4}-\d{2}-\d{2}(?:, expires \d{4}-\d{2}-\d{2})?\s+' \
+    r'fingerprint\s+([0-9a-z ]+)\s+' \
+    r'uid\s+(.+)\s+' \
+    r'sub\s+RSA \d{4}\s+\[.*\]\s+created \d{4}-\d{2}-\d{2}(?:, expires \d{4}-\d{2}-\d{2})?\s+' \
+    r'fingerprint\s+([0-9a-z ]+)\s*$'
 
 RE_MULTIPLE_KEY_LIST = r'(?s)^\s*(\d+) (?:key|keys) found.*$'
 RE_MULTIPLE_KEY_5 = r'(?s)^\s*' \
-r'10 keys found.*' \
-r'.+uid\s+0@rnp-multiple' \
-r'.+uid\s+1@rnp-multiple' \
-r'.+uid\s+2@rnp-multiple' \
-r'.+uid\s+3@rnp-multiple' \
-r'.+uid\s+4@rnp-multiple.*$'
+    r'10 keys found.*' \
+    r'.+uid\s+0@rnp-multiple' \
+    r'.+uid\s+1@rnp-multiple' \
+    r'.+uid\s+2@rnp-multiple' \
+    r'.+uid\s+3@rnp-multiple' \
+    r'.+uid\s+4@rnp-multiple.*$'
 
 RE_MULTIPLE_SUBKEY_3 = r'(?s)^\s*' \
-r'3 keys found.*$'
+    r'3 keys found.*$'
 
 RE_MULTIPLE_SUBKEY_8 = r'(?s)^\s*' \
-r'8 keys found.*$'
+    r'8 keys found.*$'
 
 RE_GPG_GENERATED_KEY_FPR = r'^\[GNUPG:\] KEY_CREATED P ([0-9A-F]{40})\s*'
 
 RE_GPG_GOOD_SIGNATURE = r'(?s)^.*' \
-r'gpg: Signature made .*' \
-r'gpg: Good signature from "(.*)".*'
+    r'gpg: Signature made .*' \
+    r'gpg: Good signature from "(.*)".*'
 
 RE_RNP_GOOD_SIGNATURE = r'(?s)^.*' \
-r'Good signature made .*' \
-r'using .* key .*' \
-r'pub .*' \
-r'uid\s+(.*)\s*' \
-r'Signature\(s\) verified successfully.*$'
+    r'Good signature made .*' \
+    r'using .* key .*' \
+    r'pub .*' \
+    r'uid\s+(.*)\s*' \
+    r'Signature\(s\) verified successfully.*$'
 
 RE_RNP_ENCRYPTED_KEY = r'(?s)^.*' \
-r'Secret key packet.*' \
-r'secret key material:.*' \
-r'encrypted secret key data:.*' \
-r'UserID packet.*' \
-r'id: enc@rnp.*' \
-r'Secret subkey packet.*' \
-r'secret key material:.*' \
-r'encrypted secret key data:.*$'
+    r'Secret key packet.*' \
+    r'secret key material:.*' \
+    r'encrypted secret key data:.*' \
+    r'UserID packet.*' \
+    r'id: enc@rnp.*' \
+    r'Secret subkey packet.*' \
+    r'secret key material:.*' \
+    r'encrypted secret key data:.*$'
 
 RE_RNP_REVOCATION_SIG = r'(?s)' \
-r':armored input\n' \
-r':off 0: packet header .* \(tag 2, len .*' \
-r'Signature packet.*' \
-r'version: 4.*' \
-r'type: 32 \(Key revocation signature\).*' \
-r'public key algorithm:.*' \
-r'hashed subpackets:.*' \
-r':type 33, len 21.*' \
-r'issuer fingerprint:.*' \
-r':type 2, len 4.*' \
-r'signature creation time:.*' \
-r':type 29.*' \
-r'reason for revocation: (.*)' \
-r'message: (.*)' \
-r'unhashed subpackets:.*' \
-r':type 16, len 8.*' \
-r'issuer key ID: .*$'
+    r':armored input\n' \
+    r':off 0: packet header .* \(tag 2, len .*' \
+    r'Signature packet.*' \
+    r'version: 4.*' \
+    r'type: 32 \(Key revocation signature\).*' \
+    r'public key algorithm:.*' \
+    r'hashed subpackets:.*' \
+    r':type 33, len 21.*' \
+    r'issuer fingerprint:.*' \
+    r':type 2, len 4.*' \
+    r'signature creation time:.*' \
+    r':type 29.*' \
+    r'reason for revocation: (.*)' \
+    r'message: (.*)' \
+    r'unhashed subpackets:.*' \
+    r':type 16, len 8.*' \
+    r'issuer key ID: .*$'
 
 RE_GPG_REVOCATION_IMPORT = r'(?s)^.*' \
-r'key 0451409669FFDE3C: "Alice <alice@rnp>" revocation certificate imported.*' \
-r'Total number processed: 1.*' \
-r'new key revocations: 1.*$'
+    r'key 0451409669FFDE3C: "Alice <alice@rnp>" revocation certificate imported.*' \
+    r'Total number processed: 1.*' \
+    r'new key revocations: 1.*$'
 
 RE_SIG_1_IMPORT = r'(?s)^.*Import finished: 1 new signature, 0 unchanged, 0 unknown.*'
 
 RE_KEYSTORE_INFO = r'(?s)^.*fatal: cannot set keystore info'
 
 # These are mostly identical
-RNP_TO_GPG_CIPHERS = {'AES' : 'aes', 'AES192' : 'aes192', 'AES256' : 'aes256',
-                      'TWOFISH' : 'twofish', 'CAMELLIA128' : 'camellia128',
-                      'CAMELLIA192' : 'camellia192', 'CAMELLIA256' : 'camellia256',
-                      'IDEA' : 'idea', '3DES' : '3des', 'CAST5' : 'cast5',
-                      'BLOWFISH' : 'blowfish'}
+RNP_TO_GPG_CIPHERS = {'AES': 'aes', 'AES192': 'aes192', 'AES256': 'aes256',
+                      'TWOFISH': 'twofish', 'CAMELLIA128': 'camellia128',
+                      'CAMELLIA192': 'camellia192', 'CAMELLIA256': 'camellia256',
+                      'IDEA': 'idea', '3DES': '3des', 'CAST5': 'cast5',
+                      'BLOWFISH': 'blowfish'}
 
 # Error messages
 RNP_DATA_DIFFERS = 'rnp decrypted data differs'
@@ -280,6 +284,7 @@ DEC_FAILED = 'decryption failed'
 DEC_DIFFERS = 'Decrypted data differs'
 GPG_IMPORT_FAILED = 'gpg key import failed'
 
+
 def check_packets(fname, regexp):
     ret, output, err = run_proc(GPG, ['--homedir', '.',
                                       '--list-packets', path_for_gpg(fname)])
@@ -293,6 +298,7 @@ def check_packets(fname, regexp):
             logging.debug(output)
         return result
 
+
 def clear_keyrings():
     shutil.rmtree(RNPDIR, ignore_errors=True)
     os.mkdir(RNPDIR, 0o700)
@@ -305,25 +311,30 @@ def clear_keyrings():
             time.sleep(0.1)
     os.mkdir(GPGDIR, 0o700)
 
+
 def allow_y2k38_on_32bit(filename):
     if architecture()[0] == '32bit':
         return [filename, filename + '_y2k38']
     else:
         return [filename]
 
+
 def compare_files(src, dst, message):
     if file_text(src) != file_text(dst):
         raise_err(message)
 
+
 def compare_file(src, string, message):
     if file_text(src) != string:
         raise_err(message)
+
 
 def compare_file_any(srcs, string, message):
     for src in srcs:
         if file_text(src) == string:
             return
     raise_err(message)
+
 
 def compare_file_ex(src, string, message, symbol='?'):
     ftext = file_text(src)
@@ -333,6 +344,7 @@ def compare_file_ex(src, string, message, symbol='?'):
         if (ftext[i] != symbol[0]) and (ftext[i] != string[i]):
             raise_err(message)
 
+
 def remove_files(*args):
     for fpath in args:
         try:
@@ -340,6 +352,7 @@ def remove_files(*args):
         except Exception:
             # Ignore if file cannot be removed
             pass
+
 
 def reg_workfiles(mainname, *exts):
     global TEST_WORKFILES
@@ -353,10 +366,12 @@ def reg_workfiles(mainname, *exts):
         res += [fpath]
     return res
 
+
 def clear_workfiles():
     global TEST_WORKFILES
     remove_files(*TEST_WORKFILES)
     TEST_WORKFILES = []
+
 
 def find_backend_prog(prog, botan_major, search_dirs):
     for directory in search_dirs:
@@ -364,13 +379,14 @@ def find_backend_prog(prog, botan_major, search_dirs):
         # (botan2, botan3); the plain `botan` symlink may point at either.
         # The binary with the major version rnp was built with is preferred.
         if botan_major:
-            versioned = shutil.which('botan' + botan_major, path = directory)
+            versioned = shutil.which('botan' + botan_major, path=directory)
             if versioned is not None:
                 return versioned
-        found = shutil.which(prog, path = directory)
+        found = shutil.which(prog, path=directory)
         if found is not None:
             return found
     return None
+
 
 def rnp_genkey_rsa(userid, bits=3072, pswd=PASSWORD, homedir=None):
     if not homedir:
@@ -382,29 +398,33 @@ def rnp_genkey_rsa(userid, bits=3072, pswd=PASSWORD, homedir=None):
     if ret != 0:
         raise_err('rsa key generation failed', err)
 
-def rnp_genkey_pqc(userid, algo_cli_nr, homedir, algo_param = None, pswd=PASSWORD):
+
+def rnp_genkey_pqc(userid, algo_cli_nr, homedir, algo_param=None, pswd=PASSWORD):
     algo_pipe = str(algo_cli_nr)
     if algo_param:
         algo_pipe += "\n" + str(algo_param)
     ret, out, err = run_proc(RNPK, ['--homedir', homedir, '--password', pswd,
-                                  '--notty', '--userid', userid, '--generate-key', '--expert'], algo_pipe)
-    #os.close(algo_pipe)
+                                    '--notty', '--userid', userid, '--generate-key', '--expert'], algo_pipe)
+    # os.close(algo_pipe)
     if ret != 0:
         raise_err('pqc key generation failed', err)
     return out
 
+
 def rnp_params_insert_z(params, pos, z):
     if z:
-        if len(z) > 0 and z[0] != None:
+        if len(z) > 0 and z[0] is not None:
             params[pos:pos] = ['--' + z[0]]
-        if len(z) > 1 and z[1] != None:
+        if len(z) > 1 and z[1] is not None:
             params[pos:pos] = ['-z', str(z[1])]
 
+
 def rnp_params_insert_aead(params, pos, aead):
-    if aead != None:
-        params[pos:pos] = ['--aead=' + aead[0]] if len(aead) > 0 and aead[0] != None else ['--aead']
-        if len(aead) > 1 and aead[1] != None:
+    if aead is not None:
+        params[pos:pos] = ['--aead=' + aead[0]] if len(aead) > 0 and aead[0] is not None else ['--aead']
+        if len(aead) > 1 and aead[1] is not None:
             params[pos + 1:pos + 1] = ['--aead-chunk-bits=' + str(aead[1])]
+
 
 def rnp_encrypt_file_ex(src, dst, recipients=None, passwords=None, aead=None, cipher=None,
                         z=None, armor=False, s2k_iter=False, s2k_msec=False, homedir=None):
@@ -412,7 +432,7 @@ def rnp_encrypt_file_ex(src, dst, recipients=None, passwords=None, aead=None, ci
         homedir = RNPDIR
     params = ['--homedir', homedir, src, '--output', dst, '--allow-old-ciphers']
     # Recipients. None disables PK encryption, [] to use default key. Otherwise list of ids.
-    if recipients != None:
+    if recipients is not None:
         params[2:2] = ['--encrypt']
         for userid in reversed(recipients):
             params[2:2] = ['-r', escape_regex(userid)]
@@ -420,23 +440,27 @@ def rnp_encrypt_file_ex(src, dst, recipients=None, passwords=None, aead=None, ci
     if passwords:
         if recipients is None:
             params[2:2] = ['-c']
-        if s2k_iter != False:
+        if s2k_iter:
             params += ['--s2k-iterations', str(s2k_iter)]
-        if s2k_msec != False:
+        if s2k_msec:
             params += ['--s2k-msec', str(s2k_msec)]
         pipe = pswd_pipe('\n'.join(passwords))
         params[2:2] = ['--pass-fd', str(pipe), '--passwords', str(len(passwords))]
 
     # Cipher or None for default
-    if cipher: params[2:2] = ['--cipher', cipher]
+    if cipher:
+        params[2:2] = ['--cipher', cipher]
     # Armor
-    if armor: params += ['--armor']
+    if armor:
+        params += ['--armor']
     rnp_params_insert_aead(params, 2, aead)
     rnp_params_insert_z(params, 2, z)
     ret, _, err = run_proc(RNP, params)
-    if passwords: os.close(pipe)
+    if passwords:
+        os.close(pipe)
     if ret != 0:
         raise_err('rnp encryption failed with ' + str(cipher), err)
+
 
 def rnp_encrypt_and_sign_file(src, dst, recipients, encrpswd, signers, signpswd,
                               aead=None, cipher=None, z=None, armor=False, homedir=None):
@@ -456,9 +480,11 @@ def rnp_encrypt_and_sign_file(src, dst, recipients, encrpswd, signers, signpswd,
     for signer in reversed(signers):
         params[2:2] = ['-u', escape_regex(signer)]
     # Cipher or None for default
-    if cipher: params[2:2] = ['--cipher', cipher]
+    if cipher:
+        params[2:2] = ['--cipher', cipher]
     # Armor
-    if armor: params += ['--armor']
+    if armor:
+        params += ['--armor']
     rnp_params_insert_aead(params, 2, aead)
     rnp_params_insert_z(params, 2, z)
 
@@ -467,7 +493,8 @@ def rnp_encrypt_and_sign_file(src, dst, recipients, encrpswd, signers, signpswd,
     if ret != 0:
         raise_err('rnp encrypt-and-sign failed', err)
 
-def rnp_decrypt_file(src, dst, password = PASSWORD, homedir = None):
+
+def rnp_decrypt_file(src, dst, password=PASSWORD, homedir=None):
     if not homedir:
         homedir = RNPDIR
     pipe = pswd_pipe(password)
@@ -477,18 +504,22 @@ def rnp_decrypt_file(src, dst, password = PASSWORD, homedir = None):
     if ret != 0:
         raise_err('rnp decryption failed', out + err)
 
-def rnp_sign_file_ex(src, dst, signers, passwords, options = None, homedir=None):
+
+def rnp_sign_file_ex(src, dst, signers, passwords, options=None, homedir=None):
     if not homedir:
         homedir = RNPDIR
     pipe = pswd_pipe('\n'.join(passwords))
     params = ['--homedir', homedir, '--pass-fd', str(pipe), src]
-    if dst: params += ['--output', dst]
+    if dst:
+        params += ['--output', dst]
     if 'cleartext' in options:
         params[4:4] = ['--clearsign']
     else:
         params[4:4] = ['--sign']
-        if 'armor' in options: params += ['--armor']
-        if 'detached' in options: params += ['--detach']
+        if 'armor' in options:
+            params += ['--armor']
+        if 'detached' in options:
+            params += ['--detach']
 
     for signer in reversed(signers):
         params[4:4] = ['--userid', escape_regex(signer)]
@@ -501,13 +532,15 @@ def rnp_sign_file_ex(src, dst, signers, passwords, options = None, homedir=None)
 
 def rnp_sign_file(src, dst, signers, passwords, armor=False, homedir=None):
     options = []
-    if armor: options += ['armor']
+    if armor:
+        options += ['armor']
     rnp_sign_file_ex(src, dst, signers, passwords, options, homedir)
 
 
 def rnp_sign_detached(src, signers, passwords, armor=False):
     options = ['detached']
-    if armor: options += ['armor']
+    if armor:
+        options += ['armor']
     rnp_sign_file_ex(src, None, signers, passwords, options)
 
 
@@ -565,7 +598,7 @@ def gpg_import_pubring(kpath=None):
         raise_err(GPG_IMPORT_FAILED, err)
 
 
-def gpg_import_secring(kpath=None, password = PASSWORD):
+def gpg_import_secring(kpath=None, password=PASSWORD):
     if not kpath:
         kpath = os.path.join(RNPDIR, SECRING)
     kpath = path_for_gpg(kpath)
@@ -583,27 +616,34 @@ def gpg_export_secret_key(userid, password, keyfile):
     if ret != 0:
         raise_err('gpg secret key export failed', err)
 
+
 def gpg_params_insert_z(params, pos, z):
     if z:
-        if len(z) > 0 and z[0] != None:
+        if len(z) > 0 and z[0] is not None:
             params[pos:pos] = ['--compress-algo', z[0]]
-        if len(z) > 1 and z[1] != None:
+        if len(z) > 1 and z[1] is not None:
             params[pos:pos] = ['-z', str(z[1])]
+
 
 def gpg_encrypt_file(src, dst, cipher=None, z=None, armor=False):
     src = path_for_gpg(src)
     dst = path_for_gpg(dst)
     params = ['--homedir', GPGHOME, '-e', '-r', KEY_ENCRYPT, '--batch',
               '--trust-model', 'always', '--output', dst, src]
-    if z: gpg_params_insert_z(params, 3, z)
-    if cipher: params[3:3] = ['--cipher-algo', RNP_TO_GPG_CIPHERS[cipher]]
-    if armor: params[2:2] = ['--armor']
-    if GPG_NO_OLD: params[2:2] = ['--allow-old-cipher-algos']
+    if z:
+        gpg_params_insert_z(params, 3, z)
+    if cipher:
+        params[3:3] = ['--cipher-algo', RNP_TO_GPG_CIPHERS[cipher]]
+    if armor:
+        params[2:2] = ['--armor']
+    if GPG_NO_OLD:
+        params[2:2] = ['--allow-old-cipher-algos']
 
     ret, _, err = run_proc(GPG, params)
     if ret != 0:
         raise_err('gpg encryption failed for cipher ' +
                   (cipher or 'unspecified'), err)
+
 
 def gpg_symencrypt_file(src, dst, cipher=None, z=None, armor=False, aead=None):
     src = path_for_gpg(src)
@@ -611,14 +651,18 @@ def gpg_symencrypt_file(src, dst, cipher=None, z=None, armor=False, aead=None):
     params = ['--homedir', GPGHOME, '-c', '--s2k-count', '65536', '--batch',
               GPG_LOOPBACK,
               '--passphrase', PASSWORD, '--output', dst, src]
-    if z: gpg_params_insert_z(params, 3, z)
-    if cipher: params[3:3] = ['--cipher-algo', RNP_TO_GPG_CIPHERS[cipher]]
-    if GPG_NO_OLD: params[3:3] = ['--allow-old-cipher-algos']
-    if armor: params[2:2] = ['--armor']
-    if aead != None:
-        if len(aead) > 0 and aead[0] != None:
+    if z:
+        gpg_params_insert_z(params, 3, z)
+    if cipher:
+        params[3:3] = ['--cipher-algo', RNP_TO_GPG_CIPHERS[cipher]]
+    if GPG_NO_OLD:
+        params[3:3] = ['--allow-old-cipher-algos']
+    if armor:
+        params[2:2] = ['--armor']
+    if aead is not None:
+        if len(aead) > 0 and aead[0] is not None:
             params[3:3] = ['--aead-algo', aead[0]]
-        if len(aead) > 1 and aead[1] != None:
+        if len(aead) > 1 and aead[1] is not None:
             params[3:3] = ['--chunk-size', str(aead[1] + 6)]
         params[3:3] = ['--rfc4880bis', '--force-aead']
 
@@ -635,8 +679,9 @@ def gpg_symencrypt_file(src, dst, cipher=None, z=None, armor=False, aead=None):
 # invocation, so retry exactly these signatures and nothing else --
 # genuine regressions must still fail.
 GPG_TRANSIENT_ERRORS = [
-  'Corrupted protection', 'BAD signature', 'Bad passphrase', 'Checksum error']
+    'Corrupted protection', 'BAD signature', 'Bad passphrase', 'Checksum error']
 GPG_TRANSIENT_RETRIES = 3
+
 
 def run_gpg(params):
     ret, out, err = run_proc(GPG, params)
@@ -656,6 +701,7 @@ def run_gpg(params):
         ret, out, err = run_proc(GPG, params)
     return ret, out, err
 
+
 def skip_special_files(dirpath, names):
     ''' gpg-agent keeps sockets and other special files in its homedir,
         those cannot be copied '''
@@ -669,6 +715,7 @@ def skip_special_files(dirpath, names):
         if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
             skipped += [name]
     return skipped
+
 
 def remove_dir(path):
     ''' Remove a directory, giving gpg-agent time to release its files after
@@ -687,8 +734,11 @@ def remove_dir(path):
 # attempt turns a recoverable gpg failure into a hard one, since the re-run
 # reaches un-retried gpg calls with a keyring a fresh runner would never have
 # (issue #2672).
+
+
 def keyring_dirs():
     return (RNPDIR, RNPDIR2, GPGDIR)
+
 
 def save_keyrings():
     ''' Copy the keyring directories, so a retry can be run on the same state
@@ -697,8 +747,9 @@ def save_keyrings():
     for path in keyring_dirs():
         if os.path.isdir(path):
             shutil.copytree(path, os.path.join(snapshot, os.path.basename(path)),
-                            symlinks = True, ignore = skip_special_files)
+                            symlinks=True, ignore=skip_special_files)
     return snapshot
+
 
 def restore_keyrings(snapshot):
     ''' Put the keyrings back and restart gpg-agent, so the re-run sees what a
@@ -708,7 +759,8 @@ def restore_keyrings(snapshot):
         saved = os.path.join(snapshot, os.path.basename(path))
         remove_dir(path)
         if os.path.isdir(saved):
-            shutil.copytree(saved, path, symlinks = True)
+            shutil.copytree(saved, path, symlinks=True)
+
 
 def retry_transient(func):
     # Retrying the gpg invocation alone cannot recover when gpg produced or
@@ -741,6 +793,7 @@ def retry_transient(func):
             remove_dir(keyrings)
     return wrapper
 
+
 def check_entity_result(ok, expected, entity, what):
     ''' Check the boolean result of a Rnp/GnuPG wrapper call. On mismatch
         raise CLIError carrying the captured output, so that retry_transient()
@@ -751,6 +804,7 @@ def check_entity_result(ok, expected, entity, what):
     if expected:
         raise_err('%s failed' % what, getattr(entity, 'log', ''))
     raise_err('%s unexpectedly succeeded' % what, getattr(entity, 'log', ''))
+
 
 def rerun_transient_gpg_tests():
     for name, obj in list(globals().items()):
@@ -766,8 +820,8 @@ def gpg_decrypt_file(src, dst, keypass):
     src = path_for_gpg(src)
     dst = path_for_gpg(dst)
     ret, _, err = run_gpg(['--display-charset', CONSOLE_ENCODING, '--homedir', GPGHOME, GPG_LOOPBACK, '--batch',
-                                   '--yes', '--passphrase', keypass, '--trust-model',
-                                   'always', '-o', dst, '-d', src])
+                           '--yes', '--passphrase', keypass, '--trust-model',
+                           'always', '-o', dst, '-d', src])
     if ret != 0:
         raise_err('gpg decryption failed', err)
 
@@ -776,7 +830,7 @@ def gpg_verify_file(src, dst, signer=None):
     src = path_for_gpg(src)
     dst = path_for_gpg(dst)
     ret, _, err = run_gpg(['--display-charset', CONSOLE_ENCODING, '--homedir', GPGHOME, '--batch',
-                                   '--yes', '--trust-model', 'always', '-o', dst, '--verify', src])
+                           '--yes', '--trust-model', 'always', '-o', dst, '--verify', src])
     if ret != 0:
         raise_err('gpg verification failed', err)
     # Check GPG output
@@ -791,7 +845,7 @@ def gpg_verify_detached(src, sig, signer=None):
     src = path_for_gpg(src)
     sig = path_for_gpg(sig)
     ret, _, err = run_gpg(['--display-charset', CONSOLE_ENCODING, '--homedir', GPGHOME, '--batch', '--yes', '--trust-model',
-                                 'always', '--verify', sig, src])
+                           'always', '--verify', sig, src])
     if ret != 0:
         raise_err('gpg detached verification failed', err)
     # Check GPG output
@@ -822,8 +876,10 @@ def gpg_sign_file(src, dst, signer, z=None, armor=False):
     params = ['--homedir', GPGHOME, GPG_LOOPBACK, '--batch', '--yes',
               '--passphrase', PASSWORD, '--trust-model', 'always', '-u', signer, '-o',
               dst, '-s', src]
-    if z: gpg_params_insert_z(params, 3, z)
-    if armor: params.insert(2, '--armor')
+    if z:
+        gpg_params_insert_z(params, 3, z)
+    if armor:
+        params.insert(2, '--armor')
     ret, _, err = run_proc(GPG, params)
     if ret != 0:
         raise_err('gpg signing failed', err)
@@ -834,8 +890,10 @@ def gpg_sign_detached(src, signer, armor=False, textsig=False):
     params = ['--homedir', GPGHOME, GPG_LOOPBACK, '--batch', '--yes',
               '--passphrase', PASSWORD, '--trust-model', 'always', '-u', signer,
               '--detach-sign', src]
-    if armor: params.insert(2, '--armor')
-    if textsig: params.insert(2, '--text')
+    if armor:
+        params.insert(2, '--armor')
+    if textsig:
+        params.insert(2, '--text')
     ret, _, err = run_proc(GPG, params)
     if ret != 0:
         raise_err('gpg detached signing failed', err)
@@ -853,6 +911,7 @@ def gpg_sign_cleartext(src, dst, signer):
 
 def gpg_agent_clear_cache():
     run_proc(GPGCONF, ['--homedir', GPGHOME, '--kill', 'gpg-agent'])
+
 
 '''
     Things to try here later on:
@@ -902,6 +961,7 @@ def file_encryption_rnp_to_gpg(filesize, z=None):
         remove_files(enc, dst)
     clear_workfiles()
 
+
 '''
     Things to try later:
     - different public key algorithms
@@ -909,7 +969,7 @@ def file_encryption_rnp_to_gpg(filesize, z=None):
 '''
 
 
-def rnp_sym_encryption_gpg_to_rnp(filesize, cipher = None, z = None):
+def rnp_sym_encryption_gpg_to_rnp(filesize, cipher=None, z=None):
     src, dst, dec = reg_workfiles('cleartext', '.txt', '.gpg', '.rnp')
     # Generate random file of required size
     random_text(src, filesize)
@@ -923,7 +983,7 @@ def rnp_sym_encryption_gpg_to_rnp(filesize, cipher = None, z = None):
     clear_workfiles()
 
 
-def rnp_sym_encryption_rnp_to_gpg(filesize, cipher = None, z = None, s2k_iter = False, s2k_msec = False):
+def rnp_sym_encryption_rnp_to_gpg(filesize, cipher=None, z=None, s2k_iter=False, s2k_msec=False):
     src, dst, enc = reg_workfiles('cleartext', '.txt', '.gpg', '.rnp')
     # Generate random file of required size
     random_text(src, filesize)
@@ -940,6 +1000,7 @@ def rnp_sym_encryption_rnp_to_gpg(filesize, cipher = None, z = None, s2k_iter = 
         remove_files(enc, dst)
     clear_workfiles()
 
+
 def pattern_text(path, size):
     # Write a deterministic repeating pattern, so a test hits the same data on
     # every run, unlike random_text()
@@ -947,7 +1008,8 @@ def pattern_text(path, size):
     with open(path, 'w+') as f:
         f.write((pattern * (size // len(pattern) + 1))[:size])
 
-def rnp_sym_encryption_rnp_aead(filesize, cipher = None, z = None, aead = None, usegpg = False):
+
+def rnp_sym_encryption_rnp_aead(filesize, cipher=None, z=None, aead=None, usegpg=False):
     src, dst, enc = reg_workfiles('cleartext', '.txt', '.rnp', '.enc')
     # Generate random file of required size
     random_text(src, filesize)
@@ -970,6 +1032,7 @@ def rnp_sym_encryption_rnp_aead(filesize, cipher = None, z = None, aead = None, 
         compare_files(src, dst, RNP_DATA_DIFFERS)
 
     clear_workfiles()
+
 
 def rnp_signing_rnp_to_gpg(filesize):
     src, sig, ver = reg_workfiles('cleartext', '.txt', '.sig', '.ver')
@@ -1050,6 +1113,7 @@ def rnp_detached_signing_gpg_to_rnp(filesize, textsig=False):
         rnp_verify_detached(sigpath, KEY_SIGN_GPG)
     clear_workfiles()
 
+
 def rnp_cleartext_signing_gpg_to_rnp(filesize):
     src, asc = reg_workfiles('cleartext', '.txt', EXT_ASC)
     # GnuPG collapses repeated CRs in cleartext signatures while RNP preserves
@@ -1062,6 +1126,7 @@ def rnp_cleartext_signing_gpg_to_rnp(filesize):
     # Verify signed message with GPG
     gpg_verify_cleartext(asc, KEY_SIGN_GPG)
     clear_workfiles()
+
 
 def gpg_check_features():
     global GPG_ELG, GPG_AEAD, GPG_AEAD_EAX, GPG_AEAD_OCB, GPG_NO_OLD, GPG_BRAINPOOL
@@ -1103,8 +1168,12 @@ def gpg_check_features():
     print('GPG_BROKEN_ECDH_IMPORT: ' + str(GPG_BROKEN_ECDH_IMPORT))
     print('GPG_BRAINPOOL: ' + str(GPG_BRAINPOOL))
 
+
 def rnp_check_features():
-    global RNP_TWOFISH, RNP_BRAINPOOL, RNP_AEAD, RNP_AEAD_EAX, RNP_AEAD_OCB, RNP_AEAD_GCM, RNP_IDEA, RNP_BLOWFISH, RNP_CAST5, RNP_RIPEMD160, RNP_SHA3, RNP_PQC, RNP_SM2, RNP_SM4, RNP_CRYPTO_REFRESH, RNP_BZIP2, RNP_PERSISTENT_SYMMETRIC_KEYS
+    global RNP_TWOFISH, RNP_BRAINPOOL, RNP_AEAD, RNP_AEAD_EAX, RNP_AEAD_OCB
+    global RNP_AEAD_GCM, RNP_IDEA, RNP_BLOWFISH, RNP_CAST5, RNP_RIPEMD160
+    global RNP_SHA3, RNP_PQC, RNP_SM2, RNP_SM4, RNP_CRYPTO_REFRESH
+    global RNP_BZIP2, RNP_PERSISTENT_SYMMETRIC_KEYS
     global RNP_BOTAN_OCB_AV
     global RNP_BACKEND
     ret, out, _ = run_proc(RNP, ['--version'])
@@ -1168,6 +1237,7 @@ def rnp_check_features():
     print('RNP_SM4: ' + str(RNP_SM4))
     print('RNP_PQC: ' + str(RNP_PQC))
 
+
 def setup(loglvl):
     # Setting up directories.
     global RMWORKDIR, WORKDIR, RNPDIR, RNPDIR2, RNP, RNPK, RNPSOP, GPG, GPGDIR, GPGHOME, GPGCONF
@@ -1200,6 +1270,7 @@ def setup(loglvl):
     shutil.rmtree(GPGDIR, ignore_errors=True)
     os.mkdir(GPGDIR, 0o700)
 
+
 def detect_gpg_path_style():
     ''' Detect whether the gpg executable on Windows expects native Windows
         paths or MSYS-style (/c/...) paths (#2150). '''
@@ -1215,6 +1286,7 @@ def detect_gpg_path_style():
         shutil.rmtree(probehome, ignore_errors=True)
     set_gpg_path_style('native' if ret == 0 else 'msys')
 
+
 def data_path(subpath):
     ''' Constructs a native path to the tests data file/dir (#1893, #2150).
         The subpath is relative to the data directory and is written with '/'
@@ -1225,18 +1297,21 @@ def data_path(subpath):
         base = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'data')
     return os.path.normpath(os.path.join(base, *subpath.split('/')))
 
+
 def path_regex(path):
     ''' Returns a regular expression matching path with either path
         separator, for comparisons against tool output (#2150). '''
     parts = re.split(r'[\\/]+', os.path.normpath(path))
     return r'[\\/]'.join(re.escape(part) for part in parts)
 
+
 def key_path(file_base_name, secret):
     ''' Constructs path to the .gpg file'''
     path = os.path.join(data_path('cli_EncryptSign'), file_base_name)
     return ''.join([path, '-sec' if secret else '', '.gpg'])
 
-def rnp_supported_ciphers(aead = False):
+
+def rnp_supported_ciphers(aead=False):
     ciphers = ['AES', 'AES192', 'AES256']
     # AEAD on the OpenSSL backend supports AES only
     if aead and RNP_BACKEND == 'openssl':
@@ -1256,11 +1331,13 @@ def rnp_supported_ciphers(aead = False):
         ciphers += ['CAST5']
     return ciphers
 
+
 class TestIdMixin(object):
 
     @property
     def test_id(self):
         return "".join(self.id().split('.')[1:3])
+
 
 class KeyLocationChooserMixin(object):
     def __init__(self):
@@ -1275,7 +1352,8 @@ class KeyLocationChooserMixin(object):
 
     @operation_key_location.setter
     def operation_key_location(self, key):
-        if (type(key) is not tuple): raise RuntimeError("Key must be tuple(pub,sec)")
+        if (type(key) is not tuple):
+            raise RuntimeError("Key must be tuple(pub,sec)")
         self.__op_key_location = key
         self.__op_key_gen_cmd = None
 
@@ -1288,12 +1366,15 @@ class KeyLocationChooserMixin(object):
         self.__op_key_gen_cmd = cmd
         self.__op_key_location = None
 
+
 '''
     Things to try here later on:
     - different public key algorithms
     - different key protection levels/algorithms
     - armored import/export
 '''
+
+
 class Keystore(unittest.TestCase):
 
     @classmethod
@@ -1317,7 +1398,7 @@ class Keystore(unittest.TestCase):
         self.assertEqual(ret, 0, KEY_LIST_FAILED)
         self.assertRegex(out, r'(?s)pub\s+RSA 2048.*sub\s+RSA 3072')
 
-    def _rnpkey_generate_rsa(self, bits= None):
+    def _rnpkey_generate_rsa(self, bits=None):
         # Setup command line params
         if bits:
             params = ['--numbits', str(bits)]
@@ -1355,9 +1436,9 @@ class Keystore(unittest.TestCase):
         ret, _, _ = run_proc(GPG, ['--batch', '--passphrase', PASSWORD,
                                    GPG_LOOPBACK,
                                    '--homedir',
-                                       GPGHOME, '--import',
-                                       path_for_gpg(os.path.join(RNPDIR, PUBRING)),
-                                       path_for_gpg(os.path.join(RNPDIR, SECRING))])
+                                   GPGHOME, '--import',
+                                   path_for_gpg(os.path.join(RNPDIR, PUBRING)),
+                                   path_for_gpg(os.path.join(RNPDIR, SECRING))])
         self.assertEqual(ret, 0, GPG_IMPORT_FAILED)
         # Cleanup and return
         clear_keyrings()
@@ -1678,7 +1759,7 @@ class Keystore(unittest.TestCase):
         ret, _, _ = run_proc(GPG, ['--batch',
                                    GPG_LOOPBACK,
                                    '--homedir', GPGHOME, '--passphrase',
-                                       '', '--status-file', statusfile,
+                                   '', '--status-file', statusfile,
                                        '--quick-generate-key', 'rsakey@gpg', 'rsa'])
         self.assertEqual(ret, 0, 'gpg key generation failed')
         # Getting fingerprint of the generated key
@@ -1715,7 +1796,7 @@ class Keystore(unittest.TestCase):
         pipe = pswd_pipe(PASSWORD)
         # Run key generation
         ret, _, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--pass-fd', str(pipe),
-                                        '--userid', 'rsakey@rnp', '--generate-key'])
+                                    '--userid', 'rsakey@rnp', '--generate-key'])
         os.close(pipe)
         self.assertEqual(ret, 0, KEY_GEN_FAILED)
         # Export key
@@ -1726,7 +1807,7 @@ class Keystore(unittest.TestCase):
             f.write(out)
         # Import key with GPG
         ret, _, _ = run_proc(GPG, ['--batch', '--homedir', GPGHOME, '--import',
-                                       path_for_gpg(pubpath)])
+                                   path_for_gpg(pubpath)])
         self.assertEqual(ret, 0, 'gpg : public key import failed')
 
     def test_generate_to_kbx(self):
@@ -1740,8 +1821,8 @@ class Keystore(unittest.TestCase):
         kbx_userid_tracker = 'kbx_userid_tracker@rnp'
         # Run key generation
         ret, out, _ = run_proc(RNPK, ['--gen-key', '--keystore-format', 'GPG21',
-                                        '--userid', kbx_userid_tracker, '--homedir',
-                                        RNPDIR, '--pass-fd', str(pipe)])
+                                      '--userid', kbx_userid_tracker, '--homedir',
+                                      RNPDIR, '--pass-fd', str(pipe)])
         os.close(pipe)
         self.assertEqual(ret, 0, KEY_GEN_FAILED)
         # Read KBX with GPG
@@ -1759,7 +1840,7 @@ class Keystore(unittest.TestCase):
         pipe = pswd_pipe(PASSWORD)
         # Run key generation
         ret, _, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--pass-fd', str(pipe),
-                                        '--userid', KEY_ENC_RNP, '--generate-key'])
+                                    '--userid', KEY_ENC_RNP, '--generate-key'])
         os.close(pipe)
         self.assertEqual(ret, 0, KEY_GEN_FAILED)
         # Check packets using the gpg
@@ -1825,7 +1906,7 @@ class Keystore(unittest.TestCase):
     def test_generate_preferences(self):
         pipe = pswd_pipe(PASSWORD)
         ret, _, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--pass-fd', str(pipe), '--userid',
-                                      'eddsa_25519_prefs', '--generate-key', '--expert'], '22\n')
+                                    'eddsa_25519_prefs', '--generate-key', '--expert'], '22\n')
         os.close(pipe)
         self.assertEqual(ret, 0)
         ret, out, _ = run_proc(RNP, ['--list-packets', os.path.join(RNPDIR, PUBRING)])
@@ -1972,7 +2053,7 @@ class Keystore(unittest.TestCase):
         # Create revocation with wrong code - 'no longer valid' (which is usable only for userid)
         pipe = pswd_pipe(PASSWORD)
         ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--export-rev', 'alice', '--rev-type', 'no longer valid',
-                                        '--pass-fd', str(pipe), '--output', OUT_NO_REV, '--force'])
+                                      '--pass-fd', str(pipe), '--output', OUT_NO_REV, '--force'])
         os.close(pipe)
         self.assertNotEqual(ret, 0, 'Failed to use wrong revocation reason')
         self.assertFalse(os.path.isfile(OUT_NO_REV))
@@ -1980,19 +2061,19 @@ class Keystore(unittest.TestCase):
         # Create revocation without rev-code parameter
         pipe = pswd_pipe(PASSWORD)
         ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--export-rev', 'alice', '--pass-fd', str(pipe),
-                                        '--output', OUT_NO_REV, '--force', '--rev-type'])
+                                      '--output', OUT_NO_REV, '--force', '--rev-type'])
         os.close(pipe)
         self.assertNotEqual(ret, 0, 'Failed to use rev-type without parameter')
         self.assertFalse(os.path.isfile(OUT_NO_REV), 'Failed to use rev-type without parameter')
         # Create another revocation with custom code/reason
-        revcodes = {"0" : "0 (No reason)", "1" : "1 (Superseded)", "2" : "2 (Compromised)",
-                    "3" : "3 (Retired)", "no" : "0 (No reason)", "superseded" : "1 (Superseded)",
-                    "compromised" : "2 (Compromised)", "retired" : "3 (Retired)"}
+        revcodes = {"0": "0 (No reason)", "1": "1 (Superseded)", "2": "2 (Compromised)",
+                    "3": "3 (Retired)", "no": "0 (No reason)", "superseded": "1 (Superseded)",
+                    "compromised": "2 (Compromised)", "retired": "3 (Retired)"}
         for revcode in revcodes:
             revreason = 'Custom reason: ' + revcode
             pipe = pswd_pipe(PASSWORD)
             ret, _, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--export-rev', '0451409669FFDE3C', '--pass-fd', str(pipe),
-                                            '--output', OUT_ALICE_REV, '--overwrite', '--rev-type', revcode, '--rev-reason', revreason])
+                                        '--output', OUT_ALICE_REV, '--overwrite', '--rev-type', revcode, '--rev-reason', revreason])
             os.close(pipe)
             self.assertEqual(ret, 0, 'Failed to export revocation with code ' + revcode)
             self.assertTrue(os.path.isfile(OUT_ALICE_REV), 'Failed to export revocation with code ' + revcode)
@@ -2021,7 +2102,7 @@ class Keystore(unittest.TestCase):
 
     def test_import_keys(self):
         clear_keyrings()
-        KEY_BOTH=data_path('test_stream_key_merge/key-both.asc')
+        KEY_BOTH = data_path('test_stream_key_merge/key-both.asc')
         # try to import non-existing file
         ret, _, err = run_proc(RNPK, ['--homedir', RNPDIR, '--import-key', data_path('thiskeyfiledoesnotexist')])
         self.assertEqual(ret, 1)
@@ -2127,25 +2208,25 @@ class Keystore(unittest.TestCase):
 
     def test_export_keys(self):
         PUB_KEY = r'(?s)^.*' \
-        r'-----BEGIN PGP PUBLIC KEY BLOCK-----.*' \
-        r'-----END PGP PUBLIC KEY BLOCK-----.*$'
+            r'-----BEGIN PGP PUBLIC KEY BLOCK-----.*' \
+            r'-----END PGP PUBLIC KEY BLOCK-----.*$'
         PUB_KEY_PKTS = r'(?s)^.*' \
-        r'Public key packet.*' \
-        r'keyid: 0x0451409669ffde3c.*' \
-        r'Public subkey packet.*' \
-        r'keyid: 0xdd23ceb7febeff17.*$'
+            r'Public key packet.*' \
+            r'keyid: 0x0451409669ffde3c.*' \
+            r'Public subkey packet.*' \
+            r'keyid: 0xdd23ceb7febeff17.*$'
         SEC_KEY = r'(?s)^.*' \
-        r'-----BEGIN PGP PRIVATE KEY BLOCK-----.*' \
-        r'-----END PGP PRIVATE KEY BLOCK-----.*$'
+            r'-----BEGIN PGP PRIVATE KEY BLOCK-----.*' \
+            r'-----END PGP PRIVATE KEY BLOCK-----.*$'
         SEC_KEY_PKTS = r'(?s)^.*' \
-        r'Secret key packet.*' \
-        r'keyid: 0x0451409669ffde3c.*' \
-        r'Secret subkey packet.*' \
-        r'keyid: 0xdd23ceb7febeff17.*$'
+            r'Secret key packet.*' \
+            r'keyid: 0x0451409669ffde3c.*' \
+            r'Secret subkey packet.*' \
+            r'keyid: 0xdd23ceb7febeff17.*$'
         KEY_OVERWRITE = r'(?s)^.*' \
-        r'File \'.*alice-key.pub.asc\' already exists.*' \
-        r'Would you like to overwrite it\? \(y/N\).*' \
-        r'Please enter the new filename:.*$'
+            r'File \'.*alice-key.pub.asc\' already exists.*' \
+            r'Would you like to overwrite it\? \(y/N\).*' \
+            r'Please enter the new filename:.*$'
 
         clear_keyrings()
         # Import Alice's public key
@@ -2238,15 +2319,15 @@ class Keystore(unittest.TestCase):
         clear_keyrings()
         tracker_beginning = 'tracker'
         tracker_end = '@rnp'
-        tracker_1 = tracker_beginning + ''.join(map(chr, range(1,0x10))) + tracker_end
-        tracker_2 = tracker_beginning + ''.join(map(chr, range(0x10,0x20))) + tracker_end
-        #Run key generation
+        tracker_1 = tracker_beginning + ''.join(map(chr, range(1, 0x10))) + tracker_end
+        tracker_2 = tracker_beginning + ''.join(map(chr, range(0x10, 0x20))) + tracker_end
+        # Run key generation
         rnp_genkey_rsa(tracker_1)
         rnp_genkey_rsa(tracker_2)
-        #Read with rnpkeys
+        # Read with rnpkeys
         ret, out_rnp, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--list-keys'])
         self.assertEqual(ret, 0, 'rnpkeys : failed to read keystore')
-        #Read with GPG
+        # Read with GPG
         ret, out_gpg, _ = run_proc(GPG, ['--homedir', path_for_gpg(RNPDIR), '--with-colons', '--list-keys'])
         self.assertEqual(ret, 0, 'gpg : failed to read keystore')
         tracker_rnp = re.findall(r'' + tracker_beginning + '.*' + tracker_end + '', out_rnp)
@@ -2492,31 +2573,31 @@ class Keystore(unittest.TestCase):
         clear_keyrings()
 
     def test_expert_mode_no_endless_loop(self):
-        TOO_MANY=r'(?s)Too many attempts. Aborting.'
-        UID='noendlessloop@rnp'
+        TOO_MANY = r'(?s)Too many attempts. Aborting.'
+        UID = 'noendlessloop@rnp'
         ret, out, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--password', PASSWORD,
                                       '--userid', UID, '--expert', '--generate-key'],
-                                      '\n\n\n\n\n')
+                               '\n\n\n\n\n')
         self.assertEqual(ret, 1)
         self.assertRegex(out, TOO_MANY)
         ret, out, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--password', PASSWORD,
                                       '--userid', UID, '--expert', '--generate-key'],
-                                      '1\n1\n1\n1\n1\n1\n')
+                               '1\n1\n1\n1\n1\n1\n')
         self.assertEqual(ret, 1)
         self.assertRegex(out, TOO_MANY)
         ret, out, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--password', PASSWORD,
                                       '--userid', UID, '--expert', '--generate-key'],
-                                      '16\n1\n1\n1\n1\n1\n')
+                               '16\n1\n1\n1\n1\n1\n')
         self.assertEqual(ret, 1)
         self.assertRegex(out, TOO_MANY)
         ret, out, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--password', PASSWORD,
                                       '--userid', UID, '--expert', '--generate-key'],
-                                      '17\n1\n1\n1\n1\n1\n')
+                               '17\n1\n1\n1\n1\n1\n')
         self.assertEqual(ret, 1)
         self.assertRegex(out, TOO_MANY)
         ret, out, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--password', PASSWORD,
                                       '--userid', UID, '--expert', '--generate-key'],
-                                      '19\n\n\n\n\n\n')
+                               '19\n\n\n\n\n\n')
         self.assertEqual(ret, 1)
         self.assertRegex(out, TOO_MANY)
 
@@ -2544,15 +2625,15 @@ class Keystore(unittest.TestCase):
         self.assertRegex(err, r'(?s)Failed to unlock primary key.*Subkey generation failed')
         # Attempt to generate ECDH subkey with invalid curve
         ret, out, err = run_proc(RNPK, ['--homedir', RNPDIR, '--password', PASSWORD, '--edit-key', '--add-subkey',
-                                      'primary_for_many_subs@rnp', '--expert'],
-                                      '\n\n0\n101\n18\n-10\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n')
+                                        'primary_for_many_subs@rnp', '--expert'],
+                                 '\n\n0\n101\n18\n-10\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n')
         self.assertEqual(ret, 1)
         self.assertRegex(out, r'(?s)Too many attempts. Aborting.')
         self.assertRegex(err, r'(?s)Subkey generation setup failed')
         # Attempt to generate ECDSA subkey with invalid curve
         ret, out, err = run_proc(RNPK, ['--homedir', RNPDIR, '--password', PASSWORD, '--edit-key', '--add-subkey',
-                                      'primary_for_many_subs@rnp', '--expert'],
-                                      '19\n-10\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n')
+                                        'primary_for_many_subs@rnp', '--expert'],
+                                 '19\n-10\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n')
         self.assertEqual(ret, 1)
         self.assertRegex(out, r'(?s)Too many attempts. Aborting.')
         self.assertRegex(err, r'(?s)Subkey generation setup failed')
@@ -2647,7 +2728,7 @@ class Keystore(unittest.TestCase):
         # Provide password to add subkey, reuse password for subkey, say "yes"
         stdinstr = 'primarypassword\ny\n'
         ret, out, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--notty', '--edit-key', '--add-subkey', 'primary_for_many_subs@rnp'],
-                             stdinstr)
+                               stdinstr)
         self.assertEqual(ret, 0, 'Failed to add new subkey')
         self.assertRegex(out, r'Would you like to use the same password to protect subkey')
         # Do not reuse same password for subkey, say "no"
@@ -2878,6 +2959,7 @@ class Keystore(unittest.TestCase):
         self.assertEqual(data[:3], b'\xff\xd8\xff')
         clear_keyrings()
 
+
 class Misc(unittest.TestCase):
 
     @classmethod
@@ -3008,7 +3090,7 @@ class Misc(unittest.TestCase):
 
         for i in range(0, 20):
             rnp_encryption_s2k_gpg(ciphers[i % len(ciphers)], hashes[
-                                i % len(hashes)], s2kmodes[i % len(s2kmodes)])
+                i % len(hashes)], s2kmodes[i % len(s2kmodes)])
 
     def test_armor(self):
         src_beg, dst_beg, dst_mid, dst_fin = reg_workfiles('beg', '.src', '.dst',
@@ -3107,13 +3189,13 @@ class Misc(unittest.TestCase):
 
         # Below are disabled until we have some kind of sorting which doesn't depend on
         # readdir order
-        #_, out, _ = run_proc(RNPK, ['--homedir', data_path(SECRING_G10),
+        # _, out, _ = run_proc(RNPK, ['--homedir', data_path(SECRING_G10),
         #                            '-l', '--secret'])
-        #compare_file(path + 'test_stream_key_load_keys_sec', out,
+        # compare_file(path + 'test_stream_key_load_keys_sec', out,
         #             'g10 sec keyring key listing failed')
-        #_, out, _ = run_proc(RNPK, ['--homedir', data_path(SECRING_G10),
+        # _, out, _ = run_proc(RNPK, ['--homedir', data_path(SECRING_G10),
         #                            '-l', '--secret', '--with-sigs'])
-        #compare_file(path + 'test_stream_key_load_sigs_sec', out,
+        # compare_file(path + 'test_stream_key_load_sigs_sec', out,
         #             'g10 sec keyring sig listing failed')
 
     def test_rnpkeys_lists_bp(self):
@@ -3223,12 +3305,12 @@ class Misc(unittest.TestCase):
 
     def test_rnpkeys_g10_def_key(self):
         RE_SIG = r'(?s)^.*' \
-        r'Good signature made .*' \
-        r'using (.*) key (.*)' \
-        r'pub .*' \
-        r'b54fdebbb673423a5d0aa54423674f21b2441527.*' \
-        r'uid\s+(ecc-p256)\s*' \
-        r'Signature\(s\) verified successfully.*$'
+            r'Good signature made .*' \
+            r'using (.*) key (.*)' \
+            r'pub .*' \
+            r'b54fdebbb673423a5d0aa54423674f21b2441527.*' \
+            r'uid\s+(ecc-p256)\s*' \
+            r'Signature\(s\) verified successfully.*$'
 
         if not RNP_G10:
             self.skipTest("No G10 key store support")
@@ -3306,7 +3388,7 @@ class Misc(unittest.TestCase):
         ret, _, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--import-keys', data_path('test_key_edge_cases/pubring-malf-cert.pgp')])
         self.assertNotEqual(ret, 0, 'Imported bad packets without --permissive option set!')
         # Import with --permissive
-        ret, _, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--import-keys', '--permissive',data_path('test_key_edge_cases/pubring-malf-cert.pgp')])
+        ret, _, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--import-keys', '--permissive', data_path('test_key_edge_cases/pubring-malf-cert.pgp')])
         self.assertEqual(ret, 0, 'Failed to import keys with --permissive option')
 
         # List imported keys and sigs
@@ -3316,7 +3398,7 @@ class Misc(unittest.TestCase):
         ret, out, _ = run_proc(RNPK, params)
         self.assertEqual(ret, 0, PKT_LIST_FAILED)
         compare_file_any(allow_y2k38_on_32bit(data_path('test_cli_rnpkeys/pubring-malf-cert-permissive-import.txt')),
-            out, 'listing mismatch')
+                         out, 'listing mismatch')
 
     def test_rnp_autocrypt_key_import(self):
         R_25519 = r'(?s)^.*pub.*255/EdDSA.*21fc68274aae3b5de39a4277cc786278981b0728.*$'
@@ -3867,19 +3949,19 @@ class Misc(unittest.TestCase):
 
     def test_input_from_specifier(self):
         KEY_LIST = r'(?s)^.*' \
-        r'1 key found.*' \
-        r'pub\s+EdDSA 255.*\[SC\].*' \
-        r'73ed cc91 19af c8e2 dbbd cde5 0451 4096 69ff de3c.*$'
+            r'1 key found.*' \
+            r'pub\s+EdDSA 255.*\[SC\].*' \
+            r'73ed cc91 19af c8e2 dbbd cde5 0451 4096 69ff de3c.*$'
         NO_KEY_LIST = r'(?s)^.*' \
-        r'Key\(s\) not found.*$'
+            r'Key\(s\) not found.*$'
         WRONG_VAR = r'(?s)^.*' \
-        r'Failed to get value of the environment variable \'SOMETHING_UNSET\'.*' \
-        r'Failed to create input for env:SOMETHING_UNSET.*$'
+            r'Failed to get value of the environment variable \'SOMETHING_UNSET\'.*' \
+            r'Failed to create input for env:SOMETHING_UNSET.*$'
         WRONG_DATA = r'(?s)^.*' \
-        r'failed to import key\(s\) from env:KEY_FILE, stopping.*$'
+            r'failed to import key\(s\) from env:KEY_FILE, stopping.*$'
         PGP_MSG = r'(?s)^.*' \
-        r'-----BEGIN PGP MESSAGE-----.*' \
-        r'-----END PGP MESSAGE-----.*$'
+            r'-----BEGIN PGP MESSAGE-----.*' \
+            r'-----END PGP MESSAGE-----.*$'
         ENV_KEY = 'env:KEY_FILE'
 
         clear_keyrings()
@@ -3948,7 +4030,7 @@ class Misc(unittest.TestCase):
         self.assertEqual(file_text(src), file_text(dec), DEC_DIFFERS)
         remove_files(dec)
         # Encrypt file and write armored result to the stdout
-        ret, out, _ = run_proc(RNP, ['-c', src, '--armor','--output', '-', '--password', 'password'])
+        ret, out, _ = run_proc(RNP, ['-c', src, '--armor', '--output', '-', '--password', 'password'])
         self.assertEqual(ret, 0, ENC_FAILED)
         ret, out, _ = run_proc(RNP, ['--homedir', RNPDIR, '-d', '--output', '-', '--password', 'password', '-'], out)
         self.assertEqual(ret, 0, DEC_FAILED)
@@ -4084,14 +4166,14 @@ class Misc(unittest.TestCase):
 
     def test_empty_keyrings(self):
         NO_KEYRING = r'(?s)^.*' \
-        r'warning: keyring at path \'.*.\.rnp.pubring\.gpg\' doesn\'t exist.*' \
-        r'warning: keyring at path \'.*.\.rnp.secring\.gpg\' doesn\'t exist.*$'
+            r'warning: keyring at path \'.*.\.rnp.pubring\.gpg\' doesn\'t exist.*' \
+            r'warning: keyring at path \'.*.\.rnp.secring\.gpg\' doesn\'t exist.*$'
         EMPTY_KEYRING = r'(?s)^.*' \
-        r'Warning: no keys were loaded from the keyring \'.*.\.rnp.pubring\.gpg\'.*' \
-        r'Warning: no keys were loaded from the keyring \'.*.\.rnp.secring\.gpg\'.*$'
-        PUB_IMPORT= r'(?s)^.*pub\s+255/EdDSA 0451409669ffde3c .* \[SC\].*$'
+            r'Warning: no keys were loaded from the keyring \'.*.\.rnp.pubring\.gpg\'.*' \
+            r'Warning: no keys were loaded from the keyring \'.*.\.rnp.secring\.gpg\'.*$'
+        PUB_IMPORT = r'(?s)^.*pub\s+255/EdDSA 0451409669ffde3c .* \[SC\].*$'
         EMPTY_SECRING = r'(?s)^.*Warning: no keys were loaded from the keyring \'.*\.rnp.secring.gpg\'.*$'
-        SEC_IMPORT= r'(?s)^.*sec\s+255/EdDSA 0451409669ffde3c .* \[SC\].*$'
+        SEC_IMPORT = r'(?s)^.*sec\s+255/EdDSA 0451409669ffde3c .* \[SC\].*$'
         EMPTY_HOME = r'(?s)^.*Keyring directory .* is empty.*rnpkeys.*GnuPG.*'
 
         os.rename(RNPDIR, RNPDIR + '-old')
@@ -4244,7 +4326,7 @@ class Misc(unittest.TestCase):
         # Make sure AES-128 was used
         ret, out, _ = run_proc(RNP, ['--list-packets', enc])
         self.assertEqual(ret, 0)
-        self.assertRegex(out,r'(?s)^.*Symmetric-key encrypted session key packet.*symmetric algorithm: 7 \(AES-128\).*$')
+        self.assertRegex(out, r'(?s)^.*Symmetric-key encrypted session key packet.*symmetric algorithm: 7 \(AES-128\).*$')
         remove_files(enc)
         # Encrypt file using the 3DES instead of tripledes
         ret, _, err = run_proc(RNP, ['-c', src, '--cipher', '3DES', '--password', 'password', "--allow-old-ciphers"])
@@ -4254,7 +4336,7 @@ class Misc(unittest.TestCase):
         # Make sure 3DES was used
         ret, out, _ = run_proc(RNP, ['--list-packets', enc])
         self.assertEqual(ret, 0)
-        self.assertRegex(out,r'(?s)^.*Symmetric-key encrypted session key packet.*symmetric algorithm: 2 \(TripleDES\).*$')
+        self.assertRegex(out, r'(?s)^.*Symmetric-key encrypted session key packet.*symmetric algorithm: 2 \(TripleDES\).*$')
         remove_files(enc)
         if RNP_RIPEMD160:
             if RNP_CRYPTO_REFRESH:
@@ -4267,7 +4349,7 @@ class Misc(unittest.TestCase):
             # Make sure RIPEMD160 was used
             ret, out, _ = run_proc(RNP, ['--list-packets', enc])
             self.assertEqual(ret, 0)
-            self.assertRegex(out,r'(?s)^.*Symmetric-key encrypted session key packet.*s2k hash algorithm: 3 \(RIPEMD160\).*$')
+            self.assertRegex(out, r'(?s)^.*Symmetric-key encrypted session key packet.*s2k hash algorithm: 3 \(RIPEMD160\).*$')
             remove_files(enc)
 
     def test_core_dumps(self):
@@ -4302,11 +4384,11 @@ class Misc(unittest.TestCase):
 
     def test_backend_version(self):
         BOTAN_BACKEND_VERSION = r'(?s)^.*.' \
-        'Backend: Botan.*' \
-        'Backend version: ([a-zA-Z\\.0-9]+).*$'
+            'Backend: Botan.*' \
+            'Backend version: ([a-zA-Z\\.0-9]+).*$'
         OPENSSL_BACKEND_VERSION = r'(?s)^.*' \
-        'Backend: (?:OpenSSL|LibreSSL).*' \
-        'Backend version: ([a-zA-Z\\.0-9]+).*$'
+            'Backend: (?:OpenSSL|LibreSSL).*' \
+            'Backend version: ([a-zA-Z\\.0-9]+).*$'
         # Run without parameters and make sure it matches
         ret, out, _ = run_proc(RNP, [])
         self.assertNotEqual(ret, 0)
@@ -4550,7 +4632,7 @@ class Misc(unittest.TestCase):
             # Decrypt with gnupg
             if GPG_AEAD and GPG_BRAINPOOL:
                 ret, _, _ = run_proc(GPG, ['--batch', '--passphrase', PASSWORD, '--homedir',
-                                        GPGHOME, '--import', data_path(KEY_ALICE_SUB_SEC)])
+                                           GPGHOME, '--import', data_path(KEY_ALICE_SUB_SEC)])
                 self.assertEqual(ret, 0, GPG_IMPORT_FAILED)
                 if GPG_AEAD_EAX:
                     gpg_decrypt_file(srceax, dec, PASSWORD)
@@ -6001,7 +6083,7 @@ class Misc(unittest.TestCase):
         self.assertRegex(err, r'(?s)^.*Unsupported keystore format: "WRONG"')
         # Use G10 keystore format
         RNPG10 = RNPDIR + '/g10'
-        #os.mkdir(RNPG10, 0o700)
+        # os.mkdir(RNPG10, 0o700)
         kring = shutil.copytree(data_path(KEYRING_DIR_3), RNPG10)
         if RNP_G10:
             ret, _, err = run_proc(RNPK, ['--homedir', kring, '--keystore-format', 'G10', '--list-keys'])
@@ -6361,11 +6443,11 @@ class Misc(unittest.TestCase):
         if not RNP_CAST5:
             self.skipTest("CAST5 not supported")
         ret, _, err = run_proc(RNPK, ['--cipher', 'CAST5', '--homedir', RNPDIR2, '--password', 'password', '--current-time', '2030-01-01',
-                                        '--userid', 'test_user', '--generate-key'])
+                                      '--userid', 'test_user', '--generate-key'])
         self.assertNotEqual(ret, 0)
         self.assertRegex(err, r'(?s)^.*Cipher algorithm \'CAST5\' is cryptographically weak!.*Old cipher detected. Pass --allow-old-ciphers option if you really want to use it\..*')
         ret, _, err = run_proc(RNPK, ['--cipher', 'CAST5', '--homedir', RNPDIR2, '--password', 'password', '--current-time', '2030-01-01',
-                                        '--userid', 'test_user', '--generate-key', '--allow-old-ciphers'])
+                                      '--userid', 'test_user', '--generate-key', '--allow-old-ciphers'])
         self.assertEqual(ret, 0)
 
         src, sig = reg_workfiles('cleartext', '.txt', '.sig')
@@ -6455,6 +6537,7 @@ class Misc(unittest.TestCase):
         self.assertRegex(out, r'(?s)^.*sec.*3072/RSA.*\[SC\].*ssb.*3072/RSA.*\[E\].*')
         self.assertNotRegex(err, r'(?s)^.*Keyring directory.*is empty.*')
 
+
 class Encryption(unittest.TestCase):
     '''
         Things to try later:
@@ -6533,6 +6616,7 @@ class Encryption(unittest.TestCase):
         src, enc = reg_workfiles('cleartext', '.txt', '.gpg')
         # Generate random file of required size
         random_text(src, 20)
+
         def s2k_iter_run(input_iterations, expected_iterations):
             # Encrypt cleartext file with RNP
             ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--output', enc, '--password', PASSWORD, '-c', '--s2k-iterations', str(input_iterations), src])
@@ -6554,6 +6638,7 @@ class Encryption(unittest.TestCase):
         src, enc = reg_workfiles('cleartext', '.txt', '.gpg')
         # Generate random file of required size
         random_text(src, 20)
+
         def s2k_msec_iters(msec):
             # Encrypt cleartext file with RNP
             ret, _, err = run_proc(RNP, ['--homedir', RNPDIR, '--output', enc, '--password', PASSWORD, '-c', '--s2k-msec', str(msec), src])
@@ -6581,23 +6666,23 @@ class Encryption(unittest.TestCase):
         random_text(src, 1001)
         # Wrong S2K iterations
         ret, _, err = run_proc(RNP, ['--s2k-iterations', 'WRONG_ITER', '--homedir', RNPDIR, '--password', PASSWORD,
-                                      '--output', enc, '-c', src])
+                                     '--output', enc, '-c', src])
         self.assertNotEqual(ret, 0)
         self.assertRegex(err, r'(?s)^.*Wrong iterations value: WRONG_ITER.*')
         # Wrong S2K msec
         ret, _, err = run_proc(RNP, ['--s2k-msec', 'WRONG_MSEC', '--homedir', RNPDIR, '--password', PASSWORD,
-                                      '--output', enc, '-c', src])
+                                     '--output', enc, '-c', src])
         self.assertNotEqual(ret, 0)
         self.assertRegex(err, r'(?s)^.*Invalid s2k msec value: WRONG_MSEC.*')
         # Overflow
         ret, _, err = run_proc(RNP, ['--s2k-iterations', '999999999999', '--homedir', RNPDIR, '--password', PASSWORD,
-                                      '--output', enc, '-c', src])
+                                     '--output', enc, '-c', src])
         self.assertNotEqual(ret, 0)
         self.assertRegex(err, r'(?s)^.*Wrong iterations value: 999999999999.*')
         self.assertNotRegex(err, r'(?s)^.*std::out_of_range.*')
 
         ret, _, err = run_proc(RNP, ['--s2k-msec', '999999999999', '--homedir', RNPDIR, '--password', PASSWORD,
-                                      '--output', enc, '-c', src])
+                                     '--output', enc, '-c', src])
         self.assertNotEqual(ret, 0)
         self.assertRegex(err, r'(?s)^.*Invalid s2k msec value: 999999999999.*')
         self.assertNotRegex(err, r'(?s)^.*std::out_of_range.*')
@@ -6810,7 +6895,7 @@ class Encryption(unittest.TestCase):
         if RNP_BACKEND == 'openssl':
             self.assertEqual(ret, 1)
             self.assertRegex(
-              err, r'(?s)^.*Only AES with the OCB or GCM mode is supported by the OpenSSL backend')
+                err, r'(?s)^.*Only AES with the OCB or GCM mode is supported by the OpenSSL backend')
         else:
             self.assertEqual(ret, 0)
             rnp_decrypt_file(enc, dst)
@@ -6981,11 +7066,10 @@ class Encryption(unittest.TestCase):
 
             remove_files(dst, dec)
 
-
     def verify_pqc_algo_ui_nb_to_algo_ui_str(self, stdout: str, algo_ui_exp_strs) -> None:
         stdout_lines = stdout.split('\n')
         for expected_line in algo_ui_exp_strs:
-            found_this_entry : bool = False
+            found_this_entry: bool = False
             for line in stdout_lines:
                 # compare ignore whitespaces and tabs:
                 re_patt_for_algo = r'[^\t ]'
@@ -7021,9 +7105,20 @@ class Encryption(unittest.TestCase):
                                 "(32) SLH-DSA-SHAKE-128s + (ML-KEM-768 + X25519)",
                                 "(33) SLH-DSA-SHAKE-256s + (ML-KEM-1024 + ECDH-NIST-P-521)"]
 
-            USERIDS = ['enc-sign24@rnp', 'enc-sign25@rnp', 'enc-sign26@rnp', 'enc-sign27@rnp', 'enc-sign28@rnp', 'enc-sign29@rnp', 'enc-sign30@rnp','enc-sign31@rnp','enc-sign32@rnp','enc-sign33@rnp','enc-sign34@rnp']
-            ALGO = [24, 25, 26,  27,   28,   29,   30,   31, 32, 33, 34]
-            ALGO_PARAM = [None, None, None, None, None, None,  None,  None,  None,  None, None]
+            USERIDS = [
+                'enc-sign24@rnp',
+                'enc-sign25@rnp',
+                'enc-sign26@rnp',
+                'enc-sign27@rnp',
+                'enc-sign28@rnp',
+                'enc-sign29@rnp',
+                'enc-sign30@rnp',
+                'enc-sign31@rnp',
+                'enc-sign32@rnp',
+                'enc-sign33@rnp',
+                'enc-sign34@rnp']
+            ALGO = [24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34]
+            ALGO_PARAM = [None, None, None, None, None, None, None, None, None, None, None]
         else:
             RNPDIR_PQC += 'PQC_ONLY'
             algo_ui_exp_strs = ["(34) EDDSA + ECDH + (ML-KEM-768 + X25519)"]
@@ -7035,10 +7130,12 @@ class Encryption(unittest.TestCase):
         os.mkdir(RNPDIR_PQC, 0o700)
         aead_list = []
         passwds = []
-        for x in range(len(ALGO)): passwds.append('testpw' if x % 1 == 0 else '')
-        for x in range(len(ALGO)): aead_list.append(None if x % 3 == 0 else ('ocb' if x % 3 == 1 else ('eax' if RNP_AEAD_EAX else 'ocb')))
+        for x in range(len(ALGO)):
+            passwds.append('testpw' if x % 1 == 0 else '')
+        for x in range(len(ALGO)):
+            aead_list.append(None if x % 3 == 0 else ('ocb' if x % 3 == 1 else ('eax' if RNP_AEAD_EAX else 'ocb')))
         if any(len(USERIDS) != len(x) for x in [ALGO, ALGO_PARAM]):
-            raise  RuntimeError("test_encryption_and_signing_pqc: internal error: lengths of test data arrays matching")
+            raise RuntimeError("test_encryption_and_signing_pqc: internal error: lengths of test data arrays matching")
         # Generate multiple keys and import to GnuPG
         verified_algo_nums = False
         for uid, algo, param, passwd in zip(USERIDS, ALGO, ALGO_PARAM, passwds):
@@ -7053,10 +7150,10 @@ class Encryption(unittest.TestCase):
 
         for i in range(0, len(USERIDS)):
             signers = [USERIDS[i]]
-            #signpswd = KEYPASS[:SIGNERS[i]]
-            #keynum, pswdnum = KEYPSWD[i]
+            # signpswd = KEYPASS[:SIGNERS[i]]
+            # keynum, pswdnum = KEYPSWD[i]
             recipients = [USERIDS[i]]
-            passwords = [] # SKESK for v6 not yet supported
+            passwords = []  # SKESK for v6 not yet supported
             signerpws = [passwds[i]]
 
             rnp_encrypt_and_sign_file(src, dst, recipients, passwords, signers,
@@ -7180,9 +7277,9 @@ class Encryption(unittest.TestCase):
     def test_encryption_x25519(self):
         # Make sure that we support import and decryption using both tweaked and non-tweaked keys
         KEY_IMPORT = r'(?s)^.*' \
-        r'sec.*255/EdDSA.*3176fc1486aa2528.*' \
-        r'uid.*eddsa-25519-non-tweaked.*' \
-        r'ssb.*255/ECDH.*950ee0cd34613dba.*$'
+            r'sec.*255/EdDSA.*3176fc1486aa2528.*' \
+            r'uid.*eddsa-25519-non-tweaked.*' \
+            r'ssb.*255/ECDH.*950ee0cd34613dba.*$'
         BITS_MSG = r'(?s)^.*Warning: bits of 25519 secret key are not tweaked.*$'
 
         ret, out, err = run_proc(RNPK, ['--homedir', RNPDIR, '--import', data_path(KEY_25519_NOTWEAK_SEC)])
@@ -7220,7 +7317,7 @@ class Encryption(unittest.TestCase):
         # Generate
         pipe = pswd_pipe(PASSWORD)
         ret, _, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--pass-fd', str(pipe), '--userid',
-                                      'eddsa_25519', '--generate-key', '--expert'], '22\n')
+                                    'eddsa_25519', '--generate-key', '--expert'], '22\n')
         os.close(pipe)
         self.assertEqual(ret, 0)
         # Export
@@ -7336,7 +7433,7 @@ class Encryption(unittest.TestCase):
         ret, out, err = run_proc(GPG, ['--batch', '--homedir', GPGHOME, GPG_LOOPBACK, '--passphrase', PASSWORD, '--list-packets', enc])
         self.assertEqual(ret, 0)
         self.assertRegex(err, r'(?s)^.*gpg: encrypted with .*dummy1@rnp.*')
-        self.assertRegex(out, r'(?s)^.*:pubkey enc packet: version 3.*:encrypted data packet:.*mdc(_method)?: 2.*' \
+        self.assertRegex(out, r'(?s)^.*:pubkey enc packet: version 3.*:encrypted data packet:.*mdc(_method)?: 2.*'
                               r':onepass_sig packet:.*:literal data packet.*:signature packet.*')
         # Decrypt with GnuPG
         ret, _, err = run_proc(GPG, ['--batch', '--homedir', GPGHOME, GPG_LOOPBACK, '--passphrase', PASSWORD, '--output', dec, '-d', enc])
@@ -7508,6 +7605,7 @@ class Encryption(unittest.TestCase):
         shutil.rmtree(RNPDIR2, ignore_errors=True)
         shutil.rmtree(GPGDIR2, ignore_errors=True)
 
+
 class Compression(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -7566,6 +7664,7 @@ class Compression(unittest.TestCase):
             compare_files(src, dst, RNP_DATA_DIFFERS)
             remove_files(enc, dst)
             clear_workfiles()
+
 
 class SignDefault(unittest.TestCase):
     '''
@@ -7653,10 +7752,10 @@ class SignDefault(unittest.TestCase):
 
     def test_sign_weird_userids(self):
         USERIDS = [WEIRD_USERID_SPECIAL_CHARS, WEIRD_USERID_SPACE, WEIRD_USERID_QUOTE,
-            WEIRD_USERID_SPACE_AND_QUOTE, WEIRD_USERID_QUOTE_AND_SPACE,
-            WEIRD_USERID_UNICODE_1, WEIRD_USERID_UNICODE_2]
+                   WEIRD_USERID_SPACE_AND_QUOTE, WEIRD_USERID_QUOTE_AND_SPACE,
+                   WEIRD_USERID_UNICODE_1, WEIRD_USERID_UNICODE_2]
         KEYPASS = ['signUnicodePass1', 'signUnicodePass2', 'signUnicodePass3', 'signUnicodePass4',
-            'signUnicodePass5', 'signUnicodePass6', 'signUnicodePass7']
+                   'signUnicodePass5', 'signUnicodePass6', 'signUnicodePass7']
 
         # Generate multiple keys
         for uid, pswd in zip(USERIDS, KEYPASS):
@@ -7746,14 +7845,15 @@ class SignDefault(unittest.TestCase):
         self.assertNotRegex(err, r'(?s)^.*Good signature.*')
         self.assertRegex(err, r'(?s)^.*BAD signature.*Signature verification failure: 1 invalid signature')
 
+
 class Encrypt(unittest.TestCase, TestIdMixin, KeyLocationChooserMixin):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         KeyLocationChooserMixin.__init__(self)
 
-    def _encrypt_decrypt(self, e1, e2, failenc = False, faildec = False):
+    def _encrypt_decrypt(self, e1, e2, failenc=False, faildec=False):
         keyfile, src, enc_out, dec_out = reg_workfiles(self.test_id, '.gpg',
-                                                         '.in', '.enc', '.dec')
+                                                       '.in', '.enc', '.dec')
         random_text(src, 0x1337)
 
         if not self.operation_key_location and not self.operation_key_gencmd:
@@ -7784,6 +7884,7 @@ class Encrypt(unittest.TestCase, TestIdMixin, KeyLocationChooserMixin):
     @classmethod
     def tearDownClass(cls):
         clear_keyrings()
+
 
 class EncryptElgamal(Encrypt):
 
@@ -7896,6 +7997,7 @@ class EncryptEcdh(Encrypt):
         self.operation_key_gencmd = EncryptEcdh.RNP_GENERATE_ECDH_ECDSA_PATTERN.format(3)
         self._encrypt_decrypt(self.rnp, self.gpg)
 
+
 class Sign(unittest.TestCase, TestIdMixin, KeyLocationChooserMixin):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -7903,7 +8005,7 @@ class Sign(unittest.TestCase, TestIdMixin, KeyLocationChooserMixin):
 
     SIZES = [20, 1000, 5000, 20000, 150000, 1000000]
 
-    def _sign_verify(self, e1, e2, failsign = False, failver = False):
+    def _sign_verify(self, e1, e2, failsign=False, failver=False):
         '''
         Helper function for Sign verification
         1. e1 creates/loads key
@@ -7946,9 +8048,10 @@ class Sign(unittest.TestCase, TestIdMixin, KeyLocationChooserMixin):
     def tearDownClass(cls):
         clear_keyrings()
 
+
 class SignECDSA(Sign):
     # {0} must be replaced by ID of the curve 3,4 or 5 (NIST-256,384,521)
-    #CURVES = ["NIST P-256", "NIST P-384", "NIST P-521"]
+    # CURVES = ["NIST P-256", "NIST P-384", "NIST P-521"]
     GPG_GENERATE_ECDSA_PATTERN = """
         Key-Type: ecdsa
         Key-Curve: {0}
@@ -8002,9 +8105,10 @@ class SignECDSA(Sign):
         self.operation_key_gencmd = cmd
         self._sign_verify(rnp, self.gpg)
 
+
 class SignDSA(Sign):
     # {0} must be replaced by ID of the curve 3,4 or 5 (NIST-256,384,521)
-    #CURVES = ["NIST P-256", "NIST P-384", "NIST P-521"]
+    # CURVES = ["NIST P-256", "NIST P-384", "NIST P-521"]
     GPG_GENERATE_DSA_PATTERN = """
         Key-Type: dsa
         Key-Length: {0}
@@ -8062,6 +8166,7 @@ class SignDSA(Sign):
         self.operation_key_gencmd = SignDSA.RNP_GENERATE_DSA_PATTERN.format(1024)
         self._sign_verify(rnp, self.gpg)
 
+
 class EncryptSignRSA(Encrypt, Sign):
 
     GPG_GENERATE_RSA_PATTERN = """
@@ -8109,6 +8214,7 @@ class EncryptSignRSA(Encrypt, Sign):
     @classmethod
     def tearDownClass(cls):
         Encrypt.tearDownClass()
+
 
 class PkeskV6(unittest.TestCase):
     '''RFC 9580 PKESK v6 + SEIPD v2 to a v4 ECDH Curve25519Legacy subkey.
@@ -8566,7 +8672,9 @@ class RnpSop(unittest.TestCase):
         write_fixture_file(pw)
         content = 'sop receipt payload\n'
         data = content.encode()
-        sha = lambda b: hashlib.sha256(b).hexdigest()
+
+        def sha(b):
+            return hashlib.sha256(b).hexdigest()
 
         def check_receipt(path, op, mode):
             with open(path) as f:
@@ -9761,7 +9869,7 @@ class RnpSop(unittest.TestCase):
             with open(tampered, 'w+') as f:
                 f.write(file_text(src) + 'x')
             ret, out, err = self.sop_run(['verify', sigf, cert],
-                                          read_file_bytes(tampered))
+                                         read_file_bytes(tampered))
             self.assertEqual(ret, 3)
             self.assertEqual(out, '')
             self.assertIn('No valid signatures found', err)
@@ -9780,7 +9888,7 @@ class RnpSop(unittest.TestCase):
         self.sign_file(src, msgcsf, self.UID1, cleartext=True)
         for signed in [msg, msgcsf]:
             ret, out, err = self.sop_run(['inline-verify', '--', cert],
-                                          read_file_bytes(signed))
+                                         read_file_bytes(signed))
             self.assertEqual(ret, 0)
             self.assertEqual(out.replace('\r\n', '\n'), content)
         # verifications-out
@@ -9814,7 +9922,7 @@ class RnpSop(unittest.TestCase):
         self.assertEqual(out, '')
         # any one of the authorities is enough
         ret, out, err = self.sop_run(['validate-userid', '--', uid, bob, carol],
-                                      alice_data)
+                                     alice_data)
         self.assertEqual(ret, 0, err)
         # second certified User ID, with comment
         uid2 = 'Alice Work (team) <alice@work.example>'
@@ -9822,39 +9930,39 @@ class RnpSop(unittest.TestCase):
         self.assertEqual(ret, 0, err)
         # non-conventional certified User ID matches literally
         ret, out, err = self.sop_run(
-          ['validate-userid', '--', 'Alice NonConventional', bob], alice_data)
+            ['validate-userid', '--', 'Alice NonConventional', bob], alice_data)
         self.assertEqual(ret, 0, err)
         # --addr-spec-only extracts the e-mail address part
         ret, out, err = self.sop_run(
-          ['validate-userid', '--addr-spec-only', '--', 'alice@work.example', bob],
-          alice_data)
+            ['validate-userid', '--addr-spec-only', '--', 'alice@work.example', bob],
+            alice_data)
         self.assertEqual(ret, 0, err)
         # non-conventional User ID does not match with --addr-spec-only
         ret, out, err = self.sop_run(
-          ['validate-userid', '--addr-spec-only', '--', 'Alice NonConventional', bob],
-          alice_data)
+            ['validate-userid', '--addr-spec-only', '--', 'Alice NonConventional', bob],
+            alice_data)
         self.assertEqual(ret, 107)
         # --validate-at before certification creation time fails
         ret, out, err = self.sop_run(
-          ['validate-userid', '--validate-at=2025-01-01T00:00:00Z', '--', uid, bob],
-          alice_data)
+            ['validate-userid', '--validate-at=2025-01-01T00:00:00Z', '--', uid, bob],
+            alice_data)
         self.assertEqual(ret, 107)
         # --validate-at at the creation time succeeds
         ret, out, err = self.sop_run(
-          ['validate-userid', '--validate-at=2026-01-01T00:00:00Z', '--', uid, bob],
-          alice_data)
+            ['validate-userid', '--validate-at=2026-01-01T00:00:00Z', '--', uid, bob],
+            alice_data)
         self.assertEqual(ret, 0, err)
         # uncertified User ID fails with CERT_USERID_NO_MATCH
         ret, out, err = self.sop_run(
-          ['validate-userid', '--', 'Unbound Alice <unbound@openpgp.example>', bob],
-          alice_data)
+            ['validate-userid', '--', 'Unbound Alice <unbound@openpgp.example>', bob],
+            alice_data)
         self.assertEqual(ret, 107)
         # wrong authority fails
         ret, out, err = self.sop_run(['validate-userid', '--', uid, carol], alice_data)
         self.assertEqual(ret, 107)
         # every certificate on standard input has to match
         ret, out, err = self.sop_run(['validate-userid', '--', uid, bob],
-                                      alice_data + bob_data)
+                                     alice_data + bob_data)
         self.assertEqual(ret, 107)
         # invalid input data
         ret, out, err = self.sop_run(['validate-userid', '--', uid, bob], b'hello')
@@ -9864,20 +9972,20 @@ class RnpSop(unittest.TestCase):
         self.assertEqual(ret, 41)
         # --validate-at as a separate argument value
         ret, out, err = self.sop_run(
-          ['validate-userid', '--validate-at', '2026-01-01T00:00:00Z', '--', uid, bob],
-          alice_data)
+            ['validate-userid', '--validate-at', '2026-01-01T00:00:00Z', '--', uid, bob],
+            alice_data)
         self.assertEqual(ret, 0, err)
         # expiring authority: valid before expiry, rejected after expiry
         exp_uid = 'Alice Expiring <alice.expiring@openpgp.example>'
         bob_exp = data_path('rnpsop/bob_expiring.asc')
         alice_exp = read_file_bytes(data_path('rnpsop/alice_expiring.asc'))
         ret, out, err = self.sop_run(
-          ['validate-userid', '--validate-at=2026-06-01T00:00:00Z', '--', exp_uid, bob_exp],
-          alice_exp)
+            ['validate-userid', '--validate-at=2026-06-01T00:00:00Z', '--', exp_uid, bob_exp],
+            alice_exp)
         self.assertEqual(ret, 0, err)
         ret, out, err = self.sop_run(
-          ['validate-userid', '--validate-at=2027-06-01T00:00:00Z', '--', exp_uid, bob_exp],
-          alice_exp)
+            ['validate-userid', '--validate-at=2027-06-01T00:00:00Z', '--', exp_uid, bob_exp],
+            alice_exp)
         self.assertEqual(ret, 107)
         # argument and option errors
         ret, out, err = self.sop_run(['validate-userid'], alice_data)
@@ -9887,16 +9995,16 @@ class RnpSop(unittest.TestCase):
         ret, out, err = self.sop_run(['validate-userid', '--bogus', uid, bob], alice_data)
         self.assertEqual(ret, 37)
         ret, out, err = self.sop_run(
-          ['validate-userid', '--validate-at=bogus', '--', uid, bob], alice_data)
+            ['validate-userid', '--validate-at=bogus', '--', uid, bob], alice_data)
         self.assertEqual(ret, 41)
         ret, out, err = self.sop_run(
-          ['validate-userid', '--validate-at=-', '--', uid, bob], alice_data)
+            ['validate-userid', '--validate-at=-', '--', uid, bob], alice_data)
         self.assertEqual(ret, 41)
         ret, out, err = self.sop_run(['validate-userid', '--validate-at'], alice_data)
         self.assertEqual(ret, 19)
         ret, out, err = self.sop_run(
-          ['validate-userid', '--', uid, os.path.join(WORKDIR, 'no-such-cert.asc')],
-          alice_data)
+            ['validate-userid', '--', uid, os.path.join(WORKDIR, 'no-such-cert.asc')],
+            alice_data)
         self.assertEqual(ret, 61)
 
     def test_validate_userid_equivalence(self):
@@ -9909,12 +10017,12 @@ class RnpSop(unittest.TestCase):
         at = '--validate-at=2027-01-01T00:00:00Z'
         # one member of the Identity Equivalence Set carries the certification
         ret, out, err = self.sop_run(
-          ['validate-userid', at, '--', uid, auth], read_file_bytes(targets))
+            ['validate-userid', at, '--', uid, auth], read_file_bytes(targets))
         self.assertEqual(ret, 0, err)
         self.assertEqual(out, '')
         # the equivalent certificate alone has no matching User ID
         ret, out, err = self.sop_run(
-          ['validate-userid', at, '--', uid, auth], read_file_bytes(david))
+            ['validate-userid', at, '--', uid, auth], read_file_bytes(david))
         self.assertEqual(ret, 107)
 
     def test_verify_no_signature(self):
@@ -10107,7 +10215,7 @@ class RnpSop(unittest.TestCase):
         self.assertIn('"@ENV:SOPV_TEST_CERT"', out)
         # unset environment variable
         ret, _, err = self.sop_run(['verify', sig, '@ENV:SOPV_TEST_CERT'], data,
-                                    extra_env={'SOPV_TEST_SIG': ''})
+                                   extra_env={'SOPV_TEST_SIG': ''})
         self.assertEqual(ret, 61)
         # unknown special prefix
         ret, _, err = self.sop_run(['verify', sig, '@BOGUS:xyz'], data)
@@ -10336,7 +10444,7 @@ class KeyringAudit(unittest.TestCase):
 
     def test_audit_security_profile_agreement(self):
         ret, out, err = self.audit_cmd(self.AUDIT_KEYRING, ['--json',
-                                                              'legacy-sha1@audit'])
+                                                            'legacy-sha1@audit'])
         self.assertEqual(ret, 2, err)
         checks = [f['check'] for f in json.loads(out)['keys'][0]['findings']]
         self.assertIn('legacy_hash', checks)
@@ -10685,6 +10793,7 @@ def test_suites(tests):
         yield tests.__class__.__name__
 
 # Main thinghy
+
 
 if __name__ == '__main__':
     rerun_transient_gpg_tests()
