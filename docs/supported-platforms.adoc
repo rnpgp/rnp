@@ -13,14 +13,12 @@ PR adding it.
 rnp ships with two interchangeable cryptographic backends:
 
 * **Botan** — supports Botan 2.x (2.12.1+ tested) and 3.x (3.7+ tested).
-  Required for full crypto-refresh (RFC 9580) and PQC support.
 * **OpenSSL** — supports OpenSSL 1.1.1 (legacy distro support) and 3.x.
   Required for FIPS-mode deployments.
 
-Both backends are tested in CI on every PR. PQC and crypto-refresh
-currently require Botan 3.10+ or OpenSSL 3.x; PR
-[#2392](https://github.com/rnpgp/rnp/pull/2392) adds the OpenSSL backend
-for those features.
+Both backends are tested in CI on every PR. Crypto-refresh (RFC 9580)
+requires Botan 3.6+ or OpenSSL 3.x; PQC requires Botan 3.10.0+ or
+OpenSSL 3.5+.
 
 == Supported Linux distributions
 

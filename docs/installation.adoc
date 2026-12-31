@@ -4,6 +4,7 @@ Binaries that will be installed:
 
 * `rnp`
 * `rnpkeys`
+* `rnpsop`
 
 For cross-compiling librnp to a target architecture (OpenHarmony, Android,
 MinGW, ARM Linux, etc.), see link:installation/cross-compile.html[Cross-compiling librnp].
@@ -240,7 +241,7 @@ vcpkg install --triplet x64-windows bzip2 zlib botan getopt dirent python3[core,
 For openssl backend:
 [source,console]
 ----
-vcpkg install --triplet x64-windows bzip2 zlib botan getopt dirent python3[core,enable-shared]
+vcpkg install --triplet x64-windows bzip2 zlib openssl getopt dirent python3[core,enable-shared]
 ----
 
 If you need to target 32-bit platform you'll need to to replace `x64-windows` with `x86-windows`.
