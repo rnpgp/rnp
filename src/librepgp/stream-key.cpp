@@ -105,11 +105,11 @@ record_key_parse_error(std::vector<pgp_key_parse_error_t> *errors,
         err.offset = offset;
         err.tag = tag;
         err.code = code;
-        if (key && key->tag != PGP_PKT_RESERVED) {
+        if (key && key->tag != PGP_PKT_RESERVED && key->material && !key->pub_data.empty()) {
             try {
                 err.fingerprint = pgp::Fingerprint(*key);
             } catch (const std::exception &) {
-                /* Fingerprint is optional when the key material is unparseable. */
+                /* Fingerprint is optional when the key packet cannot be fingerprinted. */
             }
         }
         errors->push_back(std::move(err));

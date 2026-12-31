@@ -1752,11 +1752,11 @@ RNP_API rnp_result_t rnp_unload_keys(rnp_ffi_t ffi, uint32_t flags);
 
  * JSON member  | Description
  * -------------|------------
- * "offset"     | unsigned integer, byte offset in the decoded input where the errored packet begins
+ * "offset"     | unsigned integer, byte offset in the decoded input of the errored packet
  * "tag"        | integer, OpenPGP packet tag of the errored key or component
  * "type"       | string, packet type name
  * "error"      | string, error description
- * "fingerprint"| string, hexadecimal fingerprint of the owning primary key when known (optional)
+ * "fingerprint"| string, fingerprint of the owning primary key when known (optional)
  *              Example of JSON output:\n
  *
  *                  {

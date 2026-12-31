@@ -62,8 +62,17 @@ TEST_F(rnp_tests, test_ffi_key_load_unsupported_algorithm)
     assert_rnp_success(rnp_output_to_memory(&output, 0));
     char *results = NULL;
     assert_rnp_success(rnp_import_keys(ffi, input, RNP_LOAD_SAVE_PUBLIC_KEYS, &results));
+    assert_non_null(results);
+    auto jso = nlohmann::ordered_json::parse(results);
     rnp_buffer_destroy(results);
     results = NULL;
+    assert_true(jso["errors"].is_array());
+    assert_int_equal(jso["errors"].size(), 1);
+    const auto &err = jso["errors"][0];
+    assert_int_equal(err["offset"].get<uint64_t>(), 0);
+    assert_int_equal(err["tag"].get<int>(), PGP_PKT_PUBLIC_KEY);
+    assert_true(err["error"].is_string());
+    assert_false(err.contains("fingerprint"));
     rnp_input_destroy(input);
     rnp_output_destroy(output);
     size_t count = 99;
