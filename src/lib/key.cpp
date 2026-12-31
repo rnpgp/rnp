@@ -3240,11 +3240,12 @@ Key::add_photo_cert(const std::vector<uint8_t> &   photo,
 }
 
 void
-Key::add_sub_binding(Key &                subsec,
-                     Key &                subpub,
-                     const BindingParams &binding,
-                     pgp_hash_alg_t       hash,
-                     SecurityContext &    ctx)
+Key::add_sub_binding(Key &                          subsec,
+                     Key &                          subpub,
+                     const BindingParams &          binding,
+                     pgp_hash_alg_t                 hash,
+                     SecurityContext &              ctx,
+                     const pgp_password_provider_t *provider)
 {
     if (!is_primary()) {
         RNP_LOG("must be called on primary key");
@@ -3266,7 +3267,7 @@ Key::add_sub_binding(Key &                subsec,
     if (!realkf) {
         realkf = pgp_pk_alg_capabilities(subsec.alg());
     }
-    sign_subkey_binding(subsec, sig, ctx, realkf & PGP_KF_SIGN);
+    sign_subkey_binding(subsec, sig, ctx, realkf & PGP_KF_SIGN, provider);
     /* add to the secret and public key */
     subsec.add_sig(sig);
     subpub.add_sig(sig);

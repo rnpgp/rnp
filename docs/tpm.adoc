@@ -65,8 +65,8 @@ because the persistent storage parent is created under the owner hierarchy.
 
 == Creating a TPM-backed key
 
-`rnp_generate_key_tpm()` generates an RSA key pair inside the TPM and adds
-the resulting OpenPGP primary key to both the public and secret keyrings:
+`rnp_generate_key_tpm()` generates an RSA key pair inside the TPM and adds the
+resulting OpenPGP primary key to both the public and secret keyrings:
 
 [source,c]
 ----
@@ -78,42 +78,166 @@ rnp_generate_key_tpm(ffi,
                      &key);
 ----
 
+The bits argument selects the RSA size: 2048, 3072 or 4096; 0 selects 2048.
+
+`rnp_generate_key_tpm_ex()` extends key generation with algorithm and curve
+selection and optional TPM policy authorization:
+
+[source,c]
+----
+rnp_generate_key_tpm_ex(ffi,
+                        "TPM ECDSA user <tpm-ec@example.org>", /* user ID */
+                        "ECDSA",                       /* algorithm */
+                        0,                             /* RSA bits (0 for ECDSA) */
+                        "NIST P-256",                  /* ECC curve */
+                        "1234",                        /* TPM object auth value */
+                        NULL,                          /* policy JSON, or NULL */
+                        &key);                         /* primary key handle */
+----
+
+Supported algorithms and curves:
+
+[cols="2,3,3",options="header"]
+|===
+| OpenPGP algorithm | TPM key objects | Operations
+| RSA (`RSA`)
+| One RSA 2048, 3072 or 4096-bit object
+| Sign/certify (RSASSA PKCS#1 v1.5, DigestInfo built by the TPM) and decrypt
+(TPM2_RSA_Decrypt with RSAES, PKCS#1 v1.5 padding)
+| ECDSA (`ECDSA`) on NIST P-256, NIST P-384 or NIST P-521
+| ECDSA primary key object plus an ECDH encryption subkey object on the same
+curve, both persisted under the same storage parent
+| ECDSA sign/certify (TPM2_Sign with TPM2_ALG_ECDSA) and ECDH PKESK decryption
+(TPM2_ECDH_ZGen; the OpenPGP ECDH KDF and AES key unwrap run in software)
+|===
+
+The ECDSA primary key is created with the key flags certify and sign; the ECDH
+subkey is created with key flag encrypt. The returned handle refers to the
+ECDSA primary key; the ECDH subkey is the primary key's first subkey. Encryption
+to the primary key handle selects the ECDH subkey automatically.
+
+The default ECDSA curve is NIST P-256 (`NULL` or an empty curve name). RSA bits
+must be 0 for ECDSA and the curve must be empty for RSA. Algorithms and curves
+that TPM 2.0 does not support are rejected with RNP_ERROR_NOT_SUPPORTED:
+ECDH as a primary algorithm, EdDSA, Ed25519, Ed448, X25519, X448, SM2, DSA,
+ElGamal, the brainpool curves, secp256k1 and Curve25519. An unknown algorithm
+or curve name fails with RNP_ERROR_BAD_PARAMETERS.
+
 The key object is created under a persistent ECC P-256 storage primary with
 the `fixedTPM`, `fixedParent`, `sensitiveDataOrigin` (non-migratable where
-the TPM supports it), `userWithAuth`, `sign` and `decrypt` attributes. The
-key also has the `noDA` attribute: the auth value is a user-supplied
-passphrase requested through the password provider, and a wrong auth value
-returns an authorization error without consuming the TPM's global
-dictionary-attack counter (and thus without locking the rest of the TPM
-platform). Both the storage parent and the key object are made persistent;
-their handles are stored in the OpenPGP secret key stub. The generated
-primary key can sign, certify and encrypt, so it can be used for both
-signatures and encryption without a separate subkey.
+the TPM supports it), `userWithAuth`, `noDA` attributes and the algorithm's
+operation attribute (`sign` for RSA and ECDSA, `decrypt` for ECDH). The
+`noDA` attribute ensures a wrong auth value returns an authorization error
+without consuming the TPM's global dictionary-attack counter (and thus without
+locking the rest of the TPM platform). Both the storage parent and the key
+object are made persistent; their handles are stored in the OpenPGP secret key
+stub. The RSA primary key can sign, certify and encrypt, so it can be used for
+both signatures and encryption without a separate subkey.
 
 The auth value may be empty (`NULL` or `""`). It is stored in the TPM key
 object; rnp does not store the auth value in the keyring. A wrong or
 cancelled auth value fails with `RNP_ERROR_BAD_PASSWORD`.
 
-The bits argument selects the RSA size: 2048, 3072 or 4096; 0 selects 2048.
+=== Policy authorization
+
+When the `policy` argument to `rnp_generate_key_tpm_ex()` is non-NULL and
+non-empty, the key objects are created with the corresponding TPM `authPolicy`
+and without `userWithAuth`: every private-key operation must satisfy the
+policy through a TPM policy session. When no policy is configured (`NULL` or
+empty) the key keeps the existing user-auth behavior (`userWithAuth`), and its
+secret key stub keeps the version 1 format.
+
+The policy is a JSON object with a non-empty `steps` array. The steps are
+replayed in order both when the `authPolicy` digest is computed (using a trial
+session during key creation) and when each signing or decryption operation
+creates a policy session:
+
+[source,json]
+----
+{
+  "steps": [
+    {"type": "command-code", "command": "sign"},
+    {"type": "pcr", "hash": "sha256", "pcr": 16},
+    {"type": "auth-value"}
+  ]
+}
+----
+
+Supported steps:
+
+[cols="2,4",options="header"]
+|===
+| Step | Meaning
+| `{"type": "auth-value"}`
+| `TPM2_PolicyAuthValue`: the key's auth value must be supplied as an HMAC of
+the policy session. rnp requests the auth value from the password provider
+with operation `"sign"` or `"decrypt"`.
+| `{"type": "password"}`
+| `TPM2_PolicyPassword`: the key's auth value must be supplied as a policy
+password, requested from the password provider like `auth-value`.
+| `{"type": "command-code", "command": "sign"|"rsa-decrypt"|"ecdh-zgen"}`
+| `TPM2_PolicyCommandCode`: restrict the key object to the given TPM command.
+`sign` covers RSA and ECDSA signing, `rsa-decrypt` covers RSA decryption and
+`ecdh-zgen` covers ECDH shared-secret generation.
+| `{"type": "pcr", "hash": "sha1"|"sha256"|"sha384"|"sha512", "pcr": 0..23, "digest": "<hex>"}`
+| `TPM2_PolicyPCR`: bind the policy to the selected PCR's current value.
+`hash` selects the PCR bank and defaults to `sha256`; `digest` is an optional
+expected digest of the selected PCR values in hex (a SHA-256 digest, matching
+the policy session auth hash; 64 hex characters). Without `digest` the policy
+binds to the PCR value at key creation time.
+|===
+
+Multiple steps are combined as a TPM policy AND in the listed order. A policy
+whose steps contain `auth-value` or `password` consults the password provider;
+a policy containing only `pcr` and/or `command-code` steps needs no password
+provider. The policy configuration is stored in the key's secret key stub, so
+saving and reloading the keyring preserves it. The same policy is applied to
+every key object generated by one call (for ECDSA, both the primary and its
+ECDH subkey).
+
+A policy failure during key creation (for example a `command-code` policy that
+does not allow `sign`, which is needed to certify the primary key) fails with
+`RNP_ERROR_BAD_PASSWORD`. An invalid policy configuration (malformed JSON,
+unknown step or command, invalid PCR index/hash/digest) fails with
+`RNP_ERROR_BAD_PARAMETERS` before the TPM is accessed. TPM key objects created
+for a key that then fails to complete (for example during certification or
+keyring insertion) are evicted, so failed attempts do not consume persistent
+TPM object slots.
+
+Each operation starts a fresh policy session with SHA-256 as its session auth
+hash, replays the policy steps, uses the session to authorize the TPM command,
+and flushes the session on every exit path (including authorization failures),
+so failed attempts do not leak TPM session slots.
 
 == Operations
 
-Signing (RSA PKCS#1 v1.5, with the DigestInfo constructed by the TPM) and
-PKESK decryption (RSA PKCS#1 v1.5) are performed by the TPM. Common
-operations need no TPM-specific code: a TPM-backed key is used by the normal
-FFI, `rnp`, `rnpkeys` and `rnpsop` code paths through the key provider, just
-like a smartcard or PKCS#11-backed key.
+Signing (RSA PKCS#1 v1.5 with the DigestInfo constructed by the TPM, or
+ECDSA over NIST P-256/P-384/P-521) and PKESK decryption (RSA PKCS#1 v1.5 or
+OpenPGP ECDH) are performed by the TPM. Common operations need no TPM-specific
+code: a TPM-backed key is used by the normal FFI, `rnp`, `rnpkeys` and
+`rnpsop` code paths through the key provider, just like a smartcard or
+PKCS#11-backed key.
 
-The TPM object's auth value is requested from the password provider
-registered with `rnp_ffi_set_pass_provider()` with operation `"sign"` or
-`"decrypt"`, the same way a token PIN is requested for PKCS#11 keys. The
-password provider must be able to supply the auth value, including an empty
-string for a key created with an empty auth value. The signature operation
-uses the digest hash algorithm (SHA-1, SHA-256, SHA-384 or SHA-512; TPM 2.0
-has no SHA-224 or RIPEMD-160 support).
+For a user-auth key or a policy whose steps include `auth-value` or
+`password`, the TPM object's auth value is requested from the password
+provider registered with `rnp_ffi_set_pass_provider()` with operation
+`"sign"` or `"decrypt"`, the same way a token PIN is requested for PKCS#11
+keys. The password provider must be able to supply the auth value, including
+an empty string for a key created with an empty auth value. A policy with
+only `pcr` and/or `command-code` steps does not request an auth value.
+
+The signature operation uses the digest hash algorithm (SHA-1, SHA-256,
+SHA-384 or SHA-512; TPM 2.0 has no SHA-3, SM3, SHA-224 or RIPEMD-160
+support). For ECDSA
+keys the digest must be at least the curve's minimum hash algorithm
+(SHA-256 for NIST P-256, SHA-384 for NIST P-384, SHA-512 for NIST P-521);
+rnp raises a weaker requested hash to that minimum as for local keys.
 
 The public key material is kept in the secret key packet, so encryption and
-verification use the normal software paths and never touch the TPM.
+verification use the normal software paths and never touch the TPM. For
+ECDH encryption subkeys the ephemeral point is generated and the ECDH KDF and
+AES key wrap are computed by the normal software paths; only the shared
+secret is computed by the TPM through `TPM2_ECDH_ZGen`.
 
 == Key representation and storage
 
@@ -125,22 +249,45 @@ the persistent storage parent handle and the persistent key object handle
 unchanged. The secret MPI fields are empty and the packet's public S2K
 material is kept.
 
+Format version 1 holds only the two handles and is used for user-auth keys.
+Version 2 appends a 16-bit big-endian length and the canonical policy JSON
+configuration; it is used for policy-authorized keys. Builds without
+`ENABLE_TPM` still keep either stub as an opaque experimental secret key
+packet.
+
 Because the metadata is part of the key packet, saving and reloading the
-keyring preserves the TPM binding. Exporting the public key works without
-the TPM and verifies normally; exporting the secret key exports the stub
-(not secret material).
+keyring preserves the TPM binding and the policy configuration. Exporting the
+public key works without the TPM and verifies normally; exporting the secret
+key exports the stub (not secret material).
 
 The following FFI functions query the binding:
 
 * `rnp_key_is_tpm(key, &result)` — true when the key is TPM-backed.
-* `rnp_key_get_tpm_info(key, &json)` — returns the handle and parent handle:
+* `rnp_key_get_tpm_info(key, &json)` — returns the handles, the authorization
+  mode and, for policy-authorized keys, the policy configuration:
 
 [source,json]
 ----
 {
   "protection": "TPM",
   "handle": "81000001",
-  "parent": "81000000"
+  "parent": "81000000",
+  "authorization": "user"
+}
+----
+
+[source,json]
+----
+{
+  "protection": "TPM",
+  "handle": "81000001",
+  "parent": "81000000",
+  "authorization": "policy",
+  "policy": {
+    "steps": [
+      {"type": "auth-value"}
+    ]
+  }
 }
 ----
 
@@ -157,41 +304,99 @@ unknown experimental S2K packet without secret material.
   handle on the TPM, fails with `RNP_ERROR_KEY_ON_TOKEN`. The public key can
   still be exported and used for verification and encryption.
 * A wrong, cancelled or too long auth value fails with
-  `RNP_ERROR_BAD_PASSWORD`.
-* An unsupported key algorithm or hash algorithm fails with
-  `RNP_ERROR_NOT_SUPPORTED`; an unsupported RSA size fails with
-  `RNP_ERROR_BAD_PARAMETERS`.
+  `RNP_ERROR_BAD_PASSWORD`. The same error reports an unsatisfied TPM
+  policy: a wrong policy auth value, a PCR value that no longer matches the
+  policy, or a command disallowed by a `command-code` policy.
+* An unsupported key algorithm, curve or hash algorithm fails with
+  `RNP_ERROR_NOT_SUPPORTED`; an unsupported RSA size, a non-zero size for
+  ECDSA, a curve for RSA, an unknown curve name or an invalid policy
+  configuration fails with `RNP_ERROR_BAD_PARAMETERS`.
 * Operations that would modify or re-protect the secret key material
   (`rnp_key_unlock()`, `rnp_key_protect()`, `rnp_key_protect_ex()` and
   `rnp_key_unprotect()`) fail with `RNP_ERROR_KEY_ON_TOKEN` on a TPM-backed
   key because the secret material is held by the TPM.
 
-== Limitations
+== Supported algorithm matrix and limitations
 
-* Only RSA keys are supported for TPM-backed keys. ECDSA, ECDH, EdDSA and
-  post-quantum composite keys cannot be generated in or bound to a TPM key
-  object yet.
-* Keys are created with a user auth value (`userWithAuth`); TPM policy
-  sessions and policy authorization values are not implemented.
+* RSA keys (2048, 3072 and 4096 bits) support signing/certification with
+  RSASSA PKCS#1 v1.5 and decryption with RSAES PKCS#1 v1.5. The generated
+  primary key can sign, certify and encrypt.
+* ECDSA keys on NIST P-256, NIST P-384 and NIST P-521 support ECDSA signing
+  and certification. Each ECDSA key is generated together with an ECDH
+  encryption subkey on the same curve (OpenPGP ECDH with the curve's default
+  KDF hash and AES key wrap), which supports PKESK decryption.
+* ECDH as a standalone primary algorithm is not supported (an ECDH key
+  cannot certify itself); ECDH is generated as the encryption subkey of an
+  ECDSA key.
+* EdDSA, Ed25519, Ed448, X25519, X448, SM2, DSA and ElGamal are not
+  supported for TPM-backed keys. TPM 2.0 provides no standardized EdDSA
+  signing command or curve, so EdDSA cannot be implemented over the TPM
+  interface; these algorithms return `RNP_ERROR_NOT_SUPPORTED`.
+* The brainpool curves, secp256k1 and Curve25519 are not supported by the TPM
+  2.0 ECC implementation; requesting them returns
+  `RNP_ERROR_NOT_SUPPORTED`.
+* Keys created without a policy use a user auth value (`userWithAuth`) and
+  the version 1 stub. Keys created with a policy use the TPM `authPolicy`
+  without `userWithAuth` and the version 2 stub.
+* Policies are restricted to the steps listed above: they are AND-only and
+  replayed in order. `OR`, signed policy authorizations, `PolicySecret`,
+  NV and counter/timer policies, and salted or bound policy sessions are not
+  implemented. The policy session auth hash is SHA-256.
+* The same policy is applied to every key object generated by one call. A
+  `command-code` policy on an RSA or ECDSA primary key must allow `sign`
+  (`TPM2_CC_Sign`) because the primary key's self-certification is signed by
+  the TPM during key creation; a policy that does not allow it fails creation
+  with `RNP_ERROR_BAD_PASSWORD`. A `command-code` policy of `sign` on an
+  ECDSA key also restricts its ECDH subkey to signing, so encryption
+  subkey decryption will fail authorization.
+* PCR policies use the selected PCR bank; the bank must be allocated on the
+  TPM. A PCR-only policy needs no password provider.
 * The auth value is limited by the TPM `TPM2B_AUTH` size (64 octets).
-* Persistent objects are used, so the TPM must have free persistent object
-  slots, the owner hierarchy auth must be empty, and the handles must not
-  collide with other users of the TPM persistent range.
-* TPM 2.0 does not sign with RIPEMD-160 or SHA-224 in this implementation.
+* Persistent objects are used: one storage parent plus one key object per
+  key, or one storage parent plus two key objects for an ECDSA/ECDH pair. The
+  TPM must have free persistent object slots, the owner hierarchy auth must
+  be empty, and the handles must not collide with other users of the TPM
+  persistent range.
+* TPM signing supports the SHA-1, SHA-256, SHA-384 and SHA-512 digest
+  algorithms. SHA3-256, SHA3-512 and SM3 are rejected with
+  `RNP_ERROR_NOT_SUPPORTED`; SHA-224 and RIPEMD-160 are not TPM 2.0 hash
+  algorithms (for ECDSA, a weak requested hash is raised to the curve minimum
+  as for local keys).
 * A TPM object cannot be moved to another TPM by design (fixedTPM and
-  fixedParent, non-migratable).
+  fixedParent, non-migratable), and TPM objects cannot be bound to or
+  imported from an existing software key.
 
 == Testing with swtpm
 
 The gtest coverage is built when `ENABLE_TPM` is ON
-(`test_ffi_tpm_missing_tpm` and `test_ffi_tpm_sign_decrypt` in
-`src/tests/tpm.cpp`). The signing/decryption test runs against a software
-TPM when one is reachable and is skipped cleanly when it is not, unless an
-explicit TCTI is configured.
+(`src/tests/tpm.cpp`):
+
+* `test_ffi_tpm_missing_tpm` — error mapping without a reachable TPM.
+* `test_ffi_tpm_sign_decrypt` — user-auth RSA signing, decryption and stub
+  reload.
+* `test_ffi_tpm_argument_validation` — algorithm, curve and policy
+  validation errors without accessing the TPM.
+* `test_ffi_tpm_ec_sign_decrypt` — user-auth ECDSA primary key with ECDH
+  subkey: signing, encryption/decryption, hidden recipients, wrong auth,
+  missing TPM, reload and protection errors.
+* `test_ffi_tpm_ec_curves` — ECDSA/ECDH signing and decryption on NIST P-256,
+  NIST P-384 and NIST P-521.
+* `test_ffi_tpm_policy_auth` — `auth-value`, `password` and `command-code`
+  policies, session cleanup after failed authorizations, persistent object
+  cleanup after a failed key creation, and policy stub reload.
+* `test_ffi_tpm_policy_pcr` — PCR-only and PCR plus `auth-value` policies;
+  extends PCR 16 through the tpm2-tss ESAPI to verify the binding.
+* `test_ffi_tpm_policy_ec` — policy-authorized ECDSA signing and ECDH
+  decryption.
+
+The tests run against a software TPM when one is reachable and are skipped
+cleanly when it is not, unless an explicit TCTI is configured. The PCR policy
+test requires `RNP_TEST_TPM_TCTI` because it modifies PCR state.
 
 The TPM CI job (`.github/workflows/tpm.yml`) builds with `ENABLE_TPM=ON`
 against `libtss2-dev`, starts `swtpm` with the TCTI
-`swtpm:host=127.0.0.1,port=2321`, and runs the TPM tests:
+`swtpm:host=127.0.0.1,port=2321`, and runs the TPM tests serially (they share
+the one swtpm instance, its persistent object slots and PCR state):
 
 [source,sh]
 ----
@@ -214,7 +419,8 @@ changes the TCTI string.
 == See also
 
 * `include/rnp/rnp.h` — FFI function reference (`rnp_ffi_set_tpm_tcti()`,
-  `rnp_generate_key_tpm()`, `rnp_key_is_tpm()`, `rnp_key_get_tpm_info()`).
+  `rnp_generate_key_tpm()`, `rnp_generate_key_tpm_ex()`, `rnp_key_is_tpm()`,
+  `rnp_key_get_tpm_info()`).
 * link:hsm.adoc[HSM and PKCS#11 keys] — PKCS#11-backed keys.
 * link:hardware-tokens.adoc[Hardware tokens and smartcard keys] — smartcard
   stub keys and external signer/decryptor callbacks.

@@ -4755,6 +4755,76 @@ RNP_API rnp_result_t rnp_generate_key_tpm(
   rnp_ffi_t ffi, const char *userid, uint32_t bits, const char *auth, rnp_key_handle_t *key);
 
 /**
+ * @brief Generate a TPM-backed OpenPGP primary key with an explicit algorithm.
+ *
+ * Extends rnp_generate_key_tpm() with algorithm selection and optional TPM
+ * policy authorization. Supported algorithms are "RSA" (the default when alg
+ * is NULL or empty) and "ECDSA". ECDSA keys are generated on the NIST P-256
+ * (default), NIST P-384 or NIST P-521 curves and include a TPM-backed ECDH
+ * encryption subkey on the same curve; the returned handle refers to the
+ * ECDSA primary key. Unsupported algorithms (for example ECDH as a primary
+ * algorithm, EdDSA, Ed25519, Ed448, X25519, X448, SM2, DSA and ElGamal) fail
+ * with RNP_ERROR_NOT_SUPPORTED, as do non-NIST ECC curves; a curve name that
+ * is not known at all fails with RNP_ERROR_BAD_PARAMETERS.
+ *
+ * When policy is NULL or empty the key is authorized by its user auth value
+ * obtained from the password provider, exactly like rnp_generate_key_tpm().
+ * When policy is a JSON policy configuration the key objects are created with
+ * the corresponding TPM authPolicy and without userWithAuth, so every
+ * operation must satisfy the policy. The policy JSON is an object with a
+ * non-empty "steps" array, replayed in order at creation (trial session) and
+ * at each signing/decryption operation (policy session):
+ *
+ *   - {"type": "auth-value"} — TPM2_PolicyAuthValue: authorize with the key's
+ *     auth value (requested from the password provider like a user-auth key).
+ *   - {"type": "password"} — TPM2_PolicyPassword: authorize with the key's
+ *     auth value supplied as a policy password.
+ *   - {"type": "command-code", "command": "sign"|"rsa-decrypt"|"ecdh-zgen"}
+ *     — TPM2_PolicyCommandCode: restrict the key to the given TPM command.
+ *   - {"type": "pcr", "hash": "sha1"|"sha256"|"sha384"|"sha512", "pcr": 0..23,
+ *     "digest": "<hex>"} — TPM2_PolicyPCR: bind the policy to the selected
+ *     PCR's current value (hash selects the PCR bank and defaults to
+ *     "sha256"; digest is an optional expected digest of the selected PCR
+ *     values as 64 hex characters, matching the SHA-256 policy session auth
+ *     hash).
+ *
+ * The policy configuration is stored in the TPM secret key stub, so the
+ * keyring can be saved and reloaded; a key created without a policy keeps the
+ * version 1 stub format.
+ *
+ * A missing or unreachable TPM fails with RNP_ERROR_KEY_ON_TOKEN; an invalid
+ * policy configuration fails with RNP_ERROR_BAD_PARAMETERS; a wrong auth value
+ * or an unsatisfied policy fails with RNP_ERROR_BAD_PASSWORD.
+ *
+ * @param ffi initialized FFI object, cannot be NULL.
+ * @param userid user ID to certify, cannot be NULL.
+ * @param alg key algorithm name: "RSA" (default) or "ECDSA".
+ * @param bits RSA key size in bits for "RSA" (2048, 3072 or 4096; 0 selects
+ *        2048); must be 0 for "ECDSA".
+ * @param curve ECC curve name for "ECDSA" ("NIST P-256", "NIST P-384" or
+ *        "NIST P-521"; NULL or empty selects "NIST P-256"); must be NULL or
+ *        empty for "RSA".
+ * @param auth TPM object auth value, or NULL/empty for an empty auth value.
+ * @param policy TPM policy configuration JSON, or NULL/empty for user
+ *        authorization.
+ * @param key on success the generated primary key handle is stored here; the
+ *        caller must destroy it with rnp_key_handle_destroy().
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi, userid or key
+ *         is NULL, RNP_ERROR_BAD_PARAMETERS for invalid arguments or policy,
+ *         RNP_ERROR_NOT_SUPPORTED for an unsupported algorithm/curve or when
+ *         the library was built without ENABLE_TPM, RNP_ERROR_KEY_ON_TOKEN if
+ *         the TPM is missing or unreachable, or another error code on failure.
+ */
+RNP_API rnp_result_t rnp_generate_key_tpm_ex(rnp_ffi_t         ffi,
+                                             const char *      userid,
+                                             const char *      alg,
+                                             uint32_t          bits,
+                                             const char *      curve,
+                                             const char *      auth,
+                                             const char *      policy,
+                                             rnp_key_handle_t *key);
+
+/**
  * @brief Check whether a key is backed by a TPM 2.0 key object.
  *
  * @param key key handle, cannot be NULL.
@@ -4770,8 +4840,19 @@ RNP_API rnp_result_t rnp_key_is_tpm(rnp_key_handle_t key, bool *result);
  * @brief Return the TPM binding of a key as JSON.
  *
  * The JSON object has the fields "protection" ("TPM"), "handle" (the persistent
- * TPM handle of the key object as lowercase hex) and "parent" (the persistent
- * handle of its storage parent as lowercase hex).
+ * TPM handle of the key object as lowercase hex), "parent" (the persistent
+ * handle of its storage parent as lowercase hex) and "authorization" ("user"
+ * for a key authorized by its user auth value, "policy" for a key authorized
+ * by a TPM policy). Policy-authorized keys also have a "policy" object holding
+ * the policy configuration, for example:
+ *
+ *     {
+ *       "protection": "TPM",
+ *       "handle": "81000001",
+ *       "parent": "81000000",
+ *       "authorization": "policy",
+ *       "policy": {"steps": [{"type": "auth-value"}]}
+ *     }
  *
  * @param key key handle, cannot be NULL.
  * @param result pointer to the allocated JSON string; the caller must free it

@@ -48,10 +48,14 @@ namespace rnp {
 namespace tpm {
 
 /* Persistent TPM handles stored in a TPM-backed key's secret key packet: the
- * key object and the storage parent it was created under. */
+ * key object and the storage parent it was created under. policy holds the
+ * canonical JSON policy configuration when the key object is authorized by a
+ * TPM policy session; it is empty for keys authorized by the user auth value
+ * (userWithAuth). */
 struct KeyInfo {
-    uint32_t parent{};
-    uint32_t handle{};
+    uint32_t    parent{};
+    uint32_t    handle{};
+    std::string policy;
 };
 
 /* Configure the process-wide TCTI configuration string (for example
@@ -78,14 +82,42 @@ struct RsaPublicKey {
     uint32_t             e{};
 };
 
+/* Public part of a TPM-generated ECC key. point is the uncompressed point
+ * 0x04 || X || Y with both coordinates zero-padded to the curve field size. */
+struct EcPublicKey {
+    pgp_curve_t          curve{PGP_CURVE_UNKNOWN};
+    std::vector<uint8_t> point;
+};
+
 /* Generate an RSA key pair in the TPM with the fixedTPM, fixedParent and
  * sensitiveDataOrigin attributes, make the storage parent and the key object
  * persistent, and return the persistent handles and the public material.
- * auth is the key object's user authorization value (may be empty). */
+ * auth is the key object's authorization value (may be empty). policy is an
+ * optional JSON policy configuration; when non-empty the key object is created
+ * with the corresponding authPolicy and without userWithAuth, and its
+ * canonical form is stored in info.policy. */
 rnp_result_t create_rsa_key(uint32_t           bits,
                             const std::string &auth,
+                            const std::string &policy,
                             KeyInfo &          info,
                             RsaPublicKey &     pub);
+
+/* Generate a TPM-backed ECDSA primary key and an ECDH encryption subkey (both
+ * under the same persistent storage parent) for curve, which must be one of
+ * NIST P-256, P-384 or P-521. auth and policy apply to both key objects. */
+rnp_result_t create_ec_key_pair(pgp_curve_t        curve,
+                                const std::string &auth,
+                                const std::string &policy,
+                                KeyInfo &          primary_info,
+                                EcPublicKey &      primary_pub,
+                                KeyInfo &          sub_info,
+                                EcPublicKey &      sub_pub);
+
+/* Best-effort eviction of a persistent key object and its storage parent.
+ * Used to release TPM persistent object slots when the OpenPGP key could not
+ * be completed after the TPM objects were created. Missing handles and an
+ * unreachable TPM are ignored. */
+void destroy_key(const KeyInfo &info);
 
 /* Sign the OpenPGP digest with the TPM-backed key. The key's auth value is
  * requested from the password provider with operation "sign". */
