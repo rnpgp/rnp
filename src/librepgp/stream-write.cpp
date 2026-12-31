@@ -707,7 +707,13 @@ encrypted_prepare_pkesk(rnp_ctx_t &                 ctx,
     std::unique_ptr<rnp::KeyLocker> psklock;
     if ((userkey->alg() == PGP_PKA_PERSISTENT_SYMMETRIC) && userkey->encrypted()) {
         psklock.reset(new rnp::KeyLocker(*userkey));
-        if (!userkey->unlock(ctx.pass_provider, PGP_OP_ENCRYPT)) {
+        if (const rnp_result_t policy =
+              userkey->check_protection_policy(ctx.sec_ctx, rnp::SecurityAction::Decrypt)) {
+            RNP_LOG("persistent symmetric key protection is disallowed by the security "
+                    "profile");
+            return policy;
+        }
+        if (!userkey->unlock(ctx.pass_provider, PGP_OP_ENCRYPT, &ctx.sec_ctx)) {
             RNP_LOG("failed to unlock persistent symmetric key");
             return RNP_ERROR_BAD_PASSWORD;
         }
@@ -1634,9 +1640,16 @@ signature_calculate_with_key(rnp_ctx_t &              ctx,
 #endif
     /* decrypt the secret key if needed */
     rnp::KeyLocker keylock(key);
-    if (key.encrypted() && password_provider && !key.unlock(*password_provider, PGP_OP_SIGN)) {
-        RNP_LOG("wrong secret key password");
-        throw rnp::rnp_exception(RNP_ERROR_BAD_PASSWORD);
+    if (key.encrypted() && password_provider) {
+        if (const rnp_result_t policy =
+              key.check_protection_policy(ctx.sec_ctx, rnp::SecurityAction::Decrypt)) {
+            RNP_LOG("Key protection parameters are disallowed by the security profile");
+            throw rnp::rnp_exception(policy);
+        }
+        if (!key.unlock(*password_provider, PGP_OP_SIGN, &ctx.sec_ctx)) {
+            RNP_LOG("wrong secret key password");
+            throw rnp::rnp_exception(RNP_ERROR_BAD_PASSWORD);
+        }
     }
     signature_calculate(sig, *key.material(), hash, ctx.sec_ctx, hdr);
 }

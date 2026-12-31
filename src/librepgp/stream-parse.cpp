@@ -1413,8 +1413,22 @@ signed_validate_signature(pgp_source_signed_param_t &param, rnp::SignatureInfo &
     std::unique_ptr<rnp::KeyLocker> psklock;
     if ((key->alg() == PGP_PKA_PERSISTENT_SYMMETRIC) && key->encrypted()) {
         psklock.reset(new rnp::KeyLocker(*key));
-        if (!param.handler->password_provider ||
-            !key->unlock(*param.handler->password_provider, PGP_OP_VERIFY)) {
+        if (!param.handler->password_provider) {
+            RNP_LOG("failed to unlock persistent symmetric key");
+            sinfo.validity.mark_validated(RNP_ERROR_BAD_PASSWORD);
+            return;
+        }
+        if (param.handler->ctx) {
+            if (const rnp_result_t policy = key->check_protection_policy(
+                  param.handler->ctx->sec_ctx, rnp::SecurityAction::Decrypt)) {
+                RNP_LOG("Key protection parameters are disallowed by the security profile");
+                sinfo.validity.mark_validated(policy);
+                return;
+            }
+        }
+        if (!key->unlock(*param.handler->password_provider,
+                         PGP_OP_VERIFY,
+                         param.handler->ctx ? &param.handler->ctx->sec_ctx : nullptr)) {
             RNP_LOG("failed to unlock persistent symmetric key");
             sinfo.validity.mark_validated(RNP_ERROR_BAD_PASSWORD);
             return;
@@ -3429,7 +3443,18 @@ encrypted_try_hidden_entries(pgp_parse_handler_t *            handler,
             if (!seckey->external() && !seckey->is_on_token() && !seckey->has_pkcs11() &&
                 !seckey->has_tpm()) {
                 e.locker.reset(new rnp::KeyLocker(*seckey));
-                if (!seckey->unlock(*handler->password_provider, PGP_OP_DECRYPT)) {
+                if (handler->ctx) {
+                    if (const rnp_result_t policy = seckey->check_protection_policy(
+                          handler->ctx->sec_ctx, rnp::SecurityAction::Decrypt)) {
+                        RNP_LOG("Key protection parameters are disallowed by the security "
+                                "profile");
+                        errcode = policy;
+                        continue;
+                    }
+                }
+                if (!seckey->unlock(*handler->password_provider,
+                                    PGP_OP_DECRYPT,
+                                    handler->ctx ? &handler->ctx->sec_ctx : nullptr)) {
                     errcode = RNP_ERROR_BAD_PASSWORD;
                     continue;
                 }
@@ -3560,7 +3585,9 @@ encrypted_try_hidden_concurrent(pgp_parse_handler_t *         handler,
             continue;
         }
         e.locker.reset(new rnp::KeyLocker(*e.key));
-        if (!e.key->unlock(*handler->password_provider, PGP_OP_DECRYPT)) {
+        if (!e.key->unlock(*handler->password_provider,
+                           PGP_OP_DECRYPT,
+                           handler->ctx ? &handler->ctx->sec_ctx : nullptr)) {
             e.unlock_failed = true;
             e.locker.reset();
             continue;
@@ -4036,7 +4063,18 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
             if (!seckey->external() && !seckey->is_on_token() && !seckey->has_pkcs11() &&
                 !seckey->has_tpm()) {
                 seclock.reset(new rnp::KeyLocker(*seckey));
-                if (!seckey->unlock(*handler->password_provider, PGP_OP_DECRYPT)) {
+                if (handler->ctx) {
+                    if (const rnp_result_t policy = seckey->check_protection_policy(
+                          handler->ctx->sec_ctx, rnp::SecurityAction::Decrypt)) {
+                        RNP_LOG("Key protection parameters are disallowed by the security "
+                                "profile");
+                        errcode = policy;
+                        continue;
+                    }
+                }
+                if (!seckey->unlock(*handler->password_provider,
+                                    PGP_OP_DECRYPT,
+                                    handler->ctx ? &handler->ctx->sec_ctx : nullptr)) {
                     errcode = RNP_ERROR_BAD_PASSWORD;
                     continue;
                 }

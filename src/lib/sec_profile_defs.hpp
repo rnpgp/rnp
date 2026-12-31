@@ -619,20 +619,29 @@ struct SecuritySubject {
     }
 };
 
+/** Numeric S2K specifier values (pgp_s2k_specifier_t). The PGP_S2KS_* enum
+ *  guards Argon2 behind ENABLE_CRYPTO_REFRESH, so the policy rows and subject
+ *  matching use these unconditionally. */
+constexpr uint8_t S2K_TYPE_SIMPLE = 0;
+constexpr uint8_t S2K_TYPE_SALTED = 1;
+constexpr uint8_t S2K_TYPE_ITERATED = 3;
+constexpr uint8_t S2K_TYPE_ARGON2 = 4;
+constexpr uint8_t S2K_TYPE_EXPERIMENTAL = 101;
+
 /** Name of an S2K specifier value (pgp_s2k_specifier_t numeric value). */
 inline const char *
 s2k_type_name(int s2k_type) noexcept
 {
     switch (s2k_type) {
-    case 0:
+    case S2K_TYPE_SIMPLE:
         return "simple";
-    case 1:
+    case S2K_TYPE_SALTED:
         return "salted";
-    case 3:
+    case S2K_TYPE_ITERATED:
         return "iterated";
-    case 4:
+    case S2K_TYPE_ARGON2:
         return "argon2";
-    case 101:
+    case S2K_TYPE_EXPERIMENTAL:
         return "experimental";
     }
     return "unknown";
@@ -645,13 +654,15 @@ parse_s2k_type(const char *name, int &s2k_type) noexcept
         return false;
     }
     if (strcmp(name, "simple") == 0) {
-        s2k_type = 0;
+        s2k_type = S2K_TYPE_SIMPLE;
     } else if (strcmp(name, "salted") == 0) {
-        s2k_type = 1;
+        s2k_type = S2K_TYPE_SALTED;
     } else if ((strcmp(name, "iterated") == 0) || (strcmp(name, "iterated-salted") == 0)) {
-        s2k_type = 3;
+        s2k_type = S2K_TYPE_ITERATED;
     } else if ((strcmp(name, "argon2") == 0) || (strcmp(name, "gnu") == 0)) {
-        s2k_type = 4;
+        s2k_type = S2K_TYPE_ARGON2;
+    } else if (strcmp(name, "experimental") == 0) {
+        s2k_type = S2K_TYPE_EXPERIMENTAL;
     } else {
         return false;
     }
@@ -724,6 +735,7 @@ struct BuiltinProfileRule {
     int16_t         curve;
     uint32_t        min_bits;
     uint32_t        max_bits;
+    uint8_t         s2k_type; /* S2K specifier predicate; 0xFF = any */
 
     constexpr BuiltinProfileRule(BuiltinProfile  profile_,
                                  FeatureType     feature_,
@@ -743,13 +755,14 @@ struct BuiltinProfileRule {
                                  IntegrityMode   integrity_ = IntegrityMode::Any,
                                  int16_t         curve_ = 0,
                                  uint32_t        min_bits_ = 0,
-                                 uint32_t        max_bits_ = 0) noexcept
+                                 uint32_t        max_bits_ = 0,
+                                 uint8_t         s2k_type_ = 0xFF) noexcept
         : profile(profile_), feature(feature_), algorithm(algorithm_), action(action_),
           level(level_), from(from_), override(override_), gates(gates_), verdict(verdict_),
           created_before(created_before_), created_after(created_after_),
           min_strength(min_strength_), pqc_class(pqc_class_), key_usage(key_usage_),
           usage(usage_), integrity(integrity_), curve(curve_), min_bits(min_bits_),
-          max_bits(max_bits_)
+          max_bits(max_bits_), s2k_type(s2k_type_)
     {
     }
 };
@@ -1160,6 +1173,92 @@ builtin_profile_rules(size_t *count = nullptr)
        0,
        false,
        0},
+      /* FIPS profile: only the iterated-and-salted S2K with an approved hash
+       * is approved. Argon2 is not FIPS-approved; simple and salted S2K have
+       * no iteration work factor (and simple has no salt), and the
+       * experimental S2K is not a standardized KDF. They are disabled at all
+       * times for both key protection and decryption, and can only be
+       * re-enabled by an explicit override rule. */
+      {BuiltinProfile::Fips,
+       FeatureType::S2k,
+       NULL,
+       SecurityAction::Any,
+       SecurityLevel::Disabled,
+       0,
+       false,
+       0,
+       SecurityVerdict::Deny,
+       0,
+       0,
+       0,
+       PqcClass::Any,
+       KeyUsage::Any,
+       SecurityUsage::Any,
+       IntegrityMode::Any,
+       0,
+       0,
+       0,
+       S2K_TYPE_SIMPLE},
+      {BuiltinProfile::Fips,
+       FeatureType::S2k,
+       NULL,
+       SecurityAction::Any,
+       SecurityLevel::Disabled,
+       0,
+       false,
+       0,
+       SecurityVerdict::Deny,
+       0,
+       0,
+       0,
+       PqcClass::Any,
+       KeyUsage::Any,
+       SecurityUsage::Any,
+       IntegrityMode::Any,
+       0,
+       0,
+       0,
+       S2K_TYPE_SALTED},
+      {BuiltinProfile::Fips,
+       FeatureType::S2k,
+       NULL,
+       SecurityAction::Any,
+       SecurityLevel::Disabled,
+       0,
+       false,
+       0,
+       SecurityVerdict::Deny,
+       0,
+       0,
+       0,
+       PqcClass::Any,
+       KeyUsage::Any,
+       SecurityUsage::Any,
+       IntegrityMode::Any,
+       0,
+       0,
+       0,
+       S2K_TYPE_ARGON2},
+      {BuiltinProfile::Fips,
+       FeatureType::S2k,
+       NULL,
+       SecurityAction::Any,
+       SecurityLevel::Disabled,
+       0,
+       false,
+       0,
+       SecurityVerdict::Deny,
+       0,
+       0,
+       0,
+       PqcClass::Any,
+       KeyUsage::Any,
+       SecurityUsage::Any,
+       IntegrityMode::Any,
+       0,
+       0,
+       0,
+       S2K_TYPE_EXPERIMENTAL},
       /* SP 800-131A Rev. 2: keys below 112 bits of security are disallowed for
        * key generation. */
       {BuiltinProfile::Fips,

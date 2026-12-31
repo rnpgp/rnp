@@ -407,6 +407,7 @@ append_builtin_profile_rules(std::vector<SecurityRule> &out,
             rule.usage = row.usage;
             rule.integrity = row.integrity;
             rule.curve = row.curve;
+            rule.s2k_type = row.s2k_type;
             out.push_back(rule);
         };
         if (!row.algorithm) {
@@ -1221,6 +1222,22 @@ check_cipher_subject(const SecurityProfile &       profile,
     subject.type = FeatureType::Cipher;
     subject.feature = static_cast<int>(alg);
     subject.action = action;
+    return profile.check(subject, time, findings);
+}
+
+SecurityDecision
+check_s2k_subject(const SecurityProfile &       profile,
+                  int                           s2k_type,
+                  uint64_t                      s2k_iterations,
+                  SecurityAction                action,
+                  uint64_t                      time,
+                  std::vector<SecurityFinding> *findings)
+{
+    SecuritySubject subject;
+    subject.type = FeatureType::S2k;
+    subject.action = action;
+    subject.s2k_type = static_cast<uint8_t>(s2k_type);
+    subject.s2k_iterations = s2k_iterations;
     return profile.check(subject, time, findings);
 }
 

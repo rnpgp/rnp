@@ -34,6 +34,8 @@
 #include <openssl/crypto.h>
 #if defined(CRYPTO_BACKEND_OPENSSL3)
 #include <openssl/provider.h>
+#include <openssl/evp.h>
+#include <openssl/err.h>
 #endif
 #include <string.h>
 #include "config.h"
@@ -127,6 +129,21 @@ backend_version()
 #else
 #error "Unknown backend"
 #endif
+}
+
+FipsProviderStatus
+fips_provider_status()
+{
+    FipsProviderStatus status;
+#if defined(CRYPTO_BACKEND_OPENSSL3)
+    /* OSSL_PROVIDER_available() probes the provider store and may push errors
+     * when no FIPS provider module is installed; keep them off the queue. */
+    ERR_set_mark();
+    status.available = OSSL_PROVIDER_available(nullptr, "fips") == 1;
+    ERR_pop_to_mark();
+    status.active = EVP_default_properties_is_fips_enabled(nullptr) == 1;
+#endif
+    return status;
 }
 
 #if defined(CRYPTO_BACKEND_OPENSSL3)

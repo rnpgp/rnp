@@ -366,9 +366,20 @@ class Key {
      *
      *  @param pass_provider the password provider that may be used to unlock the key
      *  @param op operation for which secret key should be unloacked
+     *  @param sec_ctx optional security context; when given, the key protection
+     *                 parameters (S2K type and KDF hash) are evaluated against
+     *                 the active security profile for decryption
      *  @return true if the key was unlocked, false otherwise
      **/
-    bool unlock(const pgp_password_provider_t &provider, pgp_op_t op = PGP_OP_UNLOCK);
+    bool unlock(const pgp_password_provider_t &provider,
+                pgp_op_t                       op = PGP_OP_UNLOCK,
+                const SecurityContext *        sec_ctx = nullptr);
+    /** @brief Evaluate the key's protection parameters against the security
+     *         profile for `action` (`Encrypt` for protection, `Decrypt` for
+     *         unlocking/unprotecting). Returns RNP_SUCCESS or
+     *         RNP_ERROR_DEPRECATED_ALGORITHM. */
+    rnp_result_t check_protection_policy(const SecurityContext &ctx,
+                                         SecurityAction         action) const;
     /** @brief Lock a key, i.e. cleanup decrypted secret data.
      *  Note: Key locking does not apply to unprotected keys.
      *
@@ -378,15 +389,18 @@ class Key {
     bool lock() noexcept;
     /** @brief Add protection to an unlocked key, i.e. encrypt its secret data with specified
      *         parameters. The new password is always explicit; it is never obtained from the
-     *         password provider. */
+     *         password provider. When `error` is non-null it receives the policy refusal
+     *         (RNP_ERROR_DEPRECATED_ALGORITHM) if the profile rejects the parameters. */
     bool protect(const rnp_key_protection_params_t &protection,
                  const std::string &                new_password,
-                 SecurityContext &                  ctx);
+                 SecurityContext &                  ctx,
+                 rnp_result_t *                     error = nullptr);
     /** @brief Add/change protection of a key */
     bool protect(pgp_key_pkt_t &                    decrypted,
                  const rnp_key_protection_params_t &protection,
                  const std::string &                new_password,
-                 SecurityContext &                  ctx);
+                 SecurityContext &                  ctx,
+                 rnp_result_t *                     error = nullptr);
     /** @brief Remove protection from a key, i.e. leave secret fields unencrypted */
     bool unprotect(const pgp_password_provider_t &password_provider, SecurityContext &ctx);
 
@@ -775,13 +789,27 @@ class KeyLocker {
     }
 };
 
+/** Evaluate the protection parameters of a secret key packet (S2K type,
+ *  iteration count and, for hash-based S2K, the KDF hash) against the
+ *  security profile. `action` is SecurityAction::Encrypt when protecting a
+ *  key (warn and deny are refused) and SecurityAction::Decrypt when
+ *  unlocking/unprotecting a key (deny is refused, warn is accepted).
+ *  Unprotected packets (usage none) are always allowed.
+ *  @return RNP_SUCCESS or RNP_ERROR_DEPRECATED_ALGORITHM
+ */
+rnp_result_t check_key_protection_policy(const SecurityProfile &     profile,
+                                         const pgp_key_protection_t &protection,
+                                         SecurityAction              action,
+                                         uint64_t                    time);
+
 pgp_key_pkt_t *pgp_decrypt_seckey_pgp(const RawPacket &    raw,
                                       const pgp_key_pkt_t &key,
                                       const char *         password);
 
 pgp_key_pkt_t *pgp_decrypt_seckey(const Key &,
                                   const pgp_password_provider_t &,
-                                  const pgp_password_ctx_t &);
+                                  const pgp_password_ctx_t &,
+                                  const SecurityContext * = nullptr);
 
 rnp_result_t pgp_key_set_expiration(Key *                          key,
                                     Key *                          signer,

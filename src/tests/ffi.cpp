@@ -37,6 +37,10 @@
 #include <rnp/rnp.h>
 #include "rnp_tests.h"
 #include "support.h"
+#if defined(CRYPTO_BACKEND_OPENSSL3)
+#include <openssl/evp.h>
+#include <openssl/provider.h>
+#endif
 #include "librepgp/stream-common.h"
 #include "librepgp/stream-packet.h"
 #include "librepgp/stream-sig.h"
@@ -7526,6 +7530,31 @@ TEST_F(rnp_tests, test_ffi_fips_mode_query)
     rnp_ffi_destroy(ffi);
 }
 
+TEST_F(rnp_tests, test_ffi_fips_provider_status)
+{
+    /* The runtime provider query is independent of any FFI instance and
+     * reports the OpenSSL 3.x FIPS provider boundary, not the compile-time
+     * ENABLE_FIPS_MODE switch. */
+    size_t available = 99;
+    size_t active = 99;
+    assert_rnp_failure(rnp_get_fips_provider_status(NULL, &active));
+    assert_rnp_failure(rnp_get_fips_provider_status(&available, NULL));
+    assert_rnp_success(rnp_get_fips_provider_status(&available, &active));
+    assert_true((available == 0) || (available == 1));
+    assert_true((active == 0) || (active == 1));
+#if defined(CRYPTO_BACKEND_OPENSSL3)
+    /* The values match the runtime OpenSSL provider state of this process.
+     * Whether a FIPS provider is installed and active is an operator
+     * deployment choice, so only consistency with OpenSSL is asserted. */
+    assert_int_equal(available, OSSL_PROVIDER_available(NULL, "fips") == 1 ? 1 : 0);
+    assert_int_equal(active, EVP_default_properties_is_fips_enabled(NULL) == 1 ? 1 : 0);
+#else
+    /* Botan and backends without the OpenSSL 3 provider model report none. */
+    assert_int_equal(available, 0);
+    assert_int_equal(active, 0);
+#endif
+}
+
 #if defined(RNP_FIPS_MODE)
 /* When the library is built with -DENABLE_FIPS_MODE=On, the default
  * SecurityProfile must mark non-FIPS algorithms as Disabled. This
@@ -7802,10 +7831,11 @@ TEST_F(rnp_tests, test_ffi_security_profile)
                                    v6_hash_rules + integrity_rules + s2k_hash_rules +
                                    audit_strength_rules;
 #if defined(RNP_FIPS_MODE)
-    /* FIPS adds 15 Disabled rules (6 symmetric, 4 hash, 5 public-key) and the
+    /* FIPS adds 15 Disabled algorithm rules (6 symmetric, 4 hash, 5 public-key),
+     * 4 Disabled S2K rules (simple, salted, argon2, experimental) and the
      * 9 NIST transition rules: the strength floor, the 2031 strength floor and
      * the IR 8547 quantum-vulnerability cutoffs. */
-    const size_t add_removed_fips = 15 + 9;
+    const size_t add_removed_fips = 15 + 4 + 9;
     const size_t fips_symm = 6;
     const size_t fips_transition_cipher_rules = 2; /* Encrypt + Decrypt from 2031 */
     const size_t fips_hash_dupes = 4;              /* MD5 + SHA1 + RIPEMD + SM3 */
@@ -8067,10 +8097,11 @@ TEST_F(rnp_tests, test_ffi_security_rule_enumeration)
                                    2 + add_ripemd /* S2K KDF hash rules */ +
                                    13 /* key-usage strength thresholds */;
 #if defined(RNP_FIPS_MODE)
-    /* The FIPS default profile adds 15 Disabled rules (6 symmetric, 4 hash,
-     * 5 public-key) and 9 NIST transition rules on top of the default profile
+    /* The FIPS default profile adds 15 Disabled algorithm rules (6 symmetric,
+     * 4 hash, 5 public-key), 4 Disabled S2K rules (simple, salted, argon2,
+     * experimental) and 9 NIST transition rules on top of the default profile
      * rules. */
-    const size_t fips_rules = 15 + 9;
+    const size_t fips_rules = 15 + 4 + 9;
     add_sha1_sign = 2;  /* SHA1 SignData + SignKey */
     add_pk_encrypt = 5; /* RSA (3 codes) + ELGAMAL (2 codes) Encrypt */
 #else

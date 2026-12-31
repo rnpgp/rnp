@@ -274,7 +274,7 @@ typedef struct rnp_security_subject_st {
                                    "random-bit-generation", or NULL */
     const char *key_usage;      /* "sign", "certify", "encrypt", "authenticate" or NULL */
     const char *integrity;      /* "mdc", "aead", "none" or NULL */
-    const char *s2k_type;       /* "simple", "salted", "iterated", "argon2" or NULL */
+    const char *s2k_type;       /* simple, salted, iterated, argon2, experimental; or NULL */
     uint32_t    bits;           /* key or digest size in bits, 0 = derive/unspecified */
     uint32_t    version;        /* key/packet version (4 or 6), 0 = unspecified */
     uint32_t    strength;       /* security strength in bits, 0 = derive */
@@ -1671,7 +1671,10 @@ RNP_API rnp_result_t rnp_op_verify_signature_get_finding_at(rnp_op_verify_signat
  * tightens the default security profile: non-FIPS-approved algorithms are
  * marked as Disabled in the default SecurityProfile, and only the OpenSSL
  * backend is allowed. This function returns whether that build switch was
- * set; it does not reflect any runtime modifications to the security profile.
+ * set; it does not reflect any runtime modifications to the security profile,
+ * nor whether the OpenSSL FIPS provider is available or active in this
+ * process. Use rnp_get_fips_provider_status() for the runtime provider
+ * boundary.
  *
  * See docs/security.adoc for the certification boundary and limitations.
  * rnp is a consumer of OpenSSL's FIPS provider module, not a validated
@@ -1683,6 +1686,40 @@ RNP_API rnp_result_t rnp_op_verify_signature_get_finding_at(rnp_op_verify_signat
  * @return RNP_SUCCESS on success.
  */
 RNP_API rnp_result_t rnp_is_fips_mode_enabled(rnp_ffi_t ffi, size_t *enabled);
+
+/**
+ * @brief Query the runtime FIPS provider status of the crypto backend.
+ *
+ * rnp does not load or activate the OpenSSL FIPS provider itself; the
+ * operator installs, configures and validates it (for example through
+ * openssl.cnf and its default properties). This function reports the runtime
+ * provider boundary separately from the compile-time ENABLE_FIPS_MODE build
+ * switch reported by rnp_is_fips_mode_enabled():
+ *
+ *  - provider_available is 1 when the OpenSSL 3.x "fips" provider module can
+ *    be loaded by this process (OSSL_PROVIDER_available), 0 otherwise and
+ *    always 0 for Botan, LibreSSL and OpenSSL 1.1.x builds. Probing may load
+ *    the provider module if it has not been loaded yet.
+ *  - provider_active is 1 when the OpenSSL default library context enforces
+ *    FIPS properties (fips=yes, EVP_default_properties_is_fips_enabled), so
+ *    cryptographic operations resolve through the FIPS provider; 0 otherwise
+ *    and always 0 for backends without the OpenSSL 3 provider model.
+ *
+ * The compile-time switch only tightens the rnp security profile; it is not a
+ * validation and does not by itself activate the provider. The same status is
+ * reported by `rnp --capabilities` (the `fipsProvider.available` and
+ * `fipsProvider.active` fields).
+ *
+ * @param provider_available on success, set to 1 if the FIPS provider module
+ *                           is available, 0 otherwise; cannot be NULL.
+ * @param provider_active on success, set to 1 if the FIPS provider is active
+ *                        in the default library context, 0 otherwise; cannot
+ *                        be NULL.
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if an output pointer
+ *         is NULL.
+ */
+RNP_API rnp_result_t rnp_get_fips_provider_status(size_t *provider_available,
+                                                  size_t *provider_active);
 
 /**
  * @brief Request a password via the configured FFI password provider

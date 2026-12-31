@@ -361,6 +361,24 @@ TEST_F(rnp_tests, test_algorithm_registry_capabilities_dump)
     assert_true(doc.contains("rnpVersion"));
     assert_true(doc.contains("backend"));
     assert_true(doc.contains("backendVersion"));
+    assert_true(doc.contains("fipsMode"));
+    assert_true(doc["fipsMode"].is_boolean());
+#if defined(RNP_FIPS_MODE)
+    assert_true(doc["fipsMode"].get<bool>());
+#else
+    assert_false(doc["fipsMode"].get<bool>());
+#endif
+    assert_true(doc.contains("fipsProvider"));
+    assert_true(doc["fipsProvider"].is_object());
+    assert_true(doc["fipsProvider"].contains("available"));
+    assert_true(doc["fipsProvider"].contains("active"));
+    {
+        size_t available = 99;
+        size_t active = 99;
+        assert_rnp_success(rnp_get_fips_provider_status(&available, &active));
+        assert_int_equal(doc["fipsProvider"]["available"].get<bool>(), available != 0);
+        assert_int_equal(doc["fipsProvider"]["active"].get<bool>(), active != 0);
+    }
     assert_true(doc.contains("algorithms"));
     assert_true(doc["algorithms"].is_array());
 
@@ -705,13 +723,15 @@ TEST_F(rnp_tests, test_algorithm_registry_policy_seeds)
                                    13 /* key-usage strength thresholds */;
 #if defined(RNP_FIPS_MODE)
     const size_t fips_disabled_rules = 15;  /* seeds.fips_disabled rows */
+    const size_t fips_s2k_rules = 4;        /* Disabled S2K mechanism rows */
     const size_t fips_transition_rules = 9; /* NIST transition rows */
 #else
     const size_t fips_disabled_rules = 0;
+    const size_t fips_s2k_rules = 0;
     const size_t fips_transition_rules = 0;
 #endif
 
-    size_t expected = policy_v2_rules + fips_transition_rules;
+    size_t expected = policy_v2_rules + fips_s2k_rules + fips_transition_rules;
     for (size_t i = 0; i < count; i++) {
         const AlgInfo &info = algs[i];
         if (info.type == AlgType::Aead) {
@@ -739,12 +759,13 @@ TEST_F(rnp_tests, test_algorithm_registry_policy_seeds)
     assert_int_equal(rules.size(), expected);
     /* Pin the shipped rule count independently of the seed traversal:
      * 2 SHA-1 verify rules + MD5 + 4 legacy ciphers + optional RIPEMD-160,
-     * the policy v2 rows, plus the FIPS-mode rows (15 Disabled rules and the
-     * 9 NIST transition rules) when that mode is compiled in. */
+     * the policy v2 rows, plus the FIPS-mode rows (15 Disabled algorithm rules,
+     * 4 Disabled S2K rules and the 9 NIST transition rules) when that mode is
+     * compiled in. */
     assert_int_equal(rules.size(),
                      3 + 4 + ripemd_rules + 2 /* SHA1 signing */ +
                        5 /* RSA + ELGAMAL codes */ + policy_v2_rules + fips_disabled_rules +
-                       fips_transition_rules);
+                       fips_s2k_rules + fips_transition_rules);
 
     auto has_rule = [&rules](rnp::FeatureType    type,
                              int                 feature,

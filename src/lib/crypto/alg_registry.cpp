@@ -33,6 +33,7 @@
 #include "config.h"
 #include "crypto/alg_registry.h"
 #include <rnp/rnp.h>
+#include <rnp/rnp_err.h>
 #include <algorithm>
 #include <cstring>
 #include <nlohmann/json.hpp>
@@ -1533,6 +1534,21 @@ dump_json(void)
     doc["rnpVersion"] = rnp_version_string();
     doc["backend"] = rnp_backend_string();
     doc["backendVersion"] = rnp_backend_version();
+#if defined(RNP_FIPS_MODE)
+    doc["fipsMode"] = true;
+#else
+    doc["fipsMode"] = false;
+#endif
+    /* Runtime OpenSSL FIPS provider boundary, separate from the compile-time
+     * ENABLE_FIPS_MODE switch above. */
+    size_t provider_available = 0;
+    size_t provider_active = 0;
+    if (rnp_get_fips_provider_status(&provider_available, &provider_active) == RNP_SUCCESS) {
+        nlohmann::ordered_json provider;
+        provider["available"] = provider_available != 0;
+        provider["active"] = provider_active != 0;
+        doc["fipsProvider"] = std::move(provider);
+    }
     nlohmann::ordered_json algs = nlohmann::ordered_json::array();
     for (size_t i = 0; i < REGISTRY_SIZE; i++) {
         const AlgInfo &        info = REGISTRY[i];

@@ -290,6 +290,16 @@ SecurityDecision check_cipher_subject(const SecurityProfile &       profile,
                                       uint64_t                      time,
                                       std::vector<SecurityFinding> *findings = nullptr);
 
+/** Evaluate a string-to-key (S2K) mechanism subject: the specifier (numeric
+ *  pgp_s2k_specifier_t value) and, for iterated-and-salted S2K, the decoded
+ *  iteration count. */
+SecurityDecision check_s2k_subject(const SecurityProfile &       profile,
+                                   int                           s2k_type,
+                                   uint64_t                      s2k_iterations,
+                                   SecurityAction                action,
+                                   uint64_t                      time,
+                                   std::vector<SecurityFinding> *findings = nullptr);
+
 /** Evaluate a public-key subject and, for a composite algorithm, both
  *  components. Every evaluated subject is recorded and produces a finding
  *  when its verdict is not Allow. Returns the weakest verdict (deny > warn >
