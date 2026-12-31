@@ -82,7 +82,7 @@ class GpgDsaKeyFormatter(KeyFormatter):
         return self.pattern.format(self.sign_key_size, self.enc_key_size, gen_obj.userid)
 
 class RnpDsaKeyFormatter(KeyFormatter):
-    RNP_GENERATE_DSA_ELGAMAL_PATTERN = "16\n{0}\n"
+    RNP_GENERATE_DSA_ELGAMAL_PATTERN = "16\n{0}\n{0}\n"
 
     def __init__(self):
         super(RnpDsaKeyFormatter, self).__init__('dsa_elgamal', RnpDsaKeyFormatter.RNP_GENERATE_DSA_ELGAMAL_PATTERN)
