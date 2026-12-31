@@ -10,7 +10,12 @@ rnp does not depend on it.
 The harness is a single Python 3 script with no dependencies outside the
 standard library. It reports the status of every scenario; `--timings`
 additionally records the median wall-clock time of the producing and the
-consuming operation of each scenario, for local runs.
+consuming operation of each scenario, for local runs. Rows are split into
+two kinds: `interop` for valid OpenPGP messages exchanged between the
+implementations, and `malformed` for invalid-input fixtures that both
+implementations must reject. The malformed fixtures are kept in their own
+directory and in a separate table, so an expected rejection is never
+reported as an interoperability result.
 
 What is covered
 ---------------
@@ -32,6 +37,37 @@ cleartext signatures canonicalise line endings.
 |rnp encrypts (PKESK v3, SEIPD v1), GnuPG decrypts; GnuPG encrypts, rnp
 decrypts, over the 1 MiB payload.
 
+|Multiple signatures
+|Two detached signatures (RSA and Ed25519 signers) and an attached signed
+message with two signatures, in both directions. Every signature must
+verify, not just the first one.
+
+|Compressed and armored combinations
+|zlib- and zip-compressed signed and encrypted messages, in armored and
+binary forms, exchanged in both directions.
+
+|Interleaved encrypted and signed layers
+|A signed message inside an encrypted packet stream without an intermediate
+literal packet (`--no-wrap` / `--no-literal`), in both directions, and a
+single-pass signed-and-encrypted message in both directions. The inner
+signature must verify through the encrypted layer and the recovered
+payload must match byte for byte.
+
+|Unknown non-critical packets
+|An unknown non-critical packet (private/experimental tag 61, RFC 9580
+section 4.3) prepended to a signed message and inserted between the PKESK
+and SEIPD packets of an encrypted message. Both implementations must ignore
+it and still verify or decrypt the message.
+
+|Version 6 cross-implementation
+|rnp generates a version 6 Ed25519 + X25519 key and an RFC 9980
+ML-DSA-65+Ed25519 / ML-KEM-768+X25519 key; GnuPG imports them when its
+version 6 and algorithm support allows it, and the two implementations
+exchange version 6 detached signatures and X25519 encryption, and
+post-quantum signatures and encryption, in both directions. Rows are
+explicit skips when rnp or GnuPG lacks version 6 keys or the algorithm, and
+the skip reason names the missing capability or algorithm.
+
 |Version 6 + ML-DSA-65+Ed25519 signature (rnp only)
 |A version 6 key with the RFC 9980 post-quantum primary key signs and
 verifies within rnp. Skipped where the rnp build cannot generate the key.
@@ -41,9 +77,34 @@ verifies within rnp. Skipped where the rnp build cannot generate the key.
 Skipped where the rnp build cannot generate the key.
 |===
 
-The payload is compared byte for byte after every decrypt and cleartext
-verify: a round trip that returns success but alters the data is reported
-as a failure.
+The payload is compared byte for byte after every decrypt and signed-message
+verify: a round trip that returns success but alters the data is reported as
+a failure. Multi-signature rows additionally require the expected number of
+valid signatures in the verifier's status output.
+
+Malformed-input fixtures
+------------------------
+
+The fixtures are generated from valid messages and stored under
+`<workdir>/malformed/`. Each row has `kind: "malformed"`, and the scenario
+passes only when both implementations reject the fixture:
+
+* a truncated encrypted message;
+* an encrypted message with a bit flipped inside the encrypted data;
+* a detached signature with a modified signature value;
+* a truncated export of a public key during import.
+
+Peer capability probes
+----------------------
+
+Before the version 6 and post-quantum rows run, the harness probes whether
+GnuPG supports the key version and algorithms of the rnp-generated keys by
+importing them into a scratch GnuPG homedir. The probe results are recorded
+in the JSON output under `environment.capabilities` (with the rejection
+reason), and every skipped row carries a `reason` field naming the missing
+capability or algorithm. When the probe succeeds the key is imported into
+the matrix GnuPG homedir and the version 6 rows exercise both
+implementations.
 
 Running locally
 ---------------
@@ -68,6 +129,16 @@ Markdown table; without it the result lists the statuses only, which is
 what the CI runs upload. The script exits non-zero when any scenario
 fails.
 
+Outputs
+-------
+
+The JSON document has `environment`, `repeats`, `payload_bytes` and a `rows`
+array. Each row carries `scenario`, `kind` (`interop` or `malformed`),
+`family`, `producer`, `consumer` and `status`; skipped rows add `reason`,
+failed rows add `error`. The Markdown output contains a table for the
+interoperability scenarios and a separate table for the malformed-input
+fixtures, with a `Notes` column carrying the skip reason or failure error.
+
 Continuous integration
 ----------------------
 
@@ -76,11 +147,13 @@ both crypto backends (Botan and OpenSSL), against the GnuPG package of the
 runner. Each leg builds the backend version pinned in
 `ci/prebuilt-versions.env` from the checksum-verified GitHub sources
 (Botan with the modules in `ci/botan3-pqc-modules`), because the runner's
-distribution packages are below the post-quantum floor; the version 6 and
-ML-DSA/ML-KEM rows therefore run rather than being skipped. The Markdown
-table is written to the job summary and the JSON document is uploaded as
-an artifact. A pull request that changes the harness or the workflow runs
-it as well.
+distribution packages are below the post-quantum floor, so the rnp-only
+version 6 and ML-DSA/ML-KEM rows run rather than being skipped. Rows whose
+peer is GnuPG run wherever the runner's GnuPG supports the key version and
+algorithm; otherwise they are reported as explicit skips with the reason
+in both the Markdown and JSON outputs. The Markdown tables are written to
+the job summary and the JSON document is uploaded as an artifact. A pull
+request that changes the harness or the workflow runs it as well.
 
 The latest matrix is published on rnpgp.org:
 https://www.rnpgp.org/performance/[Performance and interoperability].

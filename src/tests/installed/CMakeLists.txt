@@ -36,4 +36,12 @@ find_package(rnp REQUIRED)
 enable_testing()
 add_executable(rnp-installed-api-tests installed_api_tests.cpp)
 target_link_libraries(rnp-installed-api-tests PRIVATE rnp::librnp)
-add_test(NAME rnp-installed-api-tests COMMAND rnp-installed-api-tests)
+foreach(test_name
+        version_and_capabilities
+        key_import_export
+        signatures
+        password_protected_keys
+        multiple_recipients
+        invalid_inputs)
+  add_test(NAME installed-api-${test_name} COMMAND rnp-installed-api-tests ${test_name})
+endforeach()
