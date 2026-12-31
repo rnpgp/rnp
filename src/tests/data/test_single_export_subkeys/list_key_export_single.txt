@@ -8,10 +8,10 @@ Public key packet
         ecc p: 263 bits
         ecc curve: Ed25519
     keyid: 0x0451409669ffde3c
-:off 53: packet header 0xcd11 (tag 13, len 17)
+:off 53: packet header 0xb411 (tag 13, len 17)
 UserID packet
     id: Alice <alice@rnp>
-:off 72: packet header 0xc290 (tag 2, len 144)
+:off 72: packet header 0x8890 (tag 2, len 144)
 Signature packet
     version: 4
     type: 19 (Positive User ID certification)
@@ -53,7 +53,7 @@ Public subkey packet
         ecdh hash algorithm: 8 (SHA256)
         ecdh key wrap algorithm: 7
     keyid: 0xdd23ceb7febeff17
-:off 307: packet header 0xc278 (tag 2, len 120)
+:off 307: packet header 0x8878 (tag 2, len 120)
 Signature packet
     version: 4
     type: 24 (Subkey Binding Signature)

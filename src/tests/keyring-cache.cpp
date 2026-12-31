@@ -177,16 +177,16 @@ keyring_summary(rnp_ffi_t ffi)
             summary += " uid=" + std::string(uid_str ? uid_str : "");
             summary += " valid=" + std::to_string(uid_valid);
             summary += " revoked=" + std::to_string(uid_revoked);
-            size_t usig_count = 0;
-            rnp_uid_get_signature_count(uid, &usig_count);
-            summary += " sigs=" + std::to_string(usig_count);
-            for (size_t sidx = 0; sidx < usig_count; sidx++) {
+            size_t uid_sig_count = 0;
+            rnp_uid_get_signature_count(uid, &uid_sig_count);
+            summary += " sigs=" + std::to_string(uid_sig_count);
+            for (size_t sidx = 0; sidx < uid_sig_count; sidx++) {
                 rnp_signature_handle_t sig = NULL;
                 if (rnp_uid_get_signature_at(uid, sidx, &sig) || !sig) {
-                    summary += " usig-error-" + std::to_string(sidx);
+                    summary += " uid-sig-error-" + std::to_string(sidx);
                     continue;
                 }
-                summary += " usig=" + std::to_string(sidx) + signature_summary(sig);
+                summary += " uid-sig=" + std::to_string(sidx) + signature_summary(sig);
                 rnp_signature_handle_destroy(sig);
             }
             summary += "\n";
