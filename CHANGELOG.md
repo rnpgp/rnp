@@ -4,6 +4,12 @@
 
 #### Added
 
+* Implement draft-17 `rnpsop encrypt` recipient handling: repeatable
+  `--with-key=KEYS` encrypts to a secret key from each KEYS object (including
+  Persistent Symmetric Keys unlocked with `--with-key-password`), each CERTS
+  input now warns and continues past certificates that cannot be encrypted to
+  when another certificate in the input is usable, and Identity Equivalence
+  Sets encrypt to a single preferred certificate. (#2931, #2932, #2933)
 * Support OpenPGP timestamp signatures (signature type 0x40): add
   `rnp_op_sign_timestamp_create()` / `rnp_op_verify_timestamp_create()` and the
   CLI `rnp --sign --timestamp`, with `rnp --verify` accepting timestamp

@@ -335,6 +335,7 @@ struct SopOptions {
     std::vector<std::string> old_passwords;
     std::vector<std::string> session_key_args;
     std::vector<std::string> receipt_key_args;
+    std::vector<std::string> with_key_args;
     std::vector<std::string> sign_args;
     std::vector<std::string> verify_args;
     std::vector<std::string> userids;

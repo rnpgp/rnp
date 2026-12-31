@@ -9666,6 +9666,303 @@ class RnpSop(unittest.TestCase):
             ['decrypt', '--with-password=' + pw], b'not encrypted')
         self.assertEqual(ret, 41)
 
+    def _encrypted_recipients(self, ciphertext):
+        """List the PKESK recipient identifiers of an encrypted message."""
+        path = os.path.join(WORKDIR, 'soprecip.pgp')
+        with open(path, 'wb') as f:
+            f.write(ciphertext)
+        ret, out, err = run_proc(RNP, ['--homedir', RNPDIR, '--list-packets', path])
+        self.assertEqual(ret, 0, err)
+        recipients = []
+        lines = out.splitlines()
+        for i, line in enumerate(lines):
+            if line.strip() != 'Public-key encrypted session key packet':
+                continue
+            for sub in lines[i + 1:i + 8]:
+                match = re.match(r'\s+(?:fingerprint|key id): 0x([0-9a-fA-F]+)', sub)
+                if match:
+                    recipients.append(match.group(1).lower())
+                    break
+        return recipients
+
+    def test_encrypt_with_key(self):
+        alice_tsk = self.write_keyfile('wk.alice.tsk', self.UID1, secret=True)
+        bob_tsk = self.write_keyfile('wk.bob.tsk', self.UID2, secret=True)
+        bob_cert = self.write_keyfile('wk.bob.cert', self.UID2)
+        pw = reg_workfiles('wk', '.pw')[0]
+        write_fixture_file(pw)
+        payload = b'encrypt to self with --with-key\n'
+
+        # encrypt-to-self with a secret key in a KEYS object; the key is
+        # password-protected and unlocked with --with-key-password
+        ret, out, err = self.sop_run_bytes(['encrypt', '--with-key=' + alice_tsk], payload)
+        self.assertEqual(ret, 67)
+        self.assertEqual(out, b'')
+        self.assertIn('password-protected', err)
+        ret, out, _ = self.sop_run_bytes(
+            ['encrypt', '--with-key=' + alice_tsk, '--with-key-password=@ENV:BADPW'],
+            payload, extra_env={'BADPW': 'wrong password'})
+        self.assertEqual(ret, 67)
+        self.assertEqual(out, b'')
+        ret, enc, err = self.sop_run_bytes(
+            ['encrypt', '--with-key=' + alice_tsk, '--with-key-password=' + pw], payload)
+        self.assertEqual(ret, 0, err)
+        self.assertIn(b'-----BEGIN PGP MESSAGE-----', enc)
+        ret, dec, err = self.sop_run_bytes(
+            ['decrypt', '--with-key-password=' + pw, alice_tsk], enc)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(dec, payload)
+
+        # multiple --with-key objects: decryptable by each secret key
+        ret, enc, err = self.sop_run_bytes(
+            ['encrypt', '--with-key=' + alice_tsk, '--with-key-password=' + pw,
+             '--with-key', bob_tsk], payload)
+        self.assertEqual(ret, 0, err)
+        for tsk in (alice_tsk, bob_tsk):
+            ret, dec, err = self.sop_run_bytes(
+                ['decrypt', '--with-key-password=' + pw, tsk], enc)
+            self.assertEqual(ret, 0, err)
+            self.assertEqual(dec, payload)
+
+        # combined with a positional CERTS input and --with-password
+        ret, enc, err = self.sop_run_bytes(
+            ['encrypt', '--with-key=' + alice_tsk, '--with-key-password=' + pw,
+             '--with-password=' + pw, bob_cert], payload)
+        self.assertEqual(ret, 0, err)
+        for params in (['decrypt', '--with-key-password=' + pw, alice_tsk],
+                       ['decrypt', '--with-key-password=' + pw, bob_tsk],
+                       ['decrypt', '--with-password=' + pw]):
+            ret, dec, err = self.sop_run_bytes(params, enc)
+            self.assertEqual(ret, 0, err)
+            self.assertEqual(dec, payload)
+
+        # --with-key-password is not used as an SKESK password: encrypting to
+        # a password and a key only unlocks the key with the key password
+        ret, enc2, err = self.sop_run_bytes(
+            ['encrypt', '--with-password=' + pw, '--with-key-password=' + pw,
+             '--with-key=' + alice_tsk], payload)
+        self.assertEqual(ret, 0, err)
+        ret, _, _ = self.sop_run_bytes(
+            ['decrypt', '--with-password=@ENV:BADPW'], enc2,
+            extra_env={'BADPW': 'wrong password'})
+        self.assertEqual(ret, 29)
+        ret, dec, err = self.sop_run_bytes(['decrypt', '--with-password=' + pw], enc2)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(dec, payload)
+
+        # a signing-only KEYS object has no usable encryption key
+        ret, sign_only_tsk, err = self.sop_run_bytes(
+            ['generate-key', '--signing-only', '--profile=compatibility',
+             'Sign Only <withkey-sign@rnp>'])
+        self.assertEqual(ret, 0, err)
+        sign_only_path = reg_workfiles('wk', '.signonly.tsk')[0]
+        with open(sign_only_path, 'wb') as f:
+            f.write(sign_only_tsk)
+        ret, out, err = self.sop_run_bytes(
+            ['encrypt', '--with-key=' + sign_only_path], payload)
+        self.assertEqual(ret, 41)
+        self.assertEqual(out, b'')
+        self.assertIn('no usable encryption key', err)
+
+        # invalid KEYS inputs, public-only certificates and missing files
+        empty = reg_workfiles('wk', '.empty')[0]
+        with open(empty, 'wb'):
+            pass
+        ret, out, _ = self.sop_run_bytes(['encrypt', '--with-key=' + empty], payload)
+        self.assertEqual(ret, 41)
+        self.assertEqual(out, b'')
+        badkeys = reg_workfiles('wk', '.bad')[0]
+        with open(badkeys, 'w') as f:
+            f.write('not openpgp key material')
+        ret, out, _ = self.sop_run_bytes(['encrypt', '--with-key=' + badkeys], payload)
+        self.assertEqual(ret, 41)
+        self.assertEqual(out, b'')
+        ret, out, _ = self.sop_run_bytes(['encrypt', '--with-key=' + bob_cert], payload)
+        self.assertEqual(ret, 41)
+        self.assertEqual(out, b'')
+        ret, out, _ = self.sop_run_bytes(
+            ['encrypt', '--with-key=' + os.path.join(WORKDIR, 'no-such.tsk')], payload)
+        self.assertEqual(ret, 61)
+        self.assertEqual(out, b'')
+
+        # --with-key is only accepted by encrypt
+        ret, _, _ = self.sop_run(['sign', '--with-key=' + alice_tsk], payload)
+        self.assertEqual(ret, 37)
+
+        if not (RNP_CRYPTO_REFRESH and RNP_PERSISTENT_SYMMETRIC_KEYS):
+            return
+        # Persistent Symmetric Key in a KEYS object: encrypt to the PSK and
+        # unlock protected PSK material with --with-key-password
+        psk_home = os.path.join(WORKDIR, 'wk.psk.home')
+        shutil.rmtree(psk_home, ignore_errors=True)
+        os.mkdir(psk_home, 0o700)
+        ret, _, err = run_proc(
+            RNPK, ['--homedir', psk_home, '--notty', '--password=', '--alg',
+                   'Persistent Symmetric', '--generate-key'])
+        self.assertEqual(ret, 0, KEY_GEN_FAILED + ': ' + err)
+        ret, psk_data, err = run_proc(
+            RNPK, ['--homedir', psk_home, '--secret', '--export-key'])
+        self.assertEqual(ret, 0, err)
+        psk_path = reg_workfiles('wk', '.psk.tsk')[0]
+        with open(psk_path, 'w') as f:
+            f.write(psk_data)
+        ret, enc, err = self.sop_run_bytes(['encrypt', '--with-key=' + psk_path], payload)
+        self.assertEqual(ret, 0, err)
+        ret, dec, err = self.sop_run_bytes(['decrypt', psk_path], enc)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(dec, payload)
+        # combined with --with-password, decryptable by either the PSK or the password
+        ret, enc, err = self.sop_run_bytes(
+            ['encrypt', '--with-key=' + psk_path, '--with-password=' + pw], payload)
+        self.assertEqual(ret, 0, err)
+        for params in (['decrypt', psk_path],
+                       ['decrypt', '--with-password=' + pw]):
+            ret, dec, err = self.sop_run_bytes(params, enc)
+            self.assertEqual(ret, 0, err)
+            self.assertEqual(dec, payload)
+
+        locked_home = os.path.join(WORKDIR, 'wk.lockedpsk.home')
+        shutil.rmtree(locked_home, ignore_errors=True)
+        os.mkdir(locked_home, 0o700)
+        ret, _, err = run_proc(
+            RNPK, ['--homedir', locked_home, '--notty', '--password=' + PASSWORD,
+                   '--alg', 'Persistent Symmetric', '--generate-key'])
+        self.assertEqual(ret, 0, KEY_GEN_FAILED + ': ' + err)
+        ret, locked_data, err = run_proc(
+            RNPK, ['--homedir', locked_home, '--secret', '--export-key'])
+        self.assertEqual(ret, 0, err)
+        locked_path = reg_workfiles('wk', '.lockedpsk.tsk')[0]
+        with open(locked_path, 'w') as f:
+            f.write(locked_data)
+        # locked PSK without an unlocking password fails with KEY_IS_PROTECTED
+        ret, out, err = self.sop_run_bytes(
+            ['encrypt', '--with-key=' + locked_path], payload)
+        self.assertEqual(ret, 67)
+        self.assertEqual(out, b'')
+        self.assertIn('password-protected', err)
+        ret, out, _ = self.sop_run_bytes(
+            ['encrypt', '--with-key=' + locked_path, '--with-key-password=@ENV:BADPW'],
+            payload, extra_env={'BADPW': 'wrong password'})
+        self.assertEqual(ret, 67)
+        self.assertEqual(out, b'')
+        ret, enc, err = self.sop_run_bytes(
+            ['encrypt', '--with-key=' + locked_path, '--with-key-password=' + pw],
+            payload)
+        self.assertEqual(ret, 0, err)
+        ret, dec, err = self.sop_run_bytes(
+            ['decrypt', '--with-key-password=' + pw, locked_path], enc)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(dec, payload)
+
+    def test_encrypt_certs_partial(self):
+        alice_cert = self.write_keyfile('partial.alice.cert', self.UID1)
+        alice_tsk = self.write_keyfile('partial.alice.tsk', self.UID1, secret=True)
+        pw = reg_workfiles('partial', '.pw')[0]
+        write_fixture_file(pw)
+        ret, sign_only_tsk, err = self.sop_run_bytes(
+            ['generate-key', '--signing-only', '--profile=compatibility',
+             'Sign Only <partial-sign@rnp>'])
+        self.assertEqual(ret, 0, err)
+        ret, sign_only_cert, err = self.sop_run_bytes(['extract-cert'], sign_only_tsk)
+        self.assertEqual(ret, 0, err)
+        sign_only_path = reg_workfiles('partial', '.signonly.cert')[0]
+        with open(sign_only_path, 'wb') as f:
+            f.write(sign_only_cert)
+        payload = b'partial certificates payload\n'
+
+        # a single CERTS input mixing an encryption-capable and a signing-only
+        # certificate succeeds and warns about the skipped certificate
+        mixed_path = reg_workfiles('partial', '.mixed.cert')[0]
+        with open(mixed_path, 'wb') as f:
+            f.write(read_file_bytes(alice_cert) + sign_only_cert)
+        ret, enc, err = self.sop_run_bytes(['encrypt', mixed_path], payload)
+        self.assertEqual(ret, 0, err)
+        self.assertRegex(err, r'certificate [0-9a-fA-F]{40,64} is not encryption-capable')
+        ret, dec, err = self.sop_run_bytes(
+            ['decrypt', '--with-key-password=' + pw, alice_tsk], enc)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(dec, payload)
+
+        # a signing-only certificate alone fails
+        ret, out, err = self.sop_run_bytes(['encrypt', sign_only_path], payload)
+        self.assertEqual(ret, 17)
+        self.assertEqual(out, b'')
+        self.assertIn('not encryption-capable', err)
+
+        # multiple CERTS inputs where one has no usable certificate fail
+        ret, out, err = self.sop_run_bytes(
+            ['encrypt', alice_cert, sign_only_path], payload)
+        self.assertEqual(ret, 17)
+        self.assertEqual(out, b'')
+        self.assertIn('not encryption-capable', err)
+
+        # secret key material is still rejected as CERTS
+        ret, out, _ = self.sop_run_bytes(['encrypt', alice_tsk], payload)
+        self.assertEqual(ret, 41)
+        self.assertEqual(out, b'')
+
+    def test_encrypt_identity_equivalence(self):
+        if not RNP_CRYPTO_REFRESH:
+            self.skipTest('No crypto-refresh support')
+        targets = data_path('rnpsop/equiv_targets.asc')
+        david = data_path('rnpsop/equiv_david.asc')
+        targets_data = read_file_bytes(targets)
+        blocks = re.findall(
+            rb'-----BEGIN PGP PUBLIC KEY BLOCK-----.*?'
+            rb'-----END PGP PUBLIC KEY BLOCK-----\r?\n', targets_data, re.S)
+        self.assertEqual(len(blocks), 2)
+        bob_path = reg_workfiles('equiv', '.bob.cert')[0]
+        david_path = reg_workfiles('equiv', '.david.cert')[0]
+        with open(bob_path, 'wb') as f:
+            f.write(blocks[0])
+        with open(david_path, 'wb') as f:
+            f.write(blocks[1])
+        # David Deluxe (the replacement in the Identity Equivalence Set)
+        # encrypts with its X25519 subkey; Bob Babbage is deprecated and
+        # encrypts with its RSA subkey when outside any set.
+        david_enc = '2262e57545e79ac40e75b35c172c4c98d3b1601e350300a3dd371d03caf30a83'
+        bob_enc = '7c2faa4df93c37b2'
+        payload = b'identity equivalence payload\n'
+
+        # Bob and David together form an Identity Equivalence Set: the
+        # ciphertext is encrypted only to the preferred member (David)
+        ret, enc, err = self.sop_run_bytes(['encrypt', targets], payload)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(self._encrypted_recipients(enc), [david_enc])
+
+        # David alone and Bob alone are encrypted to directly
+        ret, enc, err = self.sop_run_bytes(['encrypt', david], payload)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(self._encrypted_recipients(enc), [david_enc])
+        ret, enc, err = self.sop_run_bytes(['encrypt', bob_path], payload)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(self._encrypted_recipients(enc), [bob_enc])
+
+        # the set is detected across separate CERTS inputs, in either order
+        for params in (['encrypt', bob_path, david_path],
+                       ['encrypt', david_path, bob_path],
+                       ['encrypt', targets, david]):
+            ret, enc, err = self.sop_run_bytes(params, payload)
+            self.assertEqual(ret, 0, err)
+            self.assertEqual(self._encrypted_recipients(enc), [david_enc])
+
+        # --for selection and partial-certificate warnings are preserved
+        ret, sign_only_tsk, err = self.sop_run_bytes(
+            ['generate-key', '--signing-only', '--profile=compatibility',
+             'Sign Only <equiv-sign@rnp>'])
+        self.assertEqual(ret, 0, err)
+        ret, sign_only_cert, err = self.sop_run_bytes(['extract-cert'], sign_only_tsk)
+        self.assertEqual(ret, 0, err)
+        mixed_path = reg_workfiles('equiv', '.mixed.cert')[0]
+        with open(mixed_path, 'wb') as f:
+            f.write(targets_data + sign_only_cert)
+        for mode in ('any', 'storage', 'communications'):
+            ret, enc, err = self.sop_run_bytes(
+                ['encrypt', '--for=' + mode, mixed_path], payload)
+            self.assertEqual(ret, 0, err)
+            self.assertIn('not encryption-capable', err)
+            self.assertEqual(self._encrypted_recipients(enc), [david_enc])
+
     def test_decrypt_verification_errors(self):
         cert = self.write_keyfile('encv.alice.cert', self.UID1)
         pw = reg_workfiles('encv', '.pw')[0]

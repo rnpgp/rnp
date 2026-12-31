@@ -205,6 +205,9 @@ Treat the payload as binary or text.
 *--with-password* PASSWORD:::
 Read a password from PASSWORD.
 
+*--with-key* KEYS:::
+Encrypt with the secret keys in KEYS.
+
 *--sign-with* KEYS:::
 Sign with the secret keys in KEYS.
 

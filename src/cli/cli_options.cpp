@@ -2229,6 +2229,18 @@ build_rnpsop_options()
                             OPTION_REPEATABLE));
     t.back().subcommands = sop_bits({SOP_CMD_ENCRYPT, SOP_CMD_DECRYPT});
     t.push_back(make_option(App::Rnpsop,
+                            SOP_OPT_WITH_KEY,
+                            "with-key",
+                            '\0',
+                            Arity::Required,
+                            ValueKind::String,
+                            "KEYS",
+                            sop,
+                            2,
+                            "Encrypt with the secret keys in KEYS.",
+                            OPTION_REPEATABLE));
+    t.back().subcommands = sop_bits({SOP_CMD_ENCRYPT});
+    t.push_back(make_option(App::Rnpsop,
                             SOP_OPT_SIGN_WITH,
                             "sign-with",
                             '\0',

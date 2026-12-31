@@ -49,8 +49,9 @@
  *   rnpsop inline-sign [--no-armor] [--with-key-password=PASSWORD...]
  *                      [--as={binary|text|clearsigned}] [--] KEYS [KEYS...]
  *   rnpsop encrypt [--as={binary|text}] [--no-armor] [--with-password=PASSWORD...]
- *                  [--sign-with=KEYS...] [--with-key-password=PASSWORD...]
- *                  [--profile=PROFILE] [--session-key-out=SESSIONKEY]
+ *                  [--with-key=KEYS...] [--sign-with=KEYS...]
+ *                  [--with-key-password=PASSWORD...] [--profile=PROFILE]
+ *                  [--session-key-out=SESSIONKEY]
  *                  [--for={storage|communications|any}] [--] [CERTS...]
  *   rnpsop decrypt [--session-key-out=SESSIONKEY] [--with-session-key=SESSIONKEY...]
  *                  [--with-password=PASSWORD...] [--with-key-password=PASSWORD...]
@@ -1871,45 +1872,40 @@ encryption_key_allowed(rnp_ffi_t ffi, rnp_key_handle_t key)
     return !ret && (level >= RNP_SECURITY_DEFAULT);
 }
 
-static int
-add_recipient_from_cert(rnp_op_encrypt_t   op,
-                        rnp_ffi_t          ffi,
-                        rnp_key_handle_t   primary,
-                        const std::string &for_mode,
-                        const std::string &cert_fpr)
+/* Result of probing a certificate or secret key for an encryption-capable
+ * component key, without modifying the encryption operation. */
+struct RecipientKeyChoice {
+    bool   usable = false;
+    bool   on_primary = false;
+    size_t subkey_index = 0;
+    bool   encryption_capable = false;
+    bool   alg_unsupported = false;
+    bool   alg_disallowed = false;
+    int    failure_code = SOP_CERT_CANNOT_ENCRYPT;
+};
+
+static RecipientKeyChoice
+probe_recipient_key(rnp_ffi_t ffi, rnp_key_handle_t primary, const std::string &for_mode)
 {
-    uint32_t want = KEY_FLAGS_ENCRYPT;
+    RecipientKeyChoice choice;
+    uint32_t           want = KEY_FLAGS_ENCRYPT;
     if (for_mode == "communications") {
         want = KEY_FLAGS_COMMS;
     } else if (for_mode == "storage") {
         want = KEY_FLAGS_STORAGE;
     }
 
-    bool saw_unsupported = false;
-    bool saw_disallowed = false;
     bool supported = false;
     if (key_encryption_capable(primary, want, supported)) {
-        if (supported) {
-            if (!encryption_key_allowed(ffi, primary)) {
-                saw_disallowed = true;
-            } else {
-                rnp_result_t ret = rnp_op_encrypt_add_recipient(op, primary);
-                if (!ret) {
-                    return SOP_OK;
-                }
-                if ((ret == RNP_ERROR_NO_SUITABLE_KEY) ||
-                    (ret == RNP_ERROR_DEPRECATED_ALGORITHM)) {
-                    if (ret == RNP_ERROR_DEPRECATED_ALGORITHM) {
-                        saw_disallowed = true;
-                    } else {
-                        return SOP_CERT_CANNOT_ENCRYPT;
-                    }
-                } else {
-                    return SOP_UNSPECIFIED_FAILURE;
-                }
-            }
+        choice.encryption_capable = true;
+        if (!supported) {
+            choice.alg_unsupported = true;
+        } else if (!encryption_key_allowed(ffi, primary)) {
+            choice.alg_disallowed = true;
         } else {
-            saw_unsupported = true;
+            choice.usable = true;
+            choice.on_primary = true;
+            return choice;
         }
     }
 
@@ -1927,12 +1923,13 @@ add_recipient_from_cert(rnp_op_encrypt_t   op,
             if (!key_encryption_capable(sub.key, want, sub_supported)) {
                 continue;
             }
+            choice.encryption_capable = true;
             if (!sub_supported) {
-                saw_unsupported = true;
+                choice.alg_unsupported = true;
                 continue;
             }
             if (!encryption_key_allowed(ffi, sub.key)) {
-                saw_disallowed = true;
+                choice.alg_disallowed = true;
                 continue;
             }
             uint32_t creation = 0;
@@ -1947,40 +1944,345 @@ add_recipient_from_cert(rnp_op_encrypt_t   op,
         }
     }
     if (have_best) {
-        RnpKey sub;
-        if (rnp_key_get_subkey_at(primary, best_idx, &sub.key) || !sub.key) {
-            return SOP_UNSPECIFIED_FAILURE;
-        }
-        rnp_result_t ret = rnp_op_encrypt_add_recipient(op, sub.key);
-        if (!ret) {
-            return SOP_OK;
-        }
-        if (ret == RNP_ERROR_DEPRECATED_ALGORITHM) {
-            warn_msg("certificate %s requires an encryption algorithm disabled by the active "
-                     "profile",
-                     cert_fpr.c_str());
-            return SOP_CERT_CANNOT_ENCRYPT;
-        }
-        if (ret == RNP_ERROR_NO_SUITABLE_KEY) {
-            return SOP_CERT_CANNOT_ENCRYPT;
-        }
-        return SOP_UNSPECIFIED_FAILURE;
+        choice.usable = true;
+        choice.on_primary = false;
+        choice.subkey_index = best_idx;
+        return choice;
     }
-    if (saw_disallowed) {
+    if (choice.alg_disallowed) {
+        choice.failure_code = SOP_CERT_CANNOT_ENCRYPT;
+    } else if (choice.alg_unsupported) {
+        choice.failure_code = SOP_UNSUPPORTED_ASYMMETRIC_ALGO;
+    } else {
+        choice.failure_code = SOP_CERT_CANNOT_ENCRYPT;
+    }
+    return choice;
+}
+
+static void
+warn_recipient_failure(const RecipientKeyChoice &choice,
+                       const std::string &       cert_fpr,
+                       const std::string &       for_mode)
+{
+    if (choice.failure_code == SOP_UNSPECIFIED_FAILURE) {
+        warn_msg("failed to add recipient certificate %s", cert_fpr.c_str());
+        return;
+    }
+    if (choice.alg_disallowed) {
         warn_msg("certificate %s requires an encryption algorithm disabled by the active "
                  "profile",
                  cert_fpr.c_str());
-        return SOP_CERT_CANNOT_ENCRYPT;
-    }
-    if (saw_unsupported) {
+    } else if (choice.alg_unsupported) {
         warn_msg("certificate %s requires an unsupported encryption algorithm",
                  cert_fpr.c_str());
-        return SOP_UNSUPPORTED_ASYMMETRIC_ALGO;
+    } else {
+        warn_msg("certificate %s is not encryption-capable for --for=%s",
+                 cert_fpr.c_str(),
+                 for_mode.c_str());
     }
-    warn_msg("certificate %s is not encryption-capable for --for=%s",
-             cert_fpr.c_str(),
-             for_mode.c_str());
-    return SOP_CERT_CANNOT_ENCRYPT;
+}
+
+/* Add the component key selected by a probe to the encryption operation. On
+ * failure the choice is updated so that the caller can classify the skipped
+ * certificate. */
+static int
+add_recipient_choice(rnp_op_encrypt_t op, rnp_key_handle_t primary, RecipientKeyChoice &choice)
+{
+    RnpKey           sub;
+    rnp_key_handle_t target = primary;
+    if (!choice.on_primary) {
+        if (rnp_key_get_subkey_at(primary, choice.subkey_index, &sub.key) || !sub.key) {
+            choice.usable = false;
+            choice.failure_code = SOP_UNSPECIFIED_FAILURE;
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+        target = sub.key;
+    }
+    rnp_result_t ret = rnp_op_encrypt_add_recipient(op, target);
+    if (!ret) {
+        return SOP_OK;
+    }
+    choice.usable = false;
+    if (ret == RNP_ERROR_DEPRECATED_ALGORITHM) {
+        choice.alg_disallowed = true;
+        choice.failure_code = SOP_CERT_CANNOT_ENCRYPT;
+    } else if (ret == RNP_ERROR_NO_SUITABLE_KEY) {
+        choice.failure_code = SOP_CERT_CANNOT_ENCRYPT;
+    } else {
+        choice.failure_code = SOP_UNSPECIFIED_FAILURE;
+    }
+    return choice.failure_code;
+}
+
+static void
+unlock_recipient_key(rnp_key_handle_t primary, const std::vector<std::string> &passwords)
+{
+    unlock_key_with_passwords(primary, passwords);
+    size_t count = 0;
+    if (rnp_key_get_subkey_count(primary, &count)) {
+        return;
+    }
+    for (size_t i = 0; i < count; i++) {
+        RnpKey sub;
+        if (!rnp_key_get_subkey_at(primary, i, &sub.key) && sub.key) {
+            unlock_key_with_passwords(sub.key, passwords);
+        }
+    }
+}
+
+static bool
+key_alg_is_psk(rnp_key_handle_t key)
+{
+    char *alg = NULL;
+    if (!key || rnp_key_get_alg(key, &alg) || !alg) {
+        if (alg) {
+            rnp_buffer_destroy(alg);
+        }
+        return false;
+    }
+    bool psk = rnp::str_case_eq(alg, RNP_ALGNAME_PERSISTENT_SYMMETRIC);
+    rnp_buffer_destroy(alg);
+    return psk;
+}
+
+/* Encrypt to a secret key selected from a --with-key KEYS object. A Persistent
+ * Symmetric Key, when present, is preferred and must be unlockable. */
+static int
+add_recipient_from_keys(rnp_op_encrypt_t                op,
+                        rnp_ffi_t                       ffi,
+                        const std::string &             key_arg,
+                        const std::string &             for_mode,
+                        const std::vector<std::string> &passwords)
+{
+    std::vector<uint8_t> blob;
+    int                  err = read_input(key_arg, blob);
+    if (err != SOP_OK) {
+        return err;
+    }
+    if (blob.empty()) {
+        warn_msg("invalid KEYS input");
+        return SOP_BAD_DATA;
+    }
+    std::vector<std::string> fprs;
+    err = import_keys(ffi, blob, fprs);
+    if (err != SOP_OK) {
+        return err;
+    }
+    if (fprs.empty()) {
+        warn_msg("no secret key material found in KEYS input");
+        return SOP_BAD_DATA;
+    }
+
+    struct SecretKeyEntry {
+        std::string fpr;
+        RnpKey      key;
+        bool        secret = false;
+        bool        psk = false;
+    };
+    std::vector<std::unique_ptr<SecretKeyEntry>> keys;
+    bool                                         have_psk = false;
+    for (const auto &fpr : fprs) {
+        std::unique_ptr<SecretKeyEntry> entry(new SecretKeyEntry());
+        entry->fpr = fpr;
+        if (rnp_locate_key(ffi, "fingerprint", fpr.c_str(), &entry->key.key) ||
+            !entry->key.key) {
+            continue;
+        }
+        if (rnp_key_have_secret(entry->key.key, &entry->secret) || !entry->secret) {
+            continue;
+        }
+        entry->psk = key_alg_is_psk(entry->key.key);
+        have_psk = have_psk || entry->psk;
+        keys.push_back(std::move(entry));
+    }
+    if (keys.empty()) {
+        warn_msg("no secret key material found in KEYS input");
+        return SOP_BAD_DATA;
+    }
+
+    size_t added = 0;
+    if (have_psk) {
+        for (auto &entry : keys) {
+            if (!entry->psk) {
+                continue;
+            }
+            unlock_key_with_passwords(entry->key.key, passwords);
+            bool locked = false;
+            if (rnp_key_is_locked(entry->key.key, &locked)) {
+                return SOP_UNSPECIFIED_FAILURE;
+            }
+            if (locked) {
+                warn_msg("key %s is password-protected", entry->fpr.c_str());
+                return SOP_KEY_IS_PROTECTED;
+            }
+            if (rnp_op_encrypt_add_recipient(op, entry->key.key)) {
+                warn_msg("key %s cannot be used for encryption", entry->fpr.c_str());
+                continue;
+            }
+            added++;
+        }
+        if (!added) {
+            return SOP_BAD_DATA;
+        }
+        return SOP_OK;
+    }
+
+    for (auto &entry : keys) {
+        RecipientKeyChoice choice = probe_recipient_key(ffi, entry->key.key, for_mode);
+        if (!choice.usable) {
+            continue;
+        }
+        unlock_recipient_key(entry->key.key, passwords);
+        RnpKey           sub;
+        rnp_key_handle_t selected = entry->key.key;
+        if (!choice.on_primary) {
+            if (rnp_key_get_subkey_at(entry->key.key, choice.subkey_index, &sub.key) ||
+                !sub.key) {
+                continue;
+            }
+            selected = sub.key;
+        }
+        bool locked = false;
+        if (rnp_key_is_locked(selected, &locked)) {
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+        if (locked) {
+            warn_msg("key %s is password-protected", entry->fpr.c_str());
+            return SOP_KEY_IS_PROTECTED;
+        }
+        if (add_recipient_choice(op, entry->key.key, choice) == SOP_OK) {
+            added++;
+            break;
+        }
+    }
+    if (!added) {
+        warn_msg("no usable encryption key found in KEYS input");
+        return SOP_BAD_DATA;
+    }
+    return SOP_OK;
+}
+
+struct CertEntry {
+    std::string        fpr;
+    RnpKey             primary;
+    RecipientKeyChoice choice;
+};
+
+static size_t
+cert_index_for_fpr(const std::vector<std::unique_ptr<CertEntry>> &certs,
+                   const std::string &                            fpr)
+{
+    for (size_t i = 0; i < certs.size(); i++) {
+        if (rnp::str_case_eq(certs[i]->fpr, fpr)) {
+            return i;
+        }
+    }
+    return certs.size();
+}
+
+/* Order the certificates of an Identity Equivalence Set by decreasing
+ * preference, following section 6 of draft-ietf-openpgp-replacementkey: the
+ * replacement certificate first, then the deprecated certificates in the
+ * order listed by its backward Replacement Key subpacket. */
+static std::vector<size_t>
+group_preference_order(const std::vector<size_t> &                    group,
+                       const std::vector<std::unique_ptr<CertEntry>> &certs)
+{
+    const size_t n = group.size();
+    auto         group_pos = [&](size_t cert_idx) -> size_t {
+        for (size_t i = 0; i < n; i++) {
+            if (group[i] == cert_idx) {
+                return i;
+            }
+        }
+        return n;
+    };
+    std::vector<std::vector<size_t>> less_preferred(n);
+    auto                             add_edge = [&](size_t preferred, size_t less) {
+        if ((preferred == less) || (preferred >= n) || (less >= n)) {
+            return;
+        }
+        for (size_t existing : less_preferred[preferred]) {
+            if (existing == less) {
+                return;
+            }
+        }
+        less_preferred[preferred].push_back(less);
+    };
+    /* Backward references carry the deprecated-key order, so collect them
+     * first; forward references add the same preference relation from the
+     * deprecated side. */
+    for (int pass = 0; pass < 2; pass++) {
+        for (size_t gi = 0; gi < n; gi++) {
+            rnp_key_handle_t primary = certs[group[gi]]->primary.key;
+            bool             backward = false;
+            size_t           count = 0;
+            if (rnp_key_get_replacement_key_count(primary, &backward, &count) || !count ||
+                (backward != (pass == 0))) {
+                continue;
+            }
+            for (size_t ri = 0; ri < count; ri++) {
+                char *target = NULL;
+                if (rnp_key_get_replacement_key_at(primary, ri, &target) || !target) {
+                    if (target) {
+                        rnp_buffer_destroy(target);
+                    }
+                    continue;
+                }
+                size_t target_pos = group_pos(cert_index_for_fpr(certs, target));
+                rnp_buffer_destroy(target);
+                if (target_pos >= n) {
+                    continue;
+                }
+                if (backward) {
+                    /* this key replaces the listed deprecated keys, in order */
+                    add_edge(gi, target_pos);
+                } else {
+                    /* this key is deprecated in favour of its listed replacement */
+                    add_edge(target_pos, gi);
+                }
+            }
+        }
+    }
+    std::vector<size_t> indegree(n, 0);
+    for (size_t i = 0; i < n; i++) {
+        for (size_t j : less_preferred[i]) {
+            indegree[j]++;
+        }
+    }
+    std::vector<bool>   used(n, false);
+    std::vector<size_t> order;
+    order.reserve(n);
+    auto visit = [&](size_t start) {
+        std::vector<size_t> stack;
+        stack.push_back(start);
+        while (!stack.empty()) {
+            size_t cur = stack.back();
+            stack.pop_back();
+            if (used[cur]) {
+                continue;
+            }
+            used[cur] = true;
+            order.push_back(group[cur]);
+            const auto &next = less_preferred[cur];
+            for (size_t i = next.size(); i > 0; i--) {
+                if (!used[next[i - 1]]) {
+                    stack.push_back(next[i - 1]);
+                }
+            }
+        }
+    };
+    for (size_t i = 0; i < n; i++) {
+        if (!indegree[i] && !used[i]) {
+            visit(i);
+        }
+    }
+    for (size_t i = 0; i < n; i++) {
+        if (!used[i]) {
+            visit(i);
+        }
+    }
+    return order;
 }
 
 static int
@@ -2439,6 +2741,9 @@ handle_sop_option(cli::SopOptions &opts, uint64_t subcommand, const cli::ParsedO
             return SOP_OK;
         }
         return read_password_option(parsed.value, opts.skesk_passwords);
+    case cli::SOP_OPT_WITH_KEY:
+        opts.with_key_args.push_back(parsed.value);
+        return SOP_OK;
     case cli::SOP_OPT_SIGN_WITH:
         opts.sign_args.push_back(parsed.value);
         return SOP_OK;
@@ -3363,6 +3668,7 @@ cmd_encrypt(int argc, char **argv)
     std::vector<std::string> &     key_passwords = opts.key_passwords;
     std::vector<std::string> &     receipt_key_args = opts.receipt_key_args;
     std::vector<std::string> &     sign_args = opts.sign_args;
+    std::vector<std::string> &     with_key_args = opts.with_key_args;
     std::vector<std::string> &     cert_args = positionals;
     const rnp::BuiltinProfileSpec *encrypt_profile = NULL;
     if (has_profile) {
@@ -3382,8 +3688,8 @@ cmd_encrypt(int argc, char **argv)
             return err;
         }
     }
-    if (cert_args.empty() && !has_password) {
-        warn_msg("encrypt requires CERTS or --with-password");
+    if (cert_args.empty() && with_key_args.empty() && !has_password) {
+        warn_msg("encrypt requires CERTS, --with-password or --with-key");
         return SOP_MISSING_ARG;
     }
     if (opts.has_receipt) {
@@ -3456,6 +3762,10 @@ cmd_encrypt(int argc, char **argv)
         return SOP_UNSPECIFIED_FAILURE;
     }
 
+    /* Import every CERTS input first so that Identity Equivalence Sets can be
+     * detected across the supplied certificates (draft 17, section 5.4.3). */
+    std::vector<std::vector<std::string>>   input_fprs;
+    std::vector<std::unique_ptr<CertEntry>> certs;
     for (const auto &cert_arg : cert_args) {
         std::vector<uint8_t> blob;
         err = read_input(cert_arg, blob);
@@ -3475,17 +3785,146 @@ cmd_encrypt(int argc, char **argv)
             return err;
         }
         for (const auto &fpr : fprs) {
-            RnpKey primary;
-            if (rnp_locate_key(ffi.get(), "fingerprint", fpr.c_str(), &primary.key) ||
-                !primary.key) {
+            if (cert_index_for_fpr(certs, fpr) < certs.size()) {
+                continue;
+            }
+            std::unique_ptr<CertEntry> entry(new CertEntry());
+            entry->fpr = fpr;
+            if (rnp_locate_key(ffi.get(), "fingerprint", fpr.c_str(), &entry->primary.key) ||
+                !entry->primary.key) {
                 rnp_op_encrypt_destroy(op);
                 return SOP_UNSPECIFIED_FAILURE;
             }
-            err = add_recipient_from_cert(op, ffi.get(), primary.key, for_mode, fpr);
-            if (err != SOP_OK) {
-                rnp_op_encrypt_destroy(op);
-                return err;
+            certs.push_back(std::move(entry));
+        }
+        input_fprs.push_back(std::move(fprs));
+    }
+
+    for (auto &entry : certs) {
+        entry->choice = probe_recipient_key(ffi.get(), entry->primary.key, for_mode);
+    }
+
+    /* Group certificates into Identity Equivalence Sets using the transitive
+     * closure of the pairwise equivalence bindings. */
+    const size_t        cert_count = certs.size();
+    std::vector<size_t> parent(cert_count);
+    for (size_t i = 0; i < cert_count; i++) {
+        parent[i] = i;
+    }
+    auto find_root = [&](size_t i) {
+        size_t root = i;
+        while (parent[root] != root) {
+            root = parent[root];
+        }
+        while (parent[i] != i) {
+            size_t next = parent[i];
+            parent[i] = root;
+            i = next;
+        }
+        return root;
+    };
+    for (size_t i = 0; i < cert_count; i++) {
+        for (size_t j = i + 1; j < cert_count; j++) {
+            bool equivalent = false;
+            if (!rnp_key_is_identity_equivalent(
+                  certs[i]->primary.key, certs[j]->primary.key, &equivalent) &&
+                equivalent) {
+                size_t ri = find_root(i);
+                size_t rj = find_root(j);
+                if (ri != rj) {
+                    parent[ri] = rj;
+                }
             }
+        }
+    }
+    std::vector<std::vector<size_t>> groups;
+    std::vector<long>                root_group(cert_count, -1);
+    for (size_t i = 0; i < cert_count; i++) {
+        size_t root = find_root(i);
+        if (root_group[root] < 0) {
+            root_group[root] = static_cast<long>(groups.size());
+            groups.push_back(std::vector<size_t>());
+        }
+        groups[static_cast<size_t>(root_group[root])].push_back(i);
+    }
+
+    /* For each equivalence set encrypt to exactly one preferred certificate;
+     * certificates outside any set are recipients as before. */
+    for (const auto &group : groups) {
+        std::vector<size_t> order = group_preference_order(group, certs);
+        bool                have_chosen = false;
+        size_t              chosen = 0;
+        for (size_t gpos : order) {
+            CertEntry &entry = *certs[gpos];
+            if (!entry.choice.usable) {
+                continue;
+            }
+            if (add_recipient_choice(op, entry.primary.key, entry.choice) == SOP_OK) {
+                have_chosen = true;
+                chosen = gpos;
+                break;
+            }
+        }
+        for (size_t gpos : group) {
+            CertEntry &entry = *certs[gpos];
+            if (have_chosen && (gpos == chosen)) {
+                continue;
+            }
+            if (have_chosen && entry.choice.usable) {
+                /* a usable but superseded member of an equivalence set */
+                continue;
+            }
+            warn_recipient_failure(entry.choice, entry.fpr, for_mode);
+        }
+    }
+
+    /* Every CERTS input must contain at least one certificate that can be
+     * encrypted to; otherwise fail with the most specific reason. */
+    for (const auto &fprs : input_fprs) {
+        bool satisfied = false;
+        bool saw_disallowed = false;
+        bool saw_unsupported = false;
+        bool saw_unexpected = false;
+        for (const auto &fpr : fprs) {
+            size_t idx = cert_index_for_fpr(certs, fpr);
+            if (idx >= certs.size()) {
+                continue;
+            }
+            const CertEntry &entry = *certs[idx];
+            if (entry.choice.usable) {
+                satisfied = true;
+            }
+            if (entry.choice.alg_disallowed) {
+                saw_disallowed = true;
+            }
+            if (entry.choice.alg_unsupported) {
+                saw_unsupported = true;
+            }
+            if (entry.choice.failure_code == SOP_UNSPECIFIED_FAILURE) {
+                saw_unexpected = true;
+            }
+        }
+        if (satisfied) {
+            continue;
+        }
+        rnp_op_encrypt_destroy(op);
+        if (saw_disallowed) {
+            return SOP_CERT_CANNOT_ENCRYPT;
+        }
+        if (saw_unsupported) {
+            return SOP_UNSUPPORTED_ASYMMETRIC_ALGO;
+        }
+        if (saw_unexpected) {
+            return SOP_UNSPECIFIED_FAILURE;
+        }
+        return SOP_CERT_CANNOT_ENCRYPT;
+    }
+
+    for (const auto &key_arg : with_key_args) {
+        err = add_recipient_from_keys(op, ffi.get(), key_arg, for_mode, key_passwords);
+        if (err != SOP_OK) {
+            rnp_op_encrypt_destroy(op);
+            return err;
         }
     }
 
@@ -3508,7 +3947,7 @@ cmd_encrypt(int argc, char **argv)
 #if defined(RNP_CRYPTO_REFRESH)
     /* The default profile selects SEIPDv2 when all recipient certificates support it.
      * With passwords present we keep SEIPDv1 / SKESKv4 for broadest SKESK compatibility. */
-    if (!cert_args.empty() && skesk_passwords.empty()) {
+    if ((!cert_args.empty() || !with_key_args.empty()) && skesk_passwords.empty()) {
         if (rnp_op_encrypt_enable_pkesk_v6(op)) {
             rnp_op_encrypt_destroy(op);
             return SOP_UNSPECIFIED_FAILURE;
