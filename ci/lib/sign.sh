@@ -53,7 +53,7 @@ pgp_fail() {
 # that date is reported with that status instead of "valid"; a key that is
 # revoked was retired on purpose and is skipped entirely.
 pgp_list_signers() {
-    local -a args=(--homedir "$1" --list-keys --notty)
+    local -a args=(--homedir "$1" --list-keys=gpg --notty)
     if [[ "${3:-}" == "secret" ]]; then
         args+=(--secret)
     fi

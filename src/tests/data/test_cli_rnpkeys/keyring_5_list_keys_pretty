@@ -1,0 +1,8 @@
+2 keys found
+
+pub  ECDSA 256 (NIST P-256)  [SC]  created 2017-11-22
+      fingerprint  b6b5 e497 a177 551e cb88 6220 0e33 fd46 ff10 f19c
+      uid          test0
+sub  ECDH 256 (NIST P-256)   [E]   created 2017-11-22
+      fingerprint  481e 6a41 b10e cd71 a477 db02 0741 31bc 8d16 c5c9
+

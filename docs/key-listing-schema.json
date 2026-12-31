@@ -1,0 +1,234 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://www.rnpgp.org/schemas/key-listing.schema.json",
+  "title": "RNP key listing",
+  "description": "Output of rnpkeys --list-keys=json (or rnpkeys --list-keys --json). Schema version 1.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "keys", "summary"],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "keys": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/key"
+      },
+      "description": "Top-level key entries in listing order. Primary keys carry their subkeys in the subkeys array; an orphan subkey (whose primary key is not in the keyring) appears as a top-level entry with role \"subkey\"."
+    },
+    "summary": {
+      "$ref": "#/$defs/summary"
+    }
+  },
+  "$defs": {
+    "role": {
+      "enum": ["primary", "subkey"]
+    },
+    "usage": {
+      "enum": ["certify", "sign", "encrypt", "authenticate"]
+    },
+    "signature_status": {
+      "enum": ["valid", "expired", "invalid", "unverified"]
+    },
+    "signature": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["keyid", "creation", "status"],
+      "properties": {
+        "keyid": {
+          "type": "string",
+          "pattern": "^[0-9A-Fa-f]*$",
+          "description": "Issuer key ID, or an empty string when the signature does not carry one."
+        },
+        "fingerprint": {
+          "type": "string",
+          "pattern": "^[0-9A-Fa-f]+$",
+          "description": "Issuer fingerprint when the signature carries an issuer fingerprint subpacket."
+        },
+        "signer_userid": {
+          "type": "string",
+          "description": "Primary User ID of the issuer when the issuer key is in the keyring."
+        },
+        "creation": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Signature creation timestamp in seconds since the Unix epoch."
+        },
+        "status": {
+          "$ref": "#/$defs/signature_status"
+        }
+      }
+    },
+    "userid": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["userid", "primary", "valid", "revoked", "signatures"],
+      "properties": {
+        "userid": {
+          "type": "string"
+        },
+        "primary": {
+          "type": "boolean",
+          "description": "Whether this is the primary User ID of the key."
+        },
+        "valid": {
+          "type": "boolean"
+        },
+        "revoked": {
+          "type": "boolean"
+        },
+        "signatures": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/signature"
+          },
+          "description": "User ID self-certifications and certifications; populated only when --with-sigs is given."
+        }
+      }
+    },
+    "key": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "secret",
+        "fingerprint",
+        "keyid",
+        "version",
+        "algorithm",
+        "creation",
+        "expiration",
+        "key_flags",
+        "usage",
+        "valid",
+        "expired",
+        "revoked",
+        "revokers",
+        "userids",
+        "signatures",
+        "subkeys"
+      ],
+      "properties": {
+        "role": {
+          "$ref": "#/$defs/role"
+        },
+        "secret": {
+          "type": "boolean",
+          "description": "Whether secret key material for this key is available in the keyring."
+        },
+        "fingerprint": {
+          "type": "string",
+          "pattern": "^[0-9A-Fa-f]+$",
+          "description": "Upper-case hex key fingerprint."
+        },
+        "keyid": {
+          "type": "string",
+          "pattern": "^[0-9A-Fa-f]+$",
+          "description": "Upper-case hex key ID."
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Key packet version."
+        },
+        "algorithm": {
+          "type": "string",
+          "description": "Canonical RNP public key algorithm name (for example RSA, ECDSA, EDDSA, ELGAMAL, ED25519)."
+        },
+        "bits": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Key size in bits; omitted when the algorithm does not expose a size."
+        },
+        "curve": {
+          "type": "string",
+          "description": "Curve name; omitted for non-elliptic-curve keys."
+        },
+        "creation": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Creation timestamp in seconds since the Unix epoch."
+        },
+        "expiration": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Expiration in seconds after creation; 0 means no expiration."
+        },
+        "key_flags": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Key flags value from the self-signature or subkey binding."
+        },
+        "usage": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/usage"
+          },
+          "description": "Usages allowed for the key, in canonical order."
+        },
+        "valid": {
+          "type": "boolean"
+        },
+        "expired": {
+          "type": "boolean"
+        },
+        "revoked": {
+          "type": "boolean"
+        },
+        "revocation_reason": {
+          "type": "string",
+          "description": "Revocation reason text; present only when the key is revoked with a reason."
+        },
+        "revokers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9A-Fa-f]+$"
+          },
+          "description": "Fingerprints of designated revokers."
+        },
+        "userids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/userid"
+          }
+        },
+        "signatures": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/signature"
+          },
+          "description": "Direct-key or subkey binding signatures; populated only when --with-sigs is given."
+        },
+        "subkeys": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/key"
+          },
+          "description": "Subkeys of a primary key, in keyring order."
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["keys", "primary_keys", "subkeys"],
+      "properties": {
+        "keys": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Total number of key entries listed, including subkeys."
+        },
+        "primary_keys": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "subkeys": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

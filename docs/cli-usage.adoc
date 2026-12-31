@@ -113,10 +113,16 @@ Repeat password for d45592277b75ada1:
 
 == Listing keys
 
+`rnpkeys --list-keys` lists the keys in the keyring in a human-readable
+format. Use `--list-keys=gpg` for the legacy GnuPG-like layout and
+`--list-keys=json` for machine-readable output. See
+link:key-listing.adoc[Key listing] for the formats and the JSON schema.
+
 [source,console]
 ----
 export keyringdir=${keydir}/MYFINGERPRINT
 rnpkeys --list-keys --homedir=${keyringdir}
+rnpkeys --list-keys=json --homedir=${keyringdir}
 
 ----
 

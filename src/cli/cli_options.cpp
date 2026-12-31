@@ -1316,17 +1316,21 @@ build_rnpkeys_options()
                             commands,
                             4,
                             "Allow usage of a SHA-1 key signatures."));
-    t.push_back(make_option(App::Rnpkeys,
-                            RNPKEYS_CMD_LIST_KEYS,
-                            "list-keys",
-                            'l',
-                            Arity::None,
-                            ValueKind::Flag,
-                            nullptr,
-                            commands,
-                            2,
-                            "List keys in the keyrings.",
-                            OPTION_COMMAND));
+    t.push_back(with_choices(
+      with_error(make_option(App::Rnpkeys,
+                             RNPKEYS_CMD_LIST_KEYS,
+                             "list-keys",
+                             'l',
+                             Arity::Optional,
+                             ValueKind::Choice,
+                             "format",
+                             commands,
+                             2,
+                             "List keys in the keyrings (format: pretty, gpg or json; "
+                             "default pretty).",
+                             OPTION_COMMAND),
+                 "invalid --list-keys format '%s' (expected pretty, gpg or json)"),
+      {"pretty", "gpg", "json"}));
     t.push_back(make_option(App::Rnpkeys,
                             RNPKEYS_OPT_SECRET,
                             "secret",
@@ -1789,7 +1793,8 @@ build_rnpkeys_options()
                             nullptr,
                             options,
                             2,
-                            "Print machine-readable JSON output (with --audit)."));
+                            "Print machine-readable JSON output (with --audit or "
+                            "--list-keys)."));
     t.push_back(make_option(App::Rnpkeys,
                             RNPKEYS_OPT_CURRENT_TIME,
                             "current-time",

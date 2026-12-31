@@ -188,11 +188,11 @@ r'.*$'
 
 RE_RSA_KEY_LIST = r'^\s*' \
 r'2 keys found\s+' \
-r'pub\s+(\d{4})/RSA ([0-9a-z]{16}) \d{4}-\d{2}-\d{2} \[.*\]\s+' \
-r'([0-9a-z]{40})\s+' \
+r'pub\s+RSA (\d{4})\s+\[.*\]\s+created \d{4}-\d{2}-\d{2}(?:, expires \d{4}-\d{2}-\d{2})?\s+' \
+r'fingerprint\s+([0-9a-z ]+)\s+' \
 r'uid\s+(.+)\s+' \
-r'sub.+\s+' \
-r'[0-9a-z]{40}\s+$'
+r'sub\s+RSA \d{4}\s+\[.*\]\s+created \d{4}-\d{2}-\d{2}(?:, expires \d{4}-\d{2}-\d{2})?\s+' \
+r'fingerprint\s+([0-9a-z ]+)\s*$'
 
 RE_MULTIPLE_KEY_LIST = r'(?s)^\s*(\d+) (?:key|keys) found.*$'
 RE_MULTIPLE_KEY_5 = r'(?s)^\s*' \
@@ -1315,7 +1315,7 @@ class Keystore(unittest.TestCase):
         self.assertEqual(ret, 0, KEY_GEN_FAILED + ': ' + err)
         ret, out, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--list-keys', userid])
         self.assertEqual(ret, 0, KEY_LIST_FAILED)
-        self.assertRegex(out, r'(?s)pub\s+2048/RSA.*sub\s+3072/RSA')
+        self.assertRegex(out, r'(?s)pub\s+RSA 2048.*sub\s+RSA 3072')
 
     def _rnpkey_generate_rsa(self, bits= None):
         # Setup command line params
@@ -1348,8 +1348,8 @@ class Keystore(unittest.TestCase):
         match = re.match(RE_RSA_KEY_LIST, out)
         # Compare key ids
         self.assertTrue(match, 'wrong RSA key list output')
-        self.assertEqual(match.group(3)[-16:], match.group(2), 'wrong fp')
-        self.assertEqual(match.group(2), keyid.lower(), 'wrong keyid')
+        primary_fp = match.group(2).replace(' ', '')
+        self.assertEqual(primary_fp[-16:], keyid.lower(), 'wrong fp')
         self.assertEqual(match.group(1), str(bits), 'wrong key bits in list')
         # Import key to the gnupg
         ret, _, _ = run_proc(GPG, ['--batch', '--passphrase', PASSWORD,
@@ -1443,7 +1443,7 @@ class Keystore(unittest.TestCase):
         self.assertEqual(ret, 0, KEY_GEN_FAILED + ': ' + err)
         ret, out, err = run_proc(RNPK, ['--homedir', RNPDIR, '--list-keys', '--secret'])
         self.assertEqual(ret, 0, KEY_LIST_FAILED + ': ' + err)
-        self.assertRegex(out, r'(?s)^.*256/Persistent Symmetric.*')
+        self.assertRegex(out, r'(?s)^.*sec\s+Persistent Symmetric 256.*')
         self.assertNotRegex(out, r'(?s).*\bpub\s+\d+/')
 
         clear_keyrings()
@@ -1453,7 +1453,7 @@ class Keystore(unittest.TestCase):
         self.assertEqual(ret, 0, KEY_GEN_FAILED + ': ' + err)
         ret, out, err = run_proc(RNPK, ['--homedir', RNPDIR, '--list-keys', '--secret'])
         self.assertEqual(ret, 0, KEY_LIST_FAILED + ': ' + err)
-        self.assertRegex(out, r'(?s)^.*128/Persistent Symmetric.*')
+        self.assertRegex(out, r'(?s)^.*sec\s+Persistent Symmetric 128.*')
 
         clear_keyrings()
         params = ['--homedir', RNPDIR, '--notty', '--password=', '--alg',
@@ -2296,7 +2296,7 @@ class Keystore(unittest.TestCase):
         self.assertEqual(ret, 0)
         ret, out, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--list-keys'])
         self.assertEqual(ret, 0)
-        self.assertRegex(out, r'(?s)^.*pub.*0451409669ffde3c.*\[REVOKED\].*73edcc9119afc8e2dbbdcde50451409669ffde3c.*')
+        self.assertRegex(out, r'(?s)^.*pub.*, revoked.*73ed cc91 19af c8e2 dbbd cde5 0451 4096 69ff de3c.*')
         # Try again without the '--force' parameter
         pipe = pswd_pipe(PASSWORD)
         ret, out, err = run_proc(RNPK, ['--homedir', RNPDIR, '--revoke', '0451409669FFDE3C', '--pass-fd', str(pipe)])
@@ -2311,7 +2311,7 @@ class Keystore(unittest.TestCase):
         self.assertEqual(ret, 0)
         ret, out, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--list-keys'])
         self.assertEqual(ret, 0)
-        self.assertRegex(out, r'(?s)^.*pub.*0451409669ffde3c.*\[REVOKED\].*73edcc9119afc8e2dbbdcde50451409669ffde3c.*')
+        self.assertRegex(out, r'(?s)^.*pub.*, revoked.*73ed cc91 19af c8e2 dbbd cde5 0451 4096 69ff de3c.*')
         # Revoke a subkey
         pipe = pswd_pipe(PASSWORD)
         ret, _, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--revoke', 'DD23CEB7FEBEFF17', '--pass-fd', str(pipe)])
@@ -2319,7 +2319,7 @@ class Keystore(unittest.TestCase):
         self.assertEqual(ret, 0)
         ret, out, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--list-keys'])
         self.assertEqual(ret, 0)
-        self.assertRegex(out, r'(?s)^.*sub.*dd23ceb7febeff17.*\[REVOKED\].*a4bbb77370217bca2307ad0ddd23ceb7febeff17.*')
+        self.assertRegex(out, r'(?s)^.*sub.*, revoked.*a4bb b773 7021 7bca 2307 ad0d dd23 ceb7 febe ff17.*')
         # Try again without the '--force' parameter
         pipe = pswd_pipe(PASSWORD)
         ret, out, err = run_proc(RNPK, ['--homedir', RNPDIR, '--revoke', 'DD23CEB7FEBEFF17', '--pass-fd', str(pipe)])
@@ -2334,7 +2334,7 @@ class Keystore(unittest.TestCase):
         self.assertEqual(ret, 0)
         ret, out, _ = run_proc(RNPK, ['--homedir', RNPDIR, '--list-keys'])
         self.assertEqual(ret, 0)
-        self.assertRegex(out, r'(?s)^.*sub.*dd23ceb7febeff17.*\[REVOKED\].*a4bbb77370217bca2307ad0ddd23ceb7febeff17.*')
+        self.assertRegex(out, r'(?s)^.*sub.*, revoked.*a4bb b773 7021 7bca 2307 ad0d dd23 ceb7 febe ff17.*')
 
     def _test_userid_genkey(self, userid_beginning, weird_part, userid_end, weird_part2=''):
         clear_keyrings()
@@ -2790,7 +2790,7 @@ class Keystore(unittest.TestCase):
         ret, out, err = run_proc(RNPK, ['--homedir', RNPDIR, '--list-keys',
                                         'revoker_target@rnp'])
         self.assertEqual(ret, 0, err)
-        self.assertRegex(out, r'(?s)^.*revoker\s+[0-9a-f]{40}.*$')
+        self.assertRegex(out, r'(?s)^.*revoker\s+([0-9a-f]{4} ){9}[0-9a-f]{4}.*$')
         # Clear designated revokers
         ret, out, err = run_proc(RNPK, ['--homedir', RNPDIR, '--edit-key', '--clear-revoker',
                                         'revoker_target@rnp'])
@@ -3088,21 +3088,21 @@ class Misc(unittest.TestCase):
         KEYRING_5 = data_path('keyrings/5')
         path = data_path('test_cli_rnpkeys') + os.sep
 
-        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_2, '--list-keys'])
+        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_2, '--list-keys=gpg'])
         compare_file(path + 'keyring_2_list_keys', out, 'keyring 2 key listing failed')
-        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_2, '-l', '--with-sigs'])
+        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_2, '--list-keys=gpg', '--with-sigs'])
         compare_file(path + 'keyring_2_list_sigs', out, 'keyring 2 sig listing failed')
 
         # keyring 3 keeps the secret keys in the G10 format
         if RNP_G10:
-            _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_3, '--list-keys'])
+            _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_3, '--list-keys=gpg'])
             compare_file_any(allow_y2k38_on_32bit(path + 'keyring_3_list_keys'), out, 'keyring 3 key listing failed')
-            _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_3, '-l', '--with-sigs'])
+            _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_3, '--list-keys=gpg', '--with-sigs'])
             compare_file_any(allow_y2k38_on_32bit(path + 'keyring_3_list_sigs'), out, 'keyring 3 sig listing failed')
 
-        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_5, '--list-keys'])
+        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_5, '--list-keys=gpg'])
         compare_file(path + 'keyring_5_list_keys', out, 'keyring 5 key listing failed')
-        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_5, '-l', '--with-sigs'])
+        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_5, '--list-keys=gpg', '--with-sigs'])
         compare_file(path + 'keyring_5_list_sigs', out, 'keyring 5 sig listing failed')
 
         # Below are disabled until we have some kind of sorting which doesn't depend on
@@ -3120,12 +3120,12 @@ class Misc(unittest.TestCase):
         if not RNP_G10:
             self.skipTest("No G10 key store support")
         path = data_path('test_cli_rnpkeys') + os.sep
-        _, out, _ = run_proc(RNPK, ['--homedir', data_path(SECRING_G10), '--list-keys'])
+        _, out, _ = run_proc(RNPK, ['--homedir', data_path(SECRING_G10), '--list-keys=gpg'])
         if RNP_BRAINPOOL:
             self.assertEqual(file_text(path + 'test_stream_key_load_keys'), out, 'g10 keyring key listing failed')
         else:
             self.assertEqual(file_text(path + 'test_stream_key_load_keys_no_bp'), out, 'g10 keyring key listing failed')
-        _, out, _ = run_proc(RNPK, ['--homedir', data_path(SECRING_G10), '-l', '--with-sigs'])
+        _, out, _ = run_proc(RNPK, ['--homedir', data_path(SECRING_G10), '--list-keys=gpg', '--with-sigs'])
         if RNP_BRAINPOOL:
             self.assertEqual(file_text(path + 'test_stream_key_load_sigs'), out, 'g10 keyring sig listing failed')
         else:
@@ -3138,51 +3138,72 @@ class Misc(unittest.TestCase):
         KEYRING_1 = data_path(KEYRING_DIR_1)
         path = data_path('test_cli_rnpkeys') + os.sep
 
-        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_1, '--list-keys'])
+        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_1, '--list-keys=gpg'])
         compare_file_any(allow_y2k38_on_32bit(path + 'keyring_1_list_keys'), out, 'keyring 1 key listing failed')
-        _, out, _ = run_proc(RNPK, ['--home', KEYRING_1, '-l', '--with-sigs'])
+        _, out, _ = run_proc(RNPK, ['--home', KEYRING_1, '--list-keys=gpg', '--with-sigs'])
         compare_file_any(allow_y2k38_on_32bit(path + 'keyring_1_list_sigs'), out, 'keyring 1 sig listing failed')
-        _, out, _ = run_proc(RNPK, ['--home', KEYRING_1, '--list-keys', '--secret'])
+        _, out, _ = run_proc(RNPK, ['--home', KEYRING_1, '--list-keys=gpg', '--secret'])
         compare_file_any(allow_y2k38_on_32bit(path + 'keyring_1_list_keys_sec'), out, 'keyring 1 sec key listing failed')
-        _, out, _ = run_proc(RNPK, ['--home', KEYRING_1, '--list-keys',
+        _, out, _ = run_proc(RNPK, ['--home', KEYRING_1, '--list-keys=gpg',
                                     '--secret', '--with-sigs'])
         compare_file_any(allow_y2k38_on_32bit(path + 'keyring_1_list_sigs_sec'), out, 'keyring 1 sec sig listing failed')
 
-        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_1, '-l', '2fcadf05ffa501bb'])
+        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_1, '--list-keys=gpg', '2fcadf05ffa501bb'])
         compare_file_any(allow_y2k38_on_32bit(path + 'getkey_2fcadf05ffa501bb'), out, 'list key 2fcadf05ffa501bb failed')
-        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_1, '-l',
+        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_1, '--list-keys=gpg',
                                     '--with-sigs', '2fcadf05ffa501bb'])
         compare_file_any(allow_y2k38_on_32bit(path + 'getkey_2fcadf05ffa501bb_sig'), out, 'list sig 2fcadf05ffa501bb failed')
-        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_1, '-l',
+        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_1, '--list-keys=gpg',
                                     '--secret', '2fcadf05ffa501bb'])
         compare_file_any(allow_y2k38_on_32bit(path + 'getkey_2fcadf05ffa501bb_sec'), out, 'list sec 2fcadf05ffa501bb failed')
 
-        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_1, '-l', '00000000'])
+        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_1, '--list-keys=gpg', '00000000'])
         compare_file(path + 'getkey_00000000', out, 'list key 00000000 failed')
-        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_1, '-l', 'zzzzzzzz'])
+        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_1, '--list-keys=gpg', 'zzzzzzzz'])
         compare_file(path + 'getkey_zzzzzzzz', out, 'list key zzzzzzzz failed')
 
-        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_1, '-l', '--userid', '2fcadf05ffa501bb'])
+        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_1, '--list-keys=gpg', '--userid', '2fcadf05ffa501bb'])
         compare_file_any(allow_y2k38_on_32bit(path + 'getkey_2fcadf05ffa501bb'), out, 'list key 2fcadf05ffa501bb failed')
+
+    def test_rnpkeys_lists_pretty(self):
+        KEYRING_1 = data_path(KEYRING_DIR_1)
+        KEYRING_2 = data_path(KEYRING_DIR_2)
+        KEYRING_5 = data_path(KEYRING_DIR_5)
+        path = data_path('test_cli_rnpkeys') + os.sep
+
+        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_2, '--list-keys'])
+        compare_file(path + 'keyring_2_list_keys_pretty', out, 'keyring 2 pretty listing failed')
+        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_2, '--list-keys', '--with-sigs'])
+        compare_file(path + 'keyring_2_list_sigs_pretty', out, 'keyring 2 pretty sig listing failed')
+        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_5, '--list-keys'])
+        compare_file(path + 'keyring_5_list_keys_pretty', out, 'keyring 5 pretty listing failed')
+        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_1, '--list-keys'])
+        compare_file_any(allow_y2k38_on_32bit(path + 'keyring_1_list_keys_pretty'), out, 'keyring 1 pretty listing failed')
+        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_1, '--list-keys', '--secret'])
+        compare_file_any(allow_y2k38_on_32bit(path + 'keyring_1_list_keys_sec_pretty'), out, 'keyring 1 pretty secret listing failed')
+        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_1, '--list-keys', '--with-sigs'])
+        compare_file_any(allow_y2k38_on_32bit(path + 'keyring_1_list_sigs_pretty'), out, 'keyring 1 pretty sig listing failed')
+        _, out, _ = run_proc(RNPK, ['--homedir', KEYRING_1, '--list-keys', '2fcadf05ffa501bb'])
+        compare_file_any(allow_y2k38_on_32bit(path + 'getkey_2fcadf05ffa501bb_pretty'), out, 'pretty key listing filter failed')
 
     def test_rnpkeys_list_invalid_keys(self):
         ret, _, _ = run_proc(RNPK, ['--homedir', RNPDIR2, '--import', data_path('test_forged_keys/eddsa-2012-md5-pub.pgp')])
         self.assertEqual(ret, 0)
         ret, out, err = run_proc(RNPK, ['--homedir', RNPDIR2, '--list-keys', '--with-sigs'])
         self.assertEqual(ret, 0)
-        self.assertRegex(out, r'(?s)2 keys found.*8801eafbd906bd21.*\[INVALID\].*expired-md5-key-sig.*\[INVALID\].*sig.*\[unknown\] \[invalid\]')
+        self.assertRegex(out, r'(?s)2 keys found.*pub.*\[INVALID\].*8801 eafb d906 bd21.*expired-md5-key-sig.*\[INVALID\].*sig.*\[unknown\] \[invalid\]')
         self.assertRegex(err, r'(?s)Insecure hash algorithm 1, marking signature as invalid')
 
     def test_rnpkeys_g10_list_order(self):
         if not RNP_G10:
             self.skipTest("No G10 key store support")
-        ret, out, _ = run_proc(RNPK, ['--homedir', data_path(SECRING_G10), '--list-keys'])
+        ret, out, _ = run_proc(RNPK, ['--homedir', data_path(SECRING_G10), '--list-keys=gpg'])
         self.assertEqual(ret, 0)
         if RNP_BRAINPOOL:
             self.assertEqual(file_text(data_path('test_cli_rnpkeys/g10_list_keys')), out, 'g10 key listing failed')
         else:
             self.assertEqual(file_text(data_path('test_cli_rnpkeys/g10_list_keys_no_bp')), out, 'g10 key listing failed')
-        ret, out, _ = run_proc(RNPK, ['--homedir', data_path(SECRING_G10), '--secret', '--list-keys'])
+        ret, out, _ = run_proc(RNPK, ['--homedir', data_path(SECRING_G10), '--secret', '--list-keys=gpg'])
         self.assertEqual(ret, 0)
         if RNP_BRAINPOOL:
             self.assertEqual(file_text(data_path('test_cli_rnpkeys/g10_list_keys_sec')), out, 'g10 secret key listing failed')
@@ -3194,8 +3215,8 @@ class Misc(unittest.TestCase):
         ret, out, err = run_proc(RNPK, ['--homedir', KEYRING_2, '--list-keys', '--keyfile', data_path(KEY_ALICE_PUB)])
         self.assertEqual(ret, 0)
         self.assertRegex(out, r'1 key found.*')
-        self.assertRegex(out, r'(?s)^.*73edcc9119afc8e2dbbdcde50451409669ffde3c.*Alice')
-        self.assertNotRegex(out, r'(?s)^.*c80aa54aa5c6ac73a373687134abe4bd')
+        self.assertRegex(out, r'(?s)^.*73ed cc91 19af c8e2 dbbd cde5 0451 4096 69ff de3c.*Alice')
+        self.assertNotRegex(out, r'(?s)^.*c80a a54a a5c6 ac73 a373 6871 34ab e4bd')
         ret, out, err = run_proc(RNPK, ['--homedir', KEYRING_2, '--list-keys', '--keyfile', 'wrongkeyfile'])
         self.assertEqual(ret, 1)
         self.assertRegex(err, r'(?s)^.*fatal: failed to load key\(s\) from the file')
@@ -3289,7 +3310,7 @@ class Misc(unittest.TestCase):
         self.assertEqual(ret, 0, 'Failed to import keys with --permissive option')
 
         # List imported keys and sigs
-        params = ['--homedir', RNPDIR, '--list-keys', '--with-sigs']
+        params = ['--homedir', RNPDIR, '--list-keys=gpg', '--with-sigs']
         ret, out, _ = run_proc(RNPK, params)
         self.assertEqual(ret, 0, PKT_LIST_FAILED)
         compare_file_any(allow_y2k38_on_32bit(data_path('test_cli_rnpkeys/pubring-malf-cert-permissive-import.txt')),
@@ -3845,8 +3866,8 @@ class Misc(unittest.TestCase):
     def test_input_from_specifier(self):
         KEY_LIST = r'(?s)^.*' \
         r'1 key found.*' \
-        r'pub .*255/EdDSA.*0451409669ffde3c.*' \
-        r'73edcc9119afc8e2dbbdcde50451409669ffde3c.*$'
+        r'pub\s+EdDSA 255.*\[SC\].*' \
+        r'73ed cc91 19af c8e2 dbbd cde5 0451 4096 69ff de3c.*$'
         NO_KEY_LIST = r'(?s)^.*' \
         r'Key\(s\) not found.*$'
         WRONG_VAR = r'(?s)^.*' \
@@ -4374,7 +4395,7 @@ class Misc(unittest.TestCase):
             self.assertEqual(ret, 0)
             ret, out, _ = run_proc(RNPK, ['--homedir', kdir, '--list-keys', '--with-sigs'])
             self.assertEqual(ret, 0)
-            self.assertRegex(out, r'(?s)^.*pub +2048/RSA 3b132d4dbbae5d31 2016-01-03 \[SC\].*Paul Wouters.*sub +2048/RSA 39d749ae2942c932 2016-01-03 \[E\].*$')
+            self.assertRegex(out, r'(?s)^.*pub\s+RSA 2048.*\[SC\].*created 2016-01-03.*Paul Wouters.*sub\s+RSA 2048.*\[E\].*created 2016-01-03.*$')
             self.assertNotRegex(out, r'(?s)^.*(\[INVALID\]|\[invalid\]).*$')
         finally:
             shutil.rmtree(kdir, ignore_errors=True)
@@ -5808,11 +5829,11 @@ class Misc(unittest.TestCase):
         # List keys
         ret, out, _ = run_proc(RNPK, ['--homedir', RNPDIR2, '--notty', '--list-keys'])
         self.assertEqual(ret, 0)
-        self.assertRegex(out, r'(?s)^.*pub.*2015-02-0.*EXPIRED 2017.*sub.*2015-02-0.* \[EXPIRED 2017.*$')
+        self.assertRegex(out, r'(?s)^.*pub.*created 2015-02-0.*expired 2017.*sub.*created 2015-02-0.*expired 2017.*$')
         self.assertNotRegex(out, r'(?s)^.*\[INVALID\].*$')
         ret, out, _ = run_proc(RNPK, ['--homedir', RNPDIR2, '--notty', '--current-time', '2015-02-04', '--list-keys'])
         self.assertEqual(ret, 0)
-        self.assertRegex(out, r'(?s)^.*pub.*2015-02-0.*EXPIRES 2017.*sub.*2015-02-0.*EXPIRES 2017.*$')
+        self.assertRegex(out, r'(?s)^.*pub.*created 2015-02-0.*expires 2017.*sub.*created 2015-02-0.*expires 2017.*$')
         # Create workfile
         src, sig, enc = reg_workfiles('cleartext', '.txt', '.txt.sig', '.txt.enc')
         with open(src, 'w+') as f:
@@ -5857,9 +5878,9 @@ class Misc(unittest.TestCase):
         ret, out, _ = run_proc(RNPK, ['--homedir', RNPDIR2, '--notty', '--list-keys', '--userid',
                                       'key-late'])
         self.assertEqual(ret, 0, 'failed to list keys')
-        match = re.search(r'([0-9a-f]{40,64})\s*\nuid\s+key-late', out)
+        match = re.search(r'fingerprint\s+([0-9a-f ]{39,})\s*\n\s+uid\s+key-late', out)
         self.assertTrue(match, 'failed to find the late key fingerprint')
-        late_fpr = match.group(1)
+        late_fpr = match.group(1).replace(' ', '')
 
         src, sig, enc = reg_workfiles('addsig', '.txt', '.txt.sig', '.txt.pgp')
         with open(src, 'w+') as f:
@@ -7355,7 +7376,7 @@ class Encryption(unittest.TestCase):
         # Check listing
         ret, out, _ = run_proc(RNPK, ['--homedir', RNPDIR2, '--list-keys'])
         self.assertEqual(ret, 0)
-        self.assertRegex(out, r'(?s)2 keys found.*pub.*256/SM2.*3a143c1695ae14c9.*sm2\-key.*sub.*256/SM2.*75ca025d13c1c512.*')
+        self.assertRegex(out, r'(?s)2 keys found.*pub\s+SM2 256.*3a14 3c16 95ae 14c9.*sm2\-key.*sub\s+SM2 256.*75ca 025d 13c1 c512.*')
         # Validate signature
         ret, _, err = run_proc(RNP, ['--homedir', RNPDIR2, '-v', data_path('test_messages/message.txt.signed-sm2')])
         self.assertEqual(ret, 0)
@@ -7366,7 +7387,7 @@ class Encryption(unittest.TestCase):
         # Check listing
         ret, out, _ = run_proc(RNPK, ['--homedir', RNPDIR2, '--list-keys', '--secret'])
         self.assertEqual(ret, 0)
-        self.assertRegex(out, r'(?s)2 keys found.*sec.*256/SM2.*3a143c1695ae14c9.*sm2\-key.*ssb.*256/SM2.*75ca025d13c1c512.*')
+        self.assertRegex(out, r'(?s)2 keys found.*sec\s+SM2 256.*3a14 3c16 95ae 14c9.*sm2\-key.*ssb\s+SM2 256.*75ca 025d 13c1 c512.*')
         # Decrypt encrypted file
         ret, out, _ = run_proc(RNP, ['--homedir', RNPDIR2, '--password', PASSWORD, '-d', data_path('test_messages/message.txt.enc-sm2')])
         self.assertEqual(ret, 0)
@@ -7398,8 +7419,8 @@ class Encryption(unittest.TestCase):
             # Both the primary key and the subkey must be SM2 ones
             ret, out, _ = run_proc(RNPK, ['--homedir', rnpdir2, '--list-keys'])
             self.assertEqual(ret, 0, KEY_LIST_FAILED)
-            self.assertRegex(out, r'(?s)2 keys found.*pub.*256/SM2.*' + SM2_UID +
-                             r'.*sub.*256/SM2.*')
+            self.assertRegex(out, r'(?s)2 keys found.*pub\s+SM2 256.*' + SM2_UID +
+                             r'.*sub\s+SM2 256.*')
             # The SM2 key material is signed with the SM3 hash
             params = ['--homedir', rnpdir2, '--list-packets',
                       os.path.join(rnpdir2, PUBRING)]
@@ -10326,6 +10347,287 @@ class KeyringAudit(unittest.TestCase):
         self.assertEqual(ret, 1, err)
         checks = [f['check'] for f in json.loads(out)['keys'][0]['findings']]
         self.assertEqual(checks, ['no_post_quantum_path'])
+
+
+class KeyListing(unittest.TestCase):
+    """ rnpkeys --list-keys output formats: pretty (default), gpg and json. """
+
+    KEYRING_1 = data_path(KEYRING_DIR_1)
+    KEYRING_2 = data_path(KEYRING_DIR_2)
+    KEYRING_5 = data_path(KEYRING_DIR_5)
+
+    def list_keys(self, keyring, extra=None):
+        params = ['--homedir', keyring, '--list-keys']
+        if extra:
+            params += extra
+        return run_proc(RNPK, params)
+
+    def test_list_keys_pretty_default(self):
+        ret, out, err = self.list_keys(self.KEYRING_2)
+        self.assertEqual(ret, 0, err)
+        self.assertTrue(out.startswith('1 key found\n\n'), out)
+        self.assertIn('pub  RSA 888  [ESCA]  created 2001-11-08', out)
+        self.assertIn('fingerprint  c80a a54a a5c6 ac73 a373 6871 34ab e4bd', out)
+        self.assertIn('uid          pgp2.6.3-test-key', out)
+        # The default listing prints neither the short key ID nor ungrouped
+        # fingerprints, and no deprecated usage labels.
+        self.assertNotIn('dc70c124a50283f1', out)
+        self.assertNotIn('c80aa54aa5c6ac73a373687134abe4bd', out)
+        self.assertNotIn('Encrypt-Only', out)
+        self.assertIsNone(re.search(r'[0-9a-f]{16}', out), out)
+
+        # --list-keys=pretty and the -l alias produce the same output.
+        _, pretty, _ = run_proc(RNPK, ['--homedir', self.KEYRING_2,
+                                       '--list-keys=pretty'])
+        self.assertEqual(pretty, out)
+        _, short, _ = run_proc(RNPK, ['--homedir', self.KEYRING_2, '-l'])
+        self.assertEqual(short, out)
+
+    def test_list_keys_pretty_keyring(self):
+        ret, out, err = self.list_keys(self.KEYRING_1)
+        self.assertEqual(ret, 0, err)
+        self.assertTrue(out.startswith('7 keys found\n\n'), out)
+        self.assertIn('pub  RSA 1024', out)
+        self.assertIn('pub  DSA 1024', out)
+        self.assertIn('sub  ElGamal 1024', out)
+        self.assertIn('sub  DSA 1024', out)
+        self.assertIn('[SC]', out)
+        self.assertIn('[E]', out)
+        self.assertIn('[S]', out)
+        self.assertIn('created 2017-07-20', out)
+        self.assertIn('expires 2083-05-11', out)
+        self.assertIn('expired 2017-11-20', out)
+        for uid in ('key0-uid0', 'key0-uid1', 'key0-uid2',
+                    'key1-uid0', 'key1-uid1', 'key1-uid2'):
+            self.assertIn('uid          ' + uid, out)
+        self.assertIn('fingerprint  be1c 4ab9 51f4 c2f6 b604 c7f8 2fca df05 ffa5 01bb', out)
+        self.assertIn('fingerprint  a3e9 4de6 1a8c b229 413d 348e 5450 5a93 6a4a 970e', out)
+        self.assertIsNone(re.search(r'[0-9a-f]{16}', out), out)
+
+        # Subkeys follow their primary key with the same alignment.
+        self.assertRegex(out, r'(?m)^sub  ElGamal 1024\s+\[E\]\s+created 2017-07-20$')
+
+        # --secret labels the keys as secret.
+        ret, out, err = self.list_keys(self.KEYRING_1, ['--secret'])
+        self.assertEqual(ret, 0, err)
+        self.assertRegex(out, r'(?m)^sec\s+RSA 1024\s+\[SC\]')
+        self.assertRegex(out, r'(?m)^ssb\s+ElGamal 1024\s+\[E\]')
+        self.assertNotRegex(out, r'(?m)^pub\s')
+
+    def test_list_keys_pretty_with_sigs(self):
+        ret, out, err = self.list_keys(self.KEYRING_2, ['--with-sigs'])
+        self.assertEqual(ret, 0, err)
+        self.assertIn('sig          dc70c124a50283f1  2001-11-08  pgp2.6.3-test-key', out)
+
+        ret, out, err = self.list_keys(self.KEYRING_1, ['--with-sigs'])
+        self.assertEqual(ret, 0, err)
+        self.assertRegex(out, r'(?m)^      sig\s+2fcadf05ffa501bb\s+2017-07-29\s+key1-uid0$')
+        self.assertRegex(out, r'(?m)^      sig\s+2fcadf05ffa501bb\s+2017-07-20\s+key1-uid0$')
+
+    def test_list_keys_pretty_filters(self):
+        ret, out, err = run_proc(RNPK, ['--homedir', self.KEYRING_1,
+                                        '--list-keys', '2fcadf05ffa501bb'])
+        self.assertEqual(ret, 0, err)
+        self.assertTrue(out.startswith('3 keys found\n\n'), out)
+        self.assertIn('be1c 4ab9 51f4 c2f6 b604 c7f8 2fca df05 ffa5 01bb', out)
+        self.assertNotIn('e95a 3cbf 583a a80a 2ccc 53aa 7bc6 709b 15c2 3a4a', out)
+        _, by_userid, _ = run_proc(RNPK, ['--homedir', self.KEYRING_1,
+                                          '--list-keys', '--userid', '2fcadf05ffa501bb'])
+        self.assertEqual(by_userid, out)
+
+        ret, out, _ = run_proc(RNPK, ['--homedir', self.KEYRING_1,
+                                      '--list-keys', '00000000'])
+        self.assertEqual(ret, 1)
+        self.assertEqual(out, 'Key(s) not found.\n')
+
+    def test_list_keys_gpg_legacy(self):
+        path = data_path('test_cli_rnpkeys') + os.sep
+        ret, out, err = run_proc(RNPK, ['--homedir', self.KEYRING_2,
+                                        '--list-keys=gpg'])
+        self.assertEqual(ret, 0, err)
+        compare_file(path + 'keyring_2_list_keys', out, 'gpg key listing failed')
+        ret, out, err = run_proc(RNPK, ['--homedir', self.KEYRING_2,
+                                        '--list-keys=gpg', '--with-sigs'])
+        self.assertEqual(ret, 0, err)
+        compare_file(path + 'keyring_2_list_sigs', out, 'gpg sig listing failed')
+
+    def test_list_keys_json_document(self):
+        ret, out, err = run_proc(RNPK, ['--homedir', self.KEYRING_1,
+                                        '--list-keys=json'])
+        self.assertEqual(ret, 0, err)
+        doc = json.loads(out)
+        self.assertEqual(doc['schema_version'], 1)
+        self.assertEqual(doc['summary'],
+                         {'keys': 7, 'primary_keys': 2, 'subkeys': 5})
+        self.assertEqual(len(doc['keys']), 2)
+        self.check_schema(doc)
+        # The JSON document is stable across runs.
+        ret2, out2, _ = run_proc(RNPK, ['--homedir', self.KEYRING_1,
+                                        '--list-keys=json'])
+        self.assertEqual(ret2, 0)
+        self.assertEqual(out, out2)
+
+        keys = {key['fingerprint']: key for key in doc['keys']}
+        key0 = keys['E95A3CBF583AA80A2CCC53AA7BC6709B15C23A4A']
+        self.assertEqual(key0['role'], 'primary')
+        self.assertEqual(key0['keyid'], '7BC6709B15C23A4A')
+        self.assertEqual(key0['version'], 4)
+        self.assertEqual(key0['algorithm'], 'RSA')
+        self.assertEqual(key0['bits'], 1024)
+        self.assertEqual(key0['creation'], 1500569820)
+        self.assertEqual(key0['expiration'], 0)
+        self.assertEqual(key0['key_flags'], 3)
+        self.assertTrue(key0['secret'])
+        self.assertEqual(key0['usage'], ['certify', 'sign'])
+        self.assertTrue(key0['valid'])
+        self.assertFalse(key0['expired'])
+        self.assertFalse(key0['revoked'])
+        self.assertEqual(key0['revokers'], [])
+        self.assertEqual([u['userid'] for u in key0['userids']],
+                         ['key0-uid0', 'key0-uid1', 'key0-uid2'])
+        self.assertEqual(len(key0['subkeys']), 3)
+        self.assertTrue(all(sub['role'] == 'subkey' for sub in key0['subkeys']))
+        self.assertEqual(key0['subkeys'][1]['algorithm'], 'DSA')
+        self.assertEqual(key0['subkeys'][1]['usage'], ['sign'])
+        self.assertTrue(key0['subkeys'][1]['expired'])
+        self.assertEqual(key0['subkeys'][1]['expiration'], 10627200)
+        self.assertEqual(key0['subkeys'][1]['creation'], 1500569851)
+        self.assertEqual(key0['subkeys'][0]['usage'], ['encrypt'])
+        self.assertEqual(key0['subkeys'][0]['expiration'], 0)
+
+        key1 = keys['BE1C4AB951F4C2F6B604C7F82FCADF05FFA501BB']
+        self.assertEqual(key1['keyid'], '2FCADF05FFA501BB')
+        self.assertEqual(key1['algorithm'], 'DSA')
+        self.assertEqual(key1['creation'], 1500569946)
+        self.assertEqual(key1['expiration'], 2076663808)
+        self.assertEqual(key1['usage'], ['certify', 'sign'])
+        self.assertEqual([u['userid'] for u in key1['userids']],
+                         ['key1-uid0', 'key1-uid2', 'key1-uid1'])
+        self.assertEqual(len(key1['subkeys']), 2)
+        self.assertEqual(key1['subkeys'][0]['algorithm'], 'ELGAMAL')
+        self.assertEqual(key1['subkeys'][0]['expiration'], 2076663808)
+        self.assertEqual(key1['subkeys'][0]['usage'], ['encrypt'])
+        self.assertEqual(key1['subkeys'][1]['expiration'], 0)
+        # Without --with-sigs no signatures are collected.
+        self.assertEqual(key1['signatures'], [])
+        self.assertEqual(key1['userids'][0]['signatures'], [])
+
+        # --json is equivalent to --list-keys=json.
+        ret, via_flag, err = run_proc(RNPK, ['--homedir', self.KEYRING_1,
+                                             '--list-keys', '--json'])
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(via_flag, out)
+
+    def test_list_keys_json_filters_and_modes(self):
+        ret, out, err = run_proc(RNPK, ['--homedir', self.KEYRING_1,
+                                        '--list-keys=json', '2fcadf05ffa501bb'])
+        self.assertEqual(ret, 0, err)
+        doc = json.loads(out)
+        self.assertEqual(doc['summary'], {'keys': 3, 'primary_keys': 1, 'subkeys': 2})
+        self.assertEqual(len(doc['keys']), 1)
+        self.assertEqual(doc['keys'][0]['keyid'], '2FCADF05FFA501BB')
+        self.assertEqual(len(doc['keys'][0]['subkeys']), 2)
+        _, by_userid, _ = run_proc(RNPK, ['--homedir', self.KEYRING_1,
+                                          '--list-keys=json', '--userid', '2fcadf05ffa501bb'])
+        self.assertEqual(by_userid, out)
+
+        # Secret listing carries the same structure with secret material.
+        ret, out, err = run_proc(RNPK, ['--homedir', self.KEYRING_1,
+                                        '--list-keys=json', '--secret'])
+        self.assertEqual(ret, 0, err)
+        doc = json.loads(out)
+        self.assertEqual(doc['summary'], {'keys': 7, 'primary_keys': 2, 'subkeys': 5})
+        for key in doc['keys']:
+            self.assertTrue(key['secret'])
+            for sub in key['subkeys']:
+                self.assertTrue(sub['secret'])
+        self.check_schema(doc)
+
+        # --with-sigs populates the signature arrays.
+        ret, out, err = run_proc(RNPK, ['--homedir', self.KEYRING_1,
+                                        '--list-keys=json', '--with-sigs'])
+        self.assertEqual(ret, 0, err)
+        doc = json.loads(out)
+        self.check_schema(doc)
+        key1 = {k['keyid']: k for k in doc['keys']}['2FCADF05FFA501BB']
+        self.assertEqual(len(key1['userids'][0]['signatures']), 1)
+        sig = key1['userids'][0]['signatures'][0]
+        self.assertEqual(sig['keyid'], '2FCADF05FFA501BB')
+        self.assertEqual(sig['status'], 'valid')
+        self.assertEqual(sig['creation'], 1501372449)
+        self.assertEqual(sig['signer_userid'], 'key1-uid0')
+        self.assertTrue(key1['subkeys'][0]['signatures'])
+        self.assertEqual(key1['subkeys'][0]['signatures'][0]['status'], 'valid')
+
+        # A filter with no match prints an empty document and exits 1.
+        ret, out, _ = run_proc(RNPK, ['--homedir', self.KEYRING_1,
+                                      '--list-keys=json', '00000000'])
+        self.assertEqual(ret, 1)
+        doc = json.loads(out)
+        self.assertEqual(doc['keys'], [])
+        self.assertEqual(doc['summary'], {'keys': 0, 'primary_keys': 0, 'subkeys': 0})
+        self.check_schema(doc)
+
+        # Multiple filters are rejected for JSON output.
+        ret, _, err = run_proc(RNPK, ['--homedir', self.KEYRING_1,
+                                      '--list-keys=json', 'key0', 'key1'])
+        self.assertEqual(ret, 1)
+        self.assertRegex(err, r'--list-keys=json accepts only a single key filter')
+
+        # An explicit format wins over --json.
+        ret, out, err = run_proc(RNPK, ['--homedir', self.KEYRING_2,
+                                        '--list-keys=pretty', '--json'])
+        self.assertEqual(ret, 0, err)
+        self.assertIn('pub  RSA 888', out)
+        ret, out, err = run_proc(RNPK, ['--homedir', self.KEYRING_2,
+                                        '--list-keys=gpg', '--json'])
+        self.assertEqual(ret, 0, err)
+        self.assertIn('pub   888/RSA', out)
+
+        # Invalid format names are rejected at parse time.
+        ret, _, err = run_proc(RNPK, ['--homedir', self.KEYRING_2,
+                                      '--list-keys=bogus'])
+        self.assertEqual(ret, 1)
+        self.assertRegex(err, r"invalid --list-keys format 'bogus'")
+
+    def test_list_keys_json_public_only(self):
+        keyfile = data_path('keyrings/2/pubring.gpg')
+        ret, out, err = run_proc(RNPK, ['--keyfile', keyfile, '--list-keys=json'])
+        self.assertEqual(ret, 0, err)
+        doc = json.loads(out)
+        self.check_schema(doc)
+        self.assertEqual(doc['summary'], {'keys': 1, 'primary_keys': 1, 'subkeys': 0})
+        key = doc['keys'][0]
+        self.assertEqual(key['fingerprint'], 'C80AA54AA5C6AC73A373687134ABE4BD')
+        self.assertEqual(key['keyid'], 'DC70C124A50283F1')
+        self.assertEqual(key['version'], 3)
+        self.assertEqual(key['creation'], 1005209227)
+        self.assertEqual(key['key_flags'], 47)
+        self.assertFalse(key['secret'])
+        self.assertEqual(key['bits'], 888)
+        self.assertEqual(key['usage'], ['certify', 'sign', 'encrypt', 'authenticate'])
+        self.assertEqual(key['userids'][0]['userid'], 'pgp2.6.3-test-key')
+        ret, pretty, err = run_proc(RNPK, ['--keyfile', keyfile, '--list-keys'])
+        self.assertEqual(ret, 0, err)
+        self.assertNotIn('ssb', pretty)
+
+    def check_schema(self, doc):
+        schema_path = os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                                   '..', '..', 'docs', 'key-listing-schema.json')
+        with open(schema_path) as f:
+            schema = json.load(f)
+        self.assertEqual(schema['properties']['schema_version']['const'], 1)
+        try:
+            import jsonschema
+            jsonschema.validate(doc, schema)
+        except ImportError:
+            self.assertEqual(set(doc.keys()), {'schema_version', 'keys', 'summary'})
+            for key in doc['keys']:
+                self.assertTrue(set([
+                    'role', 'secret', 'fingerprint', 'keyid', 'version', 'algorithm',
+                    'creation', 'expiration', 'key_flags', 'usage', 'valid', 'expired',
+                    'revoked', 'revokers', 'userids', 'signatures',
+                    'subkeys']).issubset(key.keys()))
 
 
 class GpgTransientRetry(unittest.TestCase):

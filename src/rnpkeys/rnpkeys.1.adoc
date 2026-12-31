@@ -94,14 +94,35 @@ Displays a short help message. No options are expected.
 *-V*, *--version*::
 Displays version information. No options are expected.
 
-*-l*, *--list-keys*::
+*-l*, *--list-keys* [_FORMAT_]::
 List out keys and some brief information about each. +
 +
+_FORMAT_ selects the output format and must be attached to the option
+(for example *--list-keys=json*): *pretty* (default) prints aligned columns,
+grouped fingerprints and key usage flags, and does not print the short key ID;
+*gpg* prints the legacy GnuPG-like output; *json* prints a machine-readable
+JSON document described by `docs/key-listing-schema.json` and the Key listing
+chapter of the RNP documentation. +
++
+*--list-keys --json* is equivalent to *--list-keys=json* unless an explicit
+_FORMAT_ is given; an explicit _FORMAT_ takes precedence. +
++
+A key filter may be given as a positional argument or with *--userid*; when
+no key matches, *Key(s) not found.* is printed and the exit status is 1. With
+*--list-keys=json* an empty listing document is printed instead and the exit
+status is still 1. +
++
 Additional options:
+
+*--secret*:::
+List secret keys instead of public keys.
 
 *--with-sigs*:::
 Additionally display signatures of listed keys.
 
+*--json*:::
+Equivalent to *--list-keys=json* when *--list-keys* is given; see also the
+*KEYRING AUDIT* section.
 
 === KEYRING AUDIT
 
@@ -571,9 +592,9 @@ During the key import *rnpkeys* reports the number of the key it is about to pro
 names the last successfully processed key if the import stops in the middle of the input.
 
 *--json*::
-Print machine-readable JSON output. Currently used with *--audit*; see the
-*KEYRING AUDIT* section for the report contents and `docs/keyring-audit.adoc`
-for the schema.
+Print machine-readable JSON output. Used with *--audit* (see the
+*KEYRING AUDIT* section and `docs/keyring-audit.adoc`) and, as shorthand for
+*--list-keys=json*, with *--list-keys* (see `docs/key-listing.adoc`).
 
 ==== Option summary
 

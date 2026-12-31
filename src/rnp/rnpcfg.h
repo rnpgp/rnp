@@ -90,6 +90,7 @@
 #define CFG_FORCE "force"                 /* force command to succeed operation */
 #define CFG_SECRET "secret"               /* indicates operation on secret key */
 #define CFG_WITH_SIGS "with-sigs"         /* list keys with signatures */
+#define CFG_LIST_FORMAT "list-format"     /* rnpkeys --list-keys output format */
 #define CFG_REBUILD_CACHE "rebuild-cache" /* reparse and rewrite the keyring cache */
 #define CFG_JSON "json"                   /* list packets with JSON output */
 #define CFG_GRIPS "grips"                 /* dump grips when dumping key packets */

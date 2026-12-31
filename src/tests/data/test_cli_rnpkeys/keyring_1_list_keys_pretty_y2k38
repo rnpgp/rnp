@@ -1,0 +1,24 @@
+7 keys found
+
+pub  RSA 1024      [SC]  created 2017-07-20
+      fingerprint  e95a 3cbf 583a a80a 2ccc 53aa 7bc6 709b 15c2 3a4a
+      uid          key0-uid0
+      uid          key0-uid1
+      uid          key0-uid2
+sub  RSA 1024      [E]   created 2017-07-20
+      fingerprint  e332 b27c af47 42a1 1baa 677f 1ed6 3ee5 6fad c34d
+sub  DSA 1024      [S]   created 2017-07-20, expired 2017-11-20
+      fingerprint  c5b1 5209 940a 7816 a7af 3fb5 1d7e 8a53 93c9 97a8
+sub  RSA 1024      [E]   created 2017-07-20
+      fingerprint  5cd4 6d2a 0bd0 b8cf e0b1 30ae 8a05 b89f ad5a ded1
+
+pub  DSA 1024      [SC]  created 2017-07-20, expires >=2038-01-19
+      fingerprint  be1c 4ab9 51f4 c2f6 b604 c7f8 2fca df05 ffa5 01bb
+      uid          key1-uid0
+      uid          key1-uid2
+      uid          key1-uid1
+sub  ElGamal 1024  [E]   created 2017-07-20, expires >=2038-01-19
+      fingerprint  a3e9 4de6 1a8c b229 413d 348e 5450 5a93 6a4a 970e
+sub  ElGamal 1024  [E]   created 2017-07-20
+      fingerprint  57f8 ed6e 5c19 7db6 3c60 ffaf 326e f111 425d 14a5
+
