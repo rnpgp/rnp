@@ -401,6 +401,12 @@ KeyStore::add_key(Key &srckey)
         if (defer_validation && !key.validated()) {
             continue;
         }
+        /* A validated key without designated revokers has no non-self revocation that
+         * the added key could authorize; skip the revoker scan to keep keyring loading
+         * linear for keyrings without designated revokers (issue #1360). */
+        if (key.validated() && !key.revoker_count()) {
+            continue;
+        }
         if (key.validate_desig_revokes(*this)) {
             key.revalidate(*this);
         }
