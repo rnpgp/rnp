@@ -230,6 +230,17 @@ def main():
             "matrix covers every registry row in canonical order (%d rows)" % len(expected_rows),
         )
 
+        # --- 3b. committed matrix freshness ---------------------------------
+        committed = os.path.join(
+            os.path.dirname(TOOLS), "docs", "algorithm-capability-matrix.md"
+        )
+        check(os.path.exists(committed), "committed capability matrix exists")
+        if os.path.exists(committed):
+            check(
+                read_file(m_report) == read_file(committed),
+                "committed capability matrix matches the generator output",
+            )
+
         # --- 4. CBOM determinism and naming ---------------------------------
         cbom_dir = os.path.join(work, "cbom1")
         cbom_dir2 = os.path.join(work, "cbom2")
