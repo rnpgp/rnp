@@ -335,6 +335,11 @@
   Covered by an in-tree PKCS#11 3.2 test module and
   `test_ffi_pkcs11_pqc_composite` in CI. (#2813)
 
+* Build Windows installers in CI (`.github/workflows/windows-installer.yml`):
+  CPack produces an NSIS `.exe` and a WiX `.msi` from the static x64 MSVC
+  build, installing the `rnp`, `rnpkeys` and `rnpsop` command-line tools and
+  the librnp libraries and headers into `C:\Program Files\rnp`. (#1405)
+
 #### General
 
 * Add a standalone installed-library API test project in `src/tests/installed/`
