@@ -1,0 +1,215 @@
+= Key listing
+
+:toc:
+
+== Overview
+
+`rnpkeys --list-keys` lists the keys in the keyring. The output format is
+selected with an optional value on `--list-keys`:
+
+[cols="1,3",options="header"]
+|===
+| Format | Description
+
+| `pretty` (default)
+| Human-readable output with aligned columns, grouped fingerprints, key usage
+  flags and expiration dates.
+
+| `gpg`
+| GnuPG-like legacy output (`pub`, `sub`, `sec`, `ssb` lines with the key ID
+  on the header line and the ungrouped fingerprint on the following line). This
+  is the output `rnpkeys --list-keys` produced before the `pretty` format was
+  introduced; it is kept for scripts and for comparison with GnuPG.
+
+| `json`
+| Machine-readable JSON document documented by
+  `docs/key-listing-schema.json` (`schema_version` 1).
+|===
+
+`--json` is accepted as a shorthand for `--list-keys=json` when `--list-keys`
+is given without an explicit format. An explicit format on `--list-keys`
+takes precedence over `--json`.
+
+[source,console]
+----
+rnpkeys --list-keys
+rnpkeys --list-keys=pretty
+rnpkeys --list-keys=gpg
+rnpkeys --list-keys=json
+rnpkeys --list-keys --json
+----
+
+A key filter may be given as a positional argument or with `--userid`: a User
+ID, part of a User ID, a key ID or a key fingerprint, as described in
+*rnpkeys(1)*. Filters are matched exactly as for the `gpg` format. A filter
+that matches no key prints `Key(s) not found.` and exits with status 1; with
+`--list-keys=json` an empty listing document is printed instead and the exit
+status is still 1.
+
+`--secret` lists secret keys instead of public keys. `--with-sigs` adds
+self-signatures, subkey bindings and User ID certifications to the text
+formats and populates the `signatures` arrays of the JSON document.
+
+`--list-keys=json` accepts a single key filter; multiple positional filters
+are rejected.
+
+== Pretty output
+
+The default `pretty` format prints one block per primary key followed by its
+subkeys. Key usage is shown as the OpenPGP key flags enclosed in brackets:
+`E` encrypt, `S` sign, `C` certify and `A` authenticate. A key that is neither
+valid, expired nor revoked shows `[INVALID]` in place of the usage flags.
+Fingerprints and designated revokers are printed in lower case, grouped in
+four-character words. The short key ID is not shown; use `--list-keys=json` or
+`--list-keys=gpg` when a machine needs it.
+
+----
+2 keys found
+
+pub  ECDSA 256 (NIST P-256)  [SC]  created 2017-11-22
+      fingerprint  b6b5 e497 a177 551e cb88 6220 0e33 fd46 ff10 f19c
+      uid          test0
+sub  ECDH 256 (NIST P-256)   [E]   created 2017-11-22
+      fingerprint  481e 6a41 b10e cd71 a477 db02 0741 31bc 8d16 c5c9
+----
+
+Expired keys show `, expired <date>` instead of `, expires <date>`, revoked
+keys append `, revoked`, and elliptic-curve keys show the curve in parentheses
+after the size (`ECDSA 256 (NIST P-256)`). User IDs and signatures keep the
+`[REVOKED]` and `[INVALID]` status markers, and signature status suffixes are
+`[expired]`, `[invalid]` and `[unverified]`.
+
+== Legacy GnuPG-like output
+
+`--list-keys=gpg` reproduces the historical `rnpkeys --list-keys` output:
+
+----
+2 keys found
+
+pub   256/ECDSA 0e33fd46ff10f19c 2017-11-22 [SC]
+      b6b5e497a177551ecb8862200e33fd46ff10f19c
+uid           test0
+sub   256/ECDH 074131bc8d16c5c9 2017-11-22 [E]
+      481e6a41b10ecd71a477db02074131bc8d16c5c9
+----
+
+== JSON output
+
+The JSON document has the following shape (full schema:
+`key-listing-schema.json`):
+
+[source,json]
+----
+{
+  "schema_version": 1,
+  "keys": [
+    {
+      "role": "primary",
+      "secret": true,
+      "fingerprint": "B6B5E497A177551ECB8862200E33FD46FF10F19C",
+      "keyid": "0E33FD46FF10F19C",
+      "version": 4,
+      "algorithm": "ECDSA",
+      "bits": 256,
+      "curve": "NIST P-256",
+      "creation": 1511313500,
+      "expiration": 0,
+      "key_flags": 3,
+      "usage": ["certify", "sign"],
+      "valid": true,
+      "expired": false,
+      "revoked": false,
+      "revokers": [],
+      "userids": [
+        {
+          "userid": "test0",
+          "primary": false,
+          "valid": true,
+          "revoked": false,
+          "signatures": []
+        }
+      ],
+      "signatures": [],
+      "subkeys": [
+        {
+          "role": "subkey",
+          "secret": true,
+          "fingerprint": "481E6A41B10ECD71A477DB02074131BC8D16C5C9",
+          "keyid": "074131BC8D16C5C9",
+          "version": 4,
+          "algorithm": "ECDH",
+          "bits": 256,
+          "curve": "NIST P-256",
+          "creation": 1511313500,
+          "expiration": 0,
+          "key_flags": 12,
+          "usage": ["encrypt"],
+          "valid": true,
+          "expired": false,
+          "revoked": false,
+          "revokers": [],
+          "userids": [],
+          "signatures": [],
+          "subkeys": []
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "keys": 2,
+    "primary_keys": 1,
+    "subkeys": 1
+  }
+}
+----
+
+Fields:
+
+* `schema_version`: integer, currently `1`.
+* `keys`: array of top-level key entries in listing order. A primary key's
+  subkeys are nested in its `subkeys` array; an orphan subkey whose primary
+  key is not in the keyring appears as a top-level entry with `role`
+  `subkey`.
+  * `role`: `primary` or `subkey`.
+  * `secret`: whether secret key material is available for the key.
+  * `fingerprint`, `keyid`: upper-case hex strings.
+  * `version`: key packet version.
+  * `algorithm`: canonical RNP algorithm name (for example `RSA`, `ECDSA`,
+    `EDDSA`, `ELGAMAL`).
+  * `bits`: key size in bits, omitted when unavailable.
+  * `curve`: curve name, omitted for non-elliptic-curve keys.
+  * `creation`, `expiration`: Unix timestamp and expiration in seconds after
+    creation (`0` means no expiration).
+  * `key_flags`: key flags value from the self-signature or binding.
+  * `usage`: allowed usages from `certify`, `sign`, `encrypt`,
+    `authenticate`, in that order.
+  * `valid`, `expired`, `revoked`: key state flags.
+  * `revocation_reason`: revocation reason text, present only when the key is
+    revoked with a reason.
+  * `revokers`: array of designated revoker fingerprints.
+  * `userids`: array of objects with `userid`, `primary`, `valid`, `revoked`
+    and `signatures`.
+  * `signatures`: array of direct-key or subkey binding signatures; populated
+    only when `--with-sigs` is given.
+  * `subkeys`: array of subkey objects with the same fields.
+* `summary`: `keys` (total entries including subkeys), `primary_keys` and
+  `subkeys`.
+
+Each signature object has `keyid` (may be empty when the signature carries no
+issuer key ID), `fingerprint` (when an issuer fingerprint subpacket is
+present), `signer_userid` (when the signer key is in the keyring), `creation`
+(Unix timestamp) and `status` (`valid`, `expired`, `invalid` or
+`unverified`).
+
+== Exit status
+
+[cols="1,3",options="header"]
+|===
+| Status | Meaning
+
+| `0`
+| At least one matching key was listed.
+
+| `1`
+| No key matched the filter, or the command line could not be processed.
+|===

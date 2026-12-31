@@ -56,6 +56,7 @@ add_executable(rnpkeys
   main.cpp
   ../rnp/rnpcfg.cpp
   ../rnp/fficli.cpp
+  ../rnp/key_listing.cpp
 )
 
 if(BUILD_SHARED_LIBS)

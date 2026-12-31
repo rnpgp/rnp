@@ -43,8 +43,8 @@ Allow usage of a weak hash algorithm.
 *--allow-sha1-key-sigs*:::
 Allow usage of a SHA-1 key signatures.
 
-*-l*, *--list-keys*:::
-List keys in the keyrings.
+*-l*, *--list-keys* [format]:::
+List keys in the keyrings (format: pretty, gpg or json; default pretty).
 
 *--secret*:::
 List or export secret keys instead of public ones.
@@ -170,7 +170,7 @@ Do not write anything to the TTY.
 Print additional information about the ongoing operation.
 
 *--json*:::
-Print machine-readable JSON output (with --audit).
+Print machine-readable JSON output (with --audit or --list-keys).
 
 *--current-time* time:::
 Override system's time.

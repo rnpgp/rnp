@@ -36,6 +36,7 @@
 #include <ctype.h>
 #include "cli/cli_options.h"
 #include "rnpkeys.h"
+#include "../rnp/key_listing.h"
 #include "defaults.h"
 #include "str-utils.h"
 #include <set>
@@ -50,20 +51,38 @@ print_keys_info(cli_rnp_t *rnp, FILE *fp, const char *filter)
     bool psigs = rnp->cfg().get_bool(CFG_WITH_SIGS);
     int  flags = CLI_SEARCH_SUBKEYS_AFTER | (psecret ? CLI_SEARCH_SECRET : 0);
     std::vector<rnp_key_handle_t> keys;
+    rnp::listing::Format          format =
+      rnp::listing::format_from_name(rnp->cfg().get_str(CFG_LIST_FORMAT));
 
     if (!rnp->keys_matching(keys, filter ? filter : "", flags)) {
-        fprintf(fp, "Key(s) not found.\n");
+        clear_key_handles(keys);
+        if (format == rnp::listing::Format::Json) {
+            std::vector<rnp::listing::Entry> empty;
+            std::string                      out = rnp::listing::render_json(empty);
+            (void) fwrite(out.data(), 1, out.size(), fp);
+        } else {
+            fprintf(fp, "Key(s) not found.\n");
+        }
         return false;
     }
-    const char *plural = keys.size() == 1 ? "" : "s";
-    fprintf(fp, "%d key%s found\n", (int) keys.size(), plural);
-    for (auto key : keys) {
-        cli_rnp_print_key_info(fp, rnp->ffi, key, psecret, psigs);
+    size_t                           count = keys.size();
+    std::vector<rnp::listing::Entry> entries =
+      rnp::listing::build_entries(rnp->ffi, keys, psigs);
+    clear_key_handles(keys);
+
+    if (format == rnp::listing::Format::Json) {
+        std::string out = rnp::listing::render_json(entries);
+        (void) fwrite(out.data(), 1, out.size(), fp);
+        return true;
     }
 
+    const char *plural = count == 1 ? "" : "s";
+    fprintf(fp, "%zu key%s found\n", count, plural);
+    std::string out = format == rnp::listing::Format::Gpg ?
+                        rnp::listing::render_gpg(entries, psecret) :
+                        rnp::listing::render_pretty(entries, psecret);
+    (void) fwrite(out.data(), 1, out.size(), fp);
     fprintf(fp, "\n");
-    /* clean up */
-    clear_key_handles(keys);
     return true;
 }
 

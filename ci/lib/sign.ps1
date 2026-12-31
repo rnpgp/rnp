@@ -58,7 +58,7 @@ function Invoke-PgpSign([string]$Path) {
 
         # Signing keys as rnp sees them at the release gate date (if set):
         # rnpkeys reports a key that expired or was revoked by then as such.
-        $listArgs = @('--list-keys', '--secret')
+        $listArgs = @('--list-keys=gpg', '--secret')
         if ([int]$env:RNP_PGP_MIN_DAYS -gt 0) {
             $listArgs += @('--current-time', (Get-Date).AddDays([int]$env:RNP_PGP_MIN_DAYS).ToString('yyyy-MM-dd'))
         }

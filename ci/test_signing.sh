@@ -38,7 +38,7 @@ password="signing-test"
 echo "=== generating a throwaway dual key ==="
 printf '26\n' | "$RNPKEYS_CLI" --homedir "$(win "$keyhome")" --generate-key --expert \
     --userid "rnp signing test <signing-test@localhost>" --password "$password" --notty > /dev/null
-fpr="$("$RNPKEYS_CLI" --homedir "$(win "$keyhome")" --list-keys --secret --notty \
+fpr="$("$RNPKEYS_CLI" --homedir "$(win "$keyhome")" --list-keys=gpg --secret --notty \
     | awk '/^sec[[:space:]]/ { getline; gsub(/[[:space:]]/, "", $0); print tolower($0); exit }')"
 if [[ ! "$fpr" =~ ^[0-9a-f]+$ ]]; then
     echo "FAIL: could not read the fingerprint of the generated key" >&2
@@ -49,7 +49,7 @@ printf '22\n' | "$RNPKEYS_CLI" --homedir "$(win "$keyhome")" --edit-key "$fpr" -
 keyfile="$work/key.asc"
 "$RNPKEYS_CLI" --homedir "$(win "$keyhome")" --export-key --secret --output "$(win "$keyfile")" \
     --password "$password" --overwrite --notty "$fpr" > /dev/null
-"$RNPKEYS_CLI" --homedir "$(win "$keyhome")" --list-keys --secret --notty
+"$RNPKEYS_CLI" --homedir "$(win "$keyhome")" --list-keys=gpg --secret --notty
 
 payload="$work/payload.txt"
 echo "rnp release signing test payload" > "$payload"

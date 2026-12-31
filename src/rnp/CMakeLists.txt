@@ -52,6 +52,7 @@ add_executable(rnp
   rnp.cpp
   ../cli/cli_options.cpp
   fficli.cpp
+  key_listing.cpp
   rnpcfg.cpp
   ../rnpkeys/tui.cpp
 )

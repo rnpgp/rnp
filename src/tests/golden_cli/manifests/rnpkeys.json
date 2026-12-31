@@ -203,5 +203,35 @@
     "name": "debug_deprecated_quirk",
     "description": "Deprecated --debug option warns and is ignored",
     "argv": ["--list-keys", "--debug", "yes", "--homedir", "{HOME}"]
+  },
+  {
+    "name": "list_keys_json_empty",
+    "description": "JSON listing of an empty homedir prints an empty document and exits 1",
+    "argv": ["--homedir", "{HOME}", "--list-keys=json"]
+  },
+  {
+    "name": "list_keys_json_flag_empty",
+    "description": "Listing with --json selects the JSON format",
+    "argv": ["--homedir", "{HOME}", "--list-keys", "--json"]
+  },
+  {
+    "name": "list_keys_gpg_empty",
+    "description": "Legacy gpg listing of an empty homedir reports no keys and exits 1",
+    "argv": ["--homedir", "{HOME}", "--list-keys=gpg"]
+  },
+  {
+    "name": "list_keys_explicit_pretty_json_flag",
+    "description": "Explicit --list-keys=pretty wins over --json",
+    "argv": ["--homedir", "{HOME}", "--list-keys=pretty", "--json"]
+  },
+  {
+    "name": "list_keys_invalid_format",
+    "description": "Invalid --list-keys format is rejected",
+    "argv": ["--homedir", "{HOME}", "--list-keys=bogus"]
+  },
+  {
+    "name": "list_keys_json_multiple_filters",
+    "description": "JSON listing rejects multiple key filters",
+    "argv": ["--homedir", "{HOME}", "--list-keys=json", "a", "b"]
   }
 ]

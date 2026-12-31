@@ -322,6 +322,41 @@ TEST_F(rnp_tests, test_cli_option_parser_syntax)
      * rest of a short cluster. */
     keys_parse = parse(cli::App::Rnpkeys, {"-gfoo"}, rnp_parse_options());
     EXPECT_EQ(keys_parse.result.error, cli::ParseErrorKind::UnknownOption);
+
+    /* --list-keys takes an optional attached format; a detached or bare
+     * occurrence leaves the format unset and keeps following arguments as
+     * positionals (filters). */
+    keys_parse = parse(cli::App::Rnpkeys,
+                       {"--list-keys=json",
+                        "--list-keys=pretty",
+                        "--list-keys=gpg",
+                        "-l",
+                        "--list-keys",
+                        "alice"},
+                       rnp_parse_options());
+    ASSERT_TRUE(keys_parse.result.ok());
+    ASSERT_EQ(keys_parse.events.size(), 5);
+    EXPECT_TRUE(keys_parse.events[0].has_value);
+    EXPECT_EQ(keys_parse.events[0].value, "json");
+    EXPECT_TRUE(keys_parse.events[1].has_value);
+    EXPECT_EQ(keys_parse.events[1].value, "pretty");
+    EXPECT_TRUE(keys_parse.events[2].has_value);
+    EXPECT_EQ(keys_parse.events[2].value, "gpg");
+    EXPECT_FALSE(keys_parse.events[3].has_value);
+    EXPECT_FALSE(keys_parse.events[4].has_value);
+    for (const auto &event : keys_parse.events) {
+        EXPECT_EQ(event.id, cli::RNPKEYS_CMD_LIST_KEYS);
+    }
+    ASSERT_EQ(keys_parse.positionals.size(), 1);
+    EXPECT_EQ(keys_parse.positionals[0], "alice");
+
+    auto bad_keys_format =
+      parse(cli::App::Rnpkeys, {"--list-keys=bogus"}, rnp_parse_options());
+    EXPECT_EQ(bad_keys_format.result.error, cli::ParseErrorKind::InvalidValue);
+    EXPECT_NE(bad_keys_format.result.message.find("invalid --list-keys format 'bogus'"),
+              std::string::npos)
+      << bad_keys_format.result.message;
+    EXPECT_EQ(cli::map_parse_error(cli::App::Rnpkeys, bad_keys_format.result), 1);
 }
 
 TEST_F(rnp_tests, test_cli_option_parser_validation)

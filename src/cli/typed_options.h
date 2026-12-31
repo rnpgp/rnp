@@ -395,6 +395,7 @@ struct RnpkeysOptions {
     bool json = false;
     bool coredumps = false;
 
+    Optional<std::string> list_format;
     Optional<int>         numbits;
     Optional<int>         sub_numbits;
     Optional<int>         threshold;

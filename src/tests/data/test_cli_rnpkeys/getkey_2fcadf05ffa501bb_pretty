@@ -1,0 +1,12 @@
+3 keys found
+
+pub  DSA 1024      [SC]  created 2017-07-20, expires 2083-05-11
+      fingerprint  be1c 4ab9 51f4 c2f6 b604 c7f8 2fca df05 ffa5 01bb
+      uid          key1-uid0
+      uid          key1-uid2
+      uid          key1-uid1
+sub  ElGamal 1024  [E]   created 2017-07-20, expires 2083-05-11
+      fingerprint  a3e9 4de6 1a8c b229 413d 348e 5450 5a93 6a4a 970e
+sub  ElGamal 1024  [E]   created 2017-07-20
+      fingerprint  57f8 ed6e 5c19 7db6 3c60 ffaf 326e f111 425d 14a5
+

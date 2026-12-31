@@ -64,6 +64,7 @@
 #endif
 
 #include "fficli.h"
+#include "key_listing.h"
 #include "str-utils.h"
 #include "file-utils.h"
 #include "env-utils.h"
@@ -210,21 +211,6 @@ set_pass_fd(FILE **file, int passfd)
         return false;
     }
     return true;
-}
-
-static char *
-ptimestr(char *out, size_t out_size, time_t when)
-{
-    struct tm tm = {};
-    rnp_gmtime(when, tm);
-    /* Format the UTC date in the historical "%Y-%m-%d" form used by the CLI
-     * output and tests; the prefix marks timestamps beyond the 32-bit range. */
-    const int   year = tm.tm_year + 1900;
-    const int   month = tm.tm_mon + 1;
-    const int   mday = tm.tm_mday;
-    const char *prefix = rnp_y2k38_warning(when) ? ">=" : "";
-    snprintf(out, out_size, "%s%04d-%02d-%02d", prefix, year, month, mday);
-    return out;
 }
 
 static bool
@@ -1667,31 +1653,6 @@ json_obj_get_str(const nlohmann::ordered_json &obj, const char *key)
     return obj[key].get_ptr<const std::string *>()->c_str();
 }
 
-static char *
-cli_key_usage_str(rnp_key_handle_t key, char *buf)
-{
-    char *orig = buf;
-    bool  allow = false;
-
-    if (!rnp_key_allows_usage(key, "encrypt", &allow) && allow) {
-        *buf++ = 'E';
-    }
-    allow = false;
-    if (!rnp_key_allows_usage(key, "sign", &allow) && allow) {
-        *buf++ = 'S';
-    }
-    allow = false;
-    if (!rnp_key_allows_usage(key, "certify", &allow) && allow) {
-        *buf++ = 'C';
-    }
-    allow = false;
-    if (!rnp_key_allows_usage(key, "authenticate", &allow) && allow) {
-        *buf++ = 'A';
-    }
-    *buf = '\0';
-    return orig;
-}
-
 std::string
 cli_rnp_escape_string(const std::string &src)
 {
@@ -1822,210 +1783,10 @@ cli_rnp_unescape_for_regcomp(const std::string &src)
 }
 #endif
 
-/* Convert key algorithm constant to one displayed to the user */
-static const char *
-cli_rnp_normalize_key_alg(const char *alg)
-{
-    if (!strcmp(alg, RNP_ALGNAME_EDDSA)) {
-        return "EdDSA";
-    }
-    if (!strcmp(alg, RNP_ALGNAME_ELGAMAL)) {
-        return "ElGamal";
-    }
-    return alg;
-}
-
-static void
-cli_rnp_print_sig_info(FILE *fp, rnp_ffi_t ffi, rnp_signature_handle_t sig)
-{
-    uint32_t creation = 0;
-    (void) rnp_signature_get_creation(sig, &creation);
-
-    char *keyfp = NULL;
-    char *keyid = NULL;
-    (void) rnp_signature_get_key_fprint(sig, &keyfp);
-    (void) rnp_signature_get_keyid(sig, &keyid);
-
-    char *           signer_uid = NULL;
-    rnp_key_handle_t signer = NULL;
-    if (keyfp) {
-        /* Fingerprint lookup is faster */
-        (void) rnp_locate_key(ffi, "fingerprint", keyfp, &signer);
-    } else if (keyid) {
-        (void) rnp_locate_key(ffi, "keyid", keyid, &signer);
-    }
-    if (signer) {
-        /* signer primary uid */
-        (void) rnp_key_get_primary_uid(signer, &signer_uid);
-    }
-
-    /* signer key id */
-    fprintf(fp, "sig           %s ", keyid ? rnp::lowercase(keyid) : "[no key id]");
-    /* signature creation time */
-    char buf[64] = {0};
-    fprintf(fp, "%s", ptimestr(buf, sizeof(buf), creation));
-    /* signer's userid */
-    fprintf(fp, " %s", signer_uid ? signer_uid : "[unknown]");
-    /* signature validity */
-    const char * valmsg = NULL;
-    rnp_result_t validity = rnp_signature_is_valid(sig, 0);
-    switch (validity) {
-    case RNP_SUCCESS:
-        valmsg = "";
-        break;
-    case RNP_ERROR_SIGNATURE_EXPIRED:
-        valmsg = " [expired]";
-        break;
-    case RNP_ERROR_SIGNATURE_INVALID:
-        valmsg = " [invalid]";
-        break;
-    default:
-        valmsg = " [unverified]";
-    }
-    fprintf(fp, "%s\n", valmsg);
-
-    (void) rnp_key_handle_destroy(signer);
-    rnp_buffer_destroy(keyid);
-    rnp_buffer_destroy(keyfp);
-    rnp_buffer_destroy(signer_uid);
-}
-
 void
 cli_rnp_print_key_info(FILE *fp, rnp_ffi_t ffi, rnp_key_handle_t key, bool psecret, bool psigs)
 {
-    char        buf[64] = {0};
-    const char *header = NULL;
-    bool        secret = false;
-    bool        primary = false;
-
-    /* header */
-    if (rnp_key_have_secret(key, &secret) || rnp_key_is_primary(key, &primary)) {
-        fprintf(fp, "Key error.\n");
-        return;
-    }
-
-    if (psecret && secret) {
-        header = primary ? "sec" : "ssb";
-    } else {
-        header = primary ? "pub" : "sub";
-    }
-    if (primary) {
-        fprintf(fp, "\n");
-    }
-    fprintf(fp, "%s   ", header);
-
-    /* key bits */
-    uint32_t bits = 0;
-    rnp_key_get_bits(key, &bits);
-    fprintf(fp, "%d/", (int) bits);
-    /* key algorithm */
-    char *alg = NULL;
-    (void) rnp_key_get_alg(key, &alg);
-    fprintf(fp, "%s", cli_rnp_normalize_key_alg(alg));
-    fprintf(fp, " ");
-    /* key id */
-    char *keyid = NULL;
-    (void) rnp_key_get_keyid(key, &keyid);
-    fprintf(fp, "%s", rnp::lowercase(keyid));
-    /* key creation time */
-    uint32_t create = 0;
-    (void) rnp_key_get_creation(key, &create);
-    fprintf(fp, " %s", ptimestr(buf, sizeof(buf), create));
-    /* key usage */
-    bool valid = false;
-    bool expired = false;
-    bool revoked = false;
-    (void) rnp_key_is_valid(key, &valid);
-    (void) rnp_key_is_expired(key, &expired);
-    (void) rnp_key_is_revoked(key, &revoked);
-    if (valid || expired || revoked) {
-        fprintf(fp, " [%s]", cli_key_usage_str(key, buf));
-    } else {
-        fprintf(fp, " [INVALID]");
-    }
-    /* key expiration */
-    uint32_t expiry = 0;
-    (void) rnp_key_get_expiration(key, &expiry);
-    if (expiry) {
-        ptimestr(buf, sizeof(buf), create + expiry);
-        fprintf(fp, " [%s %s]", expired ? "EXPIRED" : "EXPIRES", buf);
-    }
-    /* key is revoked */
-    if (revoked) {
-        fprintf(fp, " [REVOKED]");
-    }
-    /* fingerprint */
-    char *keyfp = NULL;
-    (void) rnp_key_get_fprint(key, &keyfp);
-    fprintf(fp, "\n      %s\n", rnp::lowercase(keyfp));
-    /* designated revokers */
-    size_t revoker_count = 0;
-    (void) rnp_key_get_revoker_count(key, &revoker_count);
-    for (size_t i = 0; i < revoker_count; i++) {
-        char *revoker = NULL;
-        if (!rnp_key_get_revoker_at(key, i, &revoker) && revoker) {
-            fprintf(fp, "revoker       %s\n", rnp::lowercase(revoker));
-            rnp_buffer_destroy(revoker);
-        }
-    }
-    /* direct-key or binding signatures */
-    if (psigs) {
-        size_t sigs = 0;
-        (void) rnp_key_get_signature_count(key, &sigs);
-        for (size_t i = 0; i < sigs; i++) {
-            rnp_signature_handle_t sig = NULL;
-            (void) rnp_key_get_signature_at(key, i, &sig);
-            if (!sig) {
-                continue;
-            }
-            cli_rnp_print_sig_info(fp, ffi, sig);
-            rnp_signature_handle_destroy(sig);
-        }
-    }
-    /* user ids */
-    size_t uids = 0;
-    (void) rnp_key_get_uid_count(key, &uids);
-    for (size_t i = 0; i < uids; i++) {
-        rnp_uid_handle_t uid = NULL;
-
-        if (rnp_key_get_uid_handle_at(key, i, &uid)) {
-            continue;
-        }
-        bool  revoked = false;
-        bool  valid = false;
-        char *uid_str = NULL;
-        (void) rnp_uid_is_revoked(uid, &revoked);
-        (void) rnp_uid_is_valid(uid, &valid);
-        (void) rnp_key_get_uid_at(key, i, &uid_str);
-
-        /* userid itself with revocation status */
-        fprintf(fp, "uid           %s", cli_rnp_escape_string(uid_str).c_str());
-        fprintf(fp, "%s\n", revoked ? " [REVOKED]" : valid ? "" : " [INVALID]");
-        rnp_buffer_destroy(uid_str);
-
-        /* print signatures only if requested */
-        if (!psigs) {
-            (void) rnp_uid_handle_destroy(uid);
-            continue;
-        }
-
-        size_t sigs = 0;
-        (void) rnp_uid_get_signature_count(uid, &sigs);
-        for (size_t j = 0; j < sigs; j++) {
-            rnp_signature_handle_t sig = NULL;
-            (void) rnp_uid_get_signature_at(uid, j, &sig);
-            if (!sig) {
-                continue;
-            }
-            cli_rnp_print_sig_info(fp, ffi, sig);
-            rnp_signature_handle_destroy(sig);
-        }
-        (void) rnp_uid_handle_destroy(uid);
-    }
-
-    rnp_buffer_destroy(alg);
-    rnp_buffer_destroy(keyid);
-    rnp_buffer_destroy(keyfp);
+    rnp::listing::print_key_info(fp, ffi, key, psecret, psigs);
 }
 
 bool
@@ -4556,7 +4317,7 @@ cli_rnp_print_sig_key_info(FILE *resfp, rnp_signature_handle_t sig)
 
     fprintf(resfp,
             "using %s key %s\n",
-            cli_rnp_normalize_key_alg(alg),
+            rnp::listing::normalize_algorithm(alg),
             keyid ? keyid : "0000000000000000");
     rnp_buffer_destroy(keyid);
     rnp_buffer_destroy(alg);

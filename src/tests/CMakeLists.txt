@@ -94,6 +94,7 @@ set(RNP_TEST_SOURCES
   ../cli/cli_options.cpp
   ../rnp/rnpcfg.cpp
   ../rnp/fficli.cpp
+  ../rnp/key_listing.cpp
   ../rnp/rnp.cpp
   ../rnpkeys/audit.cpp
   ../rnpkeys/rnpkeys.cpp
@@ -110,6 +111,7 @@ set(RNP_TEST_SOURCES
   ../fuzzing/smartcard.cpp
   algorithm-registry.cpp
   audit.cpp
+  key-listing.cpp
   cipher.cpp
   cipher_cxx.cpp
   cli.cpp

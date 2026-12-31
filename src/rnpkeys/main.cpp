@@ -72,6 +72,9 @@ handle_keys_option(cli::RnpkeysOptions &opts, const cli::ParsedOption &parsed)
     case cli::RNPKEYS_CMD_VERSION:
         return set_keys_command(opts, cli::RnpkeysCommand::Version);
     case cli::RNPKEYS_CMD_LIST_KEYS:
+        if (parsed.has_value) {
+            opts.list_format = parsed.value;
+        }
         return set_keys_command(opts, cli::RnpkeysCommand::ListKeys);
     case cli::RNPKEYS_CMD_EXPORT_KEY:
         return set_keys_command(opts, cli::RnpkeysCommand::ExportKey);
@@ -375,6 +378,13 @@ rnpkeys_options_to_cfg(const cli::RnpkeysOptions &opts, rnp_cfg &cfg)
     if (opts.json) {
         cfg.set_bool(CFG_JSON, true);
     }
+    if (opts.list_format.present()) {
+        cfg.set_str(CFG_LIST_FORMAT, opts.list_format.value());
+    } else if (opts.json) {
+        cfg.set_str(CFG_LIST_FORMAT, "json");
+    } else {
+        cfg.set_str(CFG_LIST_FORMAT, "pretty");
+    }
     if (opts.coredumps) {
         cfg.set_bool(CFG_COREDUMPS, true);
     }
@@ -636,6 +646,16 @@ rnpkeys_main(int argc, char **argv)
                 }
             }
             parsed.positionals = std::move(remaining);
+        }
+    }
+
+    if (options.command == cli::RnpkeysCommand::ListKeys) {
+        std::string list_format = options.list_format.present() ?
+                                    options.list_format.value() :
+                                    (options.json ? "json" : "pretty");
+        if ((list_format == "json") && (parsed.positionals.size() > 1)) {
+            ERR_MSG("--list-keys=json accepts only a single key filter.");
+            return EXIT_FAILURE;
         }
     }
 
