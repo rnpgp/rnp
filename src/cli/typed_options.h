@@ -213,6 +213,7 @@ struct RnpOptions {
     bool armor = false;
     bool detach = false;
     bool text = false;
+    bool timestamp = false;
     bool allow_weak_hash = false;
     bool allow_sha1_key_sigs = false;
     bool permissive = false;

@@ -67,6 +67,9 @@ Produce detached signature.
 *--text*:::
 Use canonical text document signature (signature type 0x01).
 
+*--timestamp*:::
+Create a timestamp signature (type 0x40) over the input signature.
+
 *-u*, *--userid* uid:::
 Specify signing key(s) via uid/keyid/fingerprint.
 

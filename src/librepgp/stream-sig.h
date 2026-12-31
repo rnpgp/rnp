@@ -100,6 +100,33 @@ class Signature {
         return (type_ == PGP_SIG_BINARY) || (type_ == PGP_SIG_TEXT);
     };
 
+    /** @brief Whether the signature is a timestamp signature (type 0x40).
+     *
+     * RFC 9580, 5.2.1.14 only states that a timestamp signature "is only meaningful for
+     * the timestamp contained in it" and leaves the construction unspecified. RNP follows
+     * the timestamp-signature construction used by the existing fixture (the same construction as the
+     * test_stream_signatures/signature-timestamp.asc vector): a timestamp signature is
+     * hashed like a standalone signature -- no document data is hashed, only the
+     * signature header, its hashed subpacket area, and the signature trailer. The
+     * timestamped signature is carried in the hashed area (an Embedded Signature
+     * subpacket, type 32) and is therefore protected by the timestamp signature's hash.
+     * is_document() deliberately returns false for it so the document-specific v5
+     * trailer is not added during hashing and text canonicalization is not applied.
+     */
+    bool
+    is_timestamp() const
+    {
+        return type_ == PGP_SIG_TIMESTAMP;
+    };
+
+    /** @brief Whether the signature signs data (binary/text documents or a timestamp
+     *         signature) rather than key material, for security policy evaluation. */
+    bool
+    is_data_signature() const
+    {
+        return is_document() || is_timestamp();
+    };
+
     /** @brief Calculate the unique signature identifier by hashing signature's fields. */
     SigID get_id() const;
 

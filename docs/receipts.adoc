@@ -98,9 +98,9 @@ changes will increment `schema_version`.
 
 | `mode`
 | string
-| Operation mode. For `sign`: `attached`, `detached` or `cleartext`.
-For `encrypt`: `binary` or `text`. For `verify` and `decrypt`: `inline` or
-`detached`.
+| Operation mode. For `sign`: `attached`, `detached`, `cleartext` or
+`timestamp`. For `encrypt`: `binary` or `text`. For `verify` and `decrypt`:
+`inline`, `detached` or `timestamp`.
 
 | `status`
 | string

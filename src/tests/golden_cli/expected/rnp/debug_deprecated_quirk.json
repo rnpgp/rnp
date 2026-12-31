@@ -37,6 +37,7 @@
     "  -s, --sign                          Sign data. May be combined with encryption.",
     "    --detach                          Produce detached signature.",
     "    --text                            Use canonical text document signature (signature type 0x01).",
+    "    --timestamp                       Create a timestamp signature (type 0x40) over the input signature.",
     "    -u, --userid uid                  Specify signing key(s) via uid/keyid/fingerprint.",
     "    --hash alg                        Specify hash algorithm, used during signing.",
     "    --allow-weak-hash                 Allow usage of a weak hash algorithm.",

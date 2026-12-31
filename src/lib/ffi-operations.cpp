@@ -150,6 +150,7 @@ SignRequest::apply(rnp_ctx_t &ctx) const noexcept
     config.apply(ctx);
     ctx.clearsign = clearsign;
     ctx.detached = detached;
+    ctx.timestamp = timestamp;
 }
 
 rnp_result_t
@@ -159,10 +160,24 @@ SignRequest::prepare(rnp_ffi_t ffi, rnp_ctx_t &ctx)
     if (!config.halg) {
         config.halg = DEFAULT_PGP_HASH_ALG;
     }
+    if (timestamp) {
+        /* A timestamp signature hashes no document bytes: text canonicalization and the
+         * cleartext framework do not apply, and a target signature must be supplied. */
+        if (clearsign || config.sig_text) {
+            FFI_LOG(ffi,
+                    "Timestamp signatures cannot be combined with text or cleartext mode");
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+    }
     apply(ctx);
     ctx.external_signer.cb = ffi->external_signer_cb;
     ctx.external_signer.app_ctx = ffi->external_signer_ctx;
-    return resolve_signers(ffi, signers, config, ctx.signers);
+    rnp_result_t ret = resolve_signers(ffi, signers, config, ctx.signers);
+    if (!ret && timestamp && ctx.signers.empty()) {
+        FFI_LOG(ffi, "Timestamp signing requires at least one signer");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    return ret;
 }
 
 rnp_result_t
@@ -354,7 +369,10 @@ VerifyRequest::set_flags(rnp_ffi_t ffi, uint32_t flags)
 void
 VerifyRequest::apply(rnp_ctx_t &ctx) const
 {
-    ctx.detached = detached;
+    /* Timestamp signature verification has no detached source: the signature file is the
+     * complete input and only type 0x40 signatures are accepted. */
+    ctx.detached = detached || timestamp;
+    ctx.timestamp_only = timestamp;
     ctx.allow_unprotected = allow_unprotected;
     if (allow_unprotected) {
         /* Compile the allow_unprotected flag into an operation-scoped

@@ -1582,6 +1582,88 @@ cleartext_dst_write(pgp_dest_t *dst, const void *buf, size_t len)
     return RNP_SUCCESS;
 }
 
+/* Calculate the signature material of sig with the private side of key (or the configured
+ * external/token signer). The hash context must already be populated with everything the
+ * signature hashes before its hashed subpacket area; signature_calculate() finalizes it
+ * with the signature trailer. */
+static void
+signature_calculate_with_key(rnp_ctx_t &              ctx,
+                             pgp_password_provider_t *password_provider,
+                             rnp::Key &               key,
+                             pgp::pkt::Signature &    sig,
+                             rnp::Hash &              hash,
+                             const pgp_literal_hdr_t *hdr)
+{
+    if (key.external()) {
+        /* the private-key operation is delegated to the external signer callback */
+        signature_calculate_external(
+          sig, key.fp(), *key.material(), ctx.external_signer, hash, ctx.sec_ctx, hdr);
+        return;
+    }
+    if (key.is_on_token()) {
+        /* the private-key operation is delegated to the PC/SC smartcard driver */
+        rnp::smartcard::SignerContext token_ctx{&key, password_provider};
+        rnp_external_signer_t         token_signer;
+        token_signer.cb = rnp::smartcard::signer_cb;
+        token_signer.app_ctx = &token_ctx;
+        signature_calculate_external(
+          sig, key.fp(), *key.material(), token_signer, hash, ctx.sec_ctx, hdr);
+        return;
+    }
+    if (key.has_pkcs11()) {
+        /* the private-key operation is delegated to the PKCS#11 token */
+        rnp::pkcs11::SignerContext pkcs11_ctx{&key, password_provider};
+        rnp_external_signer_t      pkcs11_signer;
+        pkcs11_signer.cb = rnp::pkcs11::signer_cb;
+        pkcs11_signer.app_ctx = &pkcs11_ctx;
+        signature_calculate_external(
+          sig, key.fp(), *key.material(), pkcs11_signer, hash, ctx.sec_ctx, hdr);
+        return;
+    }
+#if defined(ENABLE_TPM)
+    if (key.has_tpm()) {
+        /* the private-key operation is delegated to the TPM */
+        rnp::tpm::SignerContext tpm_ctx{&key, password_provider};
+        rnp_external_signer_t   tpm_signer;
+        tpm_signer.cb = rnp::tpm::signer_cb;
+        tpm_signer.app_ctx = &tpm_ctx;
+        signature_calculate_external(
+          sig, key.fp(), *key.material(), tpm_signer, hash, ctx.sec_ctx, hdr);
+        return;
+    }
+#endif
+    /* decrypt the secret key if needed */
+    rnp::KeyLocker keylock(key);
+    if (key.encrypted() && password_provider && !key.unlock(*password_provider, PGP_OP_SIGN)) {
+        RNP_LOG("wrong secret key password");
+        throw rnp::rnp_exception(RNP_ERROR_BAD_PASSWORD);
+    }
+    signature_calculate(sig, *key.material(), hash, ctx.sec_ctx, hdr);
+}
+
+/* Common checks for a key used to create a signature. */
+static rnp_result_t
+check_signer_key(rnp::Key &key, rnp::SecurityContext &sec_ctx)
+{
+    if (!key.material() ||
+        (!key.is_secret() && !key.external() && !key.has_pkcs11() && !key.has_tpm())) {
+        RNP_LOG("secret key required for signing");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    if (key.is_on_token() && !key.external() &&
+        !rnp::smartcard::key_available(key, PGP_OP_SIGN)) {
+        RNP_LOG("signing key is stored on a hardware token");
+        return RNP_ERROR_KEY_ON_TOKEN;
+    }
+    /* validate signing key material if didn't before */
+    key.material()->validate(sec_ctx, false);
+    if (!key.material()->valid()) {
+        RNP_LOG("attempt to sign to the key with invalid material");
+        return RNP_ERROR_NO_SUITABLE_KEY;
+    }
+    return RNP_SUCCESS;
+}
+
 static void
 signed_fill_signature(pgp_dest_signed_param_t &param,
                       pgp::pkt::Signature &    sig,
@@ -1623,73 +1705,8 @@ signed_fill_signature(pgp_dest_signed_param_t &param,
 
     /* calculate the signature */
     auto hdr = param.has_lhdr ? &param.lhdr : NULL;
-    if (signer.key->external()) {
-        /* the private-key operation is delegated to the external signer callback */
-        signature_calculate_external(sig,
-                                     signer.key->fp(),
-                                     *signer.key->material(),
-                                     param.ctx->external_signer,
-                                     *listh->clone(),
-                                     param.ctx->sec_ctx,
-                                     hdr);
-        return;
-    }
-    if (signer.key->is_on_token()) {
-        /* the private-key operation is delegated to the PC/SC smartcard driver */
-        rnp::smartcard::SignerContext token_ctx{signer.key, param.password_provider};
-        rnp_external_signer_t         token_signer;
-        token_signer.cb = rnp::smartcard::signer_cb;
-        token_signer.app_ctx = &token_ctx;
-        signature_calculate_external(sig,
-                                     signer.key->fp(),
-                                     *signer.key->material(),
-                                     token_signer,
-                                     *listh->clone(),
-                                     param.ctx->sec_ctx,
-                                     hdr);
-        return;
-    }
-    if (signer.key->has_pkcs11()) {
-        /* the private-key operation is delegated to the PKCS#11 token */
-        rnp::pkcs11::SignerContext pkcs11_ctx{signer.key, param.password_provider};
-        rnp_external_signer_t      pkcs11_signer;
-        pkcs11_signer.cb = rnp::pkcs11::signer_cb;
-        pkcs11_signer.app_ctx = &pkcs11_ctx;
-        signature_calculate_external(sig,
-                                     signer.key->fp(),
-                                     *signer.key->material(),
-                                     pkcs11_signer,
-                                     *listh->clone(),
-                                     param.ctx->sec_ctx,
-                                     hdr);
-        return;
-    }
-#if defined(ENABLE_TPM)
-    if (signer.key->has_tpm()) {
-        /* the private-key operation is delegated to the TPM */
-        rnp::tpm::SignerContext tpm_ctx{signer.key, param.password_provider};
-        rnp_external_signer_t   tpm_signer;
-        tpm_signer.cb = rnp::tpm::signer_cb;
-        tpm_signer.app_ctx = &tpm_ctx;
-        signature_calculate_external(sig,
-                                     signer.key->fp(),
-                                     *signer.key->material(),
-                                     tpm_signer,
-                                     *listh->clone(),
-                                     param.ctx->sec_ctx,
-                                     hdr);
-        return;
-    }
-#endif
-    /* decrypt the secret key if needed */
-    rnp::KeyLocker keylock(*signer.key);
-    if (signer.key->encrypted() &&
-        !signer.key->unlock(*param.password_provider, PGP_OP_SIGN)) {
-        RNP_LOG("wrong secret key password");
-        throw rnp::rnp_exception(RNP_ERROR_BAD_PASSWORD);
-    }
-    signature_calculate(
-      sig, *signer.key->material(), *listh->clone(), param.ctx->sec_ctx, hdr);
+    signature_calculate_with_key(
+      *param.ctx, param.password_provider, *signer.key, sig, *listh->clone(), hdr);
 }
 
 static void
@@ -1907,21 +1924,8 @@ signed_add_signer(pgp_dest_signed_param_t &param,
 {
     pgp_dest_signer_info_t sinfo = {};
 
-    if (!signer.key->material() || (!signer.key->is_secret() && !signer.key->external() &&
-                                    !signer.key->has_pkcs11() && !signer.key->has_tpm())) {
-        RNP_LOG("secret key required for signing");
-        return RNP_ERROR_BAD_PARAMETERS;
-    }
-    if (signer.key->is_on_token() && !signer.key->external() &&
-        !rnp::smartcard::key_available(*signer.key, PGP_OP_SIGN)) {
-        RNP_LOG("signing key is stored on a hardware token");
-        return RNP_ERROR_KEY_ON_TOKEN;
-    }
-    /* validate signing key material if didn't before */
-    signer.key->material()->validate(param.ctx->sec_ctx, false);
-    if (!signer.key->material()->valid()) {
-        RNP_LOG("attempt to sign to the key with invalid material");
-        return RNP_ERROR_NO_SUITABLE_KEY;
+    if (rnp_result_t ret = check_signer_key(*signer.key, param.ctx->sec_ctx)) {
+        return ret;
     }
 
     /* copy fields */
@@ -2622,9 +2626,106 @@ process_stream_sequence(pgp_source_t &src,
     return RNP_SUCCESS;
 }
 
+/* Create timestamp signatures (type 0x40) over the single signature packet read from src.
+ *
+ * Construction (RFC 9580, 5.2.1.14 and 5.2.4 leave the
+ * timestamp signature hashing unspecified):
+ *  - the target signature packet body is embedded in the hashed subpacket area as an
+ *    Embedded Signature subpacket (type 32), marked critical so evaluators cannot ignore it;
+ *  - the timestamp signature is hashed like a standalone signature: no document data is
+ *    fed to the hash, only the signature header/hashed subpackets and the signature
+ *    trailer. Because the embedded signature is in the hashed area, it is cryptographically
+ *    covered by the timestamp signature, and any change to it invalidates the signature;
+ *  - the input stream is therefore the signature being timestamped, not document data.
+ * This matches the test_stream_signatures/signature-timestamp.asc vector. */
+static rnp_result_t
+rnp_timestamp_sign_src(rnp_ctx_t &ctx, pgp_source_t &src, pgp_dest_t &dst)
+{
+    pgp::pkt::Signatures targets;
+    rnp_result_t         ret = process_pgp_signatures(src, targets);
+    if (ret) {
+        RNP_LOG("failed to read the target signature for timestamp signing");
+        return ret;
+    }
+    if (targets.size() != 1) {
+        RNP_LOG("timestamp signature requires exactly one target signature, got %zu",
+                targets.size());
+        return RNP_ERROR_BAD_FORMAT;
+    }
+
+    std::unique_ptr<rnp::Dest> armor;
+    pgp_dest_t *               wdst = &dst;
+    if (ctx.armor) {
+        try {
+            armor.reset(new rnp::ArmoredDest(dst, PGP_ARMORED_SIGNATURE));
+        } catch (const rnp::rnp_exception &e) {
+            return e.code();
+        } catch (const std::bad_alloc &) {
+            return RNP_ERROR_OUT_OF_MEMORY;
+        }
+        wdst = &armor->dst();
+    }
+
+    for (auto &signer : ctx.signers) {
+        if (!signer.key) {
+            ret = RNP_ERROR_NO_SUITABLE_KEY;
+            break;
+        }
+        try {
+            ret = check_signer_key(*signer.key, ctx.sec_ctx);
+            if (ret) {
+                break;
+            }
+            pgp::pkt::Signature sig;
+            signer.key->sign_init(
+              ctx.sec_ctx.rng, sig, signer.halg, ctx.sec_ctx.time(), signer.key->version());
+            if (signer.sigcreate) {
+                sig.set_creation(signer.sigcreate);
+            }
+            sig.set_expiration(signer.sigexpire);
+            sig.set_type(PGP_SIG_TIMESTAMP);
+            /* The embedded target signature is hashed and critical: the timestamp
+             * signature notarizes these exact bytes. */
+            auto embsig = std::make_unique<pgp::pkt::sigsub::EmbeddedSignature>(true, true);
+            embsig->set_signature(targets.front());
+            sig.add_subpkt(std::move(embsig));
+            sig.fill_hashed_data();
+            /* Standalone hash: signature_init() adds the v6 salt (and the SM2 ZA), and
+             * signature_calculate() finishes with hashed_data and the signature trailer.
+             * No document bytes are hashed. */
+            auto hash = signature_init(signer.key->pkt(), sig);
+            signature_calculate_with_key(
+              ctx, &ctx.pass_provider, *signer.key, sig, *hash, nullptr);
+            sig.write(*wdst);
+            if (wdst->werr) {
+                ret = wdst->werr;
+                break;
+            }
+        } catch (const rnp::rnp_exception &e) {
+            ret = e.code();
+            break;
+        } catch (const std::exception &e) {
+            RNP_LOG("failed to create timestamp signature: %s", e.what()); // LCOV_EXCL_LINE
+            ret = RNP_ERROR_GENERIC;                                       // LCOV_EXCL_LINE
+            break;                                                         // LCOV_EXCL_LINE
+        }
+    }
+
+    if (armor) {
+        if (!ret) {
+            ret = armor->finish();
+        }
+        armor->close(ret != RNP_SUCCESS);
+    }
+    return ret;
+}
+
 rnp_result_t
 rnp_sign_src(rnp_ctx_t &ctx, pgp_source_t &src, pgp_dest_t &dst)
 {
+    if (ctx.timestamp) {
+        return rnp_timestamp_sign_src(ctx, src, dst);
+    }
     /* pipeline order:
        [armoring stream] - if armoring is enabled
        [compressing stream, partial writing stream] - compression is enabled, and not detached

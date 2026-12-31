@@ -347,9 +347,12 @@ struct SignConfig {
 
 /** Typed request for signing operations. */
 struct SignRequest {
-    SignConfig                          config;
-    bool                                clearsign{false};
-    bool                                detached{false};
+    SignConfig config;
+    bool       clearsign{false};
+    bool       detached{false};
+    /* timestamp signature mode (type 0x40, timestamp-signature construction): the input
+     * source holds the signature being timestamped, not data to sign. */
+    bool                                timestamp{false};
     std::list<rnp_op_sign_signature_st> signers;
 
     /** Validate and default the request in place and populate the engine
@@ -430,7 +433,10 @@ struct EncryptResult {
 
 /** Typed request for verification and decryption operations. */
 struct VerifyRequest {
-    bool                           detached{false};
+    bool detached{false};
+    /* self-contained timestamp signature verification (type 0x40): no detached source
+     * is read and only timestamp signatures are accepted. */
+    bool                           timestamp{false};
     bool                           ignore_sigs{false};
     bool                           require_all_sigs{false};
     bool                           allow_hidden{false};

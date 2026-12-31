@@ -2894,7 +2894,7 @@ output_extension(const rnp_cfg &cfg, Operation op)
     switch (op) {
     case Operation::EncryptOrSign: {
         bool armor = cfg.get_bool(CFG_ARMOR);
-        if (cfg.get_bool(CFG_DETACHED)) {
+        if (cfg.get_bool(CFG_DETACHED) || cfg.get_bool(CFG_TIMESTAMP)) {
             return armor ? EXT_ASC : EXT_SIG;
         }
         if (cfg.get_bool(CFG_CLEARTEXT)) {
@@ -3244,8 +3244,18 @@ cli_rnp_sign(const rnp_cfg &cfg,
     rnp_result_t  ret = RNP_ERROR_GENERIC;
     bool          cleartext = cfg.get_bool(CFG_CLEARTEXT);
     bool          detached = cfg.get_bool(CFG_DETACHED);
+    bool          timestamp = cfg.get_bool(CFG_TIMESTAMP);
 
-    if (cleartext) {
+    if (timestamp && (cleartext || cfg.get_bool(CFG_TEXT))) {
+        ERR_MSG("--timestamp cannot be combined with --clearsign or --text.");
+        return false;
+    }
+
+    if (timestamp) {
+        /* A timestamp signature notarizes the signature read from the input file; it
+         * always produces only the timestamp signature packet(s). */
+        ret = rnp_op_sign_timestamp_create(&op, rnp->ffi, input, output);
+    } else if (cleartext) {
         ret = rnp_op_sign_cleartext_create(&op, rnp->ffi, input, output);
     } else if (detached) {
         ret = rnp_op_sign_detached_create(&op, rnp->ffi, input, output);
@@ -3270,7 +3280,7 @@ cli_rnp_sign(const rnp_cfg &cfg,
         goto done;
     }
 
-    if (!cleartext && !detached) {
+    if (!cleartext && !detached && !timestamp) {
         if (cfg.has(CFG_SETFNAME)) {
             if (rnp_op_sign_set_file_name(op, cfg.get_str(CFG_SETFNAME).c_str())) {
                 goto done;
@@ -4473,6 +4483,35 @@ cli_rnp_inform_of_hidden_recipient(rnp_op_verify_t op)
     }
 }
 
+/* Whether timestamp verification rejected a signature because it is not a timestamp
+ * signature (type 0x40), as opposed to a malformed or invalid timestamp signature.
+ * Used to report the missing detached source for ordinary signatures. */
+static bool
+cli_rnp_timestamp_type_rejected(rnp_op_verify_t verify)
+{
+    size_t                    scount = 0;
+    rnp_op_verify_signature_t sig = NULL;
+    rnp_signature_handle_t    handle = NULL;
+    if (rnp_op_verify_get_signature_count(verify, &scount) || !scount ||
+        rnp_op_verify_get_signature_at(verify, 0, &sig) ||
+        rnp_op_verify_signature_get_handle(sig, &handle) || !handle) {
+        return false;
+    }
+    bool   rejected = false;
+    size_t errcount = 0;
+    if (!rnp_signature_error_count(handle, &errcount)) {
+        for (size_t i = 0; i < errcount; i++) {
+            rnp_result_t err = RNP_SUCCESS;
+            if (!rnp_signature_error_at(handle, i, &err) &&
+                (err == RNP_ERROR_SIG_NOT_TIMESTAMP)) {
+                rejected = true;
+            }
+        }
+    }
+    rnp_signature_handle_destroy(handle);
+    return rejected;
+}
+
 bool
 cli_rnp_process_file(cli_rnp_t *rnp)
 {
@@ -4508,12 +4547,13 @@ cli_rnp_process_file(cli_rnp_t *rnp)
     rnp_result_t                           ret = RNP_ERROR_GENERIC;
     bool                                   res = false;
     bool                                   detached = false;
+    bool                                   timestamp_verify = false;
     std::string                            receipt;
     std::vector<rnp_op_verify_signature_t> sigs;
     size_t                                 scount = 0;
 
     if (rnp::str_case_eq(contents, "signature")) {
-        /* detached signature */
+        /* detached signature (or a self-contained timestamp signature, type 0x40) */
         detached = true;
         std::string in = rnp->cfg().get_str(CFG_INFILE);
         std::string src = rnp->cfg().get_str(CFG_SOURCE);
@@ -4531,15 +4571,26 @@ cli_rnp_process_file(cli_rnp_t *rnp)
             strip_extension(src);
         }
         source = cli_rnp_input_from_specifier(*rnp, src, NULL);
-        if (!source) {
-            ERR_MSG("Failed to open source for detached signature verification.");
-            goto done;
-        }
-
-        ret = rnp_op_verify_detached_create(&verify, rnp->ffi, source, input);
-        if (!ret) {
-            /* Currently CLI requires all signatures to be valid for success */
-            ret = rnp_op_verify_set_flags(verify, RNP_VERIFY_REQUIRE_ALL_SIGS);
+        if (source) {
+            ret = rnp_op_verify_detached_create(&verify, rnp->ffi, source, input);
+            if (!ret) {
+                /* Currently CLI requires all signatures to be valid for success */
+                ret = rnp_op_verify_set_flags(verify, RNP_VERIFY_REQUIRE_ALL_SIGS);
+            }
+        } else {
+            /* A timestamp signature (type 0x40) hashes no document data (standalone
+             * construction, see Signature::is_timestamp()), so it needs no source file.
+             * Try that before reporting the missing detached source; a non-timestamp
+             * signature is reported with the original source error below. */
+            ret = rnp_op_verify_timestamp_create(&verify, rnp->ffi, input);
+            if (!ret) {
+                ret = rnp_op_verify_set_flags(verify, RNP_VERIFY_REQUIRE_ALL_SIGS);
+            }
+            if (ret) {
+                ERR_MSG("Failed to open source for detached signature verification.");
+                goto done;
+            }
+            timestamp_verify = true;
         }
     } else {
         if (!rnp->init_io(Operation::Verify, NULL, &output)) {
@@ -4588,6 +4639,10 @@ cli_rnp_process_file(cli_rnp_t *rnp)
         size_t mark = cli_rnp_policy_decision_mark(rnp);
         ret = rnp_op_verify_execute(verify);
         res = !ret;
+        if (!res && timestamp_verify && cli_rnp_timestamp_type_rejected(verify)) {
+            ERR_MSG("Failed to open source for detached signature verification.");
+            goto done;
+        }
         if (!res) {
             cli_rnp_policy_rejection_hint(rnp, mark, NULL, NULL);
         }
