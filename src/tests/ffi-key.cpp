@@ -32,10 +32,10 @@
 #include "key.hpp"
 #include "ffi-priv-types.h"
 #include "str-utils.h"
-#ifndef _WIN32
 #include <cstdio>
 #include <fstream>
 #include <sstream>
+#ifndef _WIN32
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
