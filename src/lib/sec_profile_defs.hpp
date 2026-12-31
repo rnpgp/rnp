@@ -677,7 +677,6 @@ enum class BuiltinProfile : uint8_t {
     Rfc4880,
     Rfc9580,
     Rfc9980,
-    LibrePgp,
     Compat2026,
     Count,
 };
@@ -771,7 +770,7 @@ struct BuiltinProfileRule {
 struct BuiltinProfileSpec {
     BuiltinProfile id;
     const char *   name;
-    const char *   aliases[4];          /* null-terminated */
+    const char *   aliases[8];          /* null-terminated */
     const char *   generate_aliases[2]; /* null-terminated, generate-key only */
     BuiltinProfile base;                /* BuiltinProfile::None if standalone */
     uint32_t       usage;               /* ProfileUsage bits */
@@ -781,7 +780,6 @@ struct BuiltinProfileSpec {
     uint32_t    generate_primary_bits;
     uint32_t    generate_subkey_bits;
     bool        generate_v6;
-    bool        generate_requires_userid;
     const char *generate_summary;
     const char *encrypt_summary;
     const char *update_summary;
@@ -1655,7 +1653,6 @@ builtin_profiles(size_t *count = nullptr)
        0,
        0,
        false,
-       false,
        NULL,
        "SEIPDv2 when all recipient certificates support it, otherwise SEIPDv1; "
        "passwords use iterated-and-salted S2K with maximum iterations",
@@ -1680,7 +1677,6 @@ builtin_profiles(size_t *count = nullptr)
        0,
        0,
        false,
-       false,
        NULL,
        NULL,
        NULL,
@@ -1695,7 +1691,7 @@ builtin_profiles(size_t *count = nullptr)
        0},
       {BuiltinProfile::Rfc4880,
        "rfc4880",
-       {"compatibility", NULL},
+       {"compatibility", "librepgp", "librepgp-compatibility", "v5", NULL},
        {"default", NULL},
        BuiltinProfile::Default,
        ProfileUsageEncrypt | ProfileUsageGenerateKey,
@@ -1704,9 +1700,8 @@ builtin_profiles(size_t *count = nullptr)
        4096,
        4096,
        false,
-       true,
        "RSA 4096 primary (certify, sign) and RSA 4096 encryption subkey",
-       "RFC 4880 compatibility profile",
+       "RFC 4880 and LibrePGP compatibility profile",
        NULL,
        NULL,
        NULL,
@@ -1728,7 +1723,6 @@ builtin_profiles(size_t *count = nullptr)
        0,
        0,
        true,
-       false,
        "v6 certificate with ED448 primary (certify, sign) and X448 encryption subkey",
        "RFC 9580 profile",
        NULL,
@@ -1752,34 +1746,9 @@ builtin_profiles(size_t *count = nullptr)
        0,
        0,
        true,
-       false,
        "v6 certificate with ML-DSA-65+Ed25519 primary (certify, sign) and "
        "ML-KEM-768+X25519 encryption subkey",
        "RFC 9980 security profile",
-       NULL,
-       NULL,
-       NULL,
-       NULL,
-       NULL,
-       NULL,
-       NULL,
-       false,
-       0,
-       0},
-      {BuiltinProfile::LibrePgp,
-       "librepgp",
-       {"librepgp-compatibility", "v5", NULL},
-       {NULL},
-       BuiltinProfile::Default,
-       ProfileUsageEncrypt,
-       NULL,
-       NULL,
-       0,
-       0,
-       false,
-       false,
-       NULL,
-       "LibrePGP compatibility profile",
        NULL,
        NULL,
        NULL,
@@ -1801,7 +1770,6 @@ builtin_profiles(size_t *count = nullptr)
        0,
        0,
        false,
-       true,
        "v4 certificate with NIST P-384 ECDSA primary (certify, sign), "
        "NIST P-384 ECDH and ML-KEM-768+X25519 encryption subkeys",
        NULL,

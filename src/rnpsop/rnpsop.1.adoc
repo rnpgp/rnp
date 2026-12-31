@@ -16,7 +16,7 @@ rnpsop - Stateless OpenPGP command line interface.
 == DESCRIPTION
 
 _rnpsop_ implements the Stateless OpenPGP Command Line Interface
-(draft-dkg-openpgp-stateless-cli-16) and the verification-only _sopv_
+(draft-dkg-openpgp-stateless-cli-17) and the verification-only _sopv_
 interface. It is stateless: all keys, certificates, messages and signatures
 are read from the named files or standard input, and no keyring is read from
 or written to disk.

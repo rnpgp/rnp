@@ -351,8 +351,6 @@ TEST_F(rnp_tests, test_security_profile_compiled_rule_sets)
                          default_rules);
     assert_profile_rules(rnp::compile_security_profile(rnp::BuiltinProfile::Rfc9980),
                          default_rules);
-    assert_profile_rules(rnp::compile_security_profile(rnp::BuiltinProfile::LibrePgp),
-                         default_rules);
     assert_profile_rules(rnp::compile_security_profile(rnp::BuiltinProfile::Compat2026),
                          default_rules);
 
@@ -366,7 +364,7 @@ TEST_F(rnp_tests, test_security_profile_compiled_rule_sets)
      * profile can be looked up by id. */
     size_t                         profile_count = 0;
     const rnp::BuiltinProfileSpec *profiles = rnp::builtin_profiles(&profile_count);
-    assert_int_equal(profile_count, 7);
+    assert_int_equal(profile_count, 6);
     std::set<std::string> names;
     for (size_t i = 0; i < profile_count; i++) {
         assert_true(names.insert(profiles[i].name).second);
@@ -868,9 +866,9 @@ TEST_F(rnp_tests, test_security_profile_aliases)
       {"performance", rnp::BuiltinProfile::Rfc9580},
       {"rfc9980", rnp::BuiltinProfile::Rfc9980},
       {"security", rnp::BuiltinProfile::Rfc9980},
-      {"librepgp", rnp::BuiltinProfile::LibrePgp},
-      {"librepgp-compatibility", rnp::BuiltinProfile::LibrePgp},
-      {"v5", rnp::BuiltinProfile::LibrePgp},
+      {"librepgp", rnp::BuiltinProfile::Rfc4880},
+      {"librepgp-compatibility", rnp::BuiltinProfile::Rfc4880},
+      {"v5", rnp::BuiltinProfile::Rfc4880},
       {"draft-dkg-openpgp-compat-2026-02", rnp::BuiltinProfile::Compat2026},
     };
     for (const auto &entry : cases) {
@@ -903,7 +901,6 @@ TEST_F(rnp_tests, test_security_profile_aliases)
     assert_string_equal(gen_default->generate_primary, RNP_ALGNAME_RSA);
     assert_string_equal(gen_default->generate_subkey, RNP_ALGNAME_RSA);
     assert_int_equal(gen_default->generate_primary_bits, 4096);
-    assert_true(gen_default->generate_requires_userid);
 
     const rnp::BuiltinProfileSpec *gen_compat =
       rnp::find_builtin_profile_for("compatibility", rnp::ProfileUsageGenerateKey);
@@ -927,7 +924,6 @@ TEST_F(rnp_tests, test_security_profile_aliases)
     assert_non_null(gen_compat2026);
     assert_int_equal(gen_compat2026->id, rnp::BuiltinProfile::Compat2026);
     assert_false(gen_compat2026->generate_v6);
-    assert_true(gen_compat2026->generate_requires_userid);
     assert_string_equal(gen_compat2026->generate_primary, RNP_ALGNAME_ECDSA);
     assert_string_equal(gen_compat2026->generate_primary_curve, "NIST P-384");
     assert_string_equal(gen_compat2026->generate_subkey, RNP_ALGNAME_ECDH);

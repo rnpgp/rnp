@@ -33,6 +33,7 @@
 #include "crypto/hash.hpp"
 #include "keygen.hpp"
 #include "crypto/alg_registry.h"
+#include "key_capability_policy.hpp"
 #include "smartcard.hpp"
 #include "pkcs11.hpp"
 #if defined(ENABLE_TPM)
@@ -336,6 +337,169 @@ hash_needs_upgrade(pgp_hash_alg_t halg, const SecurityContext &ctx)
              .verdict != SecurityVerdict::Allow;
 }
 
+static std::vector<uint8_t>
+filter_alg_preferences(registry::AlgType type, const std::vector<uint8_t> &algs)
+{
+    std::vector<uint8_t> out;
+    for (uint8_t alg : algs) {
+        if (key_capability::algorithm_supported(type, alg)) {
+            out.push_back(alg);
+        }
+    }
+    return out;
+}
+
+static std::vector<uint8_t>
+filter_aead_preferences(const std::vector<uint8_t> &algs)
+{
+    std::vector<uint8_t> out;
+    for (uint8_t alg : algs) {
+        if (key_capability::aead_algorithm_supported(alg)) {
+            out.push_back(alg);
+        }
+    }
+    return out;
+}
+
+static std::vector<uint8_t>
+filter_compression_preferences(const std::vector<uint8_t> &algs)
+{
+    std::vector<uint8_t> out;
+    for (uint8_t alg : algs) {
+        if (key_capability::compression_algorithm_supported(alg)) {
+            out.push_back(alg);
+        }
+    }
+    return out;
+}
+
+#if defined(ENABLE_CRYPTO_REFRESH)
+static std::vector<uint8_t>
+filter_aead_ciphersuites(const std::vector<uint8_t> &algs)
+{
+    std::vector<uint8_t> out;
+    for (size_t i = 0; (i + 1) < algs.size(); i += 2) {
+        if (key_capability::algorithm_supported(registry::AlgType::SymmetricCipher, algs[i]) &&
+            key_capability::aead_algorithm_supported(algs[i + 1])) {
+            out.push_back(algs[i]);
+            out.push_back(algs[i + 1]);
+        }
+    }
+    return out;
+}
+#endif
+
+/* Whether a self-signature advertises any capability the implementation does
+ * not support or considers weak/deprecated (draft 5.2.5). */
+static bool
+signature_capabilities_need_update(const pgp::pkt::Signature &sig)
+{
+    namespace sigsub = pgp::pkt::sigsub;
+    const uint8_t feature_mask = key_capability::supported_features_mask();
+
+    for (const auto &sub : sig.subpkts) {
+        const uint8_t type = sub->raw_type();
+        if (type == static_cast<uint8_t>(sigsub::Type::Features)) {
+            const auto *feat = dynamic_cast<const sigsub::Features *>(sub.get());
+            if (feat && (feat->features() & static_cast<uint8_t>(~feature_mask))) {
+                return true;
+            }
+            continue;
+        }
+        const auto *pref = dynamic_cast<const sigsub::Preferred *>(sub.get());
+        if (!pref) {
+            continue;
+        }
+        const auto &algs = pref->algs();
+        if (type == static_cast<uint8_t>(sigsub::Type::PreferredSymmetric)) {
+            if (filter_alg_preferences(registry::AlgType::SymmetricCipher, algs) != algs) {
+                return true;
+            }
+        } else if (type == static_cast<uint8_t>(sigsub::Type::PreferredHash)) {
+            if (filter_alg_preferences(registry::AlgType::Hash, algs) != algs) {
+                return true;
+            }
+        } else if (type == static_cast<uint8_t>(sigsub::Type::PreferredCompress)) {
+            if (filter_compression_preferences(algs) != algs) {
+                return true;
+            }
+        } else if (type == static_cast<uint8_t>(sigsub::Type::PreferredAEAD)) {
+            if (filter_aead_preferences(algs) != algs) {
+                return true;
+            }
+#if defined(ENABLE_CRYPTO_REFRESH)
+        } else if (type == static_cast<uint8_t>(sigsub::Type::PreferredAEADv6)) {
+            if (filter_aead_ciphersuites(algs) != algs) {
+                return true;
+            }
+#endif
+        }
+    }
+    return false;
+}
+
+/* Remove unsupported, weak and deprecated capability advertisements from a
+ * self-signature being rewritten, preserving unrelated subpackets. */
+static void
+sanitize_signature_capabilities(pgp::pkt::Signature &sig)
+{
+    namespace sigsub = pgp::pkt::sigsub;
+    const uint8_t feature_mask = key_capability::supported_features_mask();
+
+    for (size_t i = 0; i < sig.subpkts.size();) {
+        auto &        sub = sig.subpkts.items[i];
+        const uint8_t type = sub->raw_type();
+        if (type == static_cast<uint8_t>(sigsub::Type::Features)) {
+            auto *feat = dynamic_cast<sigsub::Features *>(sub.get());
+            if (feat) {
+                const uint8_t cleaned = static_cast<uint8_t>(feat->features() & feature_mask);
+                if (cleaned != feat->features()) {
+                    if (!cleaned) {
+                        sig.remove_subpkt(i);
+                        continue;
+                    }
+                    feat->set_features(cleaned);
+                    feat->write();
+                }
+            }
+            i++;
+            continue;
+        }
+        auto *pref = dynamic_cast<sigsub::Preferred *>(sub.get());
+        if (!pref) {
+            i++;
+            continue;
+        }
+        const auto &         algs = pref->algs();
+        std::vector<uint8_t> cleaned;
+        bool                 handled = true;
+        if (type == static_cast<uint8_t>(sigsub::Type::PreferredSymmetric)) {
+            cleaned = filter_alg_preferences(registry::AlgType::SymmetricCipher, algs);
+        } else if (type == static_cast<uint8_t>(sigsub::Type::PreferredHash)) {
+            cleaned = filter_alg_preferences(registry::AlgType::Hash, algs);
+        } else if (type == static_cast<uint8_t>(sigsub::Type::PreferredCompress)) {
+            cleaned = filter_compression_preferences(algs);
+        } else if (type == static_cast<uint8_t>(sigsub::Type::PreferredAEAD)) {
+            cleaned = filter_aead_preferences(algs);
+#if defined(ENABLE_CRYPTO_REFRESH)
+        } else if (type == static_cast<uint8_t>(sigsub::Type::PreferredAEADv6)) {
+            cleaned = filter_aead_ciphersuites(algs);
+#endif
+        } else {
+            handled = false;
+        }
+        if (handled && (cleaned != algs)) {
+            if (cleaned.empty()) {
+                sig.remove_subpkt(i);
+                continue;
+            }
+            pref->set_algs(cleaned);
+            pref->write();
+        }
+        i++;
+    }
+}
+
 static bool
 update_sig_expiration(pgp::pkt::Signature *      dst,
                       const pgp::pkt::Signature *src,
@@ -350,6 +514,7 @@ update_sig_expiration(pgp::pkt::Signature *      dst,
             RNP_LOG("Warning: Weak hash algorithm, authomatically upgrading to SHA256");
             dst->halg = PGP_HASH_SHA256;
         }
+        sanitize_signature_capabilities(*dst);
         if (!expiry) {
             dst->remove_subpkt(dst->find_subpkt(pgp::pkt::sigsub::Type::KeyExpirationTime));
             ;
@@ -397,10 +562,21 @@ pgp_key_set_expiration(Key *                          key,
     KeyLocker seclock(*seckey);
     for (const auto &sigid : sigs) {
         auto &sig = key->get_sig(sigid);
-        /* update signature and re-sign it, including upgrading weak digests */
-        if (!expiry && !sig.sig.has_subpkt(PGP_SIG_SUBPKT_KEY_EXPIRY) &&
-            !hash_needs_upgrade(sig.sig.halg, ctx)) {
-            continue;
+        /* update signature and re-sign it, including upgrading weak digests
+         * and removing unsupported or weak capability advertisements */
+        const bool expiry_update = expiry || sig.sig.has_subpkt(PGP_SIG_SUBPKT_KEY_EXPIRY);
+        const bool hash_update = hash_needs_upgrade(sig.sig.halg, ctx);
+        if (!expiry_update && !hash_update) {
+            if (!signature_capabilities_need_update(sig.sig)) {
+                continue;
+            }
+            /* A capability-only refresh must not turn a no-op expiration reset
+             * into a password prompt for a locked key: skip if the signing key
+             * is locked. Callers that unlocked it (or supplied a password via
+             * the provider path below) get the cleanup. */
+            if (!seckey->is_on_token() && !seckey->has_tpm() && seckey->is_locked()) {
+                continue;
+            }
         }
 
         /* unlock secret key if needed; token keys are unlocked by the card */
@@ -478,9 +654,20 @@ pgp_subkey_set_expiration(Key *                          sub,
         RNP_LOG("No valid subkey binding");
         return RNP_ERROR_GENERIC;
     }
-    if (!expiry && !subsig->sig.has_subpkt(PGP_SIG_SUBPKT_KEY_EXPIRY) &&
-        !hash_needs_upgrade(subsig->sig.halg, ctx)) {
-        return RNP_SUCCESS;
+    const bool expiry_update = expiry || subsig->sig.has_subpkt(PGP_SIG_SUBPKT_KEY_EXPIRY);
+    const bool hash_update = hash_needs_upgrade(subsig->sig.halg, ctx);
+    if (!expiry_update && !hash_update) {
+        if (!signature_capabilities_need_update(subsig->sig)) {
+            return RNP_SUCCESS;
+        }
+        /* Preserve the no-op behavior for a locked-key expiration reset. */
+        bool primary_locked =
+          !primsec->is_on_token() && !primsec->has_tpm() && primsec->is_locked();
+        bool sub_locked = secsub->can_sign() && !secsub->is_on_token() && !secsub->has_tpm() &&
+                          secsub->is_locked();
+        if (primary_locked || sub_locked) {
+            return RNP_SUCCESS;
+        }
     }
 
     KeyLocker primlock(*primsec);

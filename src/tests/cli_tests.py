@@ -8340,20 +8340,10 @@ class RnpSop(unittest.TestCase):
             raise_err('rnp signing failed', err)
         return dst
 
-    def _sop_encrypt_test_params(self, params):
-        '''Legacy fixtures in existing tests opt in via the compatibility
-        profile; tests covering default policy pass an explicit --profile.'''
-        params = list(params)
-        if (params and params[0] == 'encrypt' and
-                not any(p.startswith('--profile') for p in params)):
-            params.insert(1, '--profile=compatibility')
-        return params
-
     def sop_run(self, params, stdin_data=None, extra_env=None):
         '''Run rnpsop with byte-safe input/output handling.
         Returns (exitcode, stdout_text, stderr_text).'''
         import subprocess
-        params = self._sop_encrypt_test_params(params)
         env = dict(os.environ)
         if extra_env:
             env.update(extra_env)
@@ -8371,7 +8361,6 @@ class RnpSop(unittest.TestCase):
     def sop_run_bytes(self, params, stdin_data=None, extra_env=None):
         '''Run rnpsop and return raw stdout bytes.'''
         import subprocess
-        params = self._sop_encrypt_test_params(params)
         env = dict(os.environ)
         if extra_env:
             env.update(extra_env)
@@ -8408,7 +8397,7 @@ class RnpSop(unittest.TestCase):
         self.assertEqual(out.strip(), '1.2')
         ret, out, err = self.sop_run(['version', '--sop-spec'])
         self.assertEqual(ret, 0)
-        self.assertEqual(out.strip(), '~draft-dkg-openpgp-stateless-cli-16')
+        self.assertEqual(out.strip(), 'draft-dkg-openpgp-stateless-cli-17')
         # mutually exclusive options
         ret, _, _ = self.sop_run(['version', '--extended', '--backend'])
         self.assertEqual(ret, 83)
@@ -8423,6 +8412,16 @@ class RnpSop(unittest.TestCase):
         self.assertEqual(ret, 69)
         ret, _, _ = self.sop_run(['extract-certificates'])
         self.assertEqual(ret, 69)
+        # --debug is universal and may precede the subcommand
+        ret, out, err = self.sop_run(['--debug', 'version'])
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(out.split('\n')[0].strip(), plain)
+        ret, out, err = self.sop_run(['--debug', 'version', '--sop-spec'])
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(out.strip(), 'draft-dkg-openpgp-stateless-cli-17')
+        ret, out, err = self.sop_run(['--debug', '--debug', 'version', '--sopv'])
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(out.strip(), '1.2')
 
     def test_list_profiles(self):
         for sub in ['verify', 'inline-verify', 'validate-userid', 'armor', 'dearmor',
@@ -8456,9 +8455,23 @@ class RnpSop(unittest.TestCase):
         ret, out, err = self.sop_run(['list-profiles', 'encrypt'])
         self.assertEqual(ret, 0, err)
         self.assertTrue(out.startswith('default:'))
+        # draft section 7.12: no more than four profiles may be listed
+        encrypt_lines = out.strip().splitlines()
+        self.assertEqual(len(encrypt_lines), 4)
+        self.assertTrue(encrypt_lines[1].startswith('rfc4880:'))
+        self.assertTrue(encrypt_lines[2].startswith('rfc9580:'))
+        self.assertTrue(encrypt_lines[3].startswith('rfc9980:'))
         for alias in ['compatibility', 'performance', 'security', 'rfc4880', 'rfc9580',
                       'rfc9980', 'librepgp']:
             self.assertIn(alias, out)
+        self.assertNotIn('librepgp:', out)
+        # --debug works before or after the list-profiles subcommand
+        for extra in [['list-profiles', 'encrypt', '--debug'],
+                      ['--debug', 'list-profiles', 'encrypt'],
+                      ['list-profiles', '--debug', 'encrypt', '--debug']]:
+            ret, dbg_out, err = self.sop_run(extra)
+            self.assertEqual(ret, 0, err)
+            self.assertEqual(dbg_out, out)
         ret, out, err = self.sop_run(['list-profiles', 'update-key'])
         self.assertEqual(ret, 0, err)
         self.assertTrue(out.startswith('default:'))
@@ -8844,8 +8857,10 @@ class RnpSop(unittest.TestCase):
         # error cases
         ret, _, _ = self.sop_run_bytes(['generate-key', '--profile=bogus', 'X <x@rnp>'])
         self.assertEqual(ret, 89)
-        ret, _, _ = self.sop_run_bytes(['generate-key'])
-        self.assertEqual(ret, 41)
+        # zero USERIDs are permitted (draft section 5.2.1)
+        ret, out, err = self.sop_run_bytes(['generate-key'])
+        self.assertEqual(ret, 0, err)
+        self.assertIn(b'-----BEGIN PGP PRIVATE KEY BLOCK-----', out)
 
     def test_generate_key_profiles(self):
         pk_algs = rnp_pk_alg_names()
@@ -9741,11 +9756,12 @@ class RnpSop(unittest.TestCase):
             self.assertEqual(dec, payload)
         ret, _, _ = self.sop_run_bytes(['encrypt', '--for=bogus', cert], payload)
         self.assertEqual(ret, 41)
-        for profile in ['compatibility', 'rfc4880', 'librepgp', 'librepgp-compatibility']:
+        for profile in ['default', 'compatibility', 'rfc4880', 'librepgp',
+                        'librepgp-compatibility', 'v5']:
             ret, _, err = self.sop_run_bytes(['encrypt', '--profile=' + profile, cert],
                                              payload)
             self.assertEqual(ret, 0, err)
-        for profile in ['default', 'performance', 'security', 'rfc9580', 'rfc9980']:
+        for profile in ['performance', 'security', 'rfc9580', 'rfc9980']:
             ret, _, err = self.sop_run_bytes(['encrypt', '--profile=' + profile, cert],
                                              payload)
             self.assertEqual(ret, 17, err)
@@ -10692,6 +10708,289 @@ class RnpSop(unittest.TestCase):
             ['extract-cert'], locked_psk + read_file_bytes(self.write_keyfile(
                 'ext.psk.cert', self.UID1)))
         self.assertEqual(ret, 41)
+
+    def test_decrypt_non_ciphertext(self):
+        tsk = self.write_keyfile('decnoncts.tsk', self.UID1, secret=True)
+        pw = reg_workfiles('decnoncts', '.pw')[0]
+        write_fixture_file(pw)
+        src, sig, inline_bin, inline_arm, inline_csf = reg_workfiles(
+            'decnoncts', '.txt', '.sig', '.bin', '.asc', '.csf')
+        random_text(src, 100)
+        self.sign_file(src, sig, self.UID1, detached=True, armor=True)
+        self.sign_file(src, inline_bin, self.UID1)
+        self.sign_file(src, inline_arm, self.UID1, armor=True)
+        self.sign_file(src, inline_csf, self.UID1, cleartext=True)
+        # unencrypted inline-signed messages are not CIPHERTEXT: BAD_DATA,
+        # nothing on standard output, with --with-password alone and with keys
+        for path in [inline_bin, inline_arm, inline_csf]:
+            msg = read_file_bytes(path)
+            for params in [['decrypt', '--with-password=' + pw],
+                           ['decrypt', '--with-password=' + pw, tsk]]:
+                ret, out, err = self.sop_run_bytes(params, msg)
+                self.assertEqual(ret, 41, err)
+                self.assertEqual(out, b'')
+        # plaintext and detached-signature inputs are not CIPHERTEXT either
+        for blob in [b'plain text input\n', read_file_bytes(sig)]:
+            ret, out, err = self.sop_run_bytes(
+                ['decrypt', '--with-password=' + pw], blob)
+            self.assertEqual(ret, 41, err)
+            self.assertEqual(out, b'')
+        # genuine decryption failures keep CANNOT_DECRYPT
+        ret, enc, err = self.sop_run_bytes(['encrypt', '--with-password=' + pw],
+                                           b'ciphertext payload\n')
+        self.assertEqual(ret, 0, err)
+        ret, out, err = self.sop_run_bytes(
+            ['decrypt', '--with-password=@ENV:BAD'], enc, extra_env={'BAD': 'wrong'})
+        self.assertEqual(ret, 29, err)
+        self.assertEqual(out, b'')
+
+    def test_update_key_capabilities(self):
+        tsk_data = read_file_bytes(data_path('rnpsop/weakprefs.tsk'))
+        ret, updated, err = self.sop_run_bytes(['update-key'], tsk_data)
+        self.assertEqual(ret, 0, err)
+        self.assertIn(b'-----BEGIN PGP PRIVATE KEY BLOCK-----', updated)
+        upd_path = os.path.join(WORKDIR, 'upd.caps.tsk')
+        with open(upd_path, 'wb') as f:
+            f.write(updated)
+        ret, dump, _ = run_proc(RNP, ['--homedir', RNPDIR, '--list-packets', upd_path])
+        self.assertEqual(ret, 0)
+        # weak preferred hashes and ciphers are gone, strong ones remain
+        self.assertNotIn('MD5', dump)
+        self.assertNotIn('SHA1', dump)
+        self.assertNotIn('RIPEMD160', dump)
+        self.assertNotIn('CAST5', dump)
+        self.assertIn('preferred hash algorithms: SHA256, SHA512', dump)
+        self.assertIn('preferred symmetric algorithms: AES-256, AES-128', dump)
+        # deprecated Features flags (AEAD, v5 keys) are removed, MDC remains
+        features = [line for line in dump.splitlines() if 'features:' in line]
+        self.assertTrue(features)
+        for line in features:
+            self.assertIn('mdc', line)
+            self.assertNotIn('aead', line)
+            self.assertNotIn('v5 keys', line)
+        # a second run is stable
+        ret, updated2, err = self.sop_run_bytes(['update-key'], updated)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(updated, updated2)
+        # the updated TSK still signs, verifies, encrypts and decrypts
+        ret, cert, err = self.sop_run(['extract-cert', upd_path])
+        self.assertEqual(ret, 0, err)
+        cert_path = os.path.join(WORKDIR, 'upd.caps.cert')
+        with open(cert_path, 'w') as f:
+            f.write(cert)
+        payload = b'update-key capability test\n'
+        ret, sig, err = self.sop_run_bytes(['sign', upd_path], payload)
+        self.assertEqual(ret, 0, err)
+        sig_path = os.path.join(WORKDIR, 'upd.caps.sig')
+        with open(sig_path, 'wb') as f:
+            f.write(sig)
+        ret, _, verr = self.sop_run(['verify', sig_path, cert_path], payload)
+        self.assertEqual(ret, 0, verr)
+        ret, enc, err = self.sop_run_bytes(['encrypt', cert_path], payload)
+        self.assertEqual(ret, 0, err)
+        ret, dec, err = self.sop_run_bytes(['decrypt', upd_path], enc)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(dec, payload)
+        # a password-protected TSK is refreshed once unlocked; without the
+        # password update-key reports KEY_IS_PROTECTED
+        ret, locked, err = self.sop_run_bytes(
+            ['change-key-password', '--new-key-password=@ENV:PW'], tsk_data,
+            extra_env={'PW': PASSWORD})
+        self.assertEqual(ret, 0, err)
+        ret, out, err = self.sop_run_bytes(['update-key'], locked)
+        self.assertEqual(ret, 67)
+        self.assertEqual(out, b'')
+        ret, locked_upd, err = self.sop_run_bytes(
+            ['update-key', '--with-key-password=@ENV:PW'], locked,
+            extra_env={'PW': PASSWORD})
+        self.assertEqual(ret, 0, err)
+        locked_path = os.path.join(WORKDIR, 'upd.caps.locked.tsk')
+        with open(locked_path, 'wb') as f:
+            f.write(locked_upd)
+        ret, dump, _ = run_proc(RNP, ['--homedir', RNPDIR, '--list-packets', locked_path])
+        self.assertEqual(ret, 0)
+        self.assertNotIn('MD5', dump)
+        self.assertNotIn('SHA1', dump)
+        self.assertNotIn('CAST5', dump)
+        ret, _, serr = self.sop_run(
+            ['sign', '--with-key-password=@ENV:PW', locked_path], payload,
+            extra_env={'PW': PASSWORD})
+        self.assertEqual(ret, 0, serr)
+
+    def test_verify_strong_algorithms(self):
+        for name in ['weak_rsa1024', 'hist_sha1']:
+            cert = data_path('rnpsop/%s.cert' % name)
+            sig = data_path('rnpsop/%s.sig' % name)
+            msg = read_file_bytes(data_path('rnpsop/%s.msg' % name))
+            # detached verify rejects weak hash and weak key signatures
+            ret, out, err = self.sop_run(['verify', sig, cert], msg)
+            self.assertEqual(ret, 3, err)
+            self.assertEqual(out, '')
+            # inline-verify rejects the same signatures
+            inline = read_file_bytes(data_path('rnpsop/%s.inline.asc' % name))
+            ret, out, err = self.sop_run(['inline-verify', cert], inline)
+            self.assertEqual(ret, 3, err)
+            self.assertEqual(out, '')
+            # decrypt --verify-with emits an empty VERIFICATIONS file
+            enc = read_file_bytes(data_path('rnpsop/%s.enc.asc' % name))
+            tsk = data_path('rnpsop/%s.tsk' % name)
+            vout = reg_workfiles('strong_' + name, '.ver')[0]
+            ret, dec, err = self.sop_run_bytes(
+                ['decrypt', '--verifications-out=' + vout, '--verify-with=' + cert,
+                 tsk], enc)
+            self.assertEqual(ret, 0, err)
+            self.assertEqual(dec, msg)
+            self.assertEqual(read_file_bytes(vout), b'')
+        # strong signatures still verify
+        src, sig, cert = reg_workfiles('strongok', '.txt', '.sig', '.cert')
+        random_text(src, 100)
+        self.sign_file(src, sig, self.UID1, detached=True, armor=True)
+        with open(cert, 'w+') as f:
+            f.write(self.export_cert(self.UID1))
+        ret, out, err = self.sop_run(['verify', sig, cert], read_file_bytes(src))
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(len(self.sop_verify_lines(out)), 1)
+
+    def test_armor_packet_sequences(self):
+        # a lone Literal Data packet is not any defined SOP stream
+        literal = bytes([0xCB, 0x0B, ord('b'), 0, 0, 0, 0, 0]) + b'hello'
+        for cmd in ['armor', 'dearmor']:
+            ret, out, err = self.sop_run_bytes([cmd], literal)
+            self.assertEqual(ret, 41, err)
+            self.assertEqual(out, b'')
+        # a Signature followed by a Literal Data packet is INLINESIGNED and
+        # must be armored with the MESSAGE label
+        src, sig = reg_workfiles('seq', '.txt', '.sig')
+        random_text(src, 100)
+        self.sign_file(src, sig, self.UID1, detached=True)
+        sig_bin = read_file_bytes(sig)
+        stream = sig_bin + literal
+        ret, armored, err = self.sop_run_bytes(['armor'], stream)
+        self.assertEqual(ret, 0, err)
+        self.assertIn(b'-----BEGIN PGP MESSAGE-----', armored)
+        self.assertNotIn(b'-----BEGIN PGP SIGNATURE-----', armored)
+        # dearmor round-trips the binary sequence
+        ret, dearmored, err = self.sop_run_bytes(['dearmor'], armored)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(dearmored, stream)
+        # armor is idempotent on the armored form
+        ret, armored2, err = self.sop_run_bytes(['armor'], armored)
+        self.assertEqual(ret, 0, err)
+        self.assertEqual(armored2, armored)
+        # a signature-only stream keeps the SIGNATURE label
+        ret, sig_arm, err = self.sop_run_bytes(['armor'], sig_bin)
+        self.assertEqual(ret, 0, err)
+        self.assertIn(b'-----BEGIN PGP SIGNATURE-----', sig_arm)
+        # KEYS keeps the PRIVATE KEY label
+        tsk = self.write_keyfile('seq.tsk', self.UID1, secret=True)
+        ret, tsk_bin, err = self.sop_run_bytes(['dearmor'], read_file_bytes(tsk))
+        self.assertEqual(ret, 0, err)
+        ret, tsk_arm, err = self.sop_run_bytes(['armor'], tsk_bin)
+        self.assertEqual(ret, 0, err)
+        self.assertIn(b'-----BEGIN PGP PRIVATE KEY BLOCK-----', tsk_arm)
+
+    def test_default_profile_roundtrip(self):
+        # default generate-key output must be usable by default encrypt/decrypt
+        # (draft section 5.2.1 and Appendix C)
+        ret, tsk, err = self.sop_run_bytes(
+            ['generate-key', 'Default Roundtrip <default@rnp>'])
+        self.assertEqual(ret, 0, err)
+        tsk_path = os.path.join(WORKDIR, 'default.roundtrip.tsk')
+        with open(tsk_path, 'wb') as f:
+            f.write(tsk)
+        ret, cert, err = self.sop_run(['extract-cert', tsk_path])
+        self.assertEqual(ret, 0, err)
+        cert_path = os.path.join(WORKDIR, 'default.roundtrip.cert')
+        with open(cert_path, 'w') as f:
+            f.write(cert)
+        payload = b'default profile roundtrip\n'
+        for extra in [[], ['--profile=default']]:
+            ret, enc, err = self.sop_run_bytes(['encrypt'] + extra + [cert_path], payload)
+            self.assertEqual(ret, 0, err)
+            ret, dec, err = self.sop_run_bytes(['decrypt', tsk_path], enc)
+            self.assertEqual(ret, 0, err)
+            self.assertEqual(dec, payload)
+        ret, sig, err = self.sop_run_bytes(['sign', tsk_path], payload)
+        self.assertEqual(ret, 0, err)
+        sig_path = os.path.join(WORKDIR, 'default.roundtrip.sig')
+        with open(sig_path, 'wb') as f:
+            f.write(sig)
+        ret, _, verr = self.sop_run(['verify', sig_path, cert_path], payload)
+        self.assertEqual(ret, 0, verr)
+
+    def test_generate_key_no_userids(self):
+        pk_algs = rnp_pk_alg_names()
+        have9580 = (RNP_CRYPTO_REFRESH and ('ED448' in pk_algs) and ('X448' in pk_algs))
+        have9980 = (have9580 and RNP_PQC and ('ML-DSA-65+ED25519' in pk_algs) and
+                    ('ML-KEM-768+X25519' in pk_algs))
+        have_compat = (RNP_CRYPTO_REFRESH and RNP_PQC and
+                       ('ML-KEM-768+X25519' in pk_algs))
+        profiles = [[], ['--profile=rfc4880'], ['--profile=compatibility']]
+        if have9580:
+            profiles.append(['--profile=rfc9580'])
+        if have9980:
+            profiles.append(['--profile=rfc9980'])
+        if have_compat:
+            profiles.append(['--profile=draft-dkg-openpgp-compat-2026-02'])
+        for idx, extra in enumerate(profiles):
+            ret, tsk, err = self.sop_run_bytes(['generate-key'] + extra)
+            self.assertEqual(ret, 0, err)
+            self.assertIn(b'-----BEGIN PGP PRIVATE KEY BLOCK-----', tsk)
+            tsk_path = os.path.join(WORKDIR, 'nouser%d.tsk' % idx)
+            with open(tsk_path, 'wb') as f:
+                f.write(tsk)
+            if extra and extra[0] in ('--profile=rfc9580', '--profile=rfc9980'):
+                ret, dump, _ = run_proc(
+                    RNP, ['--homedir', RNPDIR, '--list-packets', tsk_path])
+                self.assertEqual(ret, 0)
+                self.assertNotIn('User ID', dump)
+            # the key can sign/verify and encrypt/decrypt
+            ret, cert, err = self.sop_run(['extract-cert', tsk_path])
+            self.assertEqual(ret, 0, err)
+            cert_path = os.path.join(WORKDIR, 'nouser%d.cert' % idx)
+            with open(cert_path, 'w') as f:
+                f.write(cert)
+            payload = b'no userid key test\n'
+            ret, sig, err = self.sop_run_bytes(['sign', tsk_path], payload)
+            self.assertEqual(ret, 0, err)
+            sig_path = os.path.join(WORKDIR, 'nouser%d.sig' % idx)
+            with open(sig_path, 'wb') as f:
+                f.write(sig)
+            ret, _, verr = self.sop_run(['verify', sig_path, cert_path], payload)
+            self.assertEqual(ret, 0, verr)
+
+    def test_keys_mixed_public_secret(self):
+        tsk = self.write_keyfile('mixed.alice.tsk', self.UID1, secret=True)
+        other = self.write_keyfile('mixed.bob.cert', self.UID2)
+        tsk_data = read_file_bytes(tsk)
+        cert_data = read_file_bytes(other)
+        for blob in [tsk_data + cert_data, cert_data + tsk_data]:
+            ret, out, err = self.sop_run_bytes(['extract-cert'], blob)
+            self.assertEqual(ret, 41, err)
+            self.assertEqual(out, b'')
+        # a mixed KEYS input is rejected before the signing key is inspected
+        mixed_path = os.path.join(WORKDIR, 'mixed.keys')
+        with open(mixed_path, 'wb') as f:
+            f.write(tsk_data + cert_data)
+        ret, out, err = self.sop_run_bytes(
+            ['sign', '--with-key-password=@ENV:PW', mixed_path], b'payload',
+            extra_env={'PW': PASSWORD})
+        self.assertEqual(ret, 41, err)
+        self.assertEqual(out, b'')
+        # an encrypt --with-key-password must be a human-readable UTF-8 password
+        badpw = os.path.join(WORKDIR, 'badpw.bin')
+        with open(badpw, 'wb') as f:
+            f.write(b'\xff\xfe')
+        ret, out, err = self.sop_run_bytes(
+            ['encrypt', '--with-key-password=' + badpw], b'payload')
+        self.assertEqual(ret, 31, err)
+        self.assertEqual(out, b'')
+        emptypw = os.path.join(WORKDIR, 'emptypw')
+        with open(emptypw, 'wb') as f:
+            f.write(b'')
+        ret, out, err = self.sop_run_bytes(
+            ['encrypt', '--with-key-password=' + emptypw], b'payload')
+        self.assertEqual(ret, 31, err)
         self.assertEqual(out, b'')
 
     def test_special_designators(self):

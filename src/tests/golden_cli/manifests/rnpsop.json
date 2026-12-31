@@ -60,6 +60,11 @@
     "argv": ["version", "--debug", "--debug"]
   },
   {
+    "name": "version_leading_debug",
+    "description": "version accepts the global --debug option before the subcommand",
+    "argv": ["--debug", "version"]
+  },
+  {
     "name": "list_profiles_no_arg",
     "description": "list-profiles without a subcommand exits 19",
     "argv": ["list-profiles"]
@@ -93,6 +98,11 @@
     "name": "list_profiles_debug_encrypt",
     "description": "list-profiles accepts the global --debug option before the subcommand",
     "argv": ["list-profiles", "--debug", "encrypt"]
+  },
+  {
+    "name": "list_profiles_encrypt_trailing_debug",
+    "description": "list-profiles accepts the global --debug option after its subcommand",
+    "argv": ["list-profiles", "encrypt", "--debug"]
   },
   {
     "name": "unknown_subcommand",

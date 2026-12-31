@@ -98,6 +98,24 @@
   `--confirm-key-password` checks to PSK packets. Add
   `rnp_key_add_uid_packet()` to attach a User ID packet without a
   self-certification. (#2934, #2935, #2936)
+* Make `rnpsop` draft-dkg-openpgp-stateless-cli-17 compliant: fail with
+  `BAD_DATA` for non-CIPHERTEXT `decrypt` input including unencrypted
+  inline-signed messages, enforce the section 13.2 strong-algorithm
+  verification policy (reject MD5, SHA1, RIPEMD160 and RSA/DSA/ElGamal keys
+  below 2048 bits) in `verify`, `inline-verify` and `decrypt --verify-with`,
+  remove weak and deprecated capability advertisements from `update-key`
+  output self-signatures, validate the expected SOP packet stream shapes in
+  `armor`/`dearmor` and choose the armor label from the whole packet stream,
+  support zero USERIDs in `generate-key`, reject mixed public/secret material
+  in KEYS, validate `encrypt --with-key-password` as a human-readable UTF-8
+  password, accept the universal `--debug` option before or after the
+  subcommand, and report `draft-dkg-openpgp-stateless-cli-17` from
+  `version --sop-spec`. (#2937, #2938, #2939, #2940, #2941, #2942)
+* Allow RSA key transport under the default `rnpsop encrypt` profile so the
+  default `generate-key` output is usable with default `encrypt` as required
+  by draft section 5.2.1, and fold the LibrePGP profile aliases into
+  `rfc4880` so `list-profiles encrypt` lists four profiles as required by
+  draft section 7.12. (#2940)
 * Add an optional hardware-in-the-loop CI lane for the OpenPGP card live
   tests (`.github/workflows/smartcard-hitl.yml`): it runs on a self-hosted
   runner with a PC/SC reader and a dedicated OpenPGP card, is opt-in via
