@@ -127,6 +127,25 @@ ed25519_validate_key_native(rnp::RNG *rng, const pgp_ed25519_key_t *key, bool se
             botan_privkey_check_key(priv_key.get(), rng->handle(), 0)) {
             return RNP_ERROR_SIGNING_FAILED;
         }
+        rnp::botan::Pubkey derived;
+        uint8_t            pub[ED25519_KEY_LEN] = {0};
+        if (botan_privkey_export_pubkey(&derived.get(), priv_key.get())) {
+            return RNP_ERROR_SIGNING_FAILED;
+        }
+#if BOTAN_VERSION_CODE >= BOTAN_VERSION_CODE_FOR(3, 6, 0)
+        rnp_botan_view_buf vb{pub, sizeof(pub)};
+        if (botan_pubkey_view_raw(derived.get(), &vb, rnp_botan_view_bin) ||
+            memcmp(pub, key->pub.data(), ED25519_KEY_LEN)) {
+            RNP_LOG("Ed25519 public key does not match the secret key");
+            return RNP_ERROR_SIGNING_FAILED;
+        }
+#else
+        if (botan_pubkey_ed25519_get_pubkey(derived.get(), pub) ||
+            memcmp(pub, key->pub.data(), ED25519_KEY_LEN)) {
+            RNP_LOG("Ed25519 public key does not match the secret key");
+            return RNP_ERROR_SIGNING_FAILED;
+        }
+#endif
     }
 
     return RNP_SUCCESS;
@@ -233,6 +252,25 @@ ed448_validate_key_native(rnp::RNG *rng, const pgp_ed448_key_t *key, bool secret
             botan_privkey_check_key(priv_key.get(), rng->handle(), 0)) {
             return RNP_ERROR_SIGNING_FAILED;
         }
+        rnp::botan::Pubkey derived;
+        uint8_t            pub[ED448_KEY_LEN] = {0};
+        if (botan_privkey_export_pubkey(&derived.get(), priv_key.get())) {
+            return RNP_ERROR_SIGNING_FAILED;
+        }
+#if BOTAN_VERSION_CODE >= BOTAN_VERSION_CODE_FOR(3, 6, 0)
+        rnp_botan_view_buf vb{pub, sizeof(pub)};
+        if (botan_pubkey_view_raw(derived.get(), &vb, rnp_botan_view_bin) ||
+            memcmp(pub, key->pub.data(), ED448_KEY_LEN)) {
+            RNP_LOG("Ed448 public key does not match the secret key");
+            return RNP_ERROR_SIGNING_FAILED;
+        }
+#else
+        if (botan_pubkey_ed448_get_pubkey(derived.get(), pub) ||
+            memcmp(pub, key->pub.data(), ED448_KEY_LEN)) {
+            RNP_LOG("Ed448 public key does not match the secret key");
+            return RNP_ERROR_SIGNING_FAILED;
+        }
+#endif
     }
     return RNP_SUCCESS;
 }

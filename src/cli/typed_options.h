@@ -330,6 +330,7 @@ struct SopOptions {
 
     std::vector<std::string> skesk_passwords;
     std::vector<std::string> key_passwords;
+    std::vector<std::string> confirm_key_passwords;
     std::vector<std::string> old_passwords;
     std::vector<std::string> session_key_args;
     std::vector<std::string> receipt_key_args;

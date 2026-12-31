@@ -97,6 +97,13 @@ Key::validate(rnp::RNG &rng, bool secret) const noexcept
         botan_privkey_check_key(skey.get(), rng.handle(), 1)) {
         return RNP_ERROR_GENERIC;
     }
+    rnp::bn gx;
+    int     cmp = 0;
+    if (!gx || botan_mp_powmod(gx.get(), bg.get(), bx.get(), bp.get()) ||
+        botan_mp_cmp(&cmp, gx.get(), by.get()) || cmp) {
+        RNP_LOG("DSA public key does not match the secret key");
+        return RNP_ERROR_GENERIC;
+    }
     return RNP_SUCCESS;
 }
 

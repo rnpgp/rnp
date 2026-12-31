@@ -1867,12 +1867,13 @@ TEST_F(rnp_tests, test_validate_key_material)
     rkey.rsa().q[rkey.rsa().q.size() - 1] -= 2;
     rkey.validate(global_ctx);
     assert_true(rkey.valid());
-#if !defined(CRYPTO_BACKEND_BOTAN)
-    /* Botan builds the secret key from p, q and e only */
+    /* the public modulus must match p * q on every backend */
     rkey.rsa().n[rkey.rsa().n.size() - 1] += 2;
     rkey.validate(global_ctx);
     assert_false(rkey.valid());
     rkey.rsa().n[rkey.rsa().n.size() - 1] -= 2;
+#if !defined(CRYPTO_BACKEND_BOTAN)
+    /* Botan builds the secret key from p, q and e only */
     rkey.rsa().d[rkey.rsa().d.size() - 1] += 2;
     rkey.validate(global_ctx);
     assert_false(rkey.valid());

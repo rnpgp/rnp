@@ -57,6 +57,17 @@
   SEIPDv1 and AES-256+OCB SEIPDv2 preferences and features, and a two-year
   expiration capped at the end of 2029; `rnpsop` also adds the
   ML-KEM-768+X25519 encryption subkey. (#2898)
+* Add `--profile` to `rnpsop update-key`; the `default` profile is listed by
+  `rnpsop list-profiles update-key` and selects the existing update behavior.
+  (#2926)
+* Add repeatable `--confirm-key-password=PASSWORD` to `rnpsop extract-cert`.
+  When supplied, every secret key component must be password-protected and
+  unlock with one of the supplied passwords, and the unlocked key material is
+  validated against the public key; unlocked key material returns
+  `KEY_IS_NOT_PROTECTED` (68) and a wrong password returns `KEY_IS_PROTECTED`
+  (67). Without the option, locked keys still produce a certificate with a
+  warning. Add `rnp_key_validate_material()` and extend Botan key validation to
+  check that secret key parameters correspond to the public key. (#2927)
 * Add an optional hardware-in-the-loop CI lane for the OpenPGP card live
   tests (`.github/workflows/smartcard-hitl.yml`): it runs on a self-hosted
   runner with a PC/SC reader and a dedicated OpenPGP card, is opt-in via

@@ -676,6 +676,7 @@ enum ProfileUsage : uint32_t {
     ProfileUsageNone = 0,
     ProfileUsageEncrypt = 1u << 0,
     ProfileUsageGenerateKey = 1u << 1,
+    ProfileUsageUpdateKey = 1u << 2,
 };
 
 /** NIST transition cutoffs encoded from final documents only (from = the
@@ -770,6 +771,7 @@ struct BuiltinProfileSpec {
     bool        generate_requires_userid;
     const char *generate_summary;
     const char *encrypt_summary;
+    const char *update_summary;
     /* Optional profile-specific key generation details. */
     const char *generate_primary_curve;
     const char *generate_subkey_curve;
@@ -1548,7 +1550,7 @@ builtin_profiles(size_t *count = nullptr)
        {NULL},
        {NULL},
        BuiltinProfile::None,
-       ProfileUsageEncrypt,
+       ProfileUsageEncrypt | ProfileUsageUpdateKey,
        NULL,
        NULL,
        0,
@@ -1558,6 +1560,7 @@ builtin_profiles(size_t *count = nullptr)
        NULL,
        "SEIPDv2 when all recipient certificates support it, otherwise SEIPDv1; "
        "passwords use iterated-and-salted S2K with maximum iterations",
+       "refresh expiration dates and upgrade weak self-signature hashes",
        NULL,
        NULL,
        NULL,
@@ -1579,6 +1582,7 @@ builtin_profiles(size_t *count = nullptr)
        0,
        false,
        false,
+       NULL,
        NULL,
        NULL,
        NULL,
@@ -1610,6 +1614,7 @@ builtin_profiles(size_t *count = nullptr)
        NULL,
        NULL,
        NULL,
+       NULL,
        false,
        0,
        0},
@@ -1627,6 +1632,7 @@ builtin_profiles(size_t *count = nullptr)
        false,
        "v6 certificate with ED448 primary (certify, sign) and X448 encryption subkey",
        "RFC 9580 profile",
+       NULL,
        NULL,
        NULL,
        NULL,
@@ -1657,6 +1663,7 @@ builtin_profiles(size_t *count = nullptr)
        NULL,
        NULL,
        NULL,
+       NULL,
        false,
        0,
        0},
@@ -1680,6 +1687,7 @@ builtin_profiles(size_t *count = nullptr)
        NULL,
        NULL,
        NULL,
+       NULL,
        false,
        0,
        0},
@@ -1697,6 +1705,7 @@ builtin_profiles(size_t *count = nullptr)
        true,
        "v4 certificate with NIST P-384 ECDSA primary (certify, sign), "
        "NIST P-384 ECDH and ML-KEM-768+X25519 encryption subkeys",
+       NULL,
        NULL,
        "NIST P-384",
        "NIST P-384",

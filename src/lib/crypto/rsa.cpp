@@ -266,6 +266,15 @@ Key::validate(rnp::RNG &rng, bool secret) const noexcept
         botan_privkey_check_key(skey.get(), rng.handle(), 0)) {
         return RNP_ERROR_GENERIC;
     }
+    /* Botan loads the private key from p, q and e only, so verify that the
+     * public modulus in the packet matches p * q. */
+    rnp::bn bn(n), bp(p), bq(q), product;
+    int     cmp = 0;
+    if (!bn || !bp || !bq || !product || botan_mp_mul(product.get(), bp.get(), bq.get()) ||
+        botan_mp_cmp(&cmp, product.get(), bn.get()) || cmp) {
+        RNP_LOG("RSA public modulus does not match the secret key");
+        return RNP_ERROR_GENERIC;
+    }
     return RNP_SUCCESS;
 }
 
