@@ -293,6 +293,11 @@
     "argv": ["encrypt", "--with-password=missing-first", "--with-password=missing-second"]
   },
   {
+    "name": "encrypt_missing_key_input",
+    "description": "encrypt reports a missing indirect --with-key input with exit 61",
+    "argv": ["encrypt", "--with-key=missing-key"]
+  },
+  {
     "name": "decrypt_no_args",
     "description": "decrypt without keys or passwords exits 19",
     "argv": ["decrypt"]

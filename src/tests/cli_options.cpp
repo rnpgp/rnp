@@ -472,6 +472,18 @@ TEST_F(rnp_tests, test_cli_option_parser_sop)
     auto missing = parse(cli::App::Rnpsop, {"--with-password"}, encrypt_opts);
     EXPECT_EQ(missing.result.error, cli::ParseErrorKind::MissingArgument);
     EXPECT_EQ(cli::map_parse_error(cli::App::Rnpsop, missing.result), 19);
+
+    parsed = parse(
+      cli::App::Rnpsop, {"--with-key=first.key", "--with-key", "second.key"}, encrypt_opts);
+    ASSERT_TRUE(parsed.result.ok());
+    ASSERT_EQ(parsed.events.size(), 2);
+    EXPECT_EQ(parsed.events[0].id, cli::SOP_OPT_WITH_KEY);
+    EXPECT_EQ(parsed.events[0].value, "first.key");
+    EXPECT_EQ(parsed.events[1].id, cli::SOP_OPT_WITH_KEY);
+    EXPECT_EQ(parsed.events[1].value, "second.key");
+    auto wrong_with_key = parse(cli::App::Rnpsop, {"--with-key=key"}, sign_opts);
+    EXPECT_EQ(wrong_with_key.result.error, cli::ParseErrorKind::UnknownOption);
+    EXPECT_EQ(cli::map_parse_error(cli::App::Rnpsop, wrong_with_key.result), 37);
 }
 
 TEST_F(rnp_tests, test_cli_password_attempts)

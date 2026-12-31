@@ -2,7 +2,7 @@
   "exit": 19,
   "stdout": [],
   "stderr": [
-    "rnpsop: encrypt requires CERTS or --with-password",
+    "rnpsop: encrypt requires CERTS, --with-password or --with-key",
     ""
   ]
 }

@@ -29,7 +29,7 @@
     "      Create detached signatures over the DATA read from standard input.",
     "  inline-sign [--no-armor] [--with-key-password=PASSWORD...] [--as={binary|text|clearsigned}] [--receipt=FILE] [--receipt-key=KEYS...] KEYS [KEYS...]",
     "      Create an inline-signed message from the DATA read from standard input.",
-    "  encrypt [--no-armor] [--with-key-password=PASSWORD...] [--as={binary|text}] [--with-password=PASSWORD...] [--sign-with=KEYS...] [--profile=PROFILE] [--session-key-out=SESSIONKEY] [--for={storage|communications|any}] [--receipt=FILE] [--receipt-key=KEYS...] [CERTS...]",
+    "  encrypt [--no-armor] [--with-key-password=PASSWORD...] [--as={binary|text}] [--with-password=PASSWORD...] [--with-key=KEYS...] [--sign-with=KEYS...] [--profile=PROFILE] [--session-key-out=SESSIONKEY] [--for={storage|communications|any}] [--receipt=FILE] [--receipt-key=KEYS...] [CERTS...]",
     "      Encrypt DATA read from standard input to certificates and/or passwords.",
     "  decrypt [--verifications-out=VERIFICATIONS] [--verify-with=CERTS...] [--authenticated-output] [--verify-not-before=DATE] [--verify-not-after=DATE] [--resource-limit=NAME=VALUE...] [--with-key-password=PASSWORD...] [--with-password=PASSWORD...] [--session-key-out=SESSIONKEY] [--with-session-key=SESSIONKEY...] [--receipt=FILE] [--receipt-key=KEYS...] [KEYS...]",
     "      Decrypt CIPHERTEXT read from standard input.",
