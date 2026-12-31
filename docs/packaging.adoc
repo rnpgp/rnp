@@ -384,5 +384,9 @@ can stay uninitialized.
 The script `ci/tests/downstream-consumer.sh` builds and installs rnp (shared
 and static) and compiles a minimal consumer program against each
 installation in all three ways described above (CMake `find_package`,
-pkg-config and raw compiler flags). It can be used to verify a local
-installation end to end.
+pkg-config and raw compiler flags). It also builds and runs the installed
+library API test project from `src/tests/installed/` against both
+installations, covering key import/export, detached and cleartext
+signatures, password-protected keys, multiple recipients, error paths and
+version/capability checks. It can be used to verify a local installation end
+to end.

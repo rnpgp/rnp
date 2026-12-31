@@ -238,6 +238,23 @@ jobs:
       - name: Build
         run: cmake --build build --parallel "${CORES}"
 
+      - name: Installed library API tests
+        run: |
+          set -euo pipefail
+          prefix="$RUNNER_TEMP/rnp-install"
+          cmake --install build --prefix "$prefix"
+          cmake -S src/tests/installed -B build-installed-api \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_PREFIX_PATH="$prefix"
+          cmake --build build-installed-api --parallel "${CORES}"
+          libpath="$(find "$prefix" -name 'librnp.so*' -print -quit)"
+          if [[ -n "$libpath" ]]; then
+            LD_LIBRARY_PATH="$(dirname "$libpath")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+              ctest --test-dir build-installed-api --output-on-failure
+          else
+            ctest --test-dir build-installed-api --output-on-failure
+          fi
+
       - name: Test
         run: |
           # Flake policy: one automatic retry of failed tests before the

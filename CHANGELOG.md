@@ -346,6 +346,18 @@
   and `ci/tests/installed-cli-tests.sh`, so the public FFI and CLI test suite can
   be run against packaged installations, and exercise the installed API project
   in the downstream-consumer CI check. (#1435)
+* Expand the installed-library API test project in `src/tests/installed/` with
+  armored and binary public and secret key import and export, detached and
+  cleartext signatures, password-protected keys, multiple recipients,
+  invalid-input error paths and return codes, and deterministic version and
+  capability checks, run as separate CTest cases against shared and static
+  installations by `ci/tests/downstream-consumer.sh`. (#2919)
+* Expand the GnuPG interoperability matrix in `ci/interop_matrix.py` with
+  RFC 9580 version 6 cross-implementation cases (explicit skips record the
+  missing key version or algorithm), multiple signatures, compressed and
+  armored combinations, interleaved encrypted and signed layers, unknown
+  non-critical packets, and malformed-input fixtures kept separate from the
+  valid-message results in the Markdown and JSON outputs. (#2918)
 * Add an advisory `cppcheck` GitHub Actions workflow that reports warning,
   performance and portability findings in the job log and step summary. (#1493)
 * Return an `errors` array from `rnp_import_keys()` describing keys or key

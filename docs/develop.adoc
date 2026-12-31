@@ -47,7 +47,11 @@ fatal signals such as `SIGSEGV` or `SIGABRT`.
 The standalone project in `src/tests/installed/` exercises the public FFI
 (using only installed `<rnp/rnp.h>` and `<rnp/rnp_err.h>`) against an already
 installed `librnp`, using the installed CMake package. It does not need a
-local build tree of rnp and is suitable for distribution package tests:
+local build tree of rnp and is suitable for distribution package tests. The
+project covers public and secret key import/export in armored and binary
+form, detached and cleartext signatures, password-protected keys and
+multiple recipients, invalid-input return codes and deterministic
+version/capability checks. Each area is a separate CTest case:
 
 [source,console]
 --
@@ -55,6 +59,7 @@ cmake -S src/tests/installed -B build-installed-tests \
   -DCMAKE_PREFIX_PATH=/usr/local
 cmake --build build-installed-tests
 ctest --test-dir build-installed-tests --output-on-failure
+ctest --test-dir build-installed-tests -R installed-api-signatures --output-on-failure
 --
 
 The CLI test suite can likewise be run against installed `rnp`, `rnpkeys` and
