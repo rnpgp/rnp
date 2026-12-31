@@ -1024,9 +1024,9 @@ cli_rnp_t::load_keyring(bool secret)
 
     const char *format = secret ? secformat().c_str() : pubformat().c_str();
     uint32_t    flags = secret ? RNP_LOAD_SAVE_SECRET_KEYS : RNP_LOAD_SAVE_PUBLIC_KEYS;
-    if (cfg_.get_bool(CFG_PERMISSIVE)) {
-        flags |= RNP_LOAD_SAVE_PERMISSIVE;
-    }
+    /* Keyrings may contain malformed packets preserved as raw data on an earlier
+     * permissive import; loading them must not fail on those entries. */
+    flags |= RNP_LOAD_SAVE_PERMISSIVE;
     if (cfg_.get_bool(CFG_REBUILD_CACHE)) {
         flags |= RNP_LOAD_SAVE_REBUILD_CACHE;
     }
