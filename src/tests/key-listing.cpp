@@ -29,6 +29,7 @@
 #include "rnp/fficli.h"
 
 #include <nlohmann/json.hpp>
+#include <ctime>
 #include <string>
 #include <vector>
 
@@ -112,9 +113,14 @@ TEST_F(rnp_tests, test_key_listing_renderers)
     ASSERT_FALSE(entries[0].error);
     ASSERT_EQ(entries[0].subkeys.size(), 2);
 
-    /* The legacy renderer reproduces the checked-in golden output byte for byte. */
+    /* The legacy renderer reproduces the checked-in golden output byte for
+     * byte; a 32-bit time_t renders the post-2038 expiration as
+     * >=2038-01-19, which the _y2k38 fixture records. */
+    bool        y2k38 = sizeof(time_t) <= 4;
     std::string gpg = "3 keys found\n" + render_gpg(entries, false) + "\n";
-    EXPECT_EQ(gpg, file_to_str("data/test_cli_rnpkeys/getkey_2fcadf05ffa501bb"));
+    EXPECT_EQ(gpg,
+              file_to_str(y2k38 ? "data/test_cli_rnpkeys/getkey_2fcadf05ffa501bb_y2k38" :
+                                  "data/test_cli_rnpkeys/getkey_2fcadf05ffa501bb"));
 
     /* The pretty renderer prints the grouped fingerprint, not the short key ID. */
     std::string pretty = render_pretty(entries, false);
@@ -124,7 +130,9 @@ TEST_F(rnp_tests, test_key_listing_renderers)
       << pretty;
     EXPECT_NE(pretty.find("uid          key1-uid0"), std::string::npos) << pretty;
     EXPECT_NE(pretty.find("sub  ElGamal 1024"), std::string::npos) << pretty;
-    EXPECT_NE(pretty.find("expires 2083-05-11"), std::string::npos) << pretty;
+    EXPECT_NE(pretty.find(y2k38 ? "expires >=2038-01-19" : "expires 2083-05-11"),
+              std::string::npos)
+      << pretty;
     EXPECT_EQ(pretty.find("2fcadf05ffa501bb"), std::string::npos) << pretty;
     EXPECT_EQ(pretty.find("be1c4ab951f4c2f6b604c7f82fcadf05ffa501bb"), std::string::npos)
       << pretty;
