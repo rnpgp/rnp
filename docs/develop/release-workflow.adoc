@@ -16,13 +16,14 @@
 === Update documentation
 
 Update references to version numbers in relevant documentation to the new
-version you intend to release.
+version you intend to release, and add the release stream to the table in
+`SUPPORT.md`.
 
 [source,console]
 ----
 git checkout main
-vim docs/installation.adoc
-git add docs/installation.adoc
+vim docs/installation.adoc SUPPORT.md
+git add docs/installation.adoc SUPPORT.md
 git commit -m "docs: update version references for X.Y.Z"
 git push
 ----
@@ -40,11 +41,15 @@ git checkout -b release/1.x main
 [source,console]
 ----
 vim CHANGELOG.md
-# Add/update CHANGELOG entry for the new version
+# Rename the Unreleased section to the release version and date
 git add CHANGELOG.md
 
 echo 1.0.0 > version.txt
 git add -f version.txt
+
+# The cached man pages embed the component version
+ci/regen-man-pages.sh
+git add docs/man
 
 git commit -m "release: prepare v1.0.0"
 ----
@@ -140,9 +145,10 @@ link:.github/workflows/key-lifecycle.yml[`key-lifecycle.yml`] checks the
 published key on the first day of every month with
 link:../../ci/check_signing_key_expiry.sh[`ci/check_signing_key_expiry.sh`],
 and fails when a signing key expires within 45 days or a signer class is
-missing, which leaves time for the rotation. The same check runs on every
-tag build with the 90 day limit. A revoked signing key was retired on
-purpose and is skipped by both checks. The classical signing class is an
+missing, which leaves time for the rotation. `ci/release-sign.sh` applies the
+same expiry and signer-class checks with a 90 day limit when the release
+officer signs a release. A revoked signing key was retired on purpose and is
+skipped by both checks. The classical signing class is an
 interim fallback that must be retired by 2030, as described on
 link:../signing-keys.adoc[the signing keys page].
 
@@ -220,10 +226,14 @@ The canonical source for all package recipes is the release tarball built by
 
 == Release checklist
 
-* [ ] Version numbers updated in docs.
-* [ ] `CHANGELOG.md` updated for the release.
+* [ ] Version numbers updated in docs (`docs/installation.adoc`, `SUPPORT.md`).
+* [ ] `CHANGELOG.md` updated, with the `Unreleased` section renamed to the release version.
 * [ ] `version.txt` updated on the release branch.
+* [ ] Cached man pages regenerated with `ci/regen-man-pages.sh`.
+* [ ] Required CI green on the release commit (supported matrix, sanitizers, fuzzers, benchmark comparison).
 * [ ] Annotated tag `vX.Y.Z` pushed.
 * [ ] `release` workflow completed successfully.
-* [ ] GitHub release contains the tarball and SHA256 checksum.
+* [ ] GitHub release contains the source tarball and SHA256 checksum, the prebuilt static-library tarballs, SBOMs, `NOTICE`, and `lifecycle.json`.
+* [ ] Release artifacts signed locally with `ci/release-sign.sh <tag>`, with `.asc` and `.pq.asc` signatures attached to every asset.
+* [ ] `gh attestation verify <tarball> -R rnpgp/rnp` passes.
 * [ ] Downstream channels (Homebrew, Chocolatey, vcpkg, ...) updated.
