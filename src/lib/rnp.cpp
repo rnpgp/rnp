@@ -2490,7 +2490,20 @@ load_keys_from_input(rnp_ffi_t      ffi,
       !no_cache && !rnp::KeyStoreCache::disabled_by_env() && !input->path.empty() &&
       ((store->format == rnp::KeyFormat::GPG) || (store->format == rnp::KeyFormat::KBX));
     if (cache_allowed && !rebuild_cache) {
-        if (rnp::KeyStoreCache::load(input->path, *store)) {
+        bool validation_restored = false;
+        if (rnp::KeyStoreCache::load(input->path, *store, &validation_restored)) {
+            if (!validation_restored && !store->disable_validation) {
+                /* The parsed keys were restored but their validation results are
+                 * missing or stale (security profile, time horizon or validation
+                 * section corruption). Validate now so the cache is rewritten for
+                 * the current context and the next load can reuse it. */
+                const uint64_t validation_time = store->secctx.time();
+                for (auto &key : store->keys) {
+                    store->ensure_validated(key);
+                }
+                store->defer_validation = false;
+                (void) rnp::KeyStoreCache::save(input->path, *store, validation_time);
+            }
             return RNP_SUCCESS;
         }
         store->clear();
@@ -2498,11 +2511,15 @@ load_keys_from_input(rnp_ffi_t      ffi,
     }
 
     // load the keys
+    const uint64_t validation_time = store->secctx.time();
     if (!store->load(input->src, &key_provider, skipbad)) {
         return RNP_ERROR_BAD_FORMAT;
     }
     if (cache_allowed) {
-        (void) rnp::KeyStoreCache::save(input->path, *store);
+        /* The validation cache horizon is computed relative to the time at
+         * which validation began, so a transition during a long load cannot
+         * produce a cache entry that outlives it. */
+        (void) rnp::KeyStoreCache::save(input->path, *store, validation_time);
     }
     return RNP_SUCCESS;
 }
@@ -2554,8 +2571,10 @@ do_load_keys(rnp_ffi_t      ffi,
         return tmpret;
     }
 
-    /* Keys restored from the keyring cache are added without validation: their status is
-     * computed lazily by the FFI accessors through KeyStore::ensure_validated(). */
+    /* Keys restored from the keyring cache are added without recomputing their status:
+     * signature validation results restored from the validation cache are reused, and
+     * the remaining status is computed lazily by the FFI accessors through
+     * KeyStore::ensure_validated(). */
     struct DeferGuard {
         rnp::KeyStore *pub;
         rnp::KeyStore *sec;

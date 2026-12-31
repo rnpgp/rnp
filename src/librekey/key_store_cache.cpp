@@ -31,6 +31,7 @@
 #include <unistd.h>
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstdio>
@@ -39,6 +40,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -190,15 +192,26 @@ struct KeyStoreCacheAccess {
 namespace {
 
 const char     CACHE_MAGIC[8] = {'R', 'N', 'P', 'K', 'C', 'A', 'C', 'H'};
-const uint32_t CACHE_FORMAT_VERSION = 1;
+const uint32_t CACHE_FORMAT_VERSION = 2;
 const uint8_t  CACHE_FLAG_PUBLIC_ONLY = 1;
 const size_t   CACHE_MAX_FILE_SIZE = (size_t) 1024 * 1024 * 1024;
 const size_t   CACHE_HASH_SIZE = 32;
+
+/* Version of the validation section inside the cache payload. Bump whenever the
+ * serialized validation data or its in-memory semantics change; the librnp
+ * version in the cache header already invalidates caches across builds. */
+const uint32_t VALIDATION_FORMAT_VERSION = 1;
+const size_t   SIG_ID_SIZE = 20; /* pgp::SigID is a 20-byte array */
 
 std::atomic<uint64_t> g_hits(0);
 std::atomic<uint64_t> g_misses(0);
 std::atomic<uint64_t> g_writes(0);
 std::atomic<uint64_t> g_rejected(0);
+std::atomic<uint64_t> g_validation_hits(0);
+std::atomic<uint64_t> g_validation_misses(0);
+std::atomic<uint64_t> g_validation_writes(0);
+std::atomic<uint64_t> g_validation_rejected(0);
+std::atomic<uint64_t> g_validation_signatures(0);
 
 uint32_t
 cache_features()
@@ -506,6 +519,499 @@ read_fp(Reader &r, pgp::Fingerprint &fp)
     }
     fp = pgp::Fingerprint(buf.data(), buf.size());
     return true;
+}
+
+void
+update_horizon(uint64_t &horizon, uint64_t eval_time, uint64_t transition)
+{
+    if ((transition > eval_time) && (transition < horizon)) {
+        horizon = transition;
+    }
+}
+
+bool
+profile_digest(const SecurityProfile &profile, uint8_t out[CACHE_HASH_SIZE])
+{
+    Writer            w;
+    static const char domain[] = "RNP-SECURITY-PROFILE";
+    w.bytes(domain, sizeof(domain) - 1);
+    w.u32(1);
+    w.u8((uint8_t) profile.default_verdict());
+    w.u8((uint8_t) profile.evaluation_time_mode());
+    const bool has_preset = profile.has_preset();
+    w.u8(has_preset ? 1 : 0);
+    if (has_preset) {
+        const char *preset = profile.preset_name();
+        w.str(preset ? preset : "");
+    }
+    const auto &rules = profile.rules();
+    if (rules.size() > (std::numeric_limits<uint32_t>::max)()) {
+        return false;
+    }
+    w.u32((uint32_t) rules.size());
+    for (const auto &rule : rules) {
+        w.u8((uint8_t) rule.type);
+        w.u32((uint32_t) rule.feature);
+        w.u8((uint8_t) rule.level);
+        w.u8((uint8_t) rule.verdict);
+        w.u64(rule.from);
+        w.u64(rule.until);
+        w.u8(rule.override ? 1 : 0);
+        w.u8((uint8_t) rule.action);
+        w.u32(rule.min_bits);
+        w.u32(rule.max_bits);
+        w.u32(rule.bits_lt);
+        w.u32(rule.bits_gt);
+        w.u32(rule.min_strength);
+        w.u32(rule.max_strength);
+        w.u32((uint32_t) rule.curve);
+        w.u8(rule.key_version);
+        w.u8(rule.pqc_category);
+        w.u8((uint8_t) rule.pqc_class);
+        w.u8((uint8_t) rule.usage);
+        w.u8((uint8_t) rule.key_usage);
+        w.u8((uint8_t) rule.integrity);
+        w.u8(rule.seipd_version);
+        w.u8(rule.s2k_type);
+        w.u64(rule.min_s2k_iterations);
+        w.u64(rule.max_s2k_iterations);
+        w.u64(rule.created_before);
+        w.u64(rule.created_after);
+        w.u8((uint8_t) rule.origin);
+        w.str(rule.source);
+    }
+    return w.ok() && sha256(w.data().data(), w.data().size(), out);
+}
+
+/* Earliest time after `eval_time` at which a validation result computed for the
+ * public keyring could change. Covers signature creation/expiration checks,
+ * key expiration, user ID expiration and policy rule time windows. Results are
+ * only restored while the current time is inside [eval_time, horizon). */
+uint64_t
+validation_horizon(const KeyStore &store, const SecurityProfile &profile, uint64_t eval_time)
+{
+    uint64_t horizon = (std::numeric_limits<uint64_t>::max)();
+    for (const auto &rule : profile.rules()) {
+        if (rule.from) {
+            update_horizon(horizon, eval_time, rule.from);
+        }
+        if (rule.until) {
+            update_horizon(horizon, eval_time, rule.until);
+        }
+    }
+    for (const auto &key : store.keys) {
+        const uint64_t creation = key.creation();
+        for (const auto &sigid : KeyStoreCacheAccess::sigs(key)) {
+            auto &         sig = key.get_sig(sigid);
+            const uint64_t create = sig.sig.creation();
+            const uint64_t expiry = sig.sig.expiration();
+            const uint64_t keyexpiry = sig.sig.key_expiration();
+            if (!sig.is_revocation()) {
+                update_horizon(horizon, eval_time, create);
+                if (create && expiry) {
+                    /* Signature::expired() and expired_with() use a 64-bit time. */
+                    update_horizon(horizon, eval_time, create + expiry + 1);
+                    /* validate_sig() truncates the current time and the sum to 32
+                     * bits; mirror the transition of that comparison as well. */
+                    const uint32_t sum32 = (uint32_t)((uint32_t) create + (uint32_t) expiry);
+                    if ((uint32_t) eval_time <= sum32) {
+                        update_horizon(horizon, eval_time, (uint64_t) sum32 + 1);
+                    }
+                }
+            }
+            if (keyexpiry) {
+                update_horizon(horizon, eval_time, creation + keyexpiry + 1);
+            }
+        }
+    }
+    return horizon;
+}
+
+bool
+known_sig_error(uint32_t err)
+{
+    switch (err) {
+    case RNP_ERROR_SIG_ERROR:
+    case RNP_ERROR_SIG_PARSE_ERROR:
+    case RNP_ERROR_SIG_SIGNER_UNTRUSTED:
+    case RNP_ERROR_SIG_PUB_ALG_MISMATCH:
+    case RNP_ERROR_SIG_WEAK_HASH:
+    case RNP_ERROR_SIG_HASH_ALG_MISMATCH:
+    case RNP_ERROR_SIG_LBITS_MISMATCH:
+    case RNP_ERROR_SIG_FROM_FUTURE:
+    case RNP_ERROR_SIG_EXPIRED:
+    case RNP_ERROR_SIG_OLDER_KEY:
+    case RNP_ERROR_SIG_EXPIRED_KEY:
+    case RNP_ERROR_SIG_FP_MISMATCH:
+    case RNP_ERROR_SIG_UNKNOWN_NOTATION:
+    case RNP_ERROR_SIG_NOT_DOCUMENT:
+    case RNP_ERROR_SIG_NO_SIGNER_ID:
+    case RNP_ERROR_SIG_NO_SIGNER_KEY:
+    case RNP_ERROR_SIG_NO_HASH_CTX:
+    case RNP_ERROR_SIG_WRONG_KEY_SIG:
+    case RNP_ERROR_SIG_UID_MISSING:
+    case RNP_ERROR_SIG_WRONG_BINDING:
+    case RNP_ERROR_SIG_WRONG_DIRECT:
+    case RNP_ERROR_SIG_WRONG_REV:
+    case RNP_ERROR_SIG_UNSUPPORTED:
+    case RNP_ERROR_SIG_NO_PRIMARY_BINDING:
+    case RNP_ERROR_SIG_BINDING_PARSE:
+    case RNP_ERROR_SIG_WRONG_BIND_TYPE:
+    case RNP_ERROR_SIG_INVALID_BINDING:
+    case RNP_ERROR_SIG_UNUSABLE_KEY:
+    case RNP_ERROR_SIG_UNHANDLED_CRITICAL:
+    case RNP_ERROR_SIG_WRONG_SIGNER:
+    case RNP_ERROR_DEPRECATED_ALGORITHM:
+    case RNP_ERROR_BAD_FORMAT:
+    case RNP_ERROR_SIGNATURE_INVALID:
+        return true;
+    default:
+        return false;
+    }
+}
+
+struct SigValidation {
+    pgp::SigID                   sigid{};
+    std::vector<int>             errors;
+    std::vector<SecurityFinding> findings;
+};
+
+struct KeyValidation {
+    pgp::Fingerprint           fp;
+    std::vector<SigValidation> sigs;
+};
+
+bool
+has_validity_error(const SigValidity &validity, int err)
+{
+    for (int item : validity.errors()) {
+        if (item == err) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void
+write_finding(Writer &w, const SecurityFinding &f)
+{
+    w.u8((uint8_t) f.type);
+    w.u32((uint32_t) f.feature);
+    w.str(f.algorithm);
+    w.u8((uint8_t) f.action);
+    w.u8((uint8_t) f.usage);
+    w.u64(f.created);
+    w.u8((uint8_t) f.verdict);
+    w.u8(f.matched ? 1 : 0);
+    w.u8(f.override_rule ? 1 : 0);
+    w.u8((uint8_t) f.rule_action);
+    w.u64(f.rule_from);
+    w.u64(f.rule_until);
+    w.u8((uint8_t) f.origin);
+    w.str(f.source);
+    w.str(f.rule);
+    w.str(f.subject);
+}
+
+bool
+read_finding(Reader &r, SecurityFinding &f)
+{
+    uint8_t  type = 0;
+    uint32_t feature = 0;
+    uint8_t  action = 0;
+    uint8_t  usage = 0;
+    uint8_t  verdict = 0;
+    uint8_t  matched = 0;
+    uint8_t  override_rule = 0;
+    uint8_t  rule_action = 0;
+    uint8_t  origin = 0;
+    if (!r.u8(type) || !r.u32(feature) || !r.str(f.algorithm) || !r.u8(action) ||
+        !r.u8(usage) || !r.u64(f.created) || !r.u8(verdict) || !r.u8(matched) ||
+        !r.u8(override_rule) || !r.u8(rule_action) || !r.u64(f.rule_from) ||
+        !r.u64(f.rule_until) || !r.u8(origin) || !r.str(f.source) || !r.str(f.rule) ||
+        !r.str(f.subject)) {
+        return false;
+    }
+    if ((type > (uint8_t) FeatureType::Any) ||
+        (action > (uint8_t) SecurityAction::GenerateKey) ||
+        (usage > (uint8_t) SecurityUsage::RandomBitGeneration) ||
+        (verdict > (uint8_t) SecurityVerdict::Deny) || (matched > 1) || (override_rule > 1) ||
+        (rule_action > (uint8_t) SecurityAction::GenerateKey) ||
+        (origin > (uint8_t) RuleOrigin::System)) {
+        return false;
+    }
+    f.type = (FeatureType) type;
+    f.feature = (int) feature;
+    f.action = (SecurityAction) action;
+    f.usage = (SecurityUsage) usage;
+    f.verdict = (SecurityVerdict) verdict;
+    f.matched = matched != 0;
+    f.override_rule = override_rule != 0;
+    f.rule_action = (SecurityAction) rule_action;
+    f.origin = (RuleOrigin) origin;
+    return true;
+}
+
+std::string
+bytes_key(const uint8_t *data, size_t size)
+{
+    return std::string(reinterpret_cast<const char *>(data), size);
+}
+
+bool
+signer_available(const pgp::pkt::Signature &            sig,
+                 const std::unordered_set<std::string> &fps,
+                 const std::unordered_set<std::string> &kids)
+{
+    if (sig.has_keyfp()) {
+        if (!sig.issuer_fp_version_matches()) {
+            return false;
+        }
+        const auto fp = sig.keyfp();
+        return fps.count(bytes_key(fp.data(), fp.size())) != 0;
+    }
+    if (sig.has_keyid()) {
+        const auto kid = sig.keyid();
+        return kids.count(bytes_key(kid.data(), kid.size())) != 0;
+    }
+    return false;
+}
+
+/* Build the validation section for the store. Returns false when there is
+ * nothing to cache or the section could not be serialized; the parse cache is
+ * still written in that case. */
+bool
+write_validation_section(Writer &w, const KeyStore &store, uint64_t eval_time)
+{
+    uint8_t digest[CACHE_HASH_SIZE] = {};
+    if (!profile_digest(store.secctx.profile, digest)) {
+        return false;
+    }
+    std::unordered_set<std::string> fps;
+    std::unordered_set<std::string> kids;
+    for (const auto &key : store.keys) {
+        const auto &fp = key.fp().vec();
+        fps.emplace(bytes_key(fp.data(), fp.size()));
+        const auto &kid = key.keyid();
+        kids.emplace(bytes_key(kid.data(), kid.size()));
+    }
+    std::vector<KeyValidation> entries;
+    for (const auto &key : store.keys) {
+        KeyValidation kv;
+        kv.fp = key.fp();
+        const auto &sigs_map = KeyStoreCacheAccess::sigs_map(key);
+        for (const auto &sigid : KeyStoreCacheAccess::sigs(key)) {
+            auto it = sigs_map.find(sigid);
+            if (it == sigs_map.end()) {
+                continue;
+            }
+            const Signature &sig = it->second;
+            if (!sig.validity.validated()) {
+                continue;
+            }
+            /* Results that depend on an external signer key (or on a missing
+             * signer) are never cached: they must be recomputed when the signer
+             * becomes available. */
+            if (has_validity_error(sig.validity, RNP_ERROR_SIG_NO_SIGNER_KEY) ||
+                !signer_available(sig.sig, fps, kids)) {
+                continue;
+            }
+            bool known_errors = true;
+            for (int err : sig.validity.errors()) {
+                if (!known_sig_error((uint32_t) err)) {
+                    known_errors = false;
+                    break;
+                }
+            }
+            if (!known_errors) {
+                continue;
+            }
+            SigValidation sv;
+            sv.sigid = sigid;
+            sv.errors = sig.validity.errors();
+            sv.findings = sig.validity.findings();
+            kv.sigs.push_back(std::move(sv));
+        }
+        if (!kv.sigs.empty()) {
+            entries.push_back(std::move(kv));
+        }
+    }
+    if (entries.empty()) {
+        return false;
+    }
+    const uint64_t horizon = validation_horizon(store, store.secctx.profile, eval_time);
+    if (horizon <= eval_time) {
+        return false;
+    }
+    Writer vw;
+    vw.u32(VALIDATION_FORMAT_VERSION);
+    vw.bytes(digest, sizeof(digest));
+    vw.u64(eval_time);
+    vw.u64(horizon);
+    if (entries.size() > (std::numeric_limits<uint32_t>::max)()) {
+        return false;
+    }
+    vw.u32((uint32_t) entries.size());
+    for (const auto &kv : entries) {
+        write_fp(vw, kv.fp);
+        if (kv.sigs.size() > (std::numeric_limits<uint32_t>::max)()) {
+            return false;
+        }
+        vw.u32((uint32_t) kv.sigs.size());
+        for (const auto &sv : kv.sigs) {
+            static_assert(sizeof(sv.sigid) == SIG_ID_SIZE, "unexpected SigID size");
+            vw.bytes(sv.sigid.data(), SIG_ID_SIZE);
+            vw.u32((uint32_t) sv.errors.size());
+            for (int err : sv.errors) {
+                vw.u32((uint32_t) err);
+            }
+            vw.u32((uint32_t) sv.findings.size());
+            for (const auto &finding : sv.findings) {
+                write_finding(vw, finding);
+            }
+        }
+    }
+    if (!vw.ok()) {
+        return false;
+    }
+    w.bytes(vw.data().data(), vw.data().size());
+    return w.ok();
+}
+
+/* Parse and apply a validation section. Structural or compatibility failures
+ * are counted and leave every signature unvalidated so the normal validation
+ * path runs; they never make a partial cache result visible. */
+void
+read_validation_section(Reader &r, KeyStore &store, bool &restored)
+{
+    restored = false;
+    uint32_t val_version = 0;
+    uint8_t  profile_hash[CACHE_HASH_SIZE] = {};
+    uint64_t eval_time = 0;
+    uint64_t valid_until = 0;
+    if (!r.u32(val_version) || (val_version != VALIDATION_FORMAT_VERSION) ||
+        !r.bytes(profile_hash, sizeof(profile_hash)) || !r.u64(eval_time) ||
+        !r.u64(valid_until) || (valid_until <= eval_time)) {
+        g_validation_rejected.fetch_add(1);
+        g_validation_misses.fetch_add(1);
+        return;
+    }
+    uint8_t expected[CACHE_HASH_SIZE] = {};
+    if (!profile_digest(store.secctx.profile, expected)) {
+        g_validation_rejected.fetch_add(1);
+        g_validation_misses.fetch_add(1);
+        return;
+    }
+    if (memcmp(profile_hash, expected, sizeof(expected))) {
+        g_validation_misses.fetch_add(1);
+        return;
+    }
+    const uint64_t now = store.secctx.time();
+    if ((now < eval_time) || (now >= valid_until)) {
+        g_validation_misses.fetch_add(1);
+        return;
+    }
+    const uint64_t horizon = validation_horizon(store, store.secctx.profile, eval_time);
+    if (now >= horizon) {
+        g_validation_misses.fetch_add(1);
+        return;
+    }
+
+    bool                       rejected = false;
+    std::vector<KeyValidation> entries;
+    uint32_t                   key_count = 0;
+    if (!r.u32(key_count) || (key_count > r.left())) {
+        rejected = true;
+    }
+    std::unordered_set<pgp::Fingerprint> seen_keys;
+    for (uint32_t idx = 0; !rejected && (idx < key_count); idx++) {
+        KeyValidation kv;
+        if (!read_fp(r, kv.fp) || (store.keybyfp.find(kv.fp) == store.keybyfp.end()) ||
+            !seen_keys.insert(kv.fp).second) {
+            rejected = true;
+            break;
+        }
+        uint32_t sig_count = 0;
+        if (!r.u32(sig_count) || (sig_count > r.left())) {
+            rejected = true;
+            break;
+        }
+        std::vector<pgp::SigID> seen_sigs;
+        for (uint32_t sidx = 0; !rejected && (sidx < sig_count); sidx++) {
+            uint8_t idbytes[SIG_ID_SIZE] = {};
+            if (!r.bytes(idbytes, sizeof(idbytes))) {
+                rejected = true;
+                break;
+            }
+            SigValidation sv;
+            memcpy(sv.sigid.data(), idbytes, SIG_ID_SIZE);
+            const Key *key = store.get_key(kv.fp);
+            if (!key || !key->has_sig(sv.sigid) ||
+                (std::find(seen_sigs.begin(), seen_sigs.end(), sv.sigid) != seen_sigs.end())) {
+                rejected = true;
+                break;
+            }
+            seen_sigs.push_back(sv.sigid);
+            uint32_t err_count = 0;
+            if (!r.u32(err_count) || (err_count > 1024) || (err_count > r.left() / 4)) {
+                rejected = true;
+                break;
+            }
+            for (uint32_t eidx = 0; eidx < err_count; eidx++) {
+                uint32_t err = 0;
+                if (!r.u32(err) || !known_sig_error(err)) {
+                    rejected = true;
+                    break;
+                }
+                sv.errors.push_back((int) err);
+            }
+            uint32_t finding_count = 0;
+            if (rejected || !r.u32(finding_count) || (finding_count > 1024) ||
+                (finding_count > r.left())) {
+                rejected = true;
+                break;
+            }
+            for (uint32_t fidx = 0; fidx < finding_count; fidx++) {
+                SecurityFinding finding;
+                if (!read_finding(r, finding)) {
+                    rejected = true;
+                    break;
+                }
+                sv.findings.push_back(std::move(finding));
+            }
+            if (!rejected) {
+                kv.sigs.push_back(std::move(sv));
+            }
+        }
+        if (!rejected) {
+            entries.push_back(std::move(kv));
+        }
+    }
+    if (!rejected && (r.left() != 0)) {
+        rejected = true;
+    }
+    if (rejected) {
+        g_validation_rejected.fetch_add(1);
+        g_validation_misses.fetch_add(1);
+        return;
+    }
+    uint64_t applied = 0;
+    for (auto &kv : entries) {
+        Key *key = store.get_key(kv.fp);
+        if (!key) {
+            g_validation_rejected.fetch_add(1);
+            g_validation_misses.fetch_add(1);
+            return;
+        }
+        for (auto &sv : kv.sigs) {
+            auto &sig = key->get_sig(sv.sigid);
+            sig.validity.restore(std::move(sv.errors), std::move(sv.findings));
+            applied++;
+        }
+    }
+    g_validation_hits.fetch_add(1);
+    g_validation_signatures.fetch_add(applied);
+    restored = true;
 }
 
 bool
@@ -1025,8 +1531,9 @@ read_key(Reader &r, Key &key)
 }
 
 bool
-write_payload(Writer &w, const KeyStore &store)
+write_payload(Writer &w, const KeyStore &store, uint64_t eval_time, bool &validation_written)
 {
+    validation_written = false;
     if ((store.format != KeyFormat::GPG) && (store.format != KeyFormat::KBX)) {
         return false;
     }
@@ -1057,12 +1564,24 @@ write_payload(Writer &w, const KeyStore &store)
             return false;
         }
     }
+    if (!w.ok()) {
+        return false;
+    }
+    Writer validation;
+    if (write_validation_section(validation, store, eval_time)) {
+        w.u8(1);
+        w.bytes(validation.data().data(), validation.data().size());
+        validation_written = true;
+    } else {
+        w.u8(0);
+    }
     return w.ok();
 }
 
 bool
-read_payload(Reader &r, KeyStore &store)
+read_payload(Reader &r, KeyStore &store, bool &validation_restored)
 {
+    validation_restored = false;
     uint8_t store_format = 0;
     if (!r.u8(store_format)) {
         return false;
@@ -1109,7 +1628,23 @@ read_payload(Reader &r, KeyStore &store)
         }
         store.keybyfp[key.fp()] = std::prev(store.keys.end());
     }
-    return r.left() == 0;
+    if (r.left() == 0) {
+        g_validation_misses.fetch_add(1);
+        return true;
+    }
+    uint8_t has_validation = 0;
+    if (!r.u8(has_validation) || (has_validation > 1)) {
+        return false;
+    }
+    if (!has_validation) {
+        if (r.left() != 0) {
+            return false;
+        }
+        g_validation_misses.fetch_add(1);
+        return true;
+    }
+    read_validation_section(r, store, validation_restored);
+    return true;
 }
 
 bool
@@ -1169,6 +1704,11 @@ KeyStoreCache::stats()
     res.misses = g_misses.load();
     res.writes = g_writes.load();
     res.rejected = g_rejected.load();
+    res.validation_hits = g_validation_hits.load();
+    res.validation_misses = g_validation_misses.load();
+    res.validation_writes = g_validation_writes.load();
+    res.validation_rejected = g_validation_rejected.load();
+    res.validation_signatures = g_validation_signatures.load();
     return res;
 }
 
@@ -1179,11 +1719,21 @@ KeyStoreCache::reset_stats()
     g_misses = 0;
     g_writes = 0;
     g_rejected = 0;
+    g_validation_hits = 0;
+    g_validation_misses = 0;
+    g_validation_writes = 0;
+    g_validation_rejected = 0;
+    g_validation_signatures = 0;
 }
 
 bool
-KeyStoreCache::load(const std::string &keyring_path, KeyStore &store)
+KeyStoreCache::load(const std::string &keyring_path,
+                    KeyStore &         store,
+                    bool *             validation_restored)
 {
+    if (validation_restored) {
+        *validation_restored = false;
+    }
     if (disabled_by_env() || keyring_path.empty()) {
         return false;
     }
@@ -1191,6 +1741,7 @@ KeyStoreCache::load(const std::string &keyring_path, KeyStore &store)
         std::vector<uint8_t> data;
         if (!read_file(cache_path(keyring_path), data)) {
             g_misses.fetch_add(1);
+            g_validation_misses.fetch_add(1);
             return false;
         }
         Reader  r(data.data(), data.size());
@@ -1198,6 +1749,7 @@ KeyStoreCache::load(const std::string &keyring_path, KeyStore &store)
         if (!r.bytes(magic, sizeof(magic)) || memcmp(magic, CACHE_MAGIC, sizeof(magic))) {
             g_rejected.fetch_add(1);
             g_misses.fetch_add(1);
+            g_validation_misses.fetch_add(1);
             return false;
         }
         uint32_t    format_version = 0;
@@ -1219,11 +1771,13 @@ KeyStoreCache::load(const std::string &keyring_path, KeyStore &store)
             !r.u64(payload_size) || !r.bytes(payload_hash, sizeof(payload_hash))) {
             g_rejected.fetch_add(1);
             g_misses.fetch_add(1);
+            g_validation_misses.fetch_add(1);
             return false;
         }
         if (r.left() != payload_size) {
             g_rejected.fetch_add(1);
             g_misses.fetch_add(1);
+            g_validation_misses.fetch_add(1);
             return false;
         }
         const uint8_t *payload = r.cur();
@@ -1232,6 +1786,7 @@ KeyStoreCache::load(const std::string &keyring_path, KeyStore &store)
             memcmp(calc_payload_hash, payload_hash, sizeof(payload_hash))) {
             g_rejected.fetch_add(1);
             g_misses.fetch_add(1);
+            g_validation_misses.fetch_add(1);
             return false;
         }
         uint8_t  calc_keyring_hash[CACHE_HASH_SIZE] = {};
@@ -1240,36 +1795,49 @@ KeyStoreCache::load(const std::string &keyring_path, KeyStore &store)
             (calc_keyring_size != keyring_size) ||
             memcmp(calc_keyring_hash, keyring_hash, sizeof(keyring_hash))) {
             g_misses.fetch_add(1);
+            g_validation_misses.fetch_add(1);
             return false;
         }
         Reader payload_reader(payload, (size_t) payload_size);
-        bool   ok = read_payload(payload_reader, store);
+        bool   restored = false;
+        bool   ok = read_payload(payload_reader, store, restored);
         if (!ok) {
             store.clear();
             g_rejected.fetch_add(1);
             g_misses.fetch_add(1);
+            g_validation_misses.fetch_add(1);
             return false;
         }
         store.defer_validation = true;
+        if (validation_restored) {
+            *validation_restored = restored;
+        }
         g_hits.fetch_add(1);
         return true;
     } catch (const std::exception &) {
         store.clear();
         g_rejected.fetch_add(1);
         g_misses.fetch_add(1);
+        g_validation_misses.fetch_add(1);
         return false;
     }
 }
 
 bool
-KeyStoreCache::save(const std::string &keyring_path, const KeyStore &store)
+KeyStoreCache::save(const std::string &keyring_path,
+                    const KeyStore &   store,
+                    uint64_t           evaluation_time)
 {
     if (disabled_by_env() || keyring_path.empty()) {
         return false;
     }
     try {
+        if (!evaluation_time) {
+            evaluation_time = store.secctx.time();
+        }
+        bool   validation_written = false;
         Writer payload;
-        if (!write_payload(payload, store)) {
+        if (!write_payload(payload, store, evaluation_time, validation_written)) {
             return false;
         }
         uint8_t  keyring_hash[CACHE_HASH_SIZE] = {};
@@ -1301,6 +1869,9 @@ KeyStoreCache::save(const std::string &keyring_path, const KeyStore &store)
             return false;
         }
         g_writes.fetch_add(1);
+        if (validation_written) {
+            g_validation_writes.fetch_add(1);
+        }
         return true;
     } catch (const std::exception &) {
         return false;

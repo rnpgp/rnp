@@ -96,6 +96,17 @@ class SigValidity {
         validated_ = mark_valid;
     }
 
+    /* Restore a previously computed validation result, for example from the
+     * validated-keyring cache. The caller is responsible for checking that the
+     * cached result still applies to the current keyring, policy and time. */
+    void
+    restore(std::vector<int> &&errors, std::vector<SecurityFinding> &&findings)
+    {
+        errors_ = std::move(errors);
+        findings_ = std::move(findings);
+        validated_ = true;
+    }
+
     bool
     unknown() const noexcept
     {

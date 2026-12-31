@@ -728,15 +728,20 @@ tool]).
 
 The parsed-keyring cache (see link:keyring-cache.adoc[Keyring cache]) stores
 only public key packets, user IDs, signature packets and the fingerprint and
-user ID index of a public keyring. Secret key material is never written to
-it, and keyrings containing secret keys are not cached. Signature and trust
-status are not persisted: validity, revocation and expiration are computed by
-the normal validation path, using the current time and security profile, when
-first requested after a cached load.
+user ID index of a public keyring, plus the validation results of key
+signatures whose signer key is part of the keyring. Secret key material is
+never written to it, and keyrings containing secret keys are not cached.
+Validation results are restored only while the keyring hash, librnp build,
+active security profile and evaluation time still match, and only inside a
+validity horizon computed from every signature and key expiration time and
+every policy rule time window. Key validity and trust projections are not
+persisted; they are computed from the restored signature results by the normal
+validation path. Validation results that depend on a signer key outside the
+keyring are never cached.
 
 The cache file sits next to the keyring with the keyring's permissions. Its
 checksum detects corruption and truncation, but it is not signed or
 authenticated: anyone able to modify the cache file could also modify the
 keyring in the same directory, so the cache must be protected with the same
 care as the keyring. When validation fails for any reason the loader falls
-back to a full parse of the keyring.
+back to a full parse of the keyring or recomputes the affected validation.

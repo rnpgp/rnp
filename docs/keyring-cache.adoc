@@ -23,7 +23,9 @@ cache and a `0644` keyring produces a `0644` cache.
 
 == What is cached
 
-The cache holds only public key metadata:
+The cache holds two sections, both covering public data only.
+
+The parse section holds:
 
 * the public key and subkey packets, including their algorithm specific
   public key material;
@@ -32,19 +34,57 @@ The cache holds only public key metadata:
 * the fingerprint and subkey links, and the user ID and signature index
   relationships.
 
-The cache is keyed by the SHA-256 hash of the keyring file, its size, the
-librnp version and build feature set. On every load the cache header, the
-checksum of its payload, the keyring hash and the librnp version are
-validated before any cached data is used. A missing, stale, truncated,
-corrupt or structurally invalid cache is ignored and the keyring is parsed
-normally, then the cache is rewritten.
+The validation section holds the result of validating key signatures:
+for each validated key signature, its validation errors and security
+findings. Key validity and trust projections (flags, expiration, revocation
+state, primary user ID, valid-till time and user ID status) are not stored;
+they are computed from the signature results by the normal validation code
+when first requested, so they cannot outlive the signature results they
+derive from.
 
-Secret key material is never written to the cache. A store that contains
-any secret key is not cached at all, so secret keyrings are always read from
-disk as before. Signature and trust status are not cached either: the cache
-stores parsed data only. After a cached load the validity, revocation,
-expiration and user ID status are computed by the same validation code as on
-a normal load when they are first requested.
+The cache is keyed by the SHA-256 hash of the keyring file, its size, the
+librnp version, build feature set and crypto backend. The validation section
+is additionally keyed by a digest of the active security profile (all rules,
+the default verdict, the evaluation-time mode and preset) and by the
+evaluation time. On every load the cache header, the checksum of its payload,
+the keyring hash and the librnp version are validated before any cached data
+is used. A missing, stale, truncated, corrupt or structurally invalid cache is
+ignored and the keyring is parsed normally, then the cache is rewritten.
+
+Secret key material is never written to the cache. A store that contains any
+secret key is not cached at all, so secret keyrings are always read from disk
+as before.
+
+=== Validation cache invalidation
+
+Cached signature validation results are restored only when all of the
+following hold:
+
+* the keyring file hash and size match the cached values, so any change to
+  the keyring content -- added or removed keys, user IDs, certifications,
+  revocations, cross-signatures or designated revokers -- invalidates the
+  results;
+* the librnp version, backend and build features match;
+* the active security profile digest matches, so adding, removing or changing
+  a rule, the default verdict, preset or evaluation-time mode invalidates the
+  results;
+* the current time (the FFI timestamp set by `rnp_set_timestamp()`, or system
+  time) is not before the cached evaluation time and is before a validity
+  horizon computed at save time from every signature creation and expiration
+  time, every key expiration time and every policy rule time window;
+* every cached signature still exists and its signer key is part of the
+  keyring. Validation results that depend on a signer key outside the keyring
+  are never cached; such signatures are validated on demand when the signer
+  becomes available.
+
+If any condition does not hold, the validation section is ignored and the
+normal validation code computes the status again. A structurally invalid
+validation section never applies partial results. The public key parsing
+section remains usable independently when only the profile, time or
+validation section changed, so keys are still loaded from the parse cache;
+after the validation is recomputed the validation section is rewritten for
+the current keyring, profile and evaluation time, so subsequent loads can
+reuse it.
 
 == Disabling and rebuilding the cache
 
@@ -77,9 +117,17 @@ The option is also accepted as `--rebuild-cache`.
   against a local attacker who can write to the keyring directory. Treat the
   cache file with the same care as the keyring file itself, which also
   defines its permissions.
-* Status values are not persisted. A stale trust decision cannot survive in
-  the cache: validity and revocation are recomputed by the normal validation
-  path using the current time and security profile.
+* Cached validation results are bound to the keyring hash, librnp build,
+  security profile digest and evaluation-time horizon. A stale trust decision
+  cannot survive a keyring change, a policy change, time moving past the next
+  signature/key/rule transition, or the clock moving backwards: the results
+  are discarded and recomputed by the normal validation path.
+* Validation results for signatures requiring a signer key outside the
+  keyring are never persisted, so adding an external signer later cannot be
+  shadowed by a cached "signer not found" result.
+* Key validity and trust projections are not persisted; they are recomputed
+  from the restored signature results, so cross-signature and revocation
+  consistency is always established by the normal validation code.
 * The cache never replaces the keyring file. If cache validation fails in any
-  way the loader falls back to a full parse, so a damaged cache cannot cause
-  keys to be missing, altered or wrongly rejected.
+  way the loader falls back to a full parse or to recomputing validation, so a
+  damaged cache cannot cause keys to be missing, altered or wrongly rejected.

@@ -37,12 +37,24 @@ class KeyStore;
 /**
  * Parsed-keyring cache (issue #2838).
  *
- * The cache stores the public keys of a keyring file together with their parsed
- * packets, user IDs and signature packets, so that a subsequent load can skip
- * packet parsing and indexing. It is keyed by the SHA-256 hash of the keyring
- * file and by the librnp version. Secret key material is never written to the
- * cache, and signature and trust status are not stored: status is computed by
- * the normal validation code on demand after a cached load.
+ * The cache stores two things for a keyring file:
+ *
+ *  - the parsed public keys together with their packets, user IDs and signature
+ *    packets, so that a subsequent load can skip packet parsing and indexing;
+ *  - the result of validating each key signature (errors and security findings),
+ *    which is restored only when it is still valid for the current keyring,
+ *    librnp build, security profile and evaluation time.
+ *
+ * The cache is keyed by the SHA-256 hash of the keyring file, the librnp
+ * version/backend/build features, the security profile digest and the
+ * evaluation time. Signature validation results are applied only while the
+ * current time is within the validity horizon computed from every signature,
+ * key and policy rule in the keyring, and only for signatures whose signer key
+ * is part of the keyring; results that depend on an external signer are never
+ * cached. Key validity and trust projections are not stored, but recomputed
+ * from the restored signature results by the normal validation code, so they
+ * cannot outlive the signature results they derive from. Secret key material
+ * is never written to the cache.
  */
 class KeyStoreCache {
   public:
@@ -51,6 +63,12 @@ class KeyStoreCache {
         uint64_t misses{0};
         uint64_t writes{0};
         uint64_t rejected{0};
+        /* Validation cache counters. */
+        uint64_t validation_hits{0};
+        uint64_t validation_misses{0};
+        uint64_t validation_writes{0};
+        uint64_t validation_rejected{0};
+        uint64_t validation_signatures{0}; /* signature results restored on load */
     };
 
     /** Path of the cache file belonging to a keyring file. */
@@ -66,12 +84,22 @@ class KeyStoreCache {
      * version mismatch), malformed, or belongs to another store format. The
      * store is left empty in that case, so the caller can fall back to a full
      * parse. On success the keys are inserted with deferred validation, i.e.
-     * their status is computed when first requested, as on a normal load.
+     * their status is computed when first requested, as on a normal load. When
+     * the validation section is present and still valid for the store's
+     * security context and current time its signature results are restored, so
+     * the normal validation code does not need to verify those signatures
+     * again; otherwise the validation section is ignored and results are
+     * computed on demand as before.
      *
      * @param keyring_path path of the keyring file the cache belongs to.
      * @param store empty key store whose format selects the expected format.
+     * @param validation_restored if non-null, set to true when the validation
+     *        section was restored; false when validation still has to be
+     *        computed (missing/stale/corrupt validation section).
      */
-    static bool load(const std::string &keyring_path, KeyStore &store);
+    static bool load(const std::string &keyring_path,
+                     KeyStore &         store,
+                     bool *             validation_restored = nullptr);
 
     /**
      * @brief Write the cache for a store loaded from a keyring file.
@@ -79,8 +107,14 @@ class KeyStoreCache {
      * Writes nothing and returns false when the store contains secret key
      * material, uses an unsupported format, or on any I/O error. The cache file
      * is written atomically and receives the permissions of the keyring file.
+     *
+     * @param evaluation_time time at which validation of the store began; the
+     *        validation validity horizon is computed relative to it. Zero uses
+     *        the store's security context time.
      */
-    static bool save(const std::string &keyring_path, const KeyStore &store);
+    static bool save(const std::string &keyring_path,
+                     const KeyStore &   store,
+                     uint64_t           evaluation_time = 0);
 
     static Stats stats();
     static void  reset_stats();
