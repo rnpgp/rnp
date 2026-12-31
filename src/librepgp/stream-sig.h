@@ -51,6 +51,14 @@ class Signature {
     static bool          version_supported(pgp_version_t version);
 
     const sigsub::RevocationKey *revoker_subpkt() const noexcept;
+    rnp_result_t                 parse_body(pgp_packet_body_t &pkt, size_t depth);
+
+    /* Exact raw packet bytes (including header) when read from a source, so that the
+     * packet can be written back unchanged. */
+    std::vector<uint8_t> raw_packet_;
+    size_t               raw_hdr_len_{0};
+    /* true when the packet could not be parsed and is kept as raw bytes only */
+    bool unparsed_{false};
 
   public:
     pgp_version_t version;
@@ -91,6 +99,7 @@ class Signature {
     void
     set_type(pgp_sig_type_t atype)
     {
+        invalidate_raw();
         type_ = atype;
     };
 
@@ -426,6 +435,39 @@ class Signature {
      * @return RNP_SUCCESS or error code if failed. May also throw an exception.
      */
     rnp_result_t parse(pgp_source_t &src);
+
+    /** @brief Whether the raw packet bytes were captured when parsing. */
+    bool
+    has_raw() const noexcept
+    {
+        return !raw_packet_.empty();
+    }
+    /** @brief Whether the signature could not be parsed and only its raw bytes are kept. */
+    bool
+    unparsed() const noexcept
+    {
+        return unparsed_;
+    }
+    /** @brief Raw packet bytes (header and body) as read from the source. */
+    const std::vector<uint8_t> &
+    raw_packet() const noexcept
+    {
+        return raw_packet_;
+    }
+    /** @brief Length of the packet header inside raw_packet(). */
+    size_t
+    raw_header_len() const noexcept
+    {
+        return raw_hdr_len_;
+    }
+    /** @brief Store raw packet bytes (e.g. when restoring from the keyring cache). */
+    void set_raw_packet(const uint8_t *data, size_t len, size_t hdr_len);
+    /** @brief Store the raw bytes of a packet read from a source. */
+    void set_raw_packet(const pgp_packet_body_t &pkt);
+    /** @brief Keep only the raw bytes, resetting all parsed fields (unparsable packet). */
+    void mark_unparsed();
+    /** @brief Drop the captured raw packet bytes, e.g. before modifying the fields. */
+    void invalidate_raw() noexcept;
 
     /**
      * @brief Parse signature material, stored in the signature in raw.

@@ -226,6 +226,56 @@ skip_ignorable_packets_no_psk(pgp_source_t &src)
 }
 #endif
 
+static bool
+collect_raw_packets(pgp_source_t &                  src,
+                    const std::set<pgp_pkt_type_t> &pkts,
+                    const std::set<pgp_pkt_type_t> &keep,
+                    bool                            secret,
+                    std::vector<pgp_raw_packet_t> & out)
+{
+    do {
+        int pkt = stream_pkt_type(src);
+        if (!pkt) {
+            break;
+        }
+        if (pkt < 0) {
+            return false;
+        }
+        if (!pkts.count((pgp_pkt_type_t) pkt)) {
+            return true;
+        }
+        if (!keep.count((pgp_pkt_type_t) pkt)) {
+            uint64_t ppos = src.readb;
+            if (stream_skip_packet(&src)) {
+                RNP_LOG("failed to skip packet at %" PRIu64, ppos);
+                return false;
+            }
+            continue;
+        }
+        pgp_packet_hdr_t hdr;
+        if (stream_peek_packet_hdr(&src, &hdr) || hdr.partial || hdr.indeterminate ||
+            (hdr.pkt_len > PGP_MAX_PKT_SIZE)) {
+            uint64_t ppos = src.readb;
+            if (stream_skip_packet(&src)) {
+                RNP_LOG("failed to skip packet at %" PRIu64, ppos);
+                return false;
+            }
+            continue;
+        }
+        pgp_packet_body_t body((pgp_pkt_type_t) pkt);
+        if (body.read(src)) {
+            RNP_LOG("failed to read packet at %" PRIu64, src.readb);
+            return false;
+        }
+        pgp_raw_packet_t rp;
+        rp.tag = (pgp_pkt_type_t) pkt;
+        rp.secret = secret;
+        body.raw_into(rp.data);
+        out.push_back(std::move(rp));
+    } while (1);
+    return true;
+}
+
 static rnp_result_t
 process_pgp_key_signatures(pgp_source_t &                      src,
                            pgp::pkt::Signatures &              sigs,
@@ -250,6 +300,12 @@ process_pgp_key_signatures(pgp_source_t &                      src,
                 record_key_parse_error(errors, sigpos, PGP_PKT_SIGNATURE, ret, owner);
                 if (!skiperrors) {
                     return ret;
+                }
+                /* preserve the malformed signature bytes so that they are not lost on
+                 * export */
+                if (sig.has_raw()) {
+                    sig.mark_unparsed();
+                    sigs.emplace_back(std::move(sig));
                 }
             } else {
                 sigs.emplace_back(std::move(sig));
@@ -321,6 +377,13 @@ process_pgp_subkey(pgp_source_t &                      src,
     if (ret) {
         RNP_LOG("failed to parse subkey at %" PRIu64, keypos);
         record_key_parse_error(errors, keypos, (pgp_pkt_type_t) ptag, ret, owner);
+        if (subkey.subkey.has_raw()) {
+            pgp_raw_packet_t rp;
+            rp.tag = subkey.subkey.tag;
+            rp.secret = is_secret_key_pkt(rp.tag);
+            rp.data.swap(subkey.subkey.raw_packet);
+            subkey.raw_packets.push_back(std::move(rp));
+        }
         subkey.subkey = {};
         return ret;
     }
@@ -330,6 +393,27 @@ process_pgp_subkey(pgp_source_t &                      src,
     }
 
     return process_pgp_key_signatures(src, subkey.signatures, skiperrors, errors, owner);
+}
+
+static bool
+take_key_raw(pgp_key_pkt_t &key, std::vector<pgp_raw_packet_t> &out, bool secret)
+{
+    if (!key.has_raw()) {
+        return false;
+    }
+    pgp_raw_packet_t rp;
+    rp.tag = key.tag;
+    rp.secret = secret;
+    rp.data.swap(key.raw_packet);
+    out.push_back(std::move(rp));
+    return true;
+}
+
+static bool
+is_secret_group_tag(pgp_pkt_type_t tag)
+{
+    return is_secret_key_pkt(tag) || (tag == PGP_PKT_SECRET_KEY) ||
+           (tag == PGP_PKT_SECRET_SUBKEY);
 }
 
 rnp_result_t
@@ -373,6 +457,8 @@ process_pgp_key_auto(pgp_source_t &                      src,
                 RNP_LOG("%s", e.what());
                 ret = RNP_ERROR_OUT_OF_MEMORY;
             }
+        } else if (!subkey.raw_packets.empty()) {
+            key.raw_packets = std::move(subkey.raw_packets);
         }
         /* change error code if we didn't process anything at all */
         if (srcpos == src.readb) {
@@ -396,15 +482,25 @@ process_pgp_key_auto(pgp_source_t &                      src,
             ret = RNP_ERROR_GENERIC;
         }
     }
-    if (skiperrors && (ret == RNP_ERROR_BAD_FORMAT) &&
-        !skip_pgp_packets(src,
-                          {PGP_PKT_TRUST,
-                           PGP_PKT_SIGNATURE,
-                           PGP_PKT_USER_ID,
-                           PGP_PKT_USER_ATTR,
-                           PGP_PKT_PUBLIC_SUBKEY,
-                           PGP_PKT_SECRET_SUBKEY})) {
-        ret = RNP_ERROR_READ;
+    if (skiperrors && (ret == RNP_ERROR_BAD_FORMAT)) {
+        bool secret = !key.raw_packets.empty() ? key.raw_packets.front().secret :
+                                                 is_secret_group_tag((pgp_pkt_type_t) ptag);
+        if (!collect_raw_packets(src,
+                                 {PGP_PKT_TRUST,
+                                  PGP_PKT_SIGNATURE,
+                                  PGP_PKT_USER_ID,
+                                  PGP_PKT_USER_ATTR,
+                                  PGP_PKT_PUBLIC_SUBKEY,
+                                  PGP_PKT_SECRET_SUBKEY},
+                                 {PGP_PKT_SIGNATURE,
+                                  PGP_PKT_USER_ID,
+                                  PGP_PKT_USER_ATTR,
+                                  PGP_PKT_PUBLIC_SUBKEY,
+                                  PGP_PKT_SECRET_SUBKEY},
+                                 secret,
+                                 key.raw_packets)) {
+            ret = RNP_ERROR_READ;
+        }
     }
     /* change error code if we didn't process anything at all */
     if (srcpos == src.readb) {
@@ -423,6 +519,7 @@ process_pgp_keys(pgp_source_t &                      src,
     bool has_public = false;
 
     keys.keys.clear();
+    keys.raw_packets.clear();
     /* create maybe-armored stream */
     rnp::ArmoredSource armor(
       src, rnp::ArmoredSource::AllowBinary | rnp::ArmoredSource::AllowMultiple);
@@ -461,10 +558,14 @@ process_pgp_keys(pgp_source_t &                      src,
           process_pgp_key_auto(armor.src(), curkey, false, skiperrors, errors);
         if (ret && !error_skippable(ret, skiperrors)) {
             keys.keys.clear();
+            keys.raw_packets.clear();
             return ret;
         }
         /* check whether we actually read any key or just skipped erroneous packets */
         if (curkey.key.tag == PGP_PKT_RESERVED) {
+            for (auto &rp : curkey.raw_packets) {
+                keys.raw_packets.push_back(std::move(rp));
+            }
             continue;
         }
         has_secret |= (curkey.key.tag == PGP_PKT_SECRET_KEY);
@@ -486,6 +587,7 @@ process_pgp_keys(pgp_source_t &                      src,
 
     if (armor.error()) {
         keys.keys.clear();
+        keys.raw_packets.clear();
         return RNP_ERROR_READ;
     }
     return RNP_SUCCESS;
@@ -535,14 +637,23 @@ process_pgp_key(pgp_source_t &                      src,
          * with the next one, see issue #2370 */
         RNP_LOG("skipping key with unsupported algorithm at %" PRIu64, keypos);
         record_key_parse_error(errors, keypos, (pgp_pkt_type_t) ptag, ret, &key.key);
+        bool secret = is_secret_group_tag((pgp_pkt_type_t) ptag);
+        take_key_raw(key.key, key.raw_packets, secret);
         key.key = {};
-        skip_pgp_packets(armor.src(),
-                         {PGP_PKT_TRUST,
-                          PGP_PKT_SIGNATURE,
-                          PGP_PKT_USER_ID,
-                          PGP_PKT_USER_ATTR,
-                          PGP_PKT_PUBLIC_SUBKEY,
-                          PGP_PKT_SECRET_SUBKEY});
+        collect_raw_packets(armor.src(),
+                            {PGP_PKT_TRUST,
+                             PGP_PKT_SIGNATURE,
+                             PGP_PKT_USER_ID,
+                             PGP_PKT_USER_ATTR,
+                             PGP_PKT_PUBLIC_SUBKEY,
+                             PGP_PKT_SECRET_SUBKEY},
+                            {PGP_PKT_SIGNATURE,
+                             PGP_PKT_USER_ID,
+                             PGP_PKT_USER_ATTR,
+                             PGP_PKT_PUBLIC_SUBKEY,
+                             PGP_PKT_SECRET_SUBKEY},
+                            secret,
+                            key.raw_packets);
         return ret;
     }
     if (ret) {
@@ -560,6 +671,7 @@ process_pgp_key(pgp_source_t &                      src,
 #endif
         RNP_LOG("failed to parse key pkt at %" PRIu64, keypos);
         record_key_parse_error(errors, keypos, (pgp_pkt_type_t) ptag, ret, &key.key);
+        take_key_raw(key.key, key.raw_packets, is_secret_group_tag((pgp_pkt_type_t) ptag));
         key.key = {};
         return ret;
     }
@@ -635,10 +747,27 @@ process_pgp_key(pgp_source_t &                      src,
         pgp_transferable_userid_t uid;
         ret = process_pgp_userid(
           armor.src(), uid, skiperrors, errors, (pgp_pkt_type_t) ptag, &key.key);
-        if ((ret == RNP_ERROR_BAD_FORMAT) && skiperrors &&
-            skip_pgp_packets(armor.src(), {PGP_PKT_TRUST, PGP_PKT_SIGNATURE})) {
-            /* skip malformed uid */
-            continue;
+        if ((ret == RNP_ERROR_BAD_FORMAT) && skiperrors) {
+            std::vector<pgp_raw_packet_t> skipped;
+            bool                          secret = is_secret_group_tag(key.key.tag);
+            if (collect_raw_packets(armor.src(),
+                                    {PGP_PKT_TRUST, PGP_PKT_SIGNATURE},
+                                    {PGP_PKT_SIGNATURE},
+                                    secret,
+                                    skipped)) {
+                /* preserve the malformed uid packet and its signatures */
+                if (!uid.uid.raw_packet.empty()) {
+                    pgp_raw_packet_t rp;
+                    rp.tag = (pgp_pkt_type_t) ptag;
+                    rp.secret = secret;
+                    rp.data.assign(uid.uid.raw_packet.begin(), uid.uid.raw_packet.end());
+                    key.raw_packets.push_back(std::move(rp));
+                }
+                for (auto &rp : skipped) {
+                    key.raw_packets.push_back(std::move(rp));
+                }
+                continue;
+            }
         }
         if (ret) {
             return ret;
@@ -657,11 +786,24 @@ process_pgp_key(pgp_source_t &                      src,
 
         pgp_transferable_subkey_t subkey;
         ret = process_pgp_subkey(armor.src(), subkey, skiperrors, errors, &key.key);
-        if (((ret == RNP_ERROR_BAD_FORMAT) && skiperrors ||
-             (ret == RNP_ERROR_NOT_SUPPORTED)) &&
-            skip_pgp_packets(armor.src(), {PGP_PKT_TRUST, PGP_PKT_SIGNATURE})) {
-            /* skip malformed subkey or subkey with unsupported algorithm */
-            continue;
+        if (((ret == RNP_ERROR_BAD_FORMAT) && skiperrors) ||
+            (ret == RNP_ERROR_NOT_SUPPORTED)) {
+            std::vector<pgp_raw_packet_t> skipped;
+            bool                          secret = is_secret_group_tag(key.key.tag);
+            if (collect_raw_packets(armor.src(),
+                                    {PGP_PKT_TRUST, PGP_PKT_SIGNATURE},
+                                    {PGP_PKT_SIGNATURE},
+                                    secret,
+                                    skipped)) {
+                /* preserve the malformed/unsupported subkey and its signatures */
+                for (auto &rp : subkey.raw_packets) {
+                    key.raw_packets.push_back(std::move(rp));
+                }
+                for (auto &rp : skipped) {
+                    key.raw_packets.push_back(std::move(rp));
+                }
+                continue;
+            }
         }
         if (ret) {
             return ret;
@@ -1044,6 +1186,7 @@ encrypt_secret_key(pgp_key_pkt_t *key, const char *password, rnp::RNG &rng)
     if (!is_secret_key_pkt(key->tag) || !key->material->secret()) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
+    key->clear_raw();
 #if defined(ENABLE_CRYPTO_REFRESH)
     /* check that we either use AEAD or PGP_CIPHER_MODE_CFB */
     if (key->sec_protection.s2k.usage == PGP_S2KU_AEAD) {
@@ -1197,6 +1340,10 @@ pgp_userid_pkt_t::write(pgp_dest_t &dst) const
         RNP_LOG("wrong userid tag");
         throw rnp::rnp_exception(RNP_ERROR_BAD_PARAMETERS);
     }
+    if (!raw_packet.empty()) {
+        dst_write(&dst, raw_packet.data(), raw_packet.size());
+        return;
+    }
 
     pgp_packet_body_t pktbody(tag);
     pktbody.add(uid.data(), uid.size());
@@ -1206,6 +1353,7 @@ pgp_userid_pkt_t::write(pgp_dest_t &dst) const
 rnp_result_t
 pgp_userid_pkt_t::parse(pgp_source_t &src)
 {
+    clear_raw();
     /* check the tag */
     int stag = stream_pkt_type(src);
     if ((stag != PGP_PKT_USER_ID) && (stag != PGP_PKT_USER_ATTR)) {
@@ -1218,6 +1366,8 @@ pgp_userid_pkt_t::parse(pgp_source_t &src)
     if (res) {
         return res;
     }
+    /* preserve the exact packet bytes as read */
+    pkt.raw_into(raw_packet);
 
     /* userid type, i.e. tag */
     tag = (pgp_pkt_type_t) stag;
@@ -1250,12 +1400,18 @@ pgp_key_pkt_t::pgp_key_pkt_t(const pgp_key_pkt_t &src, bool pubonly)
         v5_s2k_len = 0;
         v5_sec_len = 0;
         sec_protection = {};
+        /* a public key packet is unchanged by a public-only copy, so its raw bytes
+         * remain valid; a secret key packet is rewritten as a public one instead */
+        if (!is_secret_key_pkt(src.tag)) {
+            raw_packet = src.raw_packet;
+        }
         return;
     }
     sec_data = src.sec_data;
     v5_s2k_len = src.v5_s2k_len;
     v5_sec_len = src.v5_sec_len;
     sec_protection = src.sec_protection;
+    raw_packet = src.raw_packet;
 }
 
 pgp_key_pkt_t::pgp_key_pkt_t(pgp_key_pkt_t &&src)
@@ -1272,6 +1428,7 @@ pgp_key_pkt_t::pgp_key_pkt_t(pgp_key_pkt_t &&src)
     v5_sec_len = src.v5_sec_len;
     v5_pub_len = src.v5_pub_len;
     sec_protection = src.sec_protection;
+    raw_packet = std::move(src.raw_packet);
 }
 
 pgp_key_pkt_t &
@@ -1293,6 +1450,7 @@ pgp_key_pkt_t::operator=(pgp_key_pkt_t &&src)
     v5_s2k_len = src.v5_s2k_len;
     v5_sec_len = src.v5_sec_len;
     sec_protection = src.sec_protection;
+    raw_packet = std::move(src.raw_packet);
     return *this;
 }
 
@@ -1315,12 +1473,29 @@ pgp_key_pkt_t::operator=(const pgp_key_pkt_t &src)
     v5_s2k_len = src.v5_s2k_len;
     v5_sec_len = src.v5_sec_len;
     sec_protection = src.sec_protection;
+    clear_raw();
+    raw_packet = src.raw_packet;
     return *this;
 }
 
 pgp_key_pkt_t::~pgp_key_pkt_t()
 {
     secure_clear(sec_data.data(), sec_data.size());
+}
+
+void
+pgp_key_pkt_t::clear_raw() noexcept
+{
+    rnp::secure_bytes().swap(raw_packet);
+}
+
+void
+pgp_key_pkt_t::set_raw_packet(const uint8_t *data, size_t len)
+{
+    clear_raw();
+    if (data && len) {
+        raw_packet.assign(data, data + len);
+    }
 }
 
 void
@@ -1370,6 +1545,10 @@ pgp_key_pkt_t::write(pgp_dest_t &dst)
         RNP_LOG("wrong key tag");
         throw rnp::rnp_exception(RNP_ERROR_BAD_PARAMETERS);
     }
+    if (!raw_packet.empty()) {
+        dst_write(&dst, raw_packet.data(), raw_packet.size());
+        return;
+    }
     if (pub_data.empty()) {
         fill_hashed_data();
     }
@@ -1415,6 +1594,7 @@ pgp_key_pkt_t::write(pgp_dest_t &dst)
 rnp_result_t
 pgp_key_pkt_t::parse(pgp_source_t &src)
 {
+    clear_raw();
     /* check the key tag */
     int atag = stream_pkt_type(src);
     if (!is_key_pkt(atag)) {
@@ -1428,6 +1608,8 @@ pgp_key_pkt_t::parse(pgp_source_t &src)
     if (res) {
         return res;
     }
+    /* preserve the exact packet bytes as read, even if parsing fails below */
+    pkt.raw_into(raw_packet);
     /* key type, i.e. tag */
     tag = (pgp_pkt_type_t) atag;
     /* version */
@@ -1699,6 +1881,7 @@ pgp_key_pkt_t::parse(pgp_source_t &src)
 void
 pgp_key_pkt_t::fill_hashed_data()
 {
+    clear_raw();
     /* we don't have a need to write v2-v3 signatures */
     switch (version) {
     case PGP_V4:
@@ -1736,6 +1919,11 @@ pgp_transferable_subkey_t::pgp_transferable_subkey_t(const pgp_transferable_subk
 {
     subkey = pgp_key_pkt_t(src.subkey, pubonly);
     signatures = src.signatures;
+    for (const auto &rp : src.raw_packets) {
+        if (!pubonly || !(rp.secret || is_secret_key_pkt(rp.tag))) {
+            raw_packets.push_back(rp);
+        }
+    }
 }
 
 pgp_transferable_key_t::pgp_transferable_key_t(const pgp_transferable_key_t &src, bool pubonly)
@@ -1744,4 +1932,9 @@ pgp_transferable_key_t::pgp_transferable_key_t(const pgp_transferable_key_t &src
     userids = src.userids;
     subkeys = src.subkeys;
     signatures = src.signatures;
+    for (const auto &rp : src.raw_packets) {
+        if (!pubonly || !(rp.secret || is_secret_key_pkt(rp.tag))) {
+            raw_packets.push_back(rp);
+        }
+    }
 }

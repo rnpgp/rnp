@@ -1046,6 +1046,7 @@ KeyStore::load_g10(pgp_source_t &src, const KeyProvider *key_provider)
             if (!copy_secret_fields(pkt, seckey)) {
                 return false;
             }
+            pkt.clear_raw();
             key.set_pkt(std::move(pkt));
         } else {
             key.set_pkt(std::move(seckey));

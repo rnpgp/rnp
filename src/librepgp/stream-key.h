@@ -55,6 +55,11 @@ typedef struct pgp_key_pkt_t {
     uint8_t              v5_s2k_len;
     uint32_t             v5_sec_len;
 
+    /* exact raw packet bytes (header and body) as read from the source, if available.
+     * May contain unprotected secret key material in the clear, so the storage is wiped
+     * on release. */
+    rnp::secure_bytes raw_packet;
+
     pgp_key_pkt_t()
         : tag(PGP_PKT_RESERVED), version(PGP_VUNKNOWN), creation_time(0), alg(PGP_PKA_NOTHING),
           v3_days(0), v5_pub_len(0), material(nullptr), sec_protection({}), v5_s2k_len(0),
@@ -64,6 +69,16 @@ typedef struct pgp_key_pkt_t {
     pgp_key_pkt_t &operator=(pgp_key_pkt_t &&src);
     pgp_key_pkt_t &operator=(const pgp_key_pkt_t &src);
     ~pgp_key_pkt_t();
+
+    bool
+    has_raw() const noexcept
+    {
+        return !raw_packet.empty();
+    }
+    /** @brief Wipe and drop the captured raw packet bytes (before modifying the packet). */
+    void clear_raw() noexcept;
+    /** @brief Restore the raw packet bytes, e.g. from the keyring cache. */
+    void set_raw_packet(const uint8_t *data, size_t len);
 
     void         write(pgp_dest_t &dst);
     rnp_result_t parse(pgp_source_t &src);
@@ -76,6 +91,15 @@ typedef struct pgp_key_pkt_t {
     void make_s2k_params(pgp_packet_body_t &hbody);
 } pgp_key_pkt_t;
 
+/* A raw packet kept as read from the source, including its header, when it cannot be
+ * represented in the parsed structures (malformed or unsupported packets). The `secret`
+ * flag classifies the packet for writing to the public or secret keyring. */
+typedef struct pgp_raw_packet_t {
+    pgp_pkt_type_t    tag{PGP_PKT_RESERVED};
+    bool              secret{false};
+    rnp::secure_bytes data{};
+} pgp_raw_packet_t;
+
 /* userid/userattr with all the corresponding signatures */
 typedef struct pgp_transferable_userid_t {
     pgp_userid_pkt_t     uid;
@@ -84,8 +108,9 @@ typedef struct pgp_transferable_userid_t {
 
 /* subkey with all corresponding signatures */
 typedef struct pgp_transferable_subkey_t {
-    pgp_key_pkt_t        subkey;
-    pgp::pkt::Signatures signatures;
+    pgp_key_pkt_t                 subkey;
+    pgp::pkt::Signatures          signatures;
+    std::vector<pgp_raw_packet_t> raw_packets;
 
     pgp_transferable_subkey_t() = default;
     pgp_transferable_subkey_t(const pgp_transferable_subkey_t &src, bool pubonly = false);
@@ -98,6 +123,8 @@ typedef struct pgp_transferable_key_t {
     std::vector<pgp_transferable_userid_t> userids;
     std::vector<pgp_transferable_subkey_t> subkeys;
     pgp::pkt::Signatures                   signatures;
+    /* malformed or unsupported packets that could not be parsed into the structures above */
+    std::vector<pgp_raw_packet_t> raw_packets;
 
     pgp_transferable_key_t() = default;
     pgp_transferable_key_t(const pgp_transferable_key_t &src, bool pubonly = false);
@@ -107,6 +134,8 @@ typedef struct pgp_transferable_key_t {
 /* sequence of OpenPGP transferable keys */
 typedef struct pgp_key_sequence_t {
     std::vector<pgp_transferable_key_t> keys;
+    /* malformed or unsupported primary key groups skipped during the load */
+    std::vector<pgp_raw_packet_t> raw_packets;
 } pgp_key_sequence_t;
 
 /* A key or key component that failed to parse or is unsupported, recorded during a

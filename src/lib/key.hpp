@@ -61,6 +61,9 @@ class Key {
     std::vector<UserID> uids_{};   /* array of user ids */
     pgp_key_pkt_t       pkt_{};    /* pubkey/seckey data packet */
     RawPacket           rawpkt_{}; /* key raw packet */
+    /* raw packets preserved as read when they could not be parsed (malformed or
+     * unsupported subkeys, user ids, etc.) */
+    std::vector<RawPacket> raw_extra_{};
 
     /* Projections derived from the key packet and signatures. They are rebuilt
      * from the source data by refresh_data()/validate() and explicitly
@@ -342,6 +345,14 @@ class Key {
     RawPacket &      rawpkt();
     const RawPacket &rawpkt() const;
     void             set_rawpkt(const RawPacket &src);
+    /** @brief Raw packets preserved as read when they could not be parsed. */
+    const std::vector<RawPacket> &
+    raw_extras() const noexcept
+    {
+        return raw_extra_;
+    }
+    /** @brief Add a raw packet to be written after the parsed key packets. */
+    void add_raw_extra(const RawPacket &pkt);
     /** @brief write secret key data to the rawpkt, optionally encrypting with password */
     bool write_sec_rawpkt(pgp_key_pkt_t &    seckey,
                           const std::string &password,

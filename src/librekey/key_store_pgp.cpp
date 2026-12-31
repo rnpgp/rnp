@@ -111,6 +111,11 @@ KeyStore::load_pgp_key(pgp_source_t &src, bool skiperrors)
         return add_ts_key(key) ? RNP_SUCCESS : RNP_ERROR_BAD_STATE;
     }
 
+    /* keep the raw packets of a malformed or unsupported primary key */
+    for (auto &rp : key.raw_packets) {
+        raw_packets.push_back(std::move(rp));
+    }
+
     /* we just skipped some unexpected packets and read nothing */
     if (key.subkeys.empty()) {
         return RNP_SUCCESS;
@@ -128,7 +133,10 @@ KeyStore::load_pgp(pgp_source_t &src, bool skiperrors)
         pgp_transferable_subkey_t tskey;
         rnp_result_t ret = process_pgp_subkey(src, tskey, skiperrors, &load_errors);
         if (ret == RNP_ERROR_NOT_SUPPORTED) {
-            /* subkey with unsupported algorithm: skip it */
+            /* subkey with unsupported algorithm: skip it, keeping its raw packets */
+            for (auto &rp : tskey.raw_packets) {
+                raw_packets.push_back(std::move(rp));
+            }
             return RNP_SUCCESS;
         }
         if (ret) {
@@ -143,6 +151,9 @@ KeyStore::load_pgp(pgp_source_t &src, bool skiperrors)
         rnp_result_t       ret = process_pgp_keys(src, keys, skiperrors, &load_errors);
         if (ret) {
             return ret;
+        }
+        for (auto &rp : keys.raw_packets) {
+            raw_packets.push_back(std::move(rp));
         }
         for (auto &key : keys.keys) {
             if (!add_ts_key(key)) {
@@ -191,6 +202,16 @@ do_write(rnp::KeyStore &key_store, pgp_dest_t &dst, bool secret)
             if (dst.werr) {
                 return false;
             }
+        }
+    }
+    /* write raw packets preserved as read when they could not be parsed */
+    for (const auto &rp : key_store.raw_packets) {
+        if (rp.secret != secret) {
+            continue;
+        }
+        dst_write(&dst, rp.data.data(), rp.data.size());
+        if (dst.werr) {
+            return false;
         }
     }
     return true;
