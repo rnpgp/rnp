@@ -34,6 +34,8 @@ desig = "desig"
 CNA = "CNA"
 Sur = "Sur"
 Collet = "Collet"
+# Windows fcntl access-mode constant _O_WRONLY in the rnpsop output helper
+WRONLY = "WRONLY"
 
 [files]
 extend-exclude = [
