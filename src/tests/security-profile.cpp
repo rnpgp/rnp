@@ -239,6 +239,10 @@ expected_fips_rules()
     rules.push_back(make_security_rule(
       rnp::FeatureType::Cipher, PGP_SA_TRIPLEDES, rnp::SecurityLevel::Disabled, 0));
     rules.push_back(make_security_rule(
+      rnp::FeatureType::Aead, PGP_AEAD_EAX, rnp::SecurityLevel::Disabled, 0));
+    rules.push_back(make_security_rule(
+      rnp::FeatureType::Aead, PGP_AEAD_OCB, rnp::SecurityLevel::Disabled, 0));
+    rules.push_back(make_security_rule(
       rnp::FeatureType::Hash, PGP_HASH_MD5, rnp::SecurityLevel::Disabled, 0));
     rules.push_back(make_security_rule(
       rnp::FeatureType::Hash, PGP_HASH_SHA1, rnp::SecurityLevel::Disabled, 0));
@@ -649,8 +653,10 @@ TEST_F(rnp_tests, test_security_fips_s2k_key_enforcement)
     assert_rnp_success(rnp_key_unlock(key, "password"));
     assert_rnp_success(rnp_key_lock(key));
     assert_rnp_success(rnp_key_unprotect(key, "password"));
-    /* Rejected: non-approved S2K KDF hash and S2K mechanisms. */
+    /* Rejected: non-approved S2K KDF hash, ciphers, AEAD modes and S2K mechanisms. */
     assert_int_equal(rnp_key_protect(key, "password", "AES256", NULL, "SHA1", 0),
+                     RNP_ERROR_DEPRECATED_ALGORITHM);
+    assert_int_equal(rnp_key_protect(key, "password", "TRIPLEDES", NULL, "SHA256", 0),
                      RNP_ERROR_DEPRECATED_ALGORITHM);
     assert_rnp_success(rnp_key_protect(key, "password", "AES256", NULL, "SHA256", 0));
     rnp_protection_params_t params = {};
@@ -662,7 +668,16 @@ TEST_F(rnp_tests, test_security_fips_s2k_key_enforcement)
     params.s2k_type = "Salted";
     assert_int_equal(rnp_key_protect_ex(key, "password", &params),
                      RNP_ERROR_DEPRECATED_ALGORITHM);
+    params.s2k_type = "Iterated and salted";
+    params.cipher = "CAST5";
+    assert_int_equal(rnp_key_protect_ex(key, "password", &params),
+                     RNP_ERROR_DEPRECATED_ALGORITHM);
+    params.cipher = "AES256";
 #if defined(ENABLE_CRYPTO_REFRESH)
+    params.s2k_type = "Iterated and salted";
+    params.aead_alg = "OCB";
+    assert_int_equal(rnp_key_protect_ex(key, "password", &params),
+                     RNP_ERROR_DEPRECATED_ALGORITHM);
     params.s2k_type = "Argon2";
     params.aead_alg = "GCM";
     params.argon2_t = 1;
@@ -985,7 +1000,7 @@ TEST_F(rnp_tests, test_security_profile_policy_status)
             feature = rnp::FeatureType::PublicKey;
             break;
         case rnp::registry::AlgType::Aead:
-            mapped = false;
+            feature = rnp::FeatureType::Aead;
             break;
         }
         bool disabled = false;
