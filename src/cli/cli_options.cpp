@@ -523,16 +523,19 @@ build_rnp_options()
       commands,
       4,
       "Hold decrypted output in memory until its integrity is verified (4 MiB limit)."));
-    t.push_back(make_option(App::Rnp,
-                            RNP_OPT_UNWRAP,
-                            "unwrap",
-                            '\0',
-                            Arity::None,
-                            ValueKind::Flag,
-                            nullptr,
-                            commands,
-                            4,
-                            "Process only the outermost OpenPGP stream layer."));
+    t.push_back(with_nonempty(with_man_text(
+      make_option(App::Rnp,
+                  RNP_OPT_UNWRAP,
+                  "unwrap",
+                  '\0',
+                  Arity::None,
+                  ValueKind::Flag,
+                  nullptr,
+                  commands,
+                  4,
+                  "Process only the outermost OpenPGP stream layer."),
+      "Process only the outermost OpenPGP stream layer. With *--verify*, fails when "
+      "unwrapping stops at an inner layer before any signed data.")));
     t.push_back(make_option(App::Rnp,
                             RNP_CMD_VERIFY,
                             "verify",
