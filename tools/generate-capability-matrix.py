@@ -146,7 +146,9 @@ def main():
             f.write(matrix)
         print("wrote %s" % args.output)
     else:
-        sys.stdout.write(matrix)
+        # Write UTF-8 bytes directly so Windows stdout newline translation
+        # cannot turn the deterministic LF output into CRLF.
+        sys.stdout.buffer.write(matrix.encode("utf-8"))
     return 0
 
 
