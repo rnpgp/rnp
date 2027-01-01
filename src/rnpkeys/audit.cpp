@@ -909,12 +909,15 @@ render_text(const Report &report)
 {
     std::string out;
     for (const auto &key : report.keys) {
+        /* User IDs and notation names come from the audited key material and
+         * are untrusted: never pass them to the terminal raw. */
         std::string label = key.userids.empty() ? key.keyid : key.userids[0];
+        label = rnp::escape_terminal_text(label);
         out += "Key " + key.fingerprint + " (" + label +
                "): " + severity_name(key.severity()) + "\n";
         for (const auto &finding : key.findings) {
             out += "  " + std::string(severity_name(finding.severity)) + ": " + finding.check +
-                   ": " + finding.message + "\n";
+                   ": " + rnp::escape_terminal_text(finding.message) + "\n";
             out += "    remediation: " + finding.remediation + "\n";
         }
     }

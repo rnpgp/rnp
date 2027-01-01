@@ -1678,6 +1678,8 @@ cli_rnp_escape_string(const std::string &src)
         leading_space &= c == 0x20;
         if (leading_space || (c >= 0 && c < SPECIAL_CHARS_COUNT)) {
             result.append(escape_map[(int) c]);
+        } else if ((unsigned char) c == 0x7f) {
+            result.append("\\x7f");
         } else {
             result.push_back(c);
         }
@@ -3127,16 +3129,19 @@ cli_rnp_receipt_signing_key(cli_rnp_t *                    rnp,
 static bool
 cli_rnp_write_receipt_file(const std::string &path, const std::string &receipt)
 {
-    FILE *fp = rnp_fopen(path.c_str(), "wb");
-    if (!fp) {
+    /* Write through the CLI's temporary-file-and-rename output path: the file
+     * is created with 0600 permissions and the destination, if it is a
+     * symbolic link, is replaced rather than followed. */
+    rnp_output_t output = NULL;
+    if (rnp_output_to_file(&output, path.c_str(), RNP_OUTPUT_FILE_OVERWRITE)) {
         ERR_MSG("Cannot open receipt file '%s' for writing.", path.c_str());
         return false;
     }
-    bool written = fwrite(receipt.data(), 1, receipt.size(), fp) == receipt.size();
-    if (fclose(fp) != 0) {
-        written = false;
-    }
-    if (!written) {
+    size_t written = 0;
+    bool   ok = !rnp_output_write(output, receipt.data(), receipt.size(), &written) &&
+              (written == receipt.size()) && !rnp_output_finish(output);
+    rnp_output_destroy(output);
+    if (!ok) {
         ERR_MSG("Failed to write receipt file '%s'.", path.c_str());
         return false;
     }
@@ -3930,9 +3935,20 @@ cli_share_write_file(const std::string &path, const std::string &content, bool o
                 path.c_str());
         return false;
     }
-    int fd = rnp_open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    /* O_EXCL refuses any existing directory entry (including a dangling
+     * symlink); O_NOFOLLOW refuses to follow a symbolic link when overwriting. */
+    int flags = O_WRONLY | O_CREAT | (overwrite ? O_TRUNC : O_EXCL);
+#ifndef _WIN32
+    flags |= O_NOFOLLOW;
+#endif
+    int fd = rnp_open(path.c_str(), flags, 0600);
     if (fd < 0) {
-        ERR_MSG("Failed to open share file '%s' for writing.", path.c_str());
+        if (errno == EEXIST) {
+            ERR_MSG("Share file '%s' already exists; use --overwrite to replace it.",
+                    path.c_str());
+        } else {
+            ERR_MSG("Failed to open share file '%s' for writing.", path.c_str());
+        }
         return false;
     }
     FILE *fp = rnp_fdopen(fd, "wb");

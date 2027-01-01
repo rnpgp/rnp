@@ -179,6 +179,24 @@ is_slash(char c)
     return (c == '/') || (c == '\\');
 }
 
+std::string
+escape_terminal_text(const std::string &s)
+{
+    static const char hex[] = "0123456789abcdef";
+    std::string       out;
+    out.reserve(s.size());
+    for (unsigned char c : s) {
+        if ((c < 0x20) || (c == 0x7f)) {
+            out += "\\x";
+            out += hex[c >> 4];
+            out += hex[c & 0x0f];
+        } else {
+            out += static_cast<char>(c);
+        }
+    }
+    return out;
+}
+
 } // namespace rnp
 
 #ifdef _WIN32

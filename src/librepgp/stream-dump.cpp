@@ -52,6 +52,7 @@
 #include "defaults.h"
 #include "json-utils.h"
 #include "packet_metadata.hpp"
+#include "str-utils.h"
 #include <algorithm>
 #ifndef __STDC_FORMAT_MACROS
 #define __STDC_FORMAT_MACROS
@@ -317,8 +318,11 @@ dst_print_zalg(pgp_dest_t &dst, const char *name, pgp_compression_type_t zalg)
 static void
 dst_print_str(pgp_dest_t &dst, const char *name, const std::string &str)
 {
+    /* Strings dumped here (user IDs, URIs) come from the parsed OpenPGP
+     * material and must not be written to the terminal raw. */
+    std::string text = rnp::escape_terminal_text(str);
     dst_printf(dst, "%s: ", name);
-    dst_write(&dst, str.data(), str.size());
+    dst_write(&dst, text.data(), text.size());
     dst_printf(dst, "\n");
 }
 
@@ -959,16 +963,18 @@ class DumpContextDst::SubpacketDumper final : public pkt::sigsub::Visitor {
     void
     visit(const pkt::sigsub::NotationData &subpkt) override
     {
+        std::string name = rnp::escape_terminal_text(subpkt.name());
         if (subpkt.human_readable()) {
-            dst_printf(ctx.dst, "%s: %s = ", sname, subpkt.name().c_str());
+            std::string value((const char *) subpkt.value().data(), subpkt.value().size());
             dst_printf(ctx.dst,
-                       "%.*s\n",
-                       (int) subpkt.value().size(),
-                       (const char *) subpkt.value().data());
+                       "%s: %s = %s\n",
+                       sname,
+                       name.c_str(),
+                       rnp::escape_terminal_text(value).c_str());
         } else {
             char hex[64];
             vsnprinthex(hex, sizeof(hex), subpkt.value().data(), subpkt.value().size());
-            dst_printf(ctx.dst, "%s: %s = ", sname, subpkt.name().c_str());
+            dst_printf(ctx.dst, "%s: %s = ", sname, name.c_str());
             dst_printf(ctx.dst, "0x%s (%zu bytes)\n", hex, subpkt.value().size());
         }
     }
@@ -1676,7 +1682,9 @@ DumpContextDst::dump_userid()
         if (strip_confidential) {
             dst_printf(dst, "%s", HIDDEN_UID);
         } else {
-            dst_write(dst, uid.uid);
+            std::string text =
+              rnp::escape_terminal_text(std::string(uid.uid.begin(), uid.uid.end()));
+            dst_write(&dst, text.data(), text.size());
         }
         dst_printf(dst, "\n");
     } else if (spec.has_flag(PACKET_USER_ATTR)) {
@@ -2010,7 +2018,8 @@ DumpContextDst::dump_literal()
 
     auto &lhdr = get_literal_src_hdr(lsrc.src());
     dst_printf(dst, "data format: '%c'\n", lhdr.format);
-    dst_printf(dst, "filename: %s (len %" PRIu8 ")\n", lhdr.fname, lhdr.fname_len);
+    std::string fname = rnp::escape_terminal_text(std::string(lhdr.fname, lhdr.fname_len));
+    dst_printf(dst, "filename: %s (len %" PRIu8 ")\n", fname.c_str(), lhdr.fname_len);
     dst_print_time(dst, "timestamp", lhdr.timestamp);
 
     ret = RNP_SUCCESS;
