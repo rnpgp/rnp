@@ -163,7 +163,7 @@ ed_validate_key_native(
         size_t  derived_len = sizeof(derived);
         if ((key->pub.size() != keylen) ||
             (EVP_PKEY_get_raw_public_key(priv.get(), derived, &derived_len) <= 0) ||
-            (derived_len != keylen) || memcmp(derived, key->pub.data(), keylen)) {
+            (derived_len != keylen) || (memcmp(derived, key->pub.data(), keylen) != 0)) {
             RNP_LOG("%s public key does not match the secret key", name);
             return RNP_ERROR_SIGNING_FAILED;
         }

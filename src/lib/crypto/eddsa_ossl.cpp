@@ -64,7 +64,7 @@ validate_key(rnp::RNG &rng, const ec::Key &key, bool secret)
     size_t  derived_len = sizeof(derived);
     if ((EVP_PKEY_get_raw_public_key(evpkey.get(), derived, &derived_len) <= 0) ||
         (derived_len != sizeof(derived)) ||
-        memcmp(derived, key.p.data() + 1, sizeof(derived))) {
+        (memcmp(derived, key.p.data() + 1, sizeof(derived)) != 0)) {
         RNP_LOG("EdDSA public key does not match the secret key");
         return RNP_ERROR_BAD_PARAMETERS;
     }
