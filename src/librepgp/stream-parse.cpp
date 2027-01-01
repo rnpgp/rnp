@@ -302,8 +302,8 @@ typedef struct pgp_source_signed_param_t {
     /* line ending of the last processed cleartext line, held back until the next line
      * is known to be cleartext too: the line ending right before the signature armor
      * is the separator and is not part of the signed message */
-    uint8_t           clr_pending_eol[2]{};
-    size_t            clr_pending_eollen{};
+    uint8_t clr_pending_eol[2]{};
+    size_t  clr_pending_eollen{};
     /* Cleartext output cache for easier parsing. It normally holds one read chunk; it
      * can grow when trailing whitespace held back from a long line turns out to be
      * interior and must be output before the rest of the line. */
@@ -314,11 +314,11 @@ typedef struct pgp_source_signed_param_t {
      * hashed or output. It is not known until the next byte whether they are interior
      * (kept) or line-trailing (stripped), so they are held across read chunks. */
     std::vector<uint8_t> clr_pending_ws;
-    bool              max_line_warn{}; /* warning about too long line is already issued */
-    size_t            text_line_len{}; /* length of a current line in a text document */
-    bool              text_last_cr{};  /* last processed text byte was a CR */
-    pgp_literal_hdr_t lhdr{};
-    bool              has_lhdr = false;
+    bool                 max_line_warn{}; /* warning about too long line is already issued */
+    size_t               text_line_len{}; /* length of a current line in a text document */
+    bool                 text_last_cr{};  /* last processed text byte was a CR */
+    pgp_literal_hdr_t    lhdr{};
+    bool                 has_lhdr = false;
     /* Hash bytes as they are read through this source (a signature wrapping a non-literal
      * OpenPGP message), rather than relying on the final plaintext output. */
     bool hash_content = false;
