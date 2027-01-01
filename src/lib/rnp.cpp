@@ -5864,6 +5864,174 @@ try {
 }
 FFI_GUARD
 
+static nlohmann::ordered_json
+batch_signature_json(rnp_ffi_t ffi, const rnp_op_verify_signature_st &sig)
+{
+    nlohmann::ordered_json jso = nlohmann::ordered_json::object();
+    rnp::json::add(jso, "status", rnp_result_to_string(sig.verify_status));
+    jso["result"] = (int) sig.verify_status;
+    jso["valid"] = sig.verify_status == RNP_SUCCESS;
+    if (sig.sig_pkt.halg != PGP_HASH_UNKNOWN) {
+        const char *hash = alg_name_by_id(rnp::registry::AlgType::Hash, sig.sig_pkt.halg);
+        if (hash) {
+            rnp::json::add(jso, "hash", hash);
+        }
+    }
+    const char *key_type = pk_alg_name_by_id(sig.sig_pkt.palg);
+    if (key_type) {
+        rnp::json::add(jso, "key_type", key_type);
+    }
+    rnp::json::add(jso, "version", (int) sig.sig_pkt.version);
+    rnp::json::add(jso, "creation", (uint64_t) sig.sig_pkt.creation());
+    rnp::json::add(jso, "expiration", (uint64_t) sig.sig_pkt.expiration());
+
+    nlohmann::ordered_json signer = nlohmann::ordered_json::object();
+    rnp::Key              *key = nullptr;
+    if (ffi) {
+        auto *pub = ffi->pubring ? ffi->pubring->get_signer(sig.sig_pkt) : nullptr;
+        auto *sec = ffi->secring ? ffi->secring->get_signer(sig.sig_pkt) : nullptr;
+        key = sec ? sec : pub;
+    }
+    if (key) {
+        rnp::json::add(
+          signer, "fingerprint", rnp::bin_to_hex(key->fp().data(), key->fp().size()));
+        rnp::json::add(
+          signer, "keyid", rnp::bin_to_hex(key->keyid().data(), key->keyid().size()));
+        const char *alg = pk_alg_name_by_id(key->alg());
+        if (alg) {
+            rnp::json::add(signer, "algorithm", alg);
+        }
+    } else {
+        if (sig.sig_pkt.has_keyfp()) {
+            auto fp = sig.sig_pkt.keyfp();
+            rnp::json::add(signer, "fingerprint", rnp::bin_to_hex(fp.data(), fp.size()));
+        }
+        if (sig.sig_pkt.has_keyid()) {
+            auto kid = sig.sig_pkt.keyid();
+            bool nonzero = false;
+            for (auto byte : kid) {
+                nonzero = nonzero || byte;
+            }
+            if (nonzero) {
+                rnp::json::add(signer, "keyid", rnp::bin_to_hex(kid.data(), kid.size()));
+            }
+        }
+    }
+    if (!signer.empty()) {
+        jso["signer"] = std::move(signer);
+    }
+
+    nlohmann::ordered_json errors = nlohmann::ordered_json::array();
+    for (int err : sig.validity.errors()) {
+        nlohmann::ordered_json e = nlohmann::ordered_json::object();
+        e["result"] = err;
+        rnp::json::add(e, "message", rnp_result_to_string((rnp_result_t) err));
+        errors.push_back(std::move(e));
+    }
+    jso["errors"] = std::move(errors);
+    return jso;
+}
+
+rnp_result_t
+rnp_verify_detached_batch(rnp_ffi_t                 ffi,
+                          const uint8_t            *data,
+                          size_t                    data_len,
+                          const uint8_t            *signatures[],
+                          const size_t              signature_lens[],
+                          size_t                    signature_count,
+                          rnp_verify_batch_callback callback,
+                          void                     *userdata)
+try {
+    if (!ffi || !signatures || !signature_lens || !callback) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    if (!data && data_len) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    if ((signature_count == 0) || (signature_count > RNP_VERIFY_BATCH_MAX)) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    for (size_t i = 0; i < signature_count; i++) {
+        if (!signatures[i] && signature_lens[i]) {
+            return RNP_ERROR_NULL_POINTER;
+        }
+    }
+
+    for (size_t idx = 0; idx < signature_count; idx++) {
+        rnp_input_t     data_input = nullptr;
+        rnp_input_t     sig_input = nullptr;
+        rnp_op_verify_t op = nullptr;
+        rnp_result_t    status = RNP_SUCCESS;
+        rnp_result_t    ret = rnp_input_from_memory(&data_input, data, data_len, false);
+        if (!ret) {
+            ret =
+              rnp_input_from_memory(&sig_input, signatures[idx], signature_lens[idx], false);
+        }
+        if (!ret) {
+            ret = rnp_op_verify_detached_create(&op, ffi, data_input, sig_input);
+        }
+
+        nlohmann::ordered_json jso = nlohmann::ordered_json::object();
+        jso["index"] = idx;
+        nlohmann::ordered_json sigs = nlohmann::ordered_json::array();
+        size_t                 sigcount = 0;
+        if (!ret) {
+            ret = rnp_op_verify_execute(op);
+            if (rnp_op_verify_get_signature_count(op, &sigcount) != RNP_SUCCESS) {
+                sigcount = 0;
+            }
+            rnp_result_t first_error = RNP_SUCCESS;
+            bool         have_error = false;
+            size_t       parsed = 0;
+            for (size_t i = 0; i < sigcount; i++) {
+                rnp_op_verify_signature_t vsig = nullptr;
+                if (rnp_op_verify_get_signature_at(op, i, &vsig) || !vsig) {
+                    continue;
+                }
+                parsed++;
+                sigs.push_back(batch_signature_json(ffi, *vsig));
+                if (vsig->verify_status != RNP_SUCCESS) {
+                    if (!have_error) {
+                        first_error = vsig->verify_status;
+                        have_error = true;
+                    }
+                }
+            }
+            if (!parsed) {
+                status = ret;
+            } else if (have_error) {
+                status = ((ret == RNP_SUCCESS) || (ret == RNP_ERROR_SIGNATURE_INVALID)) ?
+                           first_error :
+                           ret;
+            } else {
+                status = ret;
+            }
+        } else {
+            status = ret;
+        }
+        rnp::json::add(jso, "status", rnp_result_to_string(status));
+        jso["result"] = (int) status;
+        jso["valid"] = status == RNP_SUCCESS;
+        if (status != RNP_SUCCESS) {
+            rnp::json::add(jso, "error", rnp_result_to_string(status));
+        }
+        jso["signatures"] = std::move(sigs);
+        if (op) {
+            rnp_op_verify_destroy(op);
+        }
+        if (sig_input) {
+            rnp_input_destroy(sig_input);
+        }
+        if (data_input) {
+            rnp_input_destroy(data_input);
+        }
+        std::string result = rnp::json::dump_pretty(jso);
+        callback(idx, status, result.c_str(), userdata);
+    }
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
 rnp_result_t
 rnp::ffi::decrypt_once(rnp_ffi_t ffi, const DecryptRequest &request, DecryptResult &result)
 {

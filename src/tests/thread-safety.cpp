@@ -170,6 +170,75 @@ thread_symmetric_roundtrip(rnp_ffi_t ffi)
     return res;
 }
 
+static void
+thread_batch_callback(size_t index, rnp_result_t status, const char *json, void *userdata)
+{
+    (void) index;
+    auto *statuses = static_cast<std::vector<rnp_result_t> *>(userdata);
+    statuses->push_back((json && *json) ? status : RNP_ERROR_GENERIC);
+}
+
+static rnp_result_t
+thread_batch_verify(rnp_ffi_t ffi, rnp_key_handle_t key)
+{
+    rnp_input_t   input = NULL;
+    rnp_output_t  output = NULL;
+    rnp_op_sign_t sign = NULL;
+    rnp_result_t  res;
+    uint8_t      *signed_buf = NULL;
+    size_t        signed_len = 0;
+
+    res = rnp_input_from_memory(
+      &input, (const uint8_t *) THREAD_PAYLOAD, strlen(THREAD_PAYLOAD), false);
+    if (!res) {
+        res = rnp_output_to_memory(&output, 0);
+    }
+    if (!res) {
+        res = rnp_op_sign_detached_create(&sign, ffi, input, output);
+    }
+    if (!res) {
+        res = rnp_op_sign_set_hash(sign, "SHA256");
+    }
+    if (!res) {
+        res = rnp_op_sign_add_signature(sign, key, NULL);
+    }
+    if (!res) {
+        res = rnp_op_sign_execute(sign);
+    }
+    if (!res) {
+        res = rnp_output_memory_get_buf(output, &signed_buf, &signed_len, true);
+    }
+    rnp_op_sign_destroy(sign);
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+    if (res) {
+        rnp_buffer_destroy(signed_buf);
+        return res;
+    }
+
+    static const uint8_t      malformed[] = {0xc2, 0x06, 0x04, 0x00, 0x01, 0x08, 0x00, 0x0f};
+    const uint8_t            *sigs[] = {signed_buf, malformed};
+    const size_t              lens[] = {signed_len, sizeof(malformed)};
+    std::vector<rnp_result_t> statuses;
+    res = rnp_verify_detached_batch(ffi,
+                                    (const uint8_t *) THREAD_PAYLOAD,
+                                    strlen(THREAD_PAYLOAD),
+                                    sigs,
+                                    lens,
+                                    2,
+                                    thread_batch_callback,
+                                    &statuses);
+    rnp_buffer_destroy(signed_buf);
+    if (res) {
+        return res;
+    }
+    if ((statuses.size() != 2) || (statuses[0] != RNP_SUCCESS) ||
+        (statuses[1] == RNP_SUCCESS)) {
+        return RNP_ERROR_GENERIC;
+    }
+    return RNP_SUCCESS;
+}
+
 static rnp_result_t
 thread_ffi_worker(unsigned id, unsigned iterations)
 {
@@ -211,6 +280,9 @@ thread_ffi_worker(unsigned id, unsigned iterations)
         }
         if (!res) {
             res = thread_sign_verify(ffi, key);
+        }
+        if (!res) {
+            res = thread_batch_verify(ffi, key);
         }
         if (!res) {
             res = thread_symmetric_roundtrip(ffi);
