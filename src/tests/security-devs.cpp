@@ -500,6 +500,14 @@ TEST_F(rnp_tests, test_security_devs_rule_matrix)
 
     /* Preset selection and replacement, and locked system rules surviving a
      * preset change and a rule clear. */
+    rnp::SecurityProfile alias_profile;
+    std::string          alias_error;
+    ASSERT_TRUE(
+      alias_profile.apply_named_policy("bsi", rnp::RuleOrigin::AdminSet, "bsi", alias_error));
+    EXPECT_EQ(
+      check_hash(alias_profile, PGP_HASH_SHA1, rnp::SecurityAction::SignData, now).verdict,
+      rnp::SecurityVerdict::Deny);
+
     rnp::SecurityProfile preset;
     ASSERT_TRUE(preset.set_preset(
       rnp::SecurityPreset::DeVs, rnp::RuleOrigin::Environment, "--security-profile"));

@@ -561,7 +561,8 @@ SecurityProfile::apply_named_policy(const std::string &names,
                 error = "unknown security policy '" + term + "'";
                 return false;
             }
-        } else if ((term == "de-vs") || (term == "devs") || (term == "vs-nfd")) {
+        } else if ((term == "de-vs") || (term == "devs") || (term == "vs-nfd") ||
+                   (term == "bsi")) {
             preset = SecurityPreset::DeVs;
             if (!append_builtin_profile_rules(
                   generated, BuiltinProfile::DeVs, origin, false)) {
