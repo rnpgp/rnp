@@ -399,6 +399,7 @@ signature_validate(const pgp::pkt::Signature & sig,
     auto           evaluate = [&](rnp::SecuritySubject subject) -> rnp::SecurityDecision {
         subject.action = action;
         subject.created = sig.creation();
+        subject.operation_subject = true;
         if (revocation) {
             subject.revocation = true;
         }
@@ -432,6 +433,7 @@ signature_validate(const pgp::pkt::Signature & sig,
     pk_subject.bits = static_cast<uint32_t>(key.bits());
     pk_subject.curve = static_cast<int16_t>(key.curve());
     pk_subject.key_version = key_version;
+    pk_subject.key_usage = rnp::key_usage_for_action(action);
     rnp::SecurityDecision pk_decision = evaluate(pk_subject);
     if (!revocation && (pk_decision.verdict == rnp::SecurityVerdict::Deny)) {
         RNP_LOG("Deprecated/disallowed public-key algorithm %d, marking signature as invalid.",
@@ -451,6 +453,7 @@ signature_validate(const pgp::pkt::Signature & sig,
         comp_subject.bits = comp.bits;
         comp_subject.curve = static_cast<int16_t>(comp.curve);
         comp_subject.key_version = key_version;
+        comp_subject.key_usage = rnp::key_usage_for_action(action);
         comp_subject.algorithm_name = comp.name;
         rnp::SecurityDecision comp_decision = evaluate(comp_subject);
         if (!revocation && (comp_decision.verdict == rnp::SecurityVerdict::Deny)) {

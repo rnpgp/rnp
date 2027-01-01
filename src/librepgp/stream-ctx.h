@@ -176,13 +176,14 @@ typedef struct rnp_ctx_t {
     uint64_t max_packets{MAXIMUM_PACKET_COUNT};       /* packets seen */
     uint64_t max_nesting{MAXIMUM_NESTING_LEVEL};      /* packet nesting depth */
     uint64_t max_signatures{MAXIMUM_SIGNATURE_COUNT}; /* signatures per message */
-    uint64_t max_keys{MAXIMUM_KEY_COUNT};             /* keys per certificate */
+    uint64_t max_keys{MAXIMUM_KEY_COUNT};             /* distinct keys resolved */
     uint64_t max_time_ms{0};                          /* processing time budget in ms */
     size_t   max_threads{rnp::default_max_threads()}; /* max threads for parallel
                                                          public-key operations,
                                                          0/1 = serial */
     /* Resource accounting during the operation */
     uint64_t                              res_packets{};
+    pgp::Fingerprints                     res_key_fps; /* distinct keys used so far */
     std::chrono::steady_clock::time_point res_deadline{};
     bool                                  res_has_deadline{false};
     rnp_result_t                          resource_error{}; /* set when a limit was hit */
@@ -238,6 +239,9 @@ typedef struct rnp_ctx_t {
 #if defined(ENABLE_CRYPTO_REFRESH)
     bool pkeskv6_capable(rnp::KeyProvider *key_provider);
 #endif
+    /* Whether the encrypted output will use SEIPD version 2 (AEADv2). Uses the
+     * recipients/passwords and the enable_*_v6 flags populated on the context. */
+    bool seipdv2_capable();
     /* Derive the symmetric algorithm from the recipients' preferred algorithms
      * (RFC 9580 Preferred AEAD Ciphersuites / Preferred Symmetric Algorithms
      * subpackets), keeping the strongest common preference which is not below

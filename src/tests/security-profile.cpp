@@ -200,6 +200,7 @@ expected_default_rules()
             rnp::SecurityRule rule(
               rnp::FeatureType::PublicKey, -1, rnp::SecurityLevel::Insecure);
             rule.key_usage = usage;
+            rule.descriptor_only = true;
             rule.min_bits = 2048;
             rules.push_back(rule);
         }
@@ -208,6 +209,7 @@ expected_default_rules()
               rnp::FeatureType::PublicKey, -1, rnp::SecurityLevel::Insecure);
             rule.verdict = rnp::SecurityVerdict::Warn;
             rule.key_usage = usage;
+            rule.descriptor_only = true;
             rule.min_bits = 3072;
             rules.push_back(rule);
         }
@@ -216,6 +218,7 @@ expected_default_rules()
         rnp::SecurityRule rule(rnp::FeatureType::PublicKey, -1, rnp::SecurityLevel::Insecure);
         rule.verdict = rnp::SecurityVerdict::Warn;
         rule.key_usage = rnp::KeyUsage::Audit;
+        rule.descriptor_only = true;
         rule.curve = curve;
         rules.push_back(rule);
     }
@@ -727,8 +730,13 @@ TEST_F(rnp_tests, test_security_fips_s2k_skesk)
         rnp_ffi_destroy(ffi);
     };
     decrypt(NULL);
-    decrypt("{\"version\":2,\"rules\":[{\"kind\":\"s2k\",\"type\":\"argon2\","
-            "\"verdict\":\"allow\",\"override\":true}]}");
+    /* The RFC 9580 A.12.1 Argon2 SKESK vector requests m = 2^21 KiB (2 GiB),
+     * which does not fit in a 32-bit address space. The policy-denial path
+     * above is still exercised there; only the success path needs 64-bit. */
+    if (sizeof(size_t) > 4) {
+        decrypt("{\"version\":2,\"rules\":[{\"kind\":\"s2k\",\"type\":\"argon2\","
+                "\"verdict\":\"allow\",\"override\":true}]}");
+    }
 #endif
 }
 
@@ -1605,4 +1613,159 @@ TEST_F(rnp_tests, test_ffi_security_policy_environment)
     assert_non_null(err);
     EXPECT_NE(std::string(err).find("unknown algorithm 'BOGUS'"), std::string::npos);
     rnp_buffer_destroy(err);
+}
+
+TEST_F(rnp_tests, test_security_policy_v2_aead_seipd_version_encrypt)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    rnp_key_handle_t key = NULL;
+    assert_rnp_success(
+      rnp_generate_key_ec(ffi, "NIST P-256", "seipd-policy@test", NULL, &key));
+
+    char *      err = NULL;
+    const char *deny_v1 =
+      "{\"version\":2,\"rules\":[{\"type\":\"integrity\",\"mode\":\"aead\","
+      "\"seipd_version\":1,\"action\":\"encrypt\",\"verdict\":\"deny\"}]}";
+    assert_rnp_success(rnp_load_security_policy_json(
+      ffi, deny_v1, RNP_SECURITY_ORIGIN_POLICY_FILE, "seipd-deny.json", &err));
+    assert_null(err);
+
+    auto encrypt_once = [&](rnp_result_t &result) -> void {
+        const char *     data = "seipd version policy test";
+        rnp_input_t      input = NULL;
+        rnp_output_t     output = NULL;
+        rnp_op_encrypt_t op = NULL;
+        assert_rnp_success(
+          rnp_input_from_memory(&input, (const uint8_t *) data, strlen(data), true));
+        assert_rnp_success(rnp_output_to_memory(&output, 0));
+        assert_rnp_success(rnp_op_encrypt_create(&op, ffi, input, output));
+        assert_rnp_success(rnp_op_encrypt_add_recipient(op, key));
+        assert_rnp_success(rnp_op_encrypt_set_aead(op, "OCB"));
+        result = rnp_op_encrypt_execute(op);
+        rnp_op_encrypt_destroy(op);
+        rnp_input_destroy(input);
+        rnp_output_destroy(output);
+    };
+
+    /* Default recipient AEAD encryption emits SEIPD version 1, so the rule must fire. */
+    rnp_result_t result = RNP_SUCCESS;
+    encrypt_once(result);
+    assert_int_equal(result, RNP_ERROR_BAD_PARAMETERS);
+
+    /* An explicit override allows the same subject and the operation succeeds. */
+    const char *allow_v1 =
+      "{\"version\":2,\"rules\":[{\"type\":\"integrity\",\"mode\":\"aead\","
+      "\"seipd_version\":1,\"action\":\"encrypt\",\"verdict\":\"allow\","
+      "\"override\":true}]}";
+    assert_rnp_success(rnp_load_security_policy_json(
+      ffi, allow_v1, RNP_SECURITY_ORIGIN_POLICY_FILE, "seipd-allow.json", &err));
+    assert_null(err);
+    encrypt_once(result);
+    assert_rnp_success(result);
+
+    rnp_key_handle_destroy(key);
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, test_security_policy_v2_key_usage_operations)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    rnp_key_handle_t key = NULL;
+    assert_rnp_success(
+      rnp_generate_key_ec(ffi, "NIST P-256", "usage-policy@test", NULL, &key));
+
+    auto sign_once = [&](std::vector<uint8_t> *signed_out, rnp_result_t &result) -> void {
+        const char *  data = "key usage policy test";
+        rnp_input_t   input = NULL;
+        rnp_output_t  output = NULL;
+        rnp_op_sign_t op = NULL;
+        assert_rnp_success(
+          rnp_input_from_memory(&input, (const uint8_t *) data, strlen(data), false));
+        assert_rnp_success(rnp_output_to_memory(&output, 0));
+        assert_rnp_success(rnp_op_sign_create(&op, ffi, input, output));
+        result = rnp_op_sign_add_signature(op, key, NULL);
+        if (!result) {
+            assert_rnp_success(rnp_op_sign_set_hash(op, "SHA256"));
+            result = rnp_op_sign_execute(op);
+        }
+        if (!result && signed_out) {
+            uint8_t *buf = NULL;
+            size_t   len = 0;
+            assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+            signed_out->assign(buf, buf + len);
+        }
+        rnp_op_sign_destroy(op);
+        rnp_input_destroy(input);
+        rnp_output_destroy(output);
+    };
+
+    auto verify_once = [&](const std::vector<uint8_t> &msg, rnp_result_t &result) -> void {
+        rnp_input_t     vin = NULL;
+        rnp_output_t    vout = NULL;
+        rnp_op_verify_t op = NULL;
+        assert_rnp_success(rnp_input_from_memory(&vin, msg.data(), msg.size(), false));
+        assert_rnp_success(rnp_output_to_memory(&vout, 0));
+        assert_rnp_success(rnp_op_verify_create(&op, ffi, vin, vout));
+        result = rnp_op_verify_execute(op);
+        rnp_op_verify_destroy(op);
+        rnp_input_destroy(vin);
+        rnp_output_destroy(vout);
+    };
+
+    auto encrypt_once = [&](rnp_result_t &result) -> void {
+        const char *     data = "key usage encryption test";
+        rnp_input_t      input = NULL;
+        rnp_output_t     output = NULL;
+        rnp_op_encrypt_t op = NULL;
+        assert_rnp_success(
+          rnp_input_from_memory(&input, (const uint8_t *) data, strlen(data), true));
+        assert_rnp_success(rnp_output_to_memory(&output, 0));
+        assert_rnp_success(rnp_op_encrypt_create(&op, ffi, input, output));
+        result = rnp_op_encrypt_add_recipient(op, key);
+        if (!result) {
+            result = rnp_op_encrypt_execute(op);
+        }
+        rnp_op_encrypt_destroy(op);
+        rnp_input_destroy(input);
+        rnp_output_destroy(output);
+    };
+
+    std::vector<uint8_t> signed_msg;
+    rnp_result_t         result = RNP_SUCCESS;
+    sign_once(&signed_msg, result);
+    assert_rnp_success(result);
+    assert_false(signed_msg.empty());
+    verify_once(signed_msg, result);
+    assert_rnp_success(result);
+    encrypt_once(result);
+    assert_rnp_success(result);
+
+    /* Deny the sign and encrypt key usages for public keys. */
+    char *      err = NULL;
+    const char *policy =
+      "{\"version\":2,\"rules\":["
+      "{\"type\":\"public-key\",\"key_usage\":\"sign\",\"verdict\":\"deny\"},"
+      "{\"type\":\"public-key\",\"key_usage\":\"encrypt\",\"verdict\":\"deny\"}]}";
+    assert_rnp_success(rnp_load_security_policy_json(
+      ffi, policy, RNP_SECURITY_ORIGIN_POLICY_FILE, "key-usage-deny.json", &err));
+    assert_null(err);
+
+    sign_once(NULL, result);
+    assert_int_equal(result, RNP_ERROR_NO_SUITABLE_KEY);
+    verify_once(signed_msg, result);
+    assert_rnp_failure(result);
+    encrypt_once(result);
+    assert_int_equal(result, RNP_ERROR_DEPRECATED_ALGORITHM);
+
+    /* Key generation for a denied usage is refused too. */
+    rnp_key_handle_t denied_key = NULL;
+    assert_int_equal(
+      rnp_generate_key_ec(ffi, "NIST P-256", "denied-usage@test", NULL, &denied_key),
+      RNP_ERROR_DEPRECATED_ALGORITHM);
+    assert_null(denied_key);
+
+    rnp_key_handle_destroy(key);
+    rnp_ffi_destroy(ffi);
 }

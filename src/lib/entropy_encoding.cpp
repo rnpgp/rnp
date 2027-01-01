@@ -112,6 +112,10 @@ EntropyEncodingConfig::validate(std::string &error) const
         error = "entropy_chars must divide evenly by group_size";
         return false;
     }
+    if (!disable_group_ids && (data_group_count() > alphabet.size())) {
+        error = "number of data groups exceeds alphabet size";
+        return false;
+    }
     if (!disable_checksum) {
         if (checksum_bits == 0) {
             error = "checksum_bits must be > 0 when checksum is enabled";
@@ -131,17 +135,46 @@ EntropyEncodingConfig::validate(std::string &error) const
             return false;
         }
     }
-    if (!disable_group_ids && !disable_checksum) {
+    if (!disable_checksum && (checksum_id != 0)) {
         /* checksum_id must NOT be in the alphabet */
-        if (checksum_id != 0) {
-            if (alphabet.find(checksum_id) != std::string::npos) {
-                error = "checksum_id must not be in the alphabet";
-                return false;
+        if (alphabet.find(checksum_id) != std::string::npos) {
+            error = "checksum_id must not be in the alphabet";
+            return false;
+        }
+        if (!isprint(static_cast<unsigned char>(checksum_id))) {
+            error = "checksum_id must be printable";
+            return false;
+        }
+    }
+    /* The separator must not be empty or overlap the alphabet or the checksum
+     * identifier, otherwise encoded output cannot be split unambiguously. */
+    if (separator.empty()) {
+        error = "separator must not be empty";
+        return false;
+    }
+    for (char c : separator) {
+        if (alphabet.find(c) != std::string::npos) {
+            error = "separator must not be in the alphabet";
+            return false;
+        }
+    }
+    if (!disable_checksum) {
+        char effective_id = checksum_id;
+        if (effective_id == 0) {
+            effective_id = '!';
+            while ((alphabet.find(effective_id) != std::string::npos) &&
+                   (effective_id < '~')) {
+                effective_id++;
             }
-            if (!isprint(static_cast<unsigned char>(checksum_id))) {
-                error = "checksum_id must be printable";
-                return false;
-            }
+        }
+        if ((alphabet.find(effective_id) != std::string::npos) ||
+            !isprint(static_cast<unsigned char>(effective_id))) {
+            error = "no usable checksum_id for the alphabet";
+            return false;
+        }
+        if (separator.find(effective_id) != std::string::npos) {
+            error = "separator must not contain checksum_id";
+            return false;
         }
     }
     return true;
@@ -346,6 +379,9 @@ decode_structured(const std::string &          structured,
             group_payloads[data_group_seq] = payload;
             data_group_seq++;
         }
+        if (payload.size() != cfg.group_size) {
+            return false;
+        }
     }
 
     if (!found_checksum) {
@@ -359,12 +395,14 @@ decode_structured(const std::string &          structured,
         flat_chars += group_payloads[i];
     }
     flat = flat_chars;
+    /* Validate the assembled flat form unconditionally: it must have exactly
+     * entropy_chars() characters, all from the alphabet. */
+    std::vector<uint8_t> entropy;
+    if (!flat_string_to_entropy(flat, cfg, entropy)) {
+        return false;
+    }
     /* Verify checksum. */
     if (!cfg.disable_checksum) {
-        std::vector<uint8_t> entropy;
-        if (!flat_string_to_entropy(flat, cfg, entropy)) {
-            return false;
-        }
         std::string expected;
         if (!compute_checksum(entropy, cfg, expected)) {
             return false;

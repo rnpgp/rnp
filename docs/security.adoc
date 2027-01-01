@@ -83,6 +83,14 @@ value and fire when the subject falls short: `min_bits`, `max_bits`,
 value is unknown. Strength rules use `min_strength` (for example 112, 128,
 192 or 256 bits).
 
+`key_usage` rules are matched against the usage exercised by the operation:
+signing and signature verification use `sign`, key certification uses
+`certify`, and encryption and decryption use `encrypt`. Key generation
+evaluates every usage requested for the generated key (certify, sign, encrypt
+or authenticate). The built-in key-size and curve thresholds scoped by
+`key_usage` are used by `rnpkeys --audit` and explicit subject explanations
+only; they do not restrict ordinary operations.
+
 === Verdicts and findings
 
 Every rule carries a verdict:

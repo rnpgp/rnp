@@ -1275,8 +1275,8 @@ TEST_F(rnp_tests, test_ffi_timestamp_signature)
         assert_rnp_success(rnp_input_destroy(sig));
     }
 
-    /* timestamp signatures are also accepted by the detached verification API; the data
-     * input is not hashed for them */
+    /* Timestamp signatures are not document signatures: detached verification must
+     * reject them even when the signer key is trusted and the data input is arbitrary. */
     {
         rnp_input_t     data = NULL;
         rnp_input_t     sig = NULL;
@@ -1285,13 +1285,14 @@ TEST_F(rnp_tests, test_ffi_timestamp_signature)
           rnp_input_from_memory(&data, (const uint8_t *) msg.data(), msg.size(), false));
         assert_rnp_success(rnp_input_from_memory(&sig, ts.data(), ts.size(), false));
         assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, data, sig));
-        assert_rnp_success(rnp_op_verify_execute(verify));
+        assert_int_equal(rnp_op_verify_execute(verify), RNP_ERROR_SIGNATURE_INVALID);
         size_t count = 0;
         assert_rnp_success(rnp_op_verify_get_signature_count(verify, &count));
         assert_int_equal(count, 1);
         rnp_op_verify_signature_t vsig = NULL;
         assert_rnp_success(rnp_op_verify_get_signature_at(verify, 0, &vsig));
-        assert_rnp_success(rnp_op_verify_signature_get_status(vsig));
+        assert_int_equal(rnp_op_verify_signature_get_status(vsig),
+                         RNP_ERROR_SIGNATURE_INVALID);
         assert_rnp_success(rnp_op_verify_destroy(verify));
         assert_rnp_success(rnp_input_destroy(data));
         assert_rnp_success(rnp_input_destroy(sig));
@@ -1411,14 +1412,22 @@ TEST_F(rnp_tests, test_ffi_timestamp_signature)
         assert_rnp_success(rnp_op_verify_destroy(verify));
         assert_rnp_success(rnp_input_destroy(input));
 
-        /* the same vector is accepted by detached verification with a data source */
+        /* the same timestamp signature is rejected by detached verification even
+         * though the data source and the signer key are available */
         std::vector<uint8_t> source = file_to_vec("data/test_stream_signatures/source.txt");
         rnp_input_t          data = NULL;
         rnp_input_t          sig = NULL;
         assert_rnp_success(rnp_input_from_memory(&data, source.data(), source.size(), false));
         assert_rnp_success(rnp_input_from_memory(&sig, fixture.data(), fixture.size(), false));
         assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi2, data, sig));
-        assert_rnp_success(rnp_op_verify_execute(verify));
+        assert_int_equal(rnp_op_verify_execute(verify), RNP_ERROR_SIGNATURE_INVALID);
+        size_t dcount = 0;
+        assert_rnp_success(rnp_op_verify_get_signature_count(verify, &dcount));
+        assert_int_equal(dcount, 1);
+        rnp_op_verify_signature_t dsig = NULL;
+        assert_rnp_success(rnp_op_verify_get_signature_at(verify, 0, &dsig));
+        assert_int_equal(rnp_op_verify_signature_get_status(dsig),
+                         RNP_ERROR_SIGNATURE_INVALID);
         assert_rnp_success(rnp_op_verify_destroy(verify));
         assert_rnp_success(rnp_input_destroy(data));
         assert_rnp_success(rnp_input_destroy(sig));

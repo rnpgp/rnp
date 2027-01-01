@@ -212,6 +212,21 @@ TEST_F(rnp_tests, test_passphrase_split_ffi)
         assert_null(reconstructed);
     }
 
+    /* The threshold is checked from the first header before payload validation
+     * or KDF work on the remaining shares. */
+    {
+        std::string corrupted(shares[0]);
+        size_t      pos = corrupted.find("Share: ");
+        assert_true(pos != std::string::npos);
+        size_t hexpos = pos + strlen("Share: ");
+        corrupted[hexpos] = corrupted[hexpos] == '0' ? '1' : '0';
+        const char *selected[2] = {shares[1], corrupted.c_str()};
+        char *      reconstructed = nullptr;
+        assert_int_equal(RNP_ERROR_NOT_ENOUGH_DATA,
+                         rnp_passphrase_reconstruct(selected, nullptr, 2, &reconstructed));
+        assert_null(reconstructed);
+    }
+
     /* Duplicate shares are rejected. */
     {
         const char *selected[3] = {shares[0], shares[0], shares[1]};
@@ -271,6 +286,13 @@ TEST_F(rnp_tests, test_passphrase_split_ffi)
           rnp_passphrase_split(long_secret.c_str(), 5, 3, nullptr, &bad, &bad_count));
         assert_int_equal(RNP_ERROR_NULL_POINTER,
                          rnp_passphrase_reconstruct(nullptr, nullptr, 0, nullptr));
+        /* More than MAX_SHARES documents are rejected before copying/parsing. */
+        std::vector<const char *> many(256, shares[0]);
+        char *                    reconstructed = nullptr;
+        assert_int_equal(
+          RNP_ERROR_BAD_PARAMETERS,
+          rnp_passphrase_reconstruct(many.data(), nullptr, many.size(), &reconstructed));
+        assert_null(reconstructed);
     }
 
     /* Share passphrase protection. */

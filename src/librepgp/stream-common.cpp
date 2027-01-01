@@ -285,6 +285,9 @@ pgp_source_t::close()
     }
 
     if (cache) {
+        /* Source caches may hold plaintext or secret-key bytes read through the
+         * stream; wipe them rather than leaving them in freed heap memory. */
+        secure_clear(cache, sizeof(*cache));
         free(cache);
         cache = NULL;
     }
@@ -523,6 +526,7 @@ init_stdin_src(pgp_source_t *src)
 typedef struct pgp_source_mem_param_t {
     const void *memory;
     bool        free;
+    bool        secure;
     size_t      len;
     size_t      pos;
 } pgp_source_mem_param_t;
@@ -559,6 +563,9 @@ mem_src_close(pgp_source_t *src)
     pgp_source_mem_param_t *param = (pgp_source_mem_param_t *) src->param;
     if (param) {
         if (param->free) {
+            if (param->secure) {
+                secure_clear((void *) param->memory, param->len);
+            }
             free((void *) param->memory);
         }
         free(src->param);
@@ -582,6 +589,7 @@ init_mem_src(pgp_source_t *src, const void *mem, size_t len, bool free)
     param->len = len;
     param->pos = 0;
     param->free = free;
+    param->secure = false;
     src->raw_read = mem_src_read;
     src->raw_close = mem_src_close;
     src->raw_finish = NULL;
@@ -628,6 +636,19 @@ read_mem_src(pgp_source_t *src, pgp_source_t *readsrc)
 done:
     dst_close(&dst, true);
     return ret;
+}
+
+void
+mem_src_secure_memory(pgp_source_t *src, bool secure)
+{
+    if (!src || (src->type != PGP_STREAM_MEMORY)) {
+        RNP_LOG("wrong function call");
+        return;
+    }
+    pgp_source_mem_param_t *param = (pgp_source_mem_param_t *) src->param;
+    if (param) {
+        param->secure = secure;
+    }
 }
 
 const void *

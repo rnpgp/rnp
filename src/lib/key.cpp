@@ -764,7 +764,9 @@ key_allowed_for_op(const SecurityContext *sec_ctx, pgp_op_t op, const Key *key) 
                                         key->curve(),
                                         static_cast<uint8_t>(key->version()),
                                         action,
-                                        sec_ctx->time()) == SecurityVerdict::Allow;
+                                        sec_ctx->time(),
+                                        key_usage_for_action(action)) ==
+               SecurityVerdict::Allow;
     };
     if (op == PGP_OP_ENCRYPT) {
         return allowed(SecurityAction::Encrypt);
@@ -3255,7 +3257,8 @@ check_key_sign_policy(const Key &signer, pgp_hash_alg_t halg, const SecurityCont
                                  signer.curve(),
                                  static_cast<uint8_t>(signer.version()),
                                  SecurityAction::SignKey,
-                                 ctx.time()) != SecurityVerdict::Allow) {
+                                 ctx.time(),
+                                 KeyUsage::Certify) != SecurityVerdict::Allow) {
         RNP_LOG("Refusing key signature with deprecated/disallowed algorithm %d",
                 (int) signer.alg());
         throw rnp_exception(RNP_ERROR_DEPRECATED_ALGORITHM);

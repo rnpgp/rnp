@@ -242,6 +242,13 @@ rnp_result_t init_null_src(pgp_source_t *src);
  **/
 rnp_result_t read_mem_src(pgp_source_t *src, pgp_source_t *readsrc);
 
+/** @brief mark a memory source as secure, so its owned buffer is wiped on close
+ *  @param src pre-allocated and initialized memory source
+ *  @param secure whether memory should be considered as secure or not
+ *  @return void
+ **/
+void mem_src_secure_memory(pgp_source_t *src, bool secure);
+
 /** @brief get memory from the memory source
  *  @param src initialized memory source
  *  @param own transfer ownership of the memory

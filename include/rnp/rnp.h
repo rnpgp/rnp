@@ -5586,15 +5586,15 @@ RNP_API rnp_result_t rnp_op_verify_create(rnp_op_verify_t *op,
 
 /** @brief Create verification operation context for detached signature.
  *
- *         Timestamp signatures (type 0x40) are accepted as well: they are verified with
- *         the standalone hash construction (no document data is hashed), so @p input
- *         is ignored for them. To verify a self-contained timestamp signature without
- *         any data source, rnp_op_verify_timestamp_create() can be used instead.
+ *         Only document signatures (types 0x00/0x01) can be valid in this mode.
+ *         Timestamp signatures (type 0x40) are not document signatures and are rejected
+ *         as invalid (RNP_ERROR_SIGNATURE_INVALID); verify them with
+ *         rnp_op_verify_timestamp_create() instead.
  *  @param op pointer to opaque verification context. When no longer needed must be destroyed
  *            via the rnp_op_verify_destroy() call.
  *  @param ffi
  *  @param input stream with raw data. Could not be NULL.
- *  @param signature stream with detached signature data (or timestamp signature data)
+ *  @param signature stream with detached signature data. Could not be NULL.
  *  @return RNP_SUCCESS or error code if failed
  */
 RNP_API rnp_result_t rnp_op_verify_detached_create(rnp_op_verify_t *op,
@@ -5621,10 +5621,10 @@ RNP_API rnp_result_t rnp_op_verify_detached_create(rnp_op_verify_t *op,
  *         details (type "timestamp", signer, creation time, hash) from the signature
  *         handle. rnp_op_verify_get_receipt() reports mode "timestamp".
  *
- *         rnp_op_verify_detached_create() also accepts timestamp signatures and verifies
- *         them with the same construction (its data input is ignored for them); attached
- *         signed messages containing timestamp signatures are handled by
- *         rnp_op_verify_create().
+ *         This is the only way to verify timestamp signatures: generic data verification
+ *         (rnp_op_verify_create(), rnp_op_verify_detached_create() and the corresponding
+ *         CLI verification paths with a data source) accepts document signatures only and
+ *         rejects type 0x40.
  *  @param op pointer to opaque verification context. When no longer needed must be destroyed
  *            via the rnp_op_verify_destroy() call.
  *  @param ffi
@@ -5731,8 +5731,9 @@ RNP_API rnp_result_t rnp_op_verify_set_authenticated_output_limit(rnp_op_verify_
  *  verification/decryption. A value of 0 disables that limit. Use
  *  rnp_resource_profile_init() to fill in the defaults: max_input_bytes 1 GiB,
  *  max_decompressed_bytes 16 GiB, max_packets 65536, max_nesting_depth 32,
- *  max_signatures 16384, max_keys 4096, and max_time_ms 0 (no time limit;
- *  gateways should set a verification time budget). When a limit is hit,
+ *  max_signatures 16384, max_keys 4096 (maximum number of distinct keys resolved
+ *  from the key provider during the operation), and max_time_ms 0 (no time
+ *  limit; gateways should set a verification time budget). When a limit is hit,
  *  processing fails with RNP_ERROR_RESOURCE_LIMIT and no verification result
  *  is released.
  */

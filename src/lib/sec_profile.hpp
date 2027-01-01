@@ -55,6 +55,10 @@ struct SecurityRule {
     RuleOrigin      origin{RuleOrigin::Builtin};
     std::string     source; /* profile name, option, env var, policy path or API */
 
+    /* Built-in key-usage thresholds are scoped to descriptor evaluations
+     * (audit/explain) and must not restrict ordinary operations. */
+    bool descriptor_only{false};
+
     /* Attribute predicates (v2 policy files). Zero/Any means no predicate. */
     uint32_t      min_bits{0};        /* requirement: bits < min_bits matches */
     uint32_t      max_bits{0};        /* requirement: bits > max_bits matches */
@@ -303,15 +307,21 @@ SecurityDecision check_s2k_subject(const SecurityProfile &       profile,
 /** Evaluate a public-key subject and, for a composite algorithm, both
  *  components. Every evaluated subject is recorded and produces a finding
  *  when its verdict is not Allow. Returns the weakest verdict (deny > warn >
- *  allow). */
-SecurityVerdict check_public_key_subject(const SecurityProfile &       profile,
-                                         pgp_pubkey_alg_t              alg,
-                                         uint32_t                      bits,
-                                         pgp_curve_t                   curve,
-                                         uint8_t                       version,
-                                         SecurityAction                action,
-                                         uint64_t                      time,
+ *  allow). `key_usage` is the key usage being exercised by the operation
+ *  (KeyUsage::Any when not applicable). */
+SecurityVerdict check_public_key_subject(const SecurityProfile &profile,
+                                         pgp_pubkey_alg_t       alg,
+                                         uint32_t               bits,
+                                         pgp_curve_t            curve,
+                                         uint8_t                version,
+                                         SecurityAction         action,
+                                         uint64_t               time,
+                                         KeyUsage               key_usage = KeyUsage::Any,
                                          std::vector<SecurityFinding> *findings = nullptr);
+
+/** Map an operation action to the key usage it exercises (sign, certify,
+ *  encrypt); returns KeyUsage::Any for actions without a key usage. */
+KeyUsage key_usage_for_action(SecurityAction action) noexcept;
 
 /** Shipped policy status of a registry algorithm name, derived from the
  *  built-in default profile definition. */
