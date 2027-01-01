@@ -54,6 +54,13 @@ verification-only Stateless OpenPGP C API shared library implementing
 `validate-userid`). See
 `docs/packaging.adoc` for installation and linking details.
 
+== Documentation
+
+The https://www.rnpgp.org/docs/[RNP documentation hub] publishes the generated C
+API reference, command-line manuals, task tutorials and language binding
+references. The reference documentation is rendered from the release tag in the
+repository.
+
 
 == Supported Platforms
 
