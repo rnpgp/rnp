@@ -156,6 +156,7 @@ TEST_F(rnp_tests, test_ffi_operation_receipts)
         assert_rnp_success(rnp_output_to_memory(&output, 0));
         rnp_op_sign_t op = NULL;
         assert_rnp_success(rnp_op_sign_create(&op, ffi, input, output));
+        assert_rnp_success(rnp_op_sign_set_receipt_enabled(op, true));
         assert_rnp_success(rnp_op_sign_set_hash(op, "SHA256"));
         assert_rnp_success(rnp_op_sign_add_signature(op, key, NULL));
         assert_rnp_success(rnp_op_sign_execute(op));
@@ -183,6 +184,7 @@ TEST_F(rnp_tests, test_ffi_operation_receipts)
         assert_rnp_success(rnp_output_to_memory(&output, 0));
         rnp_op_sign_t op = NULL;
         assert_rnp_success(rnp_op_sign_detached_create(&op, ffi, input, output));
+        assert_rnp_success(rnp_op_sign_set_receipt_enabled(op, true));
         assert_rnp_success(rnp_op_sign_set_hash(op, "SHA256"));
         assert_rnp_success(rnp_op_sign_add_signature(op, key, NULL));
         assert_rnp_success(rnp_op_sign_execute(op));
@@ -209,6 +211,7 @@ TEST_F(rnp_tests, test_ffi_operation_receipts)
         assert_rnp_success(rnp_output_to_memory(&output, 0));
         rnp_op_sign_t op = NULL;
         assert_rnp_success(rnp_op_sign_cleartext_create(&op, ffi, input, output));
+        assert_rnp_success(rnp_op_sign_set_receipt_enabled(op, true));
         assert_rnp_success(rnp_op_sign_set_hash(op, "SHA256"));
         assert_rnp_success(rnp_op_sign_add_signature(op, key, NULL));
         assert_rnp_success(rnp_op_sign_execute(op));
@@ -235,6 +238,7 @@ TEST_F(rnp_tests, test_ffi_operation_receipts)
         assert_rnp_success(rnp_output_to_memory(&output, 0));
         rnp_op_encrypt_t op = NULL;
         assert_rnp_success(rnp_op_encrypt_create(&op, ffi, input, output));
+        assert_rnp_success(rnp_op_encrypt_set_receipt_enabled(op, true));
         assert_rnp_success(rnp_op_encrypt_set_cipher(op, "AES256"));
         assert_rnp_success(rnp_op_encrypt_set_hash(op, "SHA256"));
         assert_rnp_success(rnp_op_encrypt_add_recipient(op, key));
@@ -261,6 +265,7 @@ TEST_F(rnp_tests, test_ffi_operation_receipts)
         assert_rnp_success(rnp_output_to_memory(&output, 0));
         rnp_op_verify_t op = NULL;
         assert_rnp_success(rnp_op_verify_create(&op, ffi, input, output));
+        assert_rnp_success(rnp_op_verify_set_receipt_enabled(op, true));
         assert_rnp_success(rnp_op_verify_set_flags(op, RNP_VERIFY_IGNORE_SIGS_ON_DECRYPT));
         assert_rnp_success(rnp_op_verify_set_receipt_operation(op, "decrypt"));
         assert_rnp_success(rnp_op_verify_execute(op));
@@ -309,6 +314,7 @@ TEST_F(rnp_tests, test_ffi_operation_receipts)
         assert_rnp_success(rnp_input_from_memory(
           &sig, (const uint8_t *) sig_data.data(), sig_data.size(), false));
         assert_rnp_success(rnp_op_verify_detached_create(&op, ffi, source, sig));
+        assert_rnp_success(rnp_op_verify_set_receipt_enabled(op, true));
         assert_rnp_success(rnp_op_verify_execute(op));
         auto jso = nlohmann::json::parse(get_verify_receipt(op));
         check_common_receipt_fields(jso, "verify", "detached", "RSA", "SHA256", sig_data, "");
@@ -331,6 +337,7 @@ TEST_F(rnp_tests, test_ffi_operation_receipts)
         assert_rnp_success(rnp_input_from_memory(
           &sig, (const uint8_t *) sig_data.data(), sig_data.size(), false));
         assert_rnp_success(rnp_op_verify_detached_create(&op, ffi, source, sig));
+        assert_rnp_success(rnp_op_verify_set_receipt_enabled(op, true));
         assert_int_not_equal(rnp_op_verify_execute(op), RNP_SUCCESS);
         auto jso = nlohmann::json::parse(get_verify_receipt(op));
         check_common_receipt_fields(
@@ -353,6 +360,7 @@ TEST_F(rnp_tests, test_ffi_operation_receipts)
         assert_rnp_success(rnp_output_to_memory(&output, 0));
         rnp_op_sign_t op = NULL;
         assert_rnp_success(rnp_op_sign_detached_create(&op, ffi, input, output));
+        assert_rnp_success(rnp_op_sign_set_receipt_enabled(op, true));
         assert_rnp_success(rnp_op_sign_set_hash(op, "SHA256"));
         assert_rnp_success(rnp_op_sign_add_signature(op, key, NULL));
         assert_rnp_success(rnp_op_sign_execute(op));
@@ -362,6 +370,43 @@ TEST_F(rnp_tests, test_ffi_operation_receipts)
         assert_rnp_success(rnp_input_destroy(input));
         assert_rnp_success(rnp_output_destroy(output));
         assert_rnp_success(rnp_ffi_set_security_preset(ffi, RNP_SECURITY_PRESET_HYBRID));
+    }
+
+    /* receipt collection is opt-in */
+    {
+        rnp_input_t  input = NULL;
+        rnp_output_t output = NULL;
+        assert_rnp_success(
+          rnp_input_from_memory(&input, (const uint8_t *) data.data(), data.size(), false));
+        assert_rnp_success(rnp_output_to_memory(&output, 0));
+        rnp_op_sign_t op = NULL;
+        assert_rnp_success(rnp_op_sign_create(&op, ffi, input, output));
+        assert_rnp_success(rnp_op_sign_set_hash(op, "SHA256"));
+        assert_rnp_success(rnp_op_sign_add_signature(op, key, NULL));
+        assert_rnp_success(rnp_op_sign_execute(op));
+        char *receipt = NULL;
+        assert_int_equal(rnp_op_sign_get_receipt(op, &receipt), RNP_ERROR_BAD_STATE);
+        assert_null(receipt);
+        assert_int_equal(rnp_op_sign_set_receipt_enabled(op, true), RNP_ERROR_BAD_STATE);
+        assert_rnp_success(rnp_op_sign_destroy(op));
+        assert_rnp_success(rnp_input_destroy(input));
+        assert_rnp_success(rnp_output_destroy(output));
+    }
+    {
+        rnp_input_t  input = NULL;
+        rnp_output_t output = NULL;
+        assert_rnp_success(
+          rnp_input_from_memory(&input, (const uint8_t *) data.data(), data.size(), false));
+        assert_rnp_success(rnp_output_to_memory(&output, 0));
+        rnp_op_sign_t op = NULL;
+        assert_rnp_success(rnp_op_sign_create(&op, ffi, input, output));
+        assert_rnp_success(rnp_op_sign_set_receipt_enabled(op, true));
+        char *receipt = NULL;
+        assert_int_equal(rnp_op_sign_get_receipt(op, &receipt), RNP_ERROR_BAD_STATE);
+        assert_null(receipt);
+        assert_rnp_success(rnp_op_sign_destroy(op));
+        assert_rnp_success(rnp_input_destroy(input));
+        assert_rnp_success(rnp_output_destroy(output));
     }
 
     assert_rnp_success(rnp_key_handle_destroy(key));

@@ -3958,6 +3958,10 @@ cmd_sign(int argc, char **argv)
         rnp_op_sign_destroy(op);
         return err;
     }
+    if (opts.has_receipt && rnp_op_sign_set_receipt_enabled(op, true)) {
+        rnp_op_sign_destroy(op);
+        return SOP_UNSPECIFIED_FAILURE;
+    }
     rnp_result_t ret = rnp_op_sign_execute(op);
     std::string  receipt;
     if (opts.has_receipt && !ret) {
@@ -4073,6 +4077,10 @@ cmd_inline_sign(int argc, char **argv)
     if (err != SOP_OK) {
         rnp_op_sign_destroy(op);
         return err;
+    }
+    if (opts.has_receipt && rnp_op_sign_set_receipt_enabled(op, true)) {
+        rnp_op_sign_destroy(op);
+        return SOP_UNSPECIFIED_FAILURE;
     }
     rnp_result_t ret = rnp_op_sign_execute(op);
     std::string  receipt;
@@ -4426,6 +4434,10 @@ cmd_encrypt(int argc, char **argv)
     }
 #endif
 
+    if (opts.has_receipt && rnp_op_encrypt_set_receipt_enabled(op, true)) {
+        rnp_op_encrypt_destroy(op);
+        return SOP_UNSPECIFIED_FAILURE;
+    }
     rnp_result_t ret = rnp_op_encrypt_execute(op);
     if (ret) {
         debug_msg("encryption failed: %s", rnp_result_to_string(ret));
@@ -4686,7 +4698,8 @@ cmd_decrypt(int argc, char **argv)
             rnp_op_verify_destroy(op);
             return SOP_UNSPECIFIED_FAILURE;
         }
-        if (opts.has_receipt && rnp_op_verify_set_receipt_operation(op, "decrypt")) {
+        if (opts.has_receipt && (rnp_op_verify_set_receipt_operation(op, "decrypt") ||
+                                 rnp_op_verify_set_receipt_enabled(op, true))) {
             rnp_op_verify_destroy(op);
             return SOP_UNSPECIFIED_FAILURE;
         }
@@ -6033,7 +6046,8 @@ cmd_verify(int argc, char **argv)
         rnp_op_verify_destroy(op);
         return SOP_UNSPECIFIED_FAILURE;
     }
-    if (opts.has_receipt && rnp_op_verify_set_receipt_operation(op, "verify")) {
+    if (opts.has_receipt && (rnp_op_verify_set_receipt_operation(op, "verify") ||
+                             rnp_op_verify_set_receipt_enabled(op, true))) {
         rnp_op_verify_destroy(op);
         return SOP_UNSPECIFIED_FAILURE;
     }
@@ -6153,7 +6167,8 @@ cmd_inline_verify(int argc, char **argv)
         rnp_op_verify_destroy(op);
         return SOP_UNSPECIFIED_FAILURE;
     }
-    if (opts.has_receipt && rnp_op_verify_set_receipt_operation(op, "verify")) {
+    if (opts.has_receipt && (rnp_op_verify_set_receipt_operation(op, "verify") ||
+                             rnp_op_verify_set_receipt_enabled(op, true))) {
         rnp_op_verify_destroy(op);
         return SOP_UNSPECIFIED_FAILURE;
     }

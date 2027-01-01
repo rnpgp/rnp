@@ -3329,6 +3329,11 @@ cli_rnp_sign(const rnp_cfg &cfg,
         }
     }
 
+    if (cfg.has(CFG_RECEIPT) && rnp_op_sign_set_receipt_enabled(op, true)) {
+        ERR_MSG("Failed to enable operation receipt.");
+        goto done;
+    }
+
     /* execute sign operation */
     {
         size_t mark = cli_rnp_policy_decision_mark(rnp);
@@ -3539,6 +3544,11 @@ cli_rnp_encrypt_and_sign(const rnp_cfg &cfg,
                 goto done;
             }
         }
+    }
+
+    if (cfg.has(CFG_RECEIPT) && rnp_op_encrypt_set_receipt_enabled(op, true)) {
+        ERR_MSG("Failed to enable operation receipt.");
+        goto done;
     }
 
     /* execute encrypt or encrypt-and-sign operation */
@@ -4632,6 +4642,9 @@ cli_rnp_process_file(cli_rnp_t *rnp)
     if (!ret && rnp->cfg().has(CFG_RECEIPT_OPERATION)) {
         ret = rnp_op_verify_set_receipt_operation(verify,
                                                   rnp->cfg().get_cstr(CFG_RECEIPT_OPERATION));
+    }
+    if (!ret && receipt_requested) {
+        ret = rnp_op_verify_set_receipt_enabled(verify, true);
     }
     if (ret) {
         ERR_MSG("Failed to initialize verification/decryption operation.");

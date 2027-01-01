@@ -5539,6 +5539,20 @@ RNP_API rnp_result_t rnp_op_sign_execute(rnp_op_sign_t op);
 RNP_API rnp_result_t rnp_op_sign_destroy(rnp_op_sign_t op);
 
 /**
+ * @brief Enable or disable collection of an operation receipt.
+ *
+ * Receipt collection is off by default because it hashes the input and output
+ * streams. Enable it before calling rnp_op_sign_execute() when the receipt
+ * returned by rnp_op_sign_get_receipt() is needed.
+ *
+ * @param op signing operation context.
+ * @param enabled true to collect a receipt for the operation.
+ * @return RNP_SUCCESS, RNP_ERROR_NULL_POINTER, or RNP_ERROR_BAD_STATE if the
+ *         operation has already been executed.
+ */
+RNP_API rnp_result_t rnp_op_sign_set_receipt_enabled(rnp_op_sign_t op, bool enabled);
+
+/**
  * @brief Get the canonical JSON operation receipt for this signing operation.
  *
  * A receipt is a versioned, canonical JSON document (UTF-8, compact, object
@@ -5553,10 +5567,11 @@ RNP_API rnp_result_t rnp_op_sign_destroy(rnp_op_sign_t op);
  * it to a file and sign that file with a detached signing operation using the
  * same signing key (or another key chosen by the caller).
  *
- * Must be called after rnp_op_sign_execute(). The receipt is available even
- * when execute() failed; it is not available before execute() (which returns
- * RNP_ERROR_BAD_STATE). The caller owns the returned string and must free it
- * with rnp_buffer_destroy().
+ * Receipt collection must be enabled with rnp_op_sign_set_receipt_enabled()
+ * before execute(). Must be called after rnp_op_sign_execute(). The receipt is
+ * available even when execute() failed; it is not available before execute()
+ * or when collection was not enabled (which return RNP_ERROR_BAD_STATE). The
+ * caller owns the returned string and must free it with rnp_buffer_destroy().
  *
  * @param op signing operation context.
  * @param receipt on success the allocated canonical JSON receipt string.
@@ -6034,6 +6049,20 @@ RNP_API rnp_result_t rnp_symenc_get_s2k_iterations(rnp_symenc_handle_t symenc,
 RNP_API rnp_result_t rnp_op_verify_destroy(rnp_op_verify_t op);
 
 /**
+ * @brief Enable or disable collection of an operation receipt.
+ *
+ * Receipt collection is off by default because it hashes the input and output
+ * streams. Enable it before calling rnp_op_verify_execute() when the receipt
+ * returned by rnp_op_verify_get_receipt() is needed.
+ *
+ * @param op verification operation context.
+ * @param enabled true to collect a receipt for the operation.
+ * @return RNP_SUCCESS, RNP_ERROR_NULL_POINTER, or RNP_ERROR_BAD_STATE if the
+ *         operation has already been executed.
+ */
+RNP_API rnp_result_t rnp_op_verify_set_receipt_enabled(rnp_op_verify_t op, bool enabled);
+
+/**
  * @brief Set the operation name recorded in the verification/decryption receipt.
  *
  * The default operation name is "decrypt" when
@@ -6060,9 +6089,11 @@ RNP_API rnp_result_t rnp_op_verify_set_receipt_operation(rnp_op_verify_t op,
  * For a failed verification the status is "failure" and failure_reason records
  * why the operation failed.
  *
- * Must be called after rnp_op_verify_execute(). The receipt is available even
- * when execute() failed. The caller owns the returned string and must free it
- * with rnp_buffer_destroy().
+ * Receipt collection must be enabled with rnp_op_verify_set_receipt_enabled()
+ * before execute(). Must be called after rnp_op_verify_execute(). The receipt is
+ * available even when execute() failed; it is not available before execute() or
+ * when collection was not enabled (which return RNP_ERROR_BAD_STATE). The
+ * caller owns the returned string and must free it with rnp_buffer_destroy().
  *
  * @param op verification operation context.
  * @param receipt on success the allocated canonical JSON receipt string.
@@ -6600,6 +6631,20 @@ RNP_API rnp_result_t rnp_op_encrypt_execute(rnp_op_encrypt_t op);
 RNP_API rnp_result_t rnp_op_encrypt_destroy(rnp_op_encrypt_t op);
 
 /**
+ * @brief Enable or disable collection of an operation receipt.
+ *
+ * Receipt collection is off by default because it hashes the input and output
+ * streams. Enable it before calling rnp_op_encrypt_execute() when the receipt
+ * returned by rnp_op_encrypt_get_receipt() is needed.
+ *
+ * @param op encryption operation context.
+ * @param enabled true to collect a receipt for the operation.
+ * @return RNP_SUCCESS, RNP_ERROR_NULL_POINTER, or RNP_ERROR_BAD_STATE if the
+ *         operation has already been executed.
+ */
+RNP_API rnp_result_t rnp_op_encrypt_set_receipt_enabled(rnp_op_encrypt_t op, bool enabled);
+
+/**
  * @brief Get the canonical JSON operation receipt for this encryption
  *        operation.
  *
@@ -6608,9 +6653,11 @@ RNP_API rnp_result_t rnp_op_encrypt_destroy(rnp_op_encrypt_t op);
  * "encrypt"; key_fingerprints lists recipient keys and, for encrypt-and-sign,
  * the signing keys.
  *
- * Must be called after rnp_op_encrypt_execute(). The receipt is available even
- * when execute() failed. The caller owns the returned string and must free it
- * with rnp_buffer_destroy().
+ * Receipt collection must be enabled with rnp_op_encrypt_set_receipt_enabled()
+ * before execute(). Must be called after rnp_op_encrypt_execute(). The receipt
+ * is available even when execute() failed; it is not available before execute()
+ * or when collection was not enabled (which return RNP_ERROR_BAD_STATE). The
+ * caller owns the returned string and must free it with rnp_buffer_destroy().
  *
  * @param op encryption operation context.
  * @param receipt on success the allocated canonical JSON receipt string.
