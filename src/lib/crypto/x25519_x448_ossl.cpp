@@ -313,6 +313,14 @@ x25519_validate_key_native(rnp::RNG *rng, const pgp_x25519_key_t *key, bool secr
         if (!priv) {
             return RNP_ERROR_BAD_PARAMETERS;
         }
+        uint8_t derived[X25519_KEY_LEN] = {0};
+        size_t  derived_len = sizeof(derived);
+        if ((EVP_PKEY_get_raw_public_key(priv.get(), derived, &derived_len) <= 0) ||
+            (derived_len != sizeof(derived)) ||
+            memcmp(derived, key->pub.data(), sizeof(derived))) {
+            RNP_LOG("X25519 public key does not match the secret key");
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
     }
     return RNP_SUCCESS;
 }
@@ -494,6 +502,14 @@ x448_validate_key_native(rnp::RNG *rng, const pgp_x448_key_t *key, bool secret)
         rnp::ossl::evp::PKey priv(EVP_PKEY_new_raw_private_key(
           EVP_PKEY_X448, NULL, key->priv.data(), key->priv.size()));
         if (!priv) {
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+        uint8_t derived[X448_KEY_LEN] = {0};
+        size_t  derived_len = sizeof(derived);
+        if ((EVP_PKEY_get_raw_public_key(priv.get(), derived, &derived_len) <= 0) ||
+            (derived_len != sizeof(derived)) ||
+            memcmp(derived, key->pub.data(), sizeof(derived))) {
+            RNP_LOG("X448 public key does not match the secret key");
             return RNP_ERROR_BAD_PARAMETERS;
         }
     }

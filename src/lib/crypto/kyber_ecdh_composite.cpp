@@ -31,6 +31,7 @@
 #include "ecdh_utils.h"
 #include "kem_combiner.hpp"
 #include "mem.h"
+#include "secure_bytes.h"
 #if defined(CRYPTO_BACKEND_BOTAN)
 #include <botan/ffi.h>
 #include <cstdio>
@@ -39,10 +40,35 @@
 #include "ossl_utils.hpp"
 #endif
 #include <cassert>
+#include <climits>
 
 /* Buffer for the AES key wrap algorithm name, like "AES-256", including the
  * terminating zero */
 static constexpr size_t AESKW_ALG_NAME_LEN = 32;
+
+namespace {
+
+/* Wipes the contents of a byte vector on scope exit, covering every success and
+ * failure path of functions holding decapsulated key shares. */
+class VectorWipeGuard {
+  public:
+    explicit VectorWipeGuard(std::vector<uint8_t> &vec) : vec_(&vec)
+    {
+    }
+    VectorWipeGuard(const VectorWipeGuard &) = delete;
+    VectorWipeGuard &operator=(const VectorWipeGuard &) = delete;
+    ~VectorWipeGuard()
+    {
+        if (!vec_->empty()) {
+            secure_clear(vec_->data(), vec_->size());
+        }
+    }
+
+  private:
+    std::vector<uint8_t> *vec_;
+};
+
+} // namespace
 
 pgp_kyber_ecdh_composite_key_t::~pgp_kyber_ecdh_composite_key_t()
 {
@@ -360,6 +386,10 @@ pgp_kyber_ecdh_composite_private_key_t::combine_and_unwrap(
                 "integrity check)");
         return RNP_ERROR_BAD_PARAMETERS;
     }
+    if (enc.wrapped_sesskey.size() > static_cast<size_t>(INT_MAX)) {
+        RNP_LOG("wrapped AES key is too long");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
     pgp_curve_t curve = pk_alg_to_curve_id(pk_alg);
     if (enc.composite_ciphertext.size() !=
         ecdh_curve_ephemeral_size(curve) + kyber_ciphertext_size(pk_alg_to_kyber_id(pk_alg))) {
@@ -369,10 +399,12 @@ pgp_kyber_ecdh_composite_private_key_t::combine_and_unwrap(
     std::vector<uint8_t> ecdh_encapsulated_keyshare =
       std::vector<uint8_t>(enc.composite_ciphertext.data(),
                            enc.composite_ciphertext.data() + ecdh_curve_ephemeral_size(curve));
+    VectorWipeGuard ecdh_encapsulated_keyshare_wipe(ecdh_encapsulated_keyshare);
 
-    // Compute KEK
-    std::vector<uint8_t> kek_vec = rnp::PqcKemCombiner::compute(
-      mlkem_keyshare, ecc_keyshare, ecdh_encapsulated_keyshare, ecc_pub_key, pk_alg);
+    /* The KEK is secret material: keep it in secure memory so that it is wiped on
+     * every return path, including a failed key unwrap. */
+    rnp::SecureBytes kek_vec(rnp::PqcKemCombiner::compute(
+      mlkem_keyshare, ecc_keyshare, ecdh_encapsulated_keyshare, ecc_pub_key, pk_alg));
 #if defined(CRYPTO_BACKEND_BOTAN)
     /* Compute sessionKey := AESKeyUnwrap(KEK, C) with AES-256 as per [RFC3394],
      * aborting if the 64 bit integrity check fails */
@@ -392,7 +424,6 @@ pgp_kyber_ecdh_composite_private_key_t::combine_and_unwrap(
         return RNP_ERROR_DECRYPT_FAILED;
     }
     tmp_out.resize(tmp_out_len);
-    ::secure_clear(kek_vec.data(), kek_vec.size());
     out.assign(tmp_out.begin(), tmp_out.end());
     ::secure_clear(tmp_out.data(), tmp_out.size());
 #elif defined(CRYPTO_BACKEND_OPENSSL)
@@ -423,7 +454,6 @@ pgp_kyber_ecdh_composite_private_key_t::combine_and_unwrap(
         size_t result_size =
           static_cast<size_t>(unwrap_len) + static_cast<size_t>(unwrap_final);
         tmp_out.resize(result_size);
-        ::secure_clear(kek_vec.data(), kek_vec.size());
         out.assign(tmp_out.begin(), tmp_out.end());
         ::secure_clear(tmp_out.data(), tmp_out.size());
     }
@@ -462,7 +492,10 @@ pgp_kyber_ecdh_composite_private_key_t::decrypt(
     std::vector<uint8_t> ecdh_encapsulated_keyshare = std::vector<uint8_t>(
       enc->composite_ciphertext.data(),
       enc->composite_ciphertext.data() + ecdh_curve_ephemeral_size(curve));
-    auto res = decapsulate_ecdh(rng, ecdh_encapsulated_keyshare, ecdh_keyshare);
+    VectorWipeGuard ecdh_keyshare_wipe(ecdh_keyshare);
+    VectorWipeGuard kyber_keyshare_wipe(kyber_keyshare);
+    VectorWipeGuard ecdh_encapsulated_keyshare_wipe(ecdh_encapsulated_keyshare);
+    auto            res = decapsulate_ecdh(rng, ecdh_encapsulated_keyshare, ecdh_keyshare);
     if (res) {
         RNP_LOG("error when decrypting kyber-ecdh encrypted session key");
         return res;
@@ -472,6 +505,7 @@ pgp_kyber_ecdh_composite_private_key_t::decrypt(
     std::vector<uint8_t> kyber_encapsulated_keyshare = std::vector<uint8_t>(
       enc->composite_ciphertext.begin() + ecdh_curve_ephemeral_size(curve),
       enc->composite_ciphertext.end());
+    VectorWipeGuard kyber_encapsulated_keyshare_wipe(kyber_encapsulated_keyshare);
     res = decapsulate_ml_kem(rng,
                              kyber_encapsulated_keyshare.data(),
                              kyber_encapsulated_keyshare.size(),

@@ -180,10 +180,11 @@ pgp_cipher_encrypt_block(pgp_crypt_t *crypt, uint8_t *block, size_t blsize)
     int out_len = static_cast<int>(blsize);
     int res =
       EVP_EncryptUpdate(crypt->cfb.obj, block, &out_len, block, static_cast<int>(blsize));
-    if (out_len != static_cast<int>(blsize)) {
-        RNP_LOG("Bad outlen: must be %zu", blsize); // LCOV_EXCL_LINE
+    if ((res != 1) || (out_len != static_cast<int>(blsize))) {
+        RNP_LOG("Bad outlen: %d, must be %zu", out_len, blsize);
+        return -1;
     }
-    return res;
+    return 0;
 }
 
 int
@@ -195,7 +196,7 @@ pgp_cipher_encrypt_blocks(pgp_crypt_t *crypt, uint8_t *blocks, size_t nblocks)
     if (nblocks > static_cast<size_t>(INT_MAX) / crypt->blocksize) {
         /* LCOV_EXCL_START */
         RNP_LOG("Too many blocks to encrypt: %zu", nblocks);
-        return 0;
+        return -1;
         /* LCOV_EXCL_END */
     }
     const size_t len = nblocks * crypt->blocksize;
@@ -205,7 +206,8 @@ pgp_cipher_encrypt_blocks(pgp_crypt_t *crypt, uint8_t *blocks, size_t nblocks)
         return -1;
     }
     if (out_len != static_cast<int>(len)) {
-        RNP_LOG("Bad outlen: must be %zu", len); // LCOV_EXCL_LINE
+        RNP_LOG("Bad outlen: %d, must be %zu", out_len, len);
+        return -1;
     }
     return 0;
 }

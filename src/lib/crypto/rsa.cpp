@@ -35,6 +35,7 @@
 #include "crypto/rsa.h"
 #include "config.h"
 #include "utils.h"
+#include "thread_guard.hpp"
 
 namespace pgp {
 namespace rsa {
@@ -183,19 +184,19 @@ parallel_keygen(rnp::RNG &rng, size_t numbits, rnp::botan::Privkey &key) noexcep
                 q_ok = false;
             }
         };
-        std::thread tp;
-        std::thread tq;
-        try {
-            tp = std::thread(find_p);
-            tq = std::thread(find_q);
-        } catch (const std::system_error &) {
-            /* threads are unavailable: fall back to the serial path */
-        }
-        if (tp.joinable()) {
-            tp.join();
-        }
-        if (tq.joinable()) {
-            tq.join();
+        {
+            std::thread tp;
+            std::thread tq;
+            /* the guards join any worker which was started before a thread
+             * creation failure, as well as on an exception during key building */
+            rnp::ThreadJoinGuard join_p(tp);
+            rnp::ThreadJoinGuard join_q(tq);
+            try {
+                tp = std::thread(find_p);
+                tq = std::thread(find_q);
+            } catch (const std::system_error &) {
+                /* threads are unavailable: fall back to the serial path */
+            }
         }
         if (!p_ok || !q_ok) {
             return false;

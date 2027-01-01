@@ -27,6 +27,7 @@
 #include "dilithium_exdsa_composite.h"
 #include "types.h"
 #include "logging.h"
+#include "thread_guard.hpp"
 
 #include <exception>
 #include <system_error>
@@ -457,7 +458,10 @@ pgp_dilithium_exdsa_composite_public_key_t::verify(const pgp_dilithium_exdsa_sig
      * be started, the ML-DSA check runs on this thread as well. */
     bool        dilithium_ok = false;
     std::thread worker;
-    auto        verify_dilithium = [&]() {
+    /* joins the worker on every exit path, including an exception from the
+     * EdDSA/ECDSA check running on this thread */
+    rnp::ThreadJoinGuard worker_guard(worker);
+    auto                 verify_dilithium = [&]() {
         try {
             dilithium_ok = dilithium_key_.verify_signature(
               hash, hash_len, dilithium_sig.data(), dilithium_sig.size());
@@ -474,7 +478,7 @@ pgp_dilithium_exdsa_composite_public_key_t::verify(const pgp_dilithium_exdsa_sig
     }
     rnp_result_t exdsa_res = exdsa_key_.verify(exdsa_sig, hash, hash_len, hash_alg);
     if (worker.joinable()) {
-        worker.join();
+        worker_guard.join();
     } else {
         verify_dilithium();
     }
