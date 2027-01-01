@@ -104,19 +104,9 @@ resolve_signers(rnp_ffi_t                                  ffi,
          * after add_signature cannot bypass the active profile. Creation
          * actions refuse both warn and deny unless an override allows the
          * subject (RFC 9580: do not emit weak output because a peer asked). */
-        const uint64_t now = ffi->context.time();
-        uint32_t       bits = 0;
-        if (sinfo.key->material()) {
-            bits = static_cast<uint32_t>(sinfo.key->material()->bits());
-        }
-        rnp::SecurityVerdict pk_verdict =
-          rnp::check_public_key_subject(ffi->context.profile,
-                                        sinfo.key->alg(),
-                                        bits,
-                                        sinfo.key->curve(),
-                                        static_cast<uint8_t>(sinfo.key->version()),
-                                        rnp::SecurityAction::SignData,
-                                        now);
+        const uint64_t       now = ffi->context.time();
+        rnp::SecurityVerdict pk_verdict = rnp::check_key_use_policy(
+          ffi->context.profile, *sinfo.key, rnp::SecurityAction::SignData, now);
         if (pk_verdict != rnp::SecurityVerdict::Allow) {
             const char *alg_name = rnp::registry::pk_name_by_id(sinfo.key->alg());
             FFI_LOG(
@@ -270,18 +260,8 @@ EncryptRequest::prepare(rnp_ffi_t ffi, rnp_ctx_t &ctx)
     }
     /* Validate all recipients before any output is produced. */
     for (auto *recipient : ctx.recipients) {
-        uint32_t bits = 0;
-        if (recipient->material()) {
-            bits = static_cast<uint32_t>(recipient->material()->bits());
-        }
-        rnp::SecurityVerdict rv =
-          rnp::check_public_key_subject(ffi->context.profile,
-                                        recipient->alg(),
-                                        bits,
-                                        recipient->curve(),
-                                        static_cast<uint8_t>(recipient->version()),
-                                        rnp::SecurityAction::Encrypt,
-                                        now);
+        rnp::SecurityVerdict rv = rnp::check_key_use_policy(
+          ffi->context.profile, *recipient, rnp::SecurityAction::Encrypt, now);
         if (rv != rnp::SecurityVerdict::Allow) {
             FFI_LOG(ffi, "Refusing to encrypt to deprecated/disallowed recipient key");
             return RNP_ERROR_DEPRECATED_ALGORITHM;

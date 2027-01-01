@@ -231,6 +231,20 @@ struct TokenKeyGenParams {
     uint16_t         rsa_bits{0};
 };
 
+/* Public-key algorithm, size and curve currently configured in a card key
+ * slot, decoded from the card's algorithm attributes (DO C1-C3). Used to
+ * evaluate the security profile for token_generate_key() when the caller
+ * keeps the card's existing algorithm. */
+struct TokenSlotAlgorithm {
+    pgp_pubkey_alg_t algorithm{PGP_PKA_NOTHING};
+    uint32_t         bits{0};
+    pgp_curve_t      curve{PGP_CURVE_UNKNOWN};
+};
+
+rnp_result_t token_slot_algorithm(const std::vector<uint8_t> &serial,
+                                  int                         slot,
+                                  TokenSlotAlgorithm &        out);
+
 /* Generate a key pair on the card in the given slot (GENERATE ASYMMETRIC KEY
  * PAIR, 00 47). On success packet holds the new key as a serialized OpenPGP
  * public key packet (a public key packet for the sign slot, a public subkey

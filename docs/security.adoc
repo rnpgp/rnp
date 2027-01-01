@@ -665,8 +665,8 @@ from the built-in FIPS profile (see `src/lib/sec_profile_defs.hpp`), which
 marks the following non-FIPS-approved algorithms as `Disabled`, regardless
 of object creation time:
 
-* Symmetric: TWOFISH, CAST5, IDEA, BLOWFISH, SM4
-* Hash: MD5, SHA1, RIPEMD160
+* Symmetric: TWOFISH, CAST5, IDEA, BLOWFISH, SM4, TRIPLEDES
+* Hash: MD5, SHA1, RIPEMD160, SM3
 * Public key: EdDSA, SM2, ElGamal (including the ElGamal-Encrypt-Or-Sign
   identifier)
 
@@ -678,7 +678,10 @@ and for every action.
 
 DSA, RSA, ECDSA, and ECDH remain available subject to the OpenSSL FIPS
 provider's own key-size and curve policy. `rnp` defers those checks to
-the provider. The default action-aware encryption policy still deprecates
+the provider. Hardware-backed keys (smartcard, PKCS#11, TPM and external
+signers) bypass the provider, so `rnp` also evaluates the profile's
+`GenerateKey` minimum-strength rules for them at use time and when
+generating or importing token keys. The default action-aware encryption policy still deprecates
 legacy PKCS#1 v1.5 PKESK encryption (RSA encryption is `Insecure` by default,
 while ElGamal is `Disabled` as listed above); an explicit override rule can
 enable RSA encryption where an application requires it.

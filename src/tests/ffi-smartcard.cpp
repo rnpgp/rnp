@@ -33,6 +33,7 @@
 #include <rnp/rnp.h>
 #include "rnp_tests.h"
 #include "support.h"
+#include "ffi-priv-types.h"
 #include "smartcard.hpp"
 #include "crypto/mem.h"
 #include "crypto/hash.hpp"
@@ -77,7 +78,8 @@ TEST_F(rnp_tests, test_ffi_smartcard_pin_kdf)
      * iteration count 1024, salt 0011223344556677 at offset 14. The expected
      * hash was computed independently from RFC 4880 iterated+salted S2K. */
     std::vector<uint8_t> kdf(90, 0);
-    kdf[2] = 0x03;
+    const uint8_t        header[8] = {0x81, 0x01, 0x03, 0x82, 0x01, 0x08, 0x83, 0x04};
+    memcpy(kdf.data(), header, sizeof(header));
     kdf[8] = 0x00;
     kdf[9] = 0x00;
     kdf[10] = 0x04;
@@ -97,8 +99,59 @@ TEST_F(rnp_tests, test_ffi_smartcard_pin_kdf)
     kdf[2] = 0x02;
     assert_false(rnp::smartcard::derive_pin_hash(kdf.data(), kdf.size(), 0x81, "123456", out));
     kdf[2] = 0x03;
+    kdf[0] = 0x00;
+    assert_false(rnp::smartcard::derive_pin_hash(kdf.data(), kdf.size(), 0x81, "123456", out));
+    kdf[0] = 0x81;
     kdf[8] = kdf[9] = kdf[10] = kdf[11] = 0;
     assert_false(rnp::smartcard::derive_pin_hash(kdf.data(), kdf.size(), 0x81, "123456", out));
+    /* an absurd card-supplied iteration count is rejected before S2K runs */
+    kdf[8] = 0x01;
+    kdf[9] = 0x00;
+    kdf[10] = 0x00;
+    kdf[11] = 0x01;
+    assert_false(rnp::smartcard::derive_pin_hash(kdf.data(), kdf.size(), 0x81, "123456", out));
+    kdf[8] = 0xFF;
+    kdf[9] = kdf[10] = kdf[11] = 0xFF;
+    assert_false(rnp::smartcard::derive_pin_hash(kdf.data(), kdf.size(), 0x81, "123456", out));
+}
+
+TEST_F(rnp_tests, test_ffi_token_policy_checks)
+{
+    rnp_ffi_t         ffi = NULL;
+    rnp_op_generate_t op = NULL;
+    rnp_key_handle_t  key = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+
+    /* Generate a weak RSA key under the default profile. */
+    assert_rnp_success(rnp_op_generate_create(&op, ffi, "RSA"));
+    assert_rnp_success(rnp_op_generate_set_bits(op, 1024));
+    assert_rnp_success(rnp_op_generate_set_userid(op, "weak <weak@rnp>"));
+    assert_rnp_success(rnp_op_generate_execute(op));
+    assert_rnp_success(rnp_op_generate_get_key(op, &key));
+    rnp_op_generate_destroy(op);
+
+    char *err = NULL;
+#if !defined(RNP_FIPS_MODE)
+    assert_rnp_success(rnp_ffi_apply_security_profile(
+      ffi, "fips", RNP_SECURITY_ORIGIN_ADMIN_SET, "test-fips", &err));
+    assert_null(err);
+#endif
+
+    /* The policy checks happen before any card operation, so a fake token
+     * serial is sufficient to observe them. */
+    rnp_token_t token = new rnp_token_st(ffi, std::vector<uint8_t>(16, 0));
+    char *      result = NULL;
+    assert_int_equal(
+      rnp_token_generate_key(
+        token, "{\"slot\":\"sign\",\"algorithm\":\"RSA\",\"bits\":1024}", "12345678", &result),
+      RNP_ERROR_DEPRECATED_ALGORITHM);
+    assert_null(result);
+    assert_int_equal(rnp_token_import_key(token, "sign", "12345678", key),
+                     RNP_ERROR_DEPRECATED_ALGORITHM);
+
+    assert_rnp_success(rnp_token_destroy(token));
+    rnp_key_handle_destroy(key);
+    rnp_ffi_destroy(ffi);
 }
 
 TEST_F(rnp_tests, test_ffi_token_args)

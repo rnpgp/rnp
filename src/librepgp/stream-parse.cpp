@@ -2511,6 +2511,19 @@ encrypted_decrypt_session_key(const encrypted_key_try_env &env,
                 return false;
             }
         }
+        if (seckey.is_hardware_backed()) {
+            std::vector<rnp::SecurityFinding> hw_findings;
+            rnp::SecurityVerdict              hw_verdict = rnp::check_hardware_key_strength(
+              env.sec_ctx.profile, seckey, env.sec_ctx.time(), &hw_findings);
+            for (const auto &finding : hw_findings) {
+                append_security_finding_safe(env.findings, env.findings_mtx, finding);
+            }
+            if (hw_verdict == rnp::SecurityVerdict::Deny) {
+                RNP_LOG("Hardware-backed key strength is disallowed for decryption by the "
+                        "security profile");
+                return false;
+            }
+        }
         /* ECDH KDF hash use. */
         if (sesskey.alg == PGP_PKA_ECDH) {
             auto *ecdh = dynamic_cast<pgp::ECDHKeyMaterial *>(seckey.material());

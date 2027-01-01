@@ -1646,17 +1646,20 @@ derive_pin_hash(
         return false;
     }
     /* OpenPGP card KDF data object: length 90, or 110 when separate salts are
-     * provided for the admin PIN. Byte 2 is the hash algorithm (0x03 = SHA-256),
+     * provided for the admin PIN. The fixed header carries the KDF algorithm
+     * (0x81 0x01 0x03 = iterated+salted S2K), the hash length and the
+     * iteration-count field; byte 2 is the hash algorithm (0x03 = SHA-256),
      * bytes 8..11 are the iteration count (big-endian) and the 8-octet salt
      * follows the fixed fields. */
+    static const uint8_t kdf_header[8] = {0x81, 0x01, 0x03, 0x82, 0x01, 0x08, 0x83, 0x04};
     if (((kdf_len != KDF_DATA_LENGTH_MIN) && (kdf_len != KDF_DATA_LENGTH_MAX)) ||
-        (kdf[2] != 0x03)) {
+        (memcmp(kdf, kdf_header, sizeof(kdf_header)) != 0)) {
         return false;
     }
     const uint32_t count =
       (static_cast<uint32_t>(kdf[8]) << 24) | (static_cast<uint32_t>(kdf[9]) << 16) |
       (static_cast<uint32_t>(kdf[10]) << 8) | static_cast<uint32_t>(kdf[11]);
-    if (!count) {
+    if (!count || (count > KDF_MAX_ITERATIONS)) {
         return false;
     }
     size_t salt_index = 14;
@@ -1741,6 +1744,44 @@ token_info(const std::vector<uint8_t> &serial, TokenInfo &out)
     for (size_t i = 0; i < 3; i++) {
         out.attrs[i] = info.attrs[i].raw;
         out.fprs[i] = info.fprs[i];
+    }
+    return RNP_SUCCESS;
+}
+
+rnp_result_t
+token_slot_algorithm(const std::vector<uint8_t> &serial, int slot, TokenSlotAlgorithm &out)
+{
+    out = {};
+    if ((slot < 0) || (slot > 2)) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    Card         card;
+    CardInfo     info;
+    rnp_result_t ret = open_token_check(serial, card, info);
+    if (ret) {
+        return ret;
+    }
+    load_key_attr(card, info, slot);
+    if (info.attrs[slot].raw.empty()) {
+        RNP_LOG("smartcard: algorithm attributes of slot %d are missing", slot);
+        return RNP_ERROR_GENERIC;
+    }
+    const KeyAttr &attr = info.attrs[slot];
+    out.algorithm = attr_pubkey_alg(attr);
+    if (out.algorithm == PGP_PKA_NOTHING) {
+        if (auto handler = algorithm_handler(attr)) {
+            out.algorithm = handler->key_alg(attr);
+        }
+    }
+    if (out.algorithm == PGP_PKA_NOTHING) {
+        return RNP_SUCCESS;
+    }
+    if (attr.alg == 1) {
+        out.bits = attr.rsa_bits;
+    } else {
+        out.curve = curve_from_attr(attr);
+        auto desc = pgp::ec::Curve::get(out.curve);
+        out.bits = desc ? static_cast<uint32_t>(desc->bitlen) : 0;
     }
     return RNP_SUCCESS;
 }

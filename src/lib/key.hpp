@@ -270,6 +270,10 @@ class Key {
      *  object (the secret key packet is a TPM stub carrying the persistent TPM
      *  handle and the public material). */
     bool has_tpm() const noexcept;
+    /** @brief Check whether private-key operations for this key are delegated
+     *  to hardware or an external callback (smartcard, PKCS#11, TPM or
+     *  external signer). */
+    bool is_hardware_backed() const noexcept;
 #if defined(ENABLE_PQC)
     bool        is_pqc() const noexcept;
     static bool is_pqc_alg(pgp_pubkey_alg_t alg);
@@ -801,6 +805,24 @@ rnp_result_t check_key_protection_policy(const SecurityProfile &     profile,
                                          const pgp_key_protection_t &protection,
                                          SecurityAction              action,
                                          uint64_t                    time);
+
+/** Evaluate the public-key policy for using a key for `action`. In addition
+ *  to the rules matching `action`, hardware-backed keys are evaluated against
+ *  the GenerateKey rules because their key-size checks never go through the
+ *  crypto provider's FIPS boundary. Software keys are unaffected by the extra
+ *  evaluation. */
+SecurityVerdict check_key_use_policy(const SecurityProfile &       profile,
+                                     const Key &                   key,
+                                     SecurityAction                action,
+                                     uint64_t                      time,
+                                     std::vector<SecurityFinding> *findings = nullptr);
+
+/** Evaluate the GenerateKey (FIPS minimum-strength) rules for a
+ *  hardware-backed key. Returns Allow for software keys. */
+SecurityVerdict check_hardware_key_strength(const SecurityProfile &       profile,
+                                            const Key &                   key,
+                                            uint64_t                      time,
+                                            std::vector<SecurityFinding> *findings = nullptr);
 
 pgp_key_pkt_t *pgp_decrypt_seckey_pgp(const RawPacket &    raw,
                                       const pgp_key_pkt_t &key,

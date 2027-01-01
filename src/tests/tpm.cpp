@@ -695,6 +695,34 @@ TEST_F(rnp_tests, test_ffi_tpm_argument_validation)
     assert_rnp_success(rnp_ffi_destroy(ffi));
 }
 
+TEST_F(rnp_tests, test_ffi_tpm_keygen_policy)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    char *      err = NULL;
+    const char *policy = "{\"version\":2,\"rules\":["
+                         "{\"type\":\"public-key\",\"algorithm\":\"RSA\",\"action\":"
+                         "\"generate-key\",\"verdict\":\"deny\"},"
+                         "{\"type\":\"public-key\",\"algorithm\":\"ECDSA\",\"action\":"
+                         "\"generate-key\",\"verdict\":\"deny\"}]}";
+    assert_rnp_success(rnp_load_security_policy_json(
+      ffi, policy, RNP_SECURITY_ORIGIN_ADMIN_SET, "test-policy", &err));
+    assert_null(err);
+
+    /* The GenerateKey policy is evaluated before the TPM is accessed. */
+    const std::string uid = "TPM policy <tpm-policy@rnp>";
+    rnp_key_handle_t  key = NULL;
+    assert_int_equal(
+      rnp_generate_key_tpm_ex(ffi, uid.c_str(), RNP_ALGNAME_RSA, 2048, NULL, NULL, NULL, &key),
+      RNP_ERROR_DEPRECATED_ALGORITHM);
+    assert_int_equal(rnp_generate_key_tpm_ex(
+                       ffi, uid.c_str(), RNP_ALGNAME_ECDSA, 0, "NIST P-256", NULL, NULL, &key),
+                     RNP_ERROR_DEPRECATED_ALGORITHM);
+    assert_null(key);
+
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}
+
 TEST_F(rnp_tests, test_ffi_tpm_ec_sign_decrypt)
 {
     rnp_ffi_t ffi = NULL;

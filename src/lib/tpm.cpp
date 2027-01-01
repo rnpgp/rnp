@@ -27,6 +27,7 @@
 #include "tpm.hpp"
 #include <algorithm>
 #include <cstring>
+#include <mutex>
 #include <set>
 #include <tss2/tss2_esys.h>
 #include <tss2/tss2_tctildr.h>
@@ -61,6 +62,7 @@ constexpr size_t  MAX_POLICY_STEPS = 16;
 constexpr size_t  MAX_POLICY_JSON_SIZE = 1024;
 
 std::string g_tcti;
+std::mutex  g_tcti_mutex;
 
 struct Esys {
     ESYS_CONTEXT *     ctx{};
@@ -124,13 +126,18 @@ read_be16(const uint8_t *src)
 bool
 open_esys(Esys &esys)
 {
-    TSS2_RC rc = TSS2_RC_SUCCESS;
-    if (g_tcti.empty()) {
+    TSS2_RC     rc = TSS2_RC_SUCCESS;
+    std::string tcti;
+    {
+        std::lock_guard<std::mutex> lock(g_tcti_mutex);
+        tcti = g_tcti;
+    }
+    if (tcti.empty()) {
         rc = Esys_Initialize(&esys.ctx, nullptr, nullptr);
     } else {
-        rc = Tss2_TctiLdr_Initialize(g_tcti.c_str(), &esys.tcti);
+        rc = Tss2_TctiLdr_Initialize(tcti.c_str(), &esys.tcti);
         if (rc != TSS2_RC_SUCCESS) {
-            RNP_LOG("failed to initialize TPM TCTI '%s': 0x%x", g_tcti.c_str(), rc);
+            RNP_LOG("failed to initialize TPM TCTI '%s': 0x%x", tcti.c_str(), rc);
             return false;
         }
         esys.external_tcti = true;
@@ -1008,7 +1015,10 @@ ec_public_key(const TPM2B_PUBLIC &key_pub,
 bool
 set_tcti(const char *tcti)
 {
-    g_tcti = tcti ? tcti : "";
+    {
+        std::lock_guard<std::mutex> lock(g_tcti_mutex);
+        g_tcti = tcti ? tcti : "";
+    }
     return available();
 }
 

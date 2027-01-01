@@ -172,14 +172,16 @@ pgp_s2k_argon2_encode_m(size_t m_kib)
 bool
 pgp_s2k_argon2_params_valid(uint8_t t, uint8_t p, uint8_t encoded_m)
 {
-    if (!t || !p) {
-        RNP_LOG("Argon2 t and p must be non-zero");
+    if (!t || !p || (t > PGP_S2K_ARGON2_MAX_T) || (p > PGP_S2K_ARGON2_MAX_P)) {
+        RNP_LOG("Argon2 t and p must be non-zero and at most %d", PGP_S2K_ARGON2_MAX_T);
         return false;
     }
-    /* memory must be at least 8 * p KiB, see RFC 9106 section 4. Floating point
-     * calculation is fine due to restricted data range (uint8_t) */
-    if (encoded_m < (3 + (uint8_t) std::ceil(std::log2(p))) || encoded_m > 31) {
-        RNP_LOG("Argon2 encoded_m must be between 3+ceil(log2(p)) and 31");
+    /* memory must be at least 8 * p KiB, see RFC 9106 section 4, and must
+     * not exceed the accepted upper bound (see PGP_S2K_ARGON2_MAX_M). */
+    if (encoded_m < (3 + (uint8_t) std::ceil(std::log2(p))) ||
+        encoded_m > PGP_S2K_ARGON2_MAX_M) {
+        RNP_LOG("Argon2 encoded_m must be between 3+ceil(log2(p)) and %d",
+                PGP_S2K_ARGON2_MAX_M);
         return false;
     }
     return true;

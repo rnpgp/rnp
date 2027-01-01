@@ -43,6 +43,7 @@
 #include "crypto/mem.h"
 #include "stream-packet.h"
 #include "stream-key.h"
+#include "crypto/s2k.h"
 #include "packet_metadata.hpp"
 #include <algorithm>
 
@@ -661,13 +662,16 @@ pgp_packet_body_t::get(pgp_s2k_t &s2k) noexcept
         if (!get(s2k.salt, s2k.salt_size(s2k.specifier))) {
             return false;
         }
-        if (!get(s2k.argon2_t)) {
+        if (!get(s2k.argon2_t) || !get(s2k.argon2_p) || !get(s2k.argon2_encoded_m)) {
             return false;
         }
-        if (!get(s2k.argon2_p)) {
-            return false;
-        }
-        if (!get(s2k.argon2_encoded_m)) {
+        if (!s2k.argon2_t || !s2k.argon2_p || (s2k.argon2_t > PGP_S2K_ARGON2_MAX_T) ||
+            (s2k.argon2_p > PGP_S2K_ARGON2_MAX_P) ||
+            (s2k.argon2_encoded_m > PGP_S2K_ARGON2_MAX_M)) {
+            RNP_LOG("Argon2 parameters (t=%u, p=%u, m=2^%u KiB) exceed accepted bounds",
+                    (unsigned) s2k.argon2_t,
+                    (unsigned) s2k.argon2_p,
+                    (unsigned) s2k.argon2_encoded_m);
             return false;
         }
         return true;

@@ -48,7 +48,8 @@ namespace pkcs11 {
 
 /* Configure the PKCS#11 module (a shared library path) used for PKCS#11-backed
  * keys. Passing NULL or an empty string clears the configuration. The setting is
- * process-wide. */
+ * process-wide. Reconfiguring while another operation is using the module
+ * fails and leaves the current configuration in place. */
 bool set_module(const char *module_path);
 
 /* Whether a PKCS#11 module is configured and can be loaded. */

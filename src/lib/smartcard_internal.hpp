@@ -142,6 +142,12 @@ bool kdf_enabled(const std::vector<uint8_t> &kdf);
  * 7864320 bytes, the same default as YubiKey Manager). */
 constexpr uint32_t KDF_DEFAULT_ITERATIONS = 0x780000;
 
+/* Upper bound on the PIN KDF iteration count accepted from a card. Common
+ * card profiles are in the 100000 - 0x780000 range; the cap keeps a hostile
+ * KDF data object from turning every PIN verification into an unbounded CPU
+ * burn. */
+constexpr uint32_t KDF_MAX_ITERATIONS = 0x01000000;
+
 /* Build the 110-byte KDF data object with separate salts for the user PIN,
  * reset code and admin PIN (the layout GnuPG's kdf-setup writes). The
  * embedded initial password hashes are computed over the default PINs
