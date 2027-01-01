@@ -30,6 +30,9 @@
 #ifdef HAVE_UNISTD_H
 #include <unistd.h>
 #endif
+#ifdef HAVE_FCNTL_H
+#include <fcntl.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -55,6 +58,8 @@
 #include "packet_metadata.hpp"
 #include "crypto/hash.hpp"
 #include "crypto/mem.h"
+#include "crypto/backend_version.h"
+#include "utils.h"
 #include "file-utils.h"
 #include "env-utils.h"
 #include "version.h"
@@ -226,6 +231,12 @@ cache_features()
 #if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
     features |= 1u << 2;
 #endif
+#if defined(ENABLE_SM2)
+    features |= 1u << 3;
+#endif
+#if defined(RNP_FIPS_MODE)
+    features |= 1u << 4;
+#endif
     return features;
 }
 
@@ -238,7 +249,14 @@ cache_version()
 std::string
 cache_backend()
 {
-    return std::string(RNP_BACKEND) + "/" + RNP_BACKEND_VERSION;
+    auto        fips = fips_provider_status();
+    std::string res = std::string(RNP_BACKEND) + "/" + RNP_BACKEND_VERSION;
+    /* Runtime FIPS provider state changes which algorithms and operations are
+     * allowed, so caches written under a different provider state must not be
+     * reused. */
+    res += "/fips=" + std::string(fips.available ? "1" : "0") +
+           std::string(fips.active ? "1" : "0");
+    return res;
 }
 
 class Writer {
@@ -442,10 +460,111 @@ sha256(const void *data, size_t size, uint8_t out[CACHE_HASH_SIZE])
 }
 
 bool
-read_file(const std::string &path, std::vector<uint8_t> &out)
+lstat_regular_file(const std::string &path, struct stat *out = nullptr)
 {
+#ifndef _WIN32
+    struct stat st = {};
+    if (lstat(path.c_str(), &st) != 0) {
+        return false;
+    }
+    if (S_ISLNK(st.st_mode) || !S_ISREG(st.st_mode)) {
+        return false;
+    }
+#else
+    struct stat st = {};
+    if (rnp_stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
+        return false;
+    }
+#endif
+    if (out) {
+        *out = st;
+    }
+    return true;
+}
+
+bool
+cache_permissions_ok(const struct stat &cache_st, const struct stat &keyring_st)
+{
+#ifdef _WIN32
+    (void) cache_st;
+    (void) keyring_st;
+    return true;
+#else
+    if (cache_st.st_mode & (S_IWGRP | S_IWOTH)) {
+        return false;
+    }
+    return cache_st.st_uid == keyring_st.st_uid;
+#endif
+}
+
+bool
+read_cache_file(const std::string &   path,
+                const struct stat &   keyring_st,
+                std::vector<uint8_t> &out,
+                bool &                rejected)
+{
+    rejected = false;
+    out.clear();
+#ifndef _WIN32
+    struct stat st = {};
+    if (lstat(path.c_str(), &st) != 0) {
+        return false;
+    }
+    if (S_ISLNK(st.st_mode) || !S_ISREG(st.st_mode) || !cache_permissions_ok(st, keyring_st)) {
+        rejected = true;
+        return false;
+    }
+    int flags = O_RDONLY;
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+#ifdef O_CLOEXEC
+    flags |= O_CLOEXEC;
+#endif
+    int fd = rnp_open(path.c_str(), flags, 0);
+    if (fd < 0) {
+        rejected = true;
+        return false;
+    }
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || !cache_permissions_ok(st, keyring_st)) {
+        close(fd);
+        rejected = true;
+        return false;
+    }
+    uint8_t buf[65536];
+    bool    ok = true;
+    while (true) {
+        ssize_t n = read(fd, buf, sizeof(buf));
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            ok = false;
+            break;
+        }
+        if (n == 0) {
+            break;
+        }
+        if (out.size() + (size_t) n > CACHE_MAX_FILE_SIZE) {
+            ok = false;
+            break;
+        }
+        out.insert(out.end(), buf, buf + n);
+    }
+    close(fd);
+    return ok;
+#else
+    struct stat st = {};
+    if (rnp_stat(path.c_str(), &st) != 0) {
+        return false;
+    }
+    if (!S_ISREG(st.st_mode) || !cache_permissions_ok(st, keyring_st)) {
+        rejected = true;
+        return false;
+    }
     FILE *fp = rnp_fopen(path.c_str(), "rb");
     if (!fp) {
+        rejected = true;
         return false;
     }
     uint8_t buf[65536];
@@ -463,6 +582,7 @@ read_file(const std::string &path, std::vector<uint8_t> &out)
     }
     fclose(fp);
     return ok;
+#endif
 }
 
 bool
@@ -599,25 +719,44 @@ validation_horizon(const KeyStore &store, const SecurityProfile &profile, uint64
             update_horizon(horizon, eval_time, rule.until);
         }
     }
+    auto update_create_expiry = [&](uint64_t create, uint64_t expiry) {
+        update_horizon(horizon, eval_time, create);
+        if (create && expiry) {
+            /* Signature::expired() and expired_with() use a 64-bit time. */
+            update_horizon(horizon, eval_time, create + expiry + 1);
+            /* validate_sig() truncates the current time and the sum to 32 bits;
+             * mirror the transition of that comparison as well. */
+            const uint32_t sum32 = (uint32_t)((uint32_t) create + (uint32_t) expiry);
+            if ((uint32_t) eval_time <= sum32) {
+                update_horizon(horizon, eval_time, (uint64_t) sum32 + 1);
+            }
+        }
+    };
     for (const auto &key : store.keys) {
         const uint64_t creation = key.creation();
         for (const auto &sigid : KeyStoreCacheAccess::sigs(key)) {
             auto &         sig = key.get_sig(sigid);
-            const uint64_t create = sig.sig.creation();
-            const uint64_t expiry = sig.sig.expiration();
             const uint64_t keyexpiry = sig.sig.key_expiration();
             if (!sig.is_revocation()) {
-                update_horizon(horizon, eval_time, create);
-                if (create && expiry) {
-                    /* Signature::expired() and expired_with() use a 64-bit time. */
-                    update_horizon(horizon, eval_time, create + expiry + 1);
-                    /* validate_sig() truncates the current time and the sum to 32
-                     * bits; mirror the transition of that comparison as well. */
-                    const uint32_t sum32 = (uint32_t)((uint32_t) create + (uint32_t) expiry);
-                    if ((uint32_t) eval_time <= sum32) {
-                        update_horizon(horizon, eval_time, (uint64_t) sum32 + 1);
-                    }
+                update_create_expiry(sig.sig.creation(), sig.sig.expiration());
+            }
+            /* A signing subkey binding may carry an embedded Primary Key Binding
+             * signature (type PGP_SIG_PRIMARY) whose creation and expiration take
+             * part in validating the binding; it is an ordinary signature for the
+             * time checks in validate_sig(). */
+            for (const auto &subpkt : sig.sig.subpkts) {
+                if (!subpkt || (subpkt->raw_type() !=
+                                (uint8_t) pgp::pkt::sigsub::Type::EmbeddedSignature)) {
+                    continue;
                 }
+                auto *emb =
+                  dynamic_cast<const pgp::pkt::sigsub::EmbeddedSignature *>(subpkt.get());
+                if (!emb || !emb->signature() ||
+                    (emb->signature()->type() != PGP_SIG_PRIMARY)) {
+                    continue;
+                }
+                update_create_expiry(emb->signature()->creation(),
+                                     emb->signature()->expiration());
             }
             if (keyexpiry) {
                 update_horizon(horizon, eval_time, creation + keyexpiry + 1);
@@ -1194,6 +1333,44 @@ read_key_pkt(Reader &r, pgp_key_pkt_t &pkt)
     if (pkt.pub_data.size() < offset) {
         return false;
     }
+    /* Reject the key packets the normal parser rejects, so a crafted cache cannot
+     * smuggle in a key that a fresh parse would never produce. */
+    if ((pkt.version < PGP_V4) && !is_rsa_key_alg(pkt.alg)) {
+        RNP_LOG("keyring cache: v2/v3 key packet with non-RSA algorithm");
+        return false;
+    }
+    if ((pkt.version == PGP_V4) && (pkt.pub_data.size() > 0xffffu)) {
+        RNP_LOG("keyring cache: v4 key packet too large for a fingerprint");
+        return false;
+    }
+#if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
+    if (rnp::Key::is_pqc_v6_only_alg(pkt.alg) && (pkt.version < PGP_V6)) {
+        RNP_LOG("keyring cache: invalid algorithm for key version");
+        return false;
+    }
+#endif
+    /* The serialized header fields must agree with the fingerprint input bytes. */
+    if ((pkt.pub_data[0] != (uint8_t) pkt.version) ||
+        (read_uint32(&pkt.pub_data[1]) != pkt.creation_time)) {
+        RNP_LOG("keyring cache: key packet header mismatch");
+        return false;
+    }
+    if (pkt.version < PGP_V4) {
+        if ((read_uint16(&pkt.pub_data[5]) != pkt.v3_days) ||
+            (pkt.pub_data[7] != (uint8_t) pkt.alg)) {
+            RNP_LOG("keyring cache: v2/v3 key packet header mismatch");
+            return false;
+        }
+    } else {
+        if (pkt.pub_data[5] != (uint8_t) pkt.alg) {
+            RNP_LOG("keyring cache: key packet algorithm mismatch");
+            return false;
+        }
+        if ((pkt.version >= PGP_V5) && (read_uint32(&pkt.pub_data[6]) != pkt.v5_pub_len)) {
+            RNP_LOG("keyring cache: v5/v6 key packet length mismatch");
+            return false;
+        }
+    }
     if ((pkt.version >= PGP_V5) && (pkt.v5_pub_len != pkt.pub_data.size() - offset)) {
         RNP_LOG("keyring cache: key packet material length mismatch");
         return false;
@@ -1467,13 +1644,19 @@ read_key(Reader &r, Key &key)
     KeyStoreCacheAccess::set_pkt(key, std::move(pkt));
     key.format = KeyFormat::GPG;
     KeyStoreCacheAccess::build_projections(key);
+    if (!pgp::Fingerprint::size_valid(key.fp().size())) {
+        RNP_LOG("keyring cache: key without a valid fingerprint");
+        return false;
+    }
 
     uint32_t uid_count = 0;
-    if (!r.u32(uid_count) || (uid_count > r.left())) {
+    /* Every serialized user ID entry consumes at least 12 bytes (tag, uid length,
+     * raw length); bound the count by the remaining bytes before reserving. */
+    if (!r.u32(uid_count) || (uid_count > r.left() / 12)) {
         return false;
     }
     std::vector<pgp_userid_pkt_t> uid_pkts;
-    uid_pkts.reserve(uid_count);
+    uid_pkts.reserve(std::min<uint32_t>(uid_count, 1024));
     for (uint32_t idx = 0; idx < uid_count; idx++) {
         uint32_t             tag = 0;
         std::vector<uint8_t> uid;
@@ -1499,13 +1682,15 @@ read_key(Reader &r, Key &key)
     }
 
     uint32_t sig_count = 0;
-    if (!r.u32(sig_count) || (sig_count > r.left())) {
+    /* Every serialized signature consumes at least 59 bytes; do not reserve from
+     * an attacker-controlled count before verifying it fits in the payload. */
+    if (!r.u32(sig_count) || (sig_count > r.left() / 59)) {
         return false;
     }
     std::vector<pgp::SigID> ids;
     std::vector<uint32_t>   sig_uids;
-    ids.reserve(sig_count);
-    sig_uids.reserve(sig_count);
+    ids.reserve(std::min<uint32_t>(sig_count, 1024));
+    sig_uids.reserve(std::min<uint32_t>(sig_count, 1024));
     auto &sigs_map = KeyStoreCacheAccess::sigs_map(key);
     auto &key_sigs = KeyStoreCacheAccess::sigs(key);
     for (uint32_t idx = 0; idx < sig_count; idx++) {
@@ -1550,7 +1735,9 @@ read_key(Reader &r, Key &key)
     for (uint32_t uididx = 0; uididx < uid_count; uididx++) {
         uids.emplace_back(uid_pkts[uididx]);
     }
-    std::vector<std::vector<bool>> seen(uid_count, std::vector<bool>(sig_count, false));
+    /* A signature has exactly one owner (its uid field), so a single seen vector
+     * is sufficient; the per-uid/sig matrix is not needed. */
+    std::vector<uint8_t> seen(sig_count, 0);
     for (uint32_t uididx = 0; uididx < uid_count; uididx++) {
         uint32_t count = 0;
         if (!r.u32(count) || (count > sig_count)) {
@@ -1561,11 +1748,11 @@ read_key(Reader &r, Key &key)
             if (!r.u32(sigidx) || (sigidx >= sig_count)) {
                 return false;
             }
-            if ((sig_uids[sigidx] != uididx) || seen[uididx][sigidx]) {
+            if ((sig_uids[sigidx] != uididx) || seen[sigidx]) {
                 RNP_LOG("keyring cache: invalid user ID signature index");
                 return false;
             }
-            seen[uididx][sigidx] = true;
+            seen[sigidx] = 1;
             KeyStoreCacheAccess::uid_sigs(uids[uididx]).push_back(ids[sigidx]);
         }
     }
@@ -1576,7 +1763,7 @@ read_key(Reader &r, Key &key)
             if (!in_keysigs[idx]) {
                 return false;
             }
-        } else if (!seen[sig_uids[idx]][idx]) {
+        } else if (!seen[idx]) {
             RNP_LOG("keyring cache: unindexed signature %u", idx);
             return false;
         }
@@ -1593,11 +1780,13 @@ read_key(Reader &r, Key &key)
         KeyStoreCacheAccess::primary_fp_set(key) = true;
     }
     uint32_t subkey_count = 0;
-    if (!r.u32(subkey_count) || (subkey_count > r.left())) {
+    /* Each subkey fingerprint entry consumes at least 20 bytes (length plus the
+     * smallest valid fingerprint). */
+    if (!r.u32(subkey_count) || (subkey_count > r.left() / 20)) {
         return false;
     }
     auto &subkey_fps = KeyStoreCacheAccess::subkey_fps(key);
-    subkey_fps.reserve(subkey_count);
+    subkey_fps.reserve(std::min<uint32_t>(subkey_count, 1024));
     for (uint32_t idx = 0; idx < subkey_count; idx++) {
         pgp::Fingerprint fp;
         if (!read_fp(r, fp)) {
@@ -1734,11 +1923,26 @@ write_cache_file(const std::string &         keyring_path,
                  const std::vector<uint8_t> &data)
 {
     struct stat st = {};
-    if (rnp_stat(keyring_path.c_str(), &st) || !S_ISREG(st.st_mode)) {
+    if (!lstat_regular_file(keyring_path, &st)) {
         return false;
     }
+#ifndef _WIN32
+    /* Never replace a symlink or other non-regular file at the cache path. */
+    struct stat cst = {};
+    if (lstat(cache_path.c_str(), &cst) == 0) {
+        if (S_ISLNK(cst.st_mode) || !S_ISREG(cst.st_mode)) {
+            return false;
+        }
+    }
+#endif
+    unsigned mode = (unsigned) (st.st_mode & 07777);
+#ifndef _WIN32
+    /* Follow the keyring's permissions, but never create a cache that the load
+     * path would reject as insecure (group/world writable). */
+    mode &= ~(unsigned) (S_IWGRP | S_IWOTH);
+#endif
     pgp_dest_t dst = {};
-    if (init_tmpfile_dest(&dst, cache_path.c_str(), true)) {
+    if (init_tmpfile_dest_mode(&dst, cache_path.c_str(), true, mode)) {
         return false;
     }
     dst_write(&dst, data.data(), data.size());
@@ -1751,11 +1955,6 @@ write_cache_file(const std::string &         keyring_path,
         return false;
     }
     dst_close(&dst, false);
-#ifndef _WIN32
-    /* Follow the keyring's permissions: the cache contains the same public data and
-     * must not become more accessible than the keyring itself. */
-    (void) chmod(cache_path.c_str(), st.st_mode & 07777);
-#endif
     return true;
 }
 
@@ -1808,9 +2007,10 @@ KeyStoreCache::reset_stats()
 }
 
 bool
-KeyStoreCache::load(const std::string &keyring_path,
-                    KeyStore &         store,
-                    bool *             validation_restored)
+KeyStoreCache::load(const std::string &  keyring_path,
+                    KeyStore &           store,
+                    bool *               validation_restored,
+                    const KeyringDigest *digest)
 {
     if (validation_restored) {
         *validation_restored = false;
@@ -1819,8 +2019,18 @@ KeyStoreCache::load(const std::string &keyring_path,
         return false;
     }
     try {
+        struct stat keyring_st = {};
+        if (!lstat_regular_file(keyring_path, &keyring_st)) {
+            g_misses.fetch_add(1);
+            g_validation_misses.fetch_add(1);
+            return false;
+        }
         std::vector<uint8_t> data;
-        if (!read_file(cache_path(keyring_path), data)) {
+        bool                 rejected = false;
+        if (!read_cache_file(cache_path(keyring_path), keyring_st, data, rejected)) {
+            if (rejected) {
+                g_rejected.fetch_add(1);
+            }
             g_misses.fetch_add(1);
             g_validation_misses.fetch_add(1);
             return false;
@@ -1871,14 +2081,23 @@ KeyStoreCache::load(const std::string &keyring_path,
             g_validation_misses.fetch_add(1);
             return false;
         }
-        uint8_t  calc_keyring_hash[CACHE_HASH_SIZE] = {};
-        uint64_t calc_keyring_size = 0;
-        if (!hash_file(keyring_path, calc_keyring_hash, calc_keyring_size) ||
-            (calc_keyring_size != keyring_size) ||
-            (memcmp(calc_keyring_hash, keyring_hash, sizeof(keyring_hash)) != 0)) {
-            g_misses.fetch_add(1);
-            g_validation_misses.fetch_add(1);
-            return false;
+        if (digest && digest->valid) {
+            if ((digest->size != keyring_size) ||
+                (memcmp(digest->hash, keyring_hash, sizeof(keyring_hash)) != 0)) {
+                g_misses.fetch_add(1);
+                g_validation_misses.fetch_add(1);
+                return false;
+            }
+        } else {
+            uint8_t  calc_keyring_hash[CACHE_HASH_SIZE] = {};
+            uint64_t calc_keyring_size = 0;
+            if (!hash_file(keyring_path, calc_keyring_hash, calc_keyring_size) ||
+                (calc_keyring_size != keyring_size) ||
+                (memcmp(calc_keyring_hash, keyring_hash, sizeof(keyring_hash)) != 0)) {
+                g_misses.fetch_add(1);
+                g_validation_misses.fetch_add(1);
+                return false;
+            }
         }
         Reader payload_reader(payload, (size_t) payload_size);
         bool   restored = false;
@@ -1906,9 +2125,10 @@ KeyStoreCache::load(const std::string &keyring_path,
 }
 
 bool
-KeyStoreCache::save(const std::string &keyring_path,
-                    const KeyStore &   store,
-                    uint64_t           evaluation_time)
+KeyStoreCache::save(const std::string &  keyring_path,
+                    const KeyStore &     store,
+                    uint64_t             evaluation_time,
+                    const KeyringDigest *digest)
 {
     if (disabled_by_env() || keyring_path.empty()) {
         return false;
@@ -1917,6 +2137,10 @@ KeyStoreCache::save(const std::string &keyring_path,
         if (!evaluation_time) {
             evaluation_time = store.secctx.time();
         }
+        struct stat keyring_st = {};
+        if (!lstat_regular_file(keyring_path, &keyring_st)) {
+            return false;
+        }
         bool   validation_written = false;
         Writer payload;
         if (!write_payload(payload, store, evaluation_time, validation_written)) {
@@ -1924,7 +2148,10 @@ KeyStoreCache::save(const std::string &keyring_path,
         }
         uint8_t  keyring_hash[CACHE_HASH_SIZE] = {};
         uint64_t keyring_size = 0;
-        if (!hash_file(keyring_path, keyring_hash, keyring_size)) {
+        if (digest && digest->valid) {
+            memcpy(keyring_hash, digest->hash, sizeof(keyring_hash));
+            keyring_size = digest->size;
+        } else if (!hash_file(keyring_path, keyring_hash, keyring_size)) {
             return false;
         }
         uint8_t payload_hash[CACHE_HASH_SIZE] = {};

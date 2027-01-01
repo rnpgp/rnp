@@ -406,6 +406,56 @@ write_cache_with_payload(const std::string &         cache_file,
     write_file_bytes(cache_file, out);
 }
 
+static void
+append_be32(std::vector<uint8_t> &out, uint32_t value)
+{
+    out.push_back((uint8_t)(value >> 24));
+    out.push_back((uint8_t)(value >> 16));
+    out.push_back((uint8_t)(value >> 8));
+    out.push_back((uint8_t) value);
+}
+
+static void
+append_cache_key_record(std::vector<uint8_t> &      payload,
+                        uint32_t                    tag,
+                        uint32_t                    version,
+                        uint32_t                    creation,
+                        uint32_t                    alg,
+                        uint32_t                    v3_days,
+                        uint32_t                    v5_pub_len,
+                        const std::vector<uint8_t> &pub_data)
+{
+    append_be32(payload, tag);
+    append_be32(payload, version);
+    append_be32(payload, creation);
+    append_be32(payload, alg);
+    append_be32(payload, v3_days);
+    append_be32(payload, v5_pub_len);
+    append_be32(payload, (uint32_t) pub_data.size());
+    payload.insert(payload.end(), pub_data.begin(), pub_data.end());
+    append_be32(payload, 0); /* raw key packet length */
+    append_be32(payload, 0); /* uid count */
+    append_be32(payload, 0); /* signature count */
+    append_be32(payload, 0); /* direct-key signature count */
+    payload.push_back(0);    /* primary fingerprint present */
+    append_be32(payload, 0); /* subkey count */
+}
+
+static std::vector<uint8_t>
+cache_payload_with_single_key(const std::vector<uint8_t> &pub_data,
+                              uint32_t                    version,
+                              uint32_t                    creation,
+                              uint32_t                    alg)
+{
+    std::vector<uint8_t> payload;
+    payload.push_back((uint8_t) rnp::KeyFormat::GPG);
+    append_be32(payload, 0); /* KBX blob count */
+    append_be32(payload, 1); /* key count */
+    append_cache_key_record(
+      payload, PGP_PKT_PUBLIC_KEY, version, creation, alg, 0, 0, pub_data);
+    return payload;
+}
+
 } // namespace
 
 TEST_F(rnp_tests, test_keyring_cache_second_load_uses_cache)
@@ -1192,6 +1242,458 @@ TEST_F(rnp_tests, test_keyring_cache_validation_corrupt_section)
     assert_int_equal(stats.validation_hits, 1);
     assert_int_equal(stats.validation_writes, 0);
     assert_string_equal(keyring_summary(ffi).c_str(), expected.c_str());
+    rnp_ffi_destroy(ffi);
+    remove_cache(ring);
+}
+
+#ifndef _WIN32
+/* Replacing the path of an open keyring file relies on POSIX rename
+ * semantics; Windows refuses to replace the open path. */
+TEST_F(rnp_tests, test_keyring_cache_keyring_hash_uses_open_descriptor)
+{
+    const std::string ring = "cache-toctou.gpg";
+    const std::string replacement = "cache-toctou-replacement.gpg";
+    copy_file("data/keyrings/1/pubring.gpg", ring);
+    copy_file("data/keyrings/2/pubring.gpg", replacement);
+    remove_cache(ring);
+    const std::string expected_a = full_parse_summary(ring, "GPG");
+    const std::string expected_b = full_parse_summary(replacement, "GPG");
+    assert_true(expected_a != expected_b);
+
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    rnp_input_t input = NULL;
+    assert_rnp_success(rnp_input_from_path(&input, ring.c_str()));
+    /* Atomically replace the keyring path after the input descriptor has been
+     * opened, while the load parses the already opened bytes. */
+    assert_int_equal(0, std::rename(replacement.c_str(), ring.c_str()));
+    assert_rnp_success(rnp_load_keys(ffi, "GPG", input, RNP_LOAD_SAVE_PUBLIC_KEYS));
+    assert_string_equal(keyring_summary(ffi).c_str(), expected_a.c_str());
+    rnp_input_destroy(input);
+    rnp_ffi_destroy(ffi);
+    assert_true(cache_exists(ring));
+
+    /* The cache was written with the digest of the opened bytes (A). Loading the
+     * replaced path (B) must not restore A from it. */
+    rnp::KeyStoreCache::reset_stats();
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(load_file_keys(ffi, ring, "GPG", RNP_LOAD_SAVE_PUBLIC_KEYS));
+    auto stats = rnp::KeyStoreCache::stats();
+    assert_int_equal(stats.hits, 0);
+    assert_string_equal(keyring_summary(ffi).c_str(), expected_b.c_str());
+    rnp_ffi_destroy(ffi);
+
+    /* The cache rebuilt for B serves B on the next load. */
+    rnp::KeyStoreCache::reset_stats();
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(load_file_keys(ffi, ring, "GPG", RNP_LOAD_SAVE_PUBLIC_KEYS));
+    stats = rnp::KeyStoreCache::stats();
+    assert_int_equal(stats.hits, 1);
+    assert_string_equal(keyring_summary(ffi).c_str(), expected_b.c_str());
+    rnp_ffi_destroy(ffi);
+    remove_cache(ring);
+}
+#endif
+
+TEST_F(rnp_tests, test_keyring_cache_deferred_validation_ffi_readers)
+{
+    const std::string ring = "cache-deferred-default.gpg";
+    copy_file("data/keyrings/1/pubring.gpg", ring);
+    remove_cache(ring);
+    const std::string expected_summary = full_parse_summary(ring, "GPG");
+
+    auto default_key_encrypt = [&](rnp_ffi_t ffi, uint32_t flags, std::string &res) {
+        assert_rnp_success(load_file_keys(ffi, ring, "GPG", flags));
+        assert_true(allow_legacy_encryption(ffi));
+        rnp_key_handle_t primary = NULL;
+        rnp_key_handle_t defkey = NULL;
+        assert_rnp_success(rnp_locate_key(ffi, "keyid", "7bc6709b15c23a4a", &primary));
+        assert_non_null(primary);
+        assert_rnp_success(rnp_key_get_default_key(primary, "encrypt", 0, &defkey));
+        assert_non_null(defkey);
+        char *keyid = NULL;
+        assert_rnp_success(rnp_key_get_keyid(defkey, &keyid));
+        res = keyid ? keyid : "";
+        rnp_buffer_destroy(keyid);
+        rnp_key_handle_destroy(defkey);
+        rnp_key_handle_destroy(primary);
+    };
+
+    rnp_ffi_t   ffi = NULL;
+    std::string expected_default;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    default_key_encrypt(
+      ffi, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_NO_CACHE, expected_default);
+    assert_string_equal(expected_default.c_str(), "8A05B89FAD5ADED1");
+    rnp_ffi_destroy(ffi);
+
+    /* Write the cache, then load again from a fresh FFI object so validation is
+     * deferred for the restored keys. */
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(load_file_keys(ffi, ring, "GPG", RNP_LOAD_SAVE_PUBLIC_KEYS));
+    rnp_ffi_destroy(ffi);
+
+    rnp::KeyStoreCache::reset_stats();
+    std::string cached_default;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    default_key_encrypt(ffi, RNP_LOAD_SAVE_PUBLIC_KEYS, cached_default);
+    assert_int_equal(rnp::KeyStoreCache::stats().hits, 1);
+    assert_string_equal(cached_default.c_str(), expected_default.c_str());
+    assert_string_equal(keyring_summary(ffi).c_str(), expected_summary.c_str());
+    rnp_ffi_destroy(ffi);
+    remove_cache(ring);
+}
+
+#if defined(ENABLE_CRYPTO_REFRESH)
+TEST_F(rnp_tests, test_keyring_cache_deferred_validation_replacement_queries)
+{
+    const std::string ring = "cache-deferred-replacement.asc";
+    copy_file("data/replacementkey/draft-ietf-openpgp-replacementkey-09-e1.asc", ring);
+    remove_cache(ring);
+    const char *dep_fp = "0f0bfb42b3b08bece556fffcc181c053de849bf2";
+    const char *rep_fp = "cb186c4f0609a697e4d52dfa6c722b0c1f1e27c18a56708f6525ec27bad9acc9";
+
+    auto query = [&](rnp_ffi_t ffi, uint32_t flags, std::string &res) {
+        assert_rnp_success(load_file_keys(ffi, ring, "GPG", flags));
+        rnp_key_handle_t dep = NULL;
+        rnp_key_handle_t rep = NULL;
+        assert_rnp_success(rnp_locate_key(ffi, "fingerprint", dep_fp, &dep));
+        assert_rnp_success(rnp_locate_key(ffi, "fingerprint", rep_fp, &rep));
+        assert_non_null(dep);
+        assert_non_null(rep);
+        bool   backward = true;
+        size_t count = 0;
+        assert_rnp_success(rnp_key_get_replacement_key_count(dep, &backward, &count));
+        res = "backward=" + std::to_string(backward) + " count=" + std::to_string(count);
+        char *fprint = NULL;
+        assert_rnp_success(rnp_key_get_replacement_key_at(dep, 0, &fprint));
+        assert_non_null(fprint);
+        res += " at=" + std::string(fprint);
+        rnp_buffer_destroy(fprint);
+        bool match = false;
+        bool equiv = false;
+        assert_rnp_success(rnp_key_matches_replacement_target(dep, rep, &match));
+        assert_rnp_success(rnp_key_is_identity_equivalent(dep, rep, &equiv));
+        res += " match=" + std::to_string(match) + " equiv=" + std::to_string(equiv);
+        bool   rep_backward = false;
+        size_t rep_count = 0;
+        assert_rnp_success(rnp_key_get_replacement_key_count(rep, &rep_backward, &rep_count));
+        res += " rep_backward=" + std::to_string(rep_backward) +
+               " rep_count=" + std::to_string(rep_count);
+        rnp_key_handle_destroy(dep);
+        rnp_key_handle_destroy(rep);
+    };
+
+    rnp_ffi_t   ffi = NULL;
+    std::string expected;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    query(ffi, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_NO_CACHE, expected);
+    assert_true(expected.find("backward=0 count=1") != std::string::npos);
+    assert_true(expected.find("match=1 equiv=1") != std::string::npos);
+    assert_true(expected.find("rep_backward=1 rep_count=1") != std::string::npos);
+    rnp_ffi_destroy(ffi);
+
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(load_file_keys(ffi, ring, "GPG", RNP_LOAD_SAVE_PUBLIC_KEYS));
+    rnp_ffi_destroy(ffi);
+
+    rnp::KeyStoreCache::reset_stats();
+    std::string cached;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    query(ffi, RNP_LOAD_SAVE_PUBLIC_KEYS, cached);
+    assert_int_equal(rnp::KeyStoreCache::stats().hits, 1);
+    assert_string_equal(cached.c_str(), expected.c_str());
+    rnp_ffi_destroy(ffi);
+    remove_cache(ring);
+}
+#endif
+
+TEST_F(rnp_tests, test_keyring_cache_deferred_validation_designated_revoker)
+{
+    const std::string ring = "cache-deferred-revoker-pub.asc";
+    const std::string secring = "cache-deferred-revoker-sec.asc";
+    copy_file("data/test_stream_key_load/ecc-p256-desig-rev-1-pub.asc", ring);
+    copy_file("data/test_stream_key_load/ecc-25519-sec.asc", secring);
+    remove_cache(ring);
+    remove_cache(secring);
+
+    std::string target_fp;
+    auto        export_revocation = [&](rnp_ffi_t ffi, uint32_t flags, std::string &res) {
+        assert_rnp_success(
+          rnp_ffi_set_pass_provider(ffi, ffi_string_password_provider, (void *) "password"));
+        assert_rnp_success(load_file_keys(ffi, ring, "GPG", flags));
+        assert_rnp_success(load_file_keys(ffi, secring, "GPG", RNP_LOAD_SAVE_SECRET_KEYS));
+        rnp_key_handle_t key = NULL;
+        if (target_fp.empty()) {
+            assert_rnp_success(rnp_locate_key(ffi, "userid", "ecc-p256", &key));
+        } else {
+            assert_rnp_success(rnp_locate_key(ffi, "fingerprint", target_fp.c_str(), &key));
+        }
+        assert_non_null(key);
+        if (target_fp.empty()) {
+            char *fp = NULL;
+            assert_rnp_success(rnp_key_get_fprint(key, &fp));
+            assert_non_null(fp);
+            target_fp = fp;
+            rnp_buffer_destroy(fp);
+        }
+        rnp_output_t output = NULL;
+        assert_rnp_success(rnp_output_to_memory(&output, 0));
+        /* First accessor on the cached key: resolving the designated revoker must
+         * validate the key before reading its revokers. */
+        assert_rnp_success(rnp_key_export_revocation(
+          key, output, 0, "SHA256", "superseded", "designated revoker"));
+        size_t   len = 0;
+        uint8_t *buf = NULL;
+        assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+        assert_true(len > 0);
+        rnp_output_destroy(output);
+        size_t revcount = 0;
+        assert_rnp_success(rnp_key_get_revoker_count(key, &revcount));
+        char *fp = NULL;
+        assert_rnp_success(rnp_key_get_fprint(key, &fp));
+        res = "fp=" + std::string(fp ? fp : "") + " revcount=" + std::to_string(revcount);
+        rnp_buffer_destroy(fp);
+        rnp_key_handle_destroy(key);
+    };
+
+    rnp_ffi_t   ffi = NULL;
+    std::string expected;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    export_revocation(ffi, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_NO_CACHE, expected);
+    assert_true(expected.find("revcount=1") != std::string::npos);
+    assert_false(target_fp.empty());
+    rnp_ffi_destroy(ffi);
+
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(load_file_keys(ffi, ring, "GPG", RNP_LOAD_SAVE_PUBLIC_KEYS));
+    rnp_ffi_destroy(ffi);
+
+    rnp::KeyStoreCache::reset_stats();
+    std::string cached;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    export_revocation(ffi, RNP_LOAD_SAVE_PUBLIC_KEYS, cached);
+    assert_int_equal(rnp::KeyStoreCache::stats().hits, 1);
+    assert_string_equal(cached.c_str(), expected.c_str());
+    rnp_ffi_destroy(ffi);
+    remove_cache(ring);
+    remove_cache(secring);
+}
+
+TEST_F(rnp_tests, test_keyring_cache_rejects_invalid_key_packets)
+{
+    const std::string ring = "cache-invalid-key.gpg";
+    copy_file("data/test_key_validity/alice-sign-sub-pub.pgp", ring);
+    remove_cache(ring);
+    const std::string expected = full_parse_summary(ring, "GPG");
+
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(load_file_keys(ffi, ring, "GPG", RNP_LOAD_SAVE_PUBLIC_KEYS));
+    rnp_ffi_destroy(ffi);
+    ASSERT_TRUE(cache_exists(ring));
+
+    CachePayloadLayout layout;
+    auto               payload = cache_payload(cache_path(ring), layout);
+    auto               original = file_to_vec(cache_path(ring));
+    ASSERT_GT(payload.size(), 9u + 6 * 4u);
+    assert_int_equal(payload[0], (uint8_t) rnp::KeyFormat::GPG);
+    assert_int_equal(read_be32(payload, 1), 0);
+    assert_true(read_be32(payload, 5) >= 1);
+    size_t pos = 9;
+    assert_int_equal(read_be32(payload, pos), PGP_PKT_PUBLIC_KEY);
+    uint32_t creation = read_be32(payload, pos + 8);
+    uint32_t alg = read_be32(payload, pos + 12);
+    uint32_t pub_len = read_be32(payload, pos + 24);
+    size_t   pub_off = pos + 28;
+    ASSERT_LE(pub_off + pub_len, payload.size());
+    std::vector<uint8_t> pub(payload.begin() + pub_off, payload.begin() + pub_off + pub_len);
+    assert_int_equal(pub[0], PGP_V4);
+    assert_int_equal(read_be32(pub, 1), creation);
+    assert_int_equal(pub[5], alg);
+
+    auto expect_rejected = [&](const std::vector<uint8_t> &bad_payload) {
+        write_cache_with_payload(cache_path(ring), original, layout, bad_payload);
+        rnp::KeyStoreCache::reset_stats();
+        rnp_ffi_t f = NULL;
+        assert_rnp_success(rnp_ffi_create(&f, "GPG", "GPG"));
+        assert_rnp_success(load_file_keys(f, ring, "GPG", RNP_LOAD_SAVE_PUBLIC_KEYS));
+        auto stats = rnp::KeyStoreCache::stats();
+        assert_int_equal(stats.hits, 0);
+        assert_true(stats.rejected >= 1);
+        assert_string_equal(keyring_summary(f).c_str(), expected.c_str());
+        rnp_ffi_destroy(f);
+    };
+
+    /* A v3 non-RSA key: the normal parser rejects it, and the fingerprint would be
+     * empty. */
+    std::vector<uint8_t> pub_v3;
+    pub_v3.push_back((uint8_t) PGP_V3);
+    pub_v3.insert(pub_v3.end(), pub.begin() + 1, pub.begin() + 5);
+    pub_v3.push_back(0);
+    pub_v3.push_back(0);
+    pub_v3.insert(pub_v3.end(), pub.begin() + 5, pub.end());
+    expect_rejected(cache_payload_with_single_key(pub_v3, PGP_V3, creation, alg));
+
+    /* Serialized creation time disagrees with the fingerprint input bytes. */
+    expect_rejected(cache_payload_with_single_key(pub, PGP_V4, creation + 1, alg));
+    remove_cache(ring);
+}
+
+#ifndef _WIN32
+TEST_F(rnp_tests, test_keyring_cache_rejects_insecure_permissions_and_symlinks)
+{
+    const std::string ring = "cache-secure-perm.gpg";
+    const std::string link = "cache-secure-perm-link.gpg";
+    copy_file("data/keyrings/1/pubring.gpg", ring);
+    remove_cache(ring);
+    std::remove(link.c_str());
+    std::remove(cache_path(link).c_str());
+    const std::string expected = full_parse_summary(ring, "GPG");
+
+    assert_int_equal(0, chmod(ring.c_str(), 0664));
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(load_file_keys(ffi, ring, "GPG", RNP_LOAD_SAVE_PUBLIC_KEYS));
+    rnp_ffi_destroy(ffi);
+    ASSERT_TRUE(cache_exists(ring));
+    struct stat st = {};
+    assert_int_equal(0, stat(cache_path(ring).c_str(), &st));
+    /* The cache does not inherit group write permission from the keyring. */
+    assert_int_equal(st.st_mode & (S_IWGRP | S_IWOTH), 0);
+    assert_int_equal(st.st_mode & 0777, 0644);
+
+    /* A group-writable cache is rejected and rebuilt safely. */
+    assert_int_equal(0, chmod(cache_path(ring).c_str(), 0664));
+    rnp::KeyStoreCache::reset_stats();
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(load_file_keys(ffi, ring, "GPG", RNP_LOAD_SAVE_PUBLIC_KEYS));
+    auto stats = rnp::KeyStoreCache::stats();
+    assert_int_equal(stats.hits, 0);
+    assert_true(stats.rejected >= 1);
+    assert_string_equal(keyring_summary(ffi).c_str(), expected.c_str());
+    rnp_ffi_destroy(ffi);
+    assert_int_equal(0, stat(cache_path(ring).c_str(), &st));
+    assert_int_equal(st.st_mode & (S_IWGRP | S_IWOTH), 0);
+
+    /* A world-writable cache is rejected as well. The test deliberately makes the
+     * cache file world-writable to exercise the loader's rejection path. */
+    // codeql[cpp/world-writable-file-creation]
+    assert_int_equal(0, chmod(cache_path(ring).c_str(), 0606));
+    rnp::KeyStoreCache::reset_stats();
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(load_file_keys(ffi, ring, "GPG", RNP_LOAD_SAVE_PUBLIC_KEYS));
+    stats = rnp::KeyStoreCache::stats();
+    assert_int_equal(stats.hits, 0);
+    assert_true(stats.rejected >= 1);
+    assert_string_equal(keyring_summary(ffi).c_str(), expected.c_str());
+    rnp_ffi_destroy(ffi);
+
+    /* A symlinked cache is rejected and is not replaced. */
+    const std::string realcache = ring + ".realcache";
+    std::remove(realcache.c_str());
+    assert_int_equal(0, std::rename(cache_path(ring).c_str(), realcache.c_str()));
+    assert_int_equal(0, symlink(realcache.c_str(), cache_path(ring).c_str()));
+    rnp::KeyStoreCache::reset_stats();
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(load_file_keys(ffi, ring, "GPG", RNP_LOAD_SAVE_PUBLIC_KEYS));
+    stats = rnp::KeyStoreCache::stats();
+    assert_int_equal(stats.hits, 0);
+    assert_true(stats.rejected >= 1);
+    assert_string_equal(keyring_summary(ffi).c_str(), expected.c_str());
+    rnp_ffi_destroy(ffi);
+    struct stat lst = {};
+    assert_int_equal(0, lstat(cache_path(ring).c_str(), &lst));
+    assert_true(S_ISLNK(lst.st_mode));
+    assert_int_equal(0, unlink(cache_path(ring).c_str()));
+    std::remove(realcache.c_str());
+
+    /* A symlinked keyring path is parsed but not cached. */
+    assert_int_equal(0, symlink(ring.c_str(), link.c_str()));
+    rnp::KeyStoreCache::reset_stats();
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(load_file_keys(ffi, link, "GPG", RNP_LOAD_SAVE_PUBLIC_KEYS));
+    stats = rnp::KeyStoreCache::stats();
+    assert_int_equal(stats.hits, 0);
+    assert_string_equal(keyring_summary(ffi).c_str(), expected.c_str());
+    rnp_ffi_destroy(ffi);
+    assert_false(cache_exists(link));
+    assert_int_equal(0, unlink(link.c_str()));
+
+    if (geteuid() == 0) {
+        /* Ownership must match the keyring file. */
+        const std::string realcache2 = ring + ".realcache2";
+        std::remove(realcache2.c_str());
+        assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+        assert_rnp_success(load_file_keys(ffi, ring, "GPG", RNP_LOAD_SAVE_PUBLIC_KEYS));
+        rnp_ffi_destroy(ffi);
+        assert_int_equal(0, std::rename(cache_path(ring).c_str(), realcache2.c_str()));
+        assert_int_equal(0, chown(realcache2.c_str(), 65534, 65534));
+        assert_int_equal(0, rename(realcache2.c_str(), cache_path(ring).c_str()));
+        rnp::KeyStoreCache::reset_stats();
+        assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+        assert_rnp_success(load_file_keys(ffi, ring, "GPG", RNP_LOAD_SAVE_PUBLIC_KEYS));
+        assert_int_equal(rnp::KeyStoreCache::stats().hits, 0);
+        rnp_ffi_destroy(ffi);
+    }
+    remove_cache(ring);
+}
+#endif
+
+TEST_F(rnp_tests, test_keyring_cache_validation_embedded_primary_binding_horizon)
+{
+    const std::string ring = "cache-embedded-horizon.gpg";
+    copy_file("data/test_key_validity/case15/pubring.gpg", ring);
+    remove_cache(ring);
+    const uint64_t creation = 1623335875;
+    const uint64_t eval_time = creation + 10; /* embedded sig expires after this */
+    const uint64_t after_expiry = eval_time + 1;
+
+    const std::string summary_before = summary_with_setup(
+      ring, "GPG", eval_time, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_NO_CACHE);
+    const std::string summary_after = summary_with_setup(
+      ring, "GPG", after_expiry, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_NO_CACHE);
+    assert_true(summary_before != summary_after);
+
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(rnp_set_timestamp(ffi, eval_time));
+    assert_rnp_success(load_file_keys(ffi, ring, "GPG", RNP_LOAD_SAVE_PUBLIC_KEYS));
+    assert_string_equal(keyring_summary(ffi).c_str(), summary_before.c_str());
+    rnp_ffi_destroy(ffi);
+    ASSERT_TRUE(cache_exists(ring));
+
+    rnp::KeyStoreCache::reset_stats();
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(rnp_set_timestamp(ffi, eval_time));
+    assert_rnp_success(load_file_keys(ffi, ring, "GPG", RNP_LOAD_SAVE_PUBLIC_KEYS));
+    auto stats = rnp::KeyStoreCache::stats();
+    assert_int_equal(stats.hits, 1);
+    assert_int_equal(stats.validation_hits, 1);
+    assert_string_equal(keyring_summary(ffi).c_str(), summary_before.c_str());
+    rnp_ffi_destroy(ffi);
+
+    /* After the embedded bind signature expires the cached validation results
+     * must not be reused. */
+    rnp::KeyStoreCache::reset_stats();
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(rnp_set_timestamp(ffi, after_expiry));
+    assert_rnp_success(load_file_keys(ffi, ring, "GPG", RNP_LOAD_SAVE_PUBLIC_KEYS));
+    stats = rnp::KeyStoreCache::stats();
+    assert_int_equal(stats.hits, 1);
+    assert_int_equal(stats.validation_hits, 0);
+    assert_int_equal(stats.validation_writes, 1);
+    assert_string_equal(keyring_summary(ffi).c_str(), summary_after.c_str());
+    rnp_ffi_destroy(ffi);
+
+    rnp::KeyStoreCache::reset_stats();
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(rnp_set_timestamp(ffi, after_expiry));
+    assert_rnp_success(load_file_keys(ffi, ring, "GPG", RNP_LOAD_SAVE_PUBLIC_KEYS));
+    stats = rnp::KeyStoreCache::stats();
+    assert_int_equal(stats.hits, 1);
+    assert_int_equal(stats.validation_hits, 1);
+    assert_string_equal(keyring_summary(ffi).c_str(), summary_after.c_str());
     rnp_ffi_destroy(ffi);
     remove_cache(ring);
 }

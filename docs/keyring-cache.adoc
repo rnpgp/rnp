@@ -17,9 +17,18 @@ the command-line tools. Keyrings read from standard input, memory buffers,
 callbacks, G10 directories or the combined GPG21 format are parsed directly.
 
 The cache is written atomically: the new content is created in a temporary
-file in the same directory and renamed into place. The cache file receives
-the permissions of the keyring file, so a `0600` keyring produces a `0600`
-cache and a `0644` keyring produces a `0644` cache.
+file in the same directory, its mode is set on the open temporary descriptor
+before it is renamed into place, and it replaces the cache path. The cache
+file receives the permissions of the keyring file with group and world write
+bits cleared, so a `0600` keyring produces a `0600` cache and a `0644` keyring
+produces a `0644` cache.
+
+The cache is only read or written when the keyring file path is a regular file
+and not a symlink. On POSIX the cache file must itself be a regular file, not a
+symlink, not group- or world-writable, and owned by the same user as the
+keyring file; otherwise it is rejected and the keyring is parsed normally. The
+loader opens the cache with `O_NOFOLLOW` where available and checks the opened
+descriptor.
 
 == What is cached
 
@@ -42,11 +51,13 @@ they are computed from the signature results by the normal validation code
 when first requested, so they cannot outlive the signature results they
 derive from.
 
-The cache is keyed by the SHA-256 hash of the keyring file, its size, the
-librnp version, build feature set and crypto backend. The validation section
-is additionally keyed by a digest of the active security profile (all rules,
-the default verdict, the evaluation-time mode and preset) and by the
-evaluation time. On every load the cache header, the checksum of its payload,
+The cache is keyed by the SHA-256 hash and size of the keyring file bytes
+that were actually opened and parsed (computed from the open input descriptor,
+not by re-opening the path), the librnp version, build feature set (including
+SM2 support and FIPS build mode), crypto backend and runtime FIPS provider
+state. The validation section is additionally keyed by a digest of the active
+security profile (all rules, the default verdict, the evaluation-time mode and
+preset) and by the evaluation time. On every load the cache header, the checksum of its payload,
 the keyring hash and the librnp version are validated before any cached data
 is used. A missing, stale, truncated, corrupt or structurally invalid cache is
 ignored and the keyring is parsed normally, then the cache is rewritten.
@@ -71,7 +82,8 @@ following hold:
 * the current time (the FFI timestamp set by `rnp_set_timestamp()`, or system
   time) is not before the cached evaluation time and is before a validity
   horizon computed at save time from every signature creation and expiration
-  time, every key expiration time and every policy rule time window;
+  time (including embedded primary key binding signatures), every key
+  expiration time and every policy rule time window;
 * every cached signature still exists and its signer key is part of the
   keyring. Validation results that depend on a signer key outside the keyring
   are never cached; such signatures are validated on demand when the signer
@@ -112,11 +124,16 @@ The option is also accepted as `--rebuild-cache`.
 * The cache contains public key packets, user IDs, signature packets and
   fingerprints only. Private key material, decrypted or encrypted, is never
   serialized into it.
-* The cache is not signed or authenticated beyond its own checksum. The
-  checksum detects accidental corruption and truncation; it does not protect
-  against a local attacker who can write to the keyring directory. Treat the
-  cache file with the same care as the keyring file itself, which also
-  defines its permissions.
+* The cache is not signed or authenticated. Its SHA-256 checksums detect
+  accidental corruption and truncation, but they are unkeyed: anyone able to
+  write to the keyring directory can craft a cache that passes every check and
+  supply arbitrary parsed key data or validation results to the loader. The
+  cache is part of the keyring's trust boundary and must be protected like the
+  keyring file and its directory.
+* The loader refuses cache files that are symlinks or non-regular files, cache
+  files that are group- or world-writable, and (on POSIX) cache files not
+  owned by the same user as the keyring. A symlinked or non-regular keyring
+  path is not cached.
 * Cached validation results are bound to the keyring hash, librnp build,
   security profile digest and evaluation-time horizon. A stale trust decision
   cannot survive a keyring change, a policy change, time moving past the next
@@ -128,6 +145,10 @@ The option is also accepted as `--rebuild-cache`.
 * Key validity and trust projections are not persisted; they are recomputed
   from the restored signature results, so cross-signature and revocation
   consistency is always established by the normal validation code.
-* The cache never replaces the keyring file. If cache validation fails in any
-  way the loader falls back to a full parse or to recomputing validation, so a
-  damaged cache cannot cause keys to be missing, altered or wrongly rejected.
+* The cache never replaces the keyring file on disk. A damaged cache
+  (truncated, corrupt checksum, stale keyring hash, profile or horizon) is
+  rejected: the loader falls back to a full parse or recomputes validation.
+  A deliberately crafted cache with a valid checksum and the current keyring
+  hash is not distinguishable from a genuine one and can substitute parsed
+  key data or validation results, so the cache must be protected like the
+  keyring itself.

@@ -31,6 +31,8 @@
 #include <librepgp/stream-ctx.h>
 #include "key.hpp"
 #include "ffi-priv-types.h"
+#include "rekey/rnp_key_store.h"
+#include <librepgp/stream-common.h>
 #include "str-utils.h"
 #include <cstdio>
 #include <fstream>
@@ -7808,3 +7810,83 @@ TEST_F(rnp_tests, test_ffi_dump_packets_json_pqc)
     assert_true(found);
 }
 #endif
+
+TEST_F(rnp_tests, test_ffi_permissive_public_save_skips_secret_subkey)
+{
+    auto pubpkts =
+      parse_test_packets(file_to_vec("data/test_key_edge_cases/pubring-malf-key0.pgp"));
+    auto badkey = packet_at(pubpkts, 0);
+    assert_non_null(badkey);
+    assert_int_equal(badkey->tag, PGP_PKT_PUBLIC_KEY);
+
+    auto secpkts =
+      parse_test_packets(file_to_vec("data/test_key_edge_cases/secring-malf-key0.pgp"));
+    auto secsub = packet_at(secpkts, 1119);
+    assert_non_null(secsub);
+    assert_int_equal(secsub->tag, PGP_PKT_SECRET_SUBKEY);
+
+    /* A malformed public primary key followed by a secret subkey, loaded permissively. */
+    std::vector<uint8_t> inputbytes = badkey->raw;
+    inputbytes.insert(inputbytes.end(), secsub->raw.begin(), secsub->raw.end());
+
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    rnp_input_t input = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&input, inputbytes.data(), inputbytes.size(), false));
+    assert_rnp_success(
+      rnp_load_keys(ffi, "GPG", input, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_PERMISSIVE));
+    rnp_input_destroy(input);
+
+    auto saved = save_keyring(ffi, RNP_LOAD_SAVE_PUBLIC_KEYS);
+    assert_true(contains_bytes(saved, badkey->raw));
+    assert_false(contains_bytes(saved, secsub->raw));
+    for (const auto &pkt : parse_test_packets(saved)) {
+        assert_true(pkt.tag != PGP_PKT_SECRET_SUBKEY);
+        assert_true(pkt.tag != PGP_PKT_SECRET_KEY);
+    }
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, test_key_store_public_write_skips_raw_secret_subkey)
+{
+    auto pubpkts =
+      parse_test_packets(file_to_vec("data/test_key_validity/alice-sign-sub-pub.pgp"));
+    auto pubkey = packet_at(pubpkts, 0);
+    assert_non_null(pubkey);
+    assert_int_equal(pubkey->tag, PGP_PKT_PUBLIC_KEY);
+
+    auto secpkts =
+      parse_test_packets(file_to_vec("data/test_key_edge_cases/secring-malf-key0.pgp"));
+    auto secsub = packet_at(secpkts, 1119);
+    assert_non_null(secsub);
+    assert_int_equal(secsub->tag, PGP_PKT_SECRET_SUBKEY);
+    std::vector<uint8_t> badsub = secsub->raw;
+    badsub[3] = 9; /* unsupported key packet version: preserved as a raw packet */
+
+    std::vector<uint8_t> inputbytes = pubkey->raw;
+    inputbytes.insert(inputbytes.end(), badsub.begin(), badsub.end());
+
+    rnp::KeyStore store("", global_ctx, rnp::KeyFormat::GPG);
+    pgp_source_t  src = {};
+    assert_rnp_success(init_mem_src(&src, inputbytes.data(), inputbytes.size(), false));
+    assert_true(store.load(src, nullptr, true));
+    src.close();
+    assert_int_equal(store.keys.size(), 1);
+    assert_false(store.keys.front().raw_extras().empty());
+
+    pgp_dest_t dst = {};
+    assert_rnp_success(init_mem_dest(&dst, NULL, 0));
+    assert_true(store.write_pgp(dst));
+    assert_rnp_success(dst_finish(&dst));
+    auto *               mem = static_cast<const uint8_t *>(mem_dest_get_memory(&dst));
+    std::vector<uint8_t> saved(mem, mem + dst.writeb);
+    dst_close(&dst, true);
+
+    assert_true(contains_bytes(saved, pubkey->raw));
+    assert_false(contains_bytes(saved, badsub));
+    for (const auto &pkt : parse_test_packets(saved)) {
+        assert_true(pkt.tag != PGP_PKT_SECRET_SUBKEY);
+        assert_true(pkt.tag != PGP_PKT_SECRET_KEY);
+    }
+}

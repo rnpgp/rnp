@@ -269,7 +269,10 @@ collect_raw_packets(pgp_source_t &                  src,
         }
         pgp_raw_packet_t rp;
         rp.tag = (pgp_pkt_type_t) pkt;
-        rp.secret = secret;
+        /* Key/subkey packets take their secretness from their own tag; non-key
+         * group packets inherit the secretness of the group they belong to. */
+        rp.secret =
+          is_key_pkt((pgp_pkt_type_t) pkt) ? is_secret_key_pkt((pgp_pkt_type_t) pkt) : secret;
         body.raw_into(rp.data);
         out.push_back(std::move(rp));
     } while (1);
