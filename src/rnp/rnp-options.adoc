@@ -209,7 +209,7 @@ Apply a named security policy preset: classical, hybrid, pq-only, no-pq, fips, d
 Load additional security rules from a JSON policy file.
 
 *--system-crypto-policy-file* file:::
-Load a system crypto-policy configuration file (key = value format) whose rules are tagged with the _system_ origin and locked by default.
+Load a system crypto-policy configuration file using the key = value format documented in the security chapter of the RNP documentation. Rules are tagged with the _system_ origin and are locked by default.
 
 *--operation* op:::
 Operation to explain with --explain-policy: sign, verify, encrypt, decrypt or generate-key.
