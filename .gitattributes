@@ -1,2 +1,3 @@
 .gitignore	-text
 src/tests/data/rnpsop/*.msg -text
+docs/algorithm-capability-matrix.md -text
