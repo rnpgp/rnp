@@ -1246,6 +1246,9 @@ TEST_F(rnp_tests, test_keyring_cache_validation_corrupt_section)
     remove_cache(ring);
 }
 
+#ifndef _WIN32
+/* Replacing the path of an open keyring file relies on POSIX rename
+ * semantics; Windows refuses to replace the open path. */
 TEST_F(rnp_tests, test_keyring_cache_keyring_hash_uses_open_descriptor)
 {
     const std::string ring = "cache-toctou.gpg";
@@ -1263,12 +1266,7 @@ TEST_F(rnp_tests, test_keyring_cache_keyring_hash_uses_open_descriptor)
     assert_rnp_success(rnp_input_from_path(&input, ring.c_str()));
     /* Atomically replace the keyring path after the input descriptor has been
      * opened, while the load parses the already opened bytes. */
-#ifndef _WIN32
     assert_int_equal(0, std::rename(replacement.c_str(), ring.c_str()));
-#else
-    std::remove(ring.c_str());
-    assert_int_equal(0, std::rename(replacement.c_str(), ring.c_str()));
-#endif
     assert_rnp_success(rnp_load_keys(ffi, "GPG", input, RNP_LOAD_SAVE_PUBLIC_KEYS));
     assert_string_equal(keyring_summary(ffi).c_str(), expected_a.c_str());
     rnp_input_destroy(input);
@@ -1295,6 +1293,7 @@ TEST_F(rnp_tests, test_keyring_cache_keyring_hash_uses_open_descriptor)
     rnp_ffi_destroy(ffi);
     remove_cache(ring);
 }
+#endif
 
 TEST_F(rnp_tests, test_keyring_cache_deferred_validation_ffi_readers)
 {
