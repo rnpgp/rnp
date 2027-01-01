@@ -418,7 +418,7 @@ render_sig_gpg(const SignatureInfo &sig)
     out += " ";
     out += format_date(sig.creation);
     out += " ";
-    out += sig.signer_userid.empty() ? "[unknown]" : sig.signer_userid;
+    out += sig.signer_userid.empty() ? "[unknown]" : escape_terminal_text(sig.signer_userid);
     out += signature_status_suffix(sig.status);
     out += "\n";
     return out;

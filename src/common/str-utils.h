@@ -51,6 +51,18 @@ std::string strip_hex(const std::string &s);
 char *lowercase(char *s);
 bool  str_to_int(const std::string &s, int &val);
 bool  is_slash(char c);
+
+/**
+ * @brief Escape control characters for safe display in a terminal.
+ *
+ * Replaces every byte in the range 0x00-0x1f and the DEL byte 0x7f with a
+ * printable \xNN escape. All other bytes are copied unchanged, so UTF-8
+ * text (including multi-byte sequences and printable non-ASCII characters)
+ * is preserved. Intended for untrusted strings such as user IDs, notation
+ * names and literal file names printed in text output; JSON renderers must
+ * keep using a JSON escaper instead.
+ */
+std::string escape_terminal_text(const std::string &s);
 } // namespace rnp
 #ifdef _WIN32
 std::wstring wstr_from_utf8(const char *s);

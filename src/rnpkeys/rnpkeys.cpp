@@ -373,7 +373,7 @@ migrate_key_label(rnp_key_handle_t key)
     std::string label = "key " + fpr;
     char *      uid = NULL;
     if (!rnp_key_get_primary_uid(key, &uid) && uid) {
-        label += " \"" + std::string(uid) + "\"";
+        label += " \"" + rnp::escape_terminal_text(std::string(uid)) + "\"";
     }
     rnp_buffer_destroy(uid);
     return label;
@@ -525,12 +525,28 @@ migrate_request_password(cli_rnp_t *rnp, rnp_key_handle_t key, std::string &pass
     return true;
 }
 
+/* Quote a value for a POSIX shell command line shown to the user. */
+static std::string
+shell_quote(const std::string &value)
+{
+    std::string out = "'";
+    for (char c : value) {
+        if (c == '\'') {
+            out += "'\\''";
+        } else {
+            out += c;
+        }
+    }
+    out += "'";
+    return out;
+}
+
 static std::string
 migrate_export_command(cli_rnp_t *rnp, const std::string &fpr)
 {
     std::string cmd = "rnpkeys";
     if (rnp->cfg().has(CFG_HOMEDIR)) {
-        cmd += " --homedir \"" + rnp->cfg().get_str(CFG_HOMEDIR) + "\"";
+        cmd += " --homedir " + shell_quote(rnp->cfg().get_str(CFG_HOMEDIR));
     }
     cmd += " --export-key " + fpr;
     return cmd;
@@ -639,6 +655,15 @@ done:
 }
 
 static bool
+migrate_is_certification_type(const char *type)
+{
+    return type && (!strcmp(type, "certification (generic)") ||
+                    !strcmp(type, "certification (persona)") ||
+                    !strcmp(type, "certification (casual)") ||
+                    !strcmp(type, "certification (positive)"));
+}
+
+static bool
 migrate_uid_has_signer(rnp_key_handle_t key, size_t uid_index, const std::string &issuer_fpr)
 {
     rnp_uid_handle_t uid = NULL;
@@ -653,11 +678,23 @@ migrate_uid_has_signer(rnp_key_handle_t key, size_t uid_index, const std::string
             if (rnp_uid_get_signature_at(uid, idx, &sig) || !sig) {
                 continue;
             }
-            char *fp = NULL;
-            if (!rnp_signature_get_key_fprint(sig, &fp) && fp && (issuer_fpr == fp)) {
-                found = true;
+            /* The issuer fingerprint is an unauthenticated subpacket: only a
+             * cryptographically valid certification made by the expected key
+             * proves that the cross-certification exists. */
+            char *type = NULL;
+            bool  certification =
+              !rnp_signature_get_type(sig, &type) && migrate_is_certification_type(type);
+            rnp_buffer_destroy(type);
+            if (certification && (rnp_signature_is_valid(sig, 0) == RNP_SUCCESS)) {
+                rnp_key_handle_t signer = NULL;
+                char *           fpr = NULL;
+                if (!rnp_signature_get_signer(sig, &signer) && signer &&
+                    !rnp_key_get_fprint(signer, &fpr) && fpr && (issuer_fpr == fpr)) {
+                    found = true;
+                }
+                rnp_buffer_destroy(fpr);
+                rnp_key_handle_destroy(signer);
             }
-            rnp_buffer_destroy(fp);
             rnp_signature_handle_destroy(sig);
         }
     }
@@ -863,7 +900,9 @@ migrate_v4_key(cli_rnp_t *rnp, rnp_key_handle_t key, bool dry_run, bool batch)
                 "  would create a version 6 successor key (ML-DSA-65+ED25519 primary, "
                 "ML-KEM-768+X25519 encryption subkey)\n");
         for (const auto &uid : uids) {
-            fprintf(stdout, "  would copy user ID: %s\n", uid.text.c_str());
+            fprintf(stdout,
+                    "  would copy user ID: %s\n",
+                    rnp::escape_terminal_text(uid.text).c_str());
         }
         fprintf(stdout, "  would cross-certify the current key and the successor key\n");
         fprintf(stdout, "  would print the commands to publish the new key\n");
@@ -1009,7 +1048,8 @@ migrate_v4_key(cli_rnp_t *rnp, rnp_key_handle_t key, bool dry_run, bool batch)
     if (ok) {
         fprintf(stdout, "  created version 6 successor key %s\n", new_fpr.c_str());
         for (const auto &uid : uids) {
-            fprintf(stdout, "  copied user ID: %s\n", uid.text.c_str());
+            fprintf(
+              stdout, "  copied user ID: %s\n", rnp::escape_terminal_text(uid.text).c_str());
         }
         fprintf(stdout,
                 "  cross-certification: %s signed %s and %s signed %s\n",

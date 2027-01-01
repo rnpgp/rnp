@@ -95,8 +95,10 @@
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
+#include <sys/stat.h>
 #include <windows.h>
 #else
+#include <fcntl.h>
 #include <unistd.h>
 #endif
 
@@ -429,6 +431,93 @@ read_input(const std::string &arg, std::vector<uint8_t> &out)
 }
 
 /*
+ * Create a brand new output file. Never follows a symbolic link (dangling or
+ * not) and never replaces an existing directory entry: a path that already
+ * exists fails with SOP_OUTPUT_EXISTS. The file is created with 0600
+ * permissions so that outputs such as the session key stay private.
+ */
+static int
+create_output_file(const std::string &path, int &fd)
+{
+#ifdef _WIN32
+    int fdes = -1;
+    try {
+        fdes = _wopen(wstr_from_utf8(path).c_str(),
+                      _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY,
+                      _S_IREAD | _S_IWRITE);
+    } catch (...) {
+        errno = EINVAL;
+        fdes = -1;
+    }
+    if (fdes < 0) {
+        if (errno == EEXIST) {
+            warn_msg("output file '%s' already exists", path.c_str());
+            return SOP_OUTPUT_EXISTS;
+        }
+        warn_msg("cannot open output file '%s'", path.c_str());
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+#else
+    int fdes = -1;
+    do {
+        fdes = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    } while ((fdes < 0) && (errno == EINTR));
+    if (fdes < 0) {
+        if ((errno == EEXIST) || (errno == ELOOP)) {
+            warn_msg("output file '%s' already exists", path.c_str());
+            return SOP_OUTPUT_EXISTS;
+        }
+        warn_msg("cannot open output file '%s'", path.c_str());
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+#endif
+    fd = fdes;
+    return SOP_OK;
+}
+
+static bool
+write_output_fd(int fd, const std::string &data)
+{
+    const char *ptr = data.data();
+    size_t      left = data.size();
+    while (left) {
+#ifdef _WIN32
+        unsigned int chunk = (left > (1u << 30)) ? (1u << 30) : (unsigned int) left;
+        int          n = _write(fd, ptr, chunk);
+#else
+        ssize_t n = write(fd, ptr, left);
+#endif
+        if (n < 0) {
+#ifndef _WIN32
+            if (errno == EINTR) {
+                continue;
+            }
+#endif
+            return false;
+        }
+        if (n == 0) {
+            return false;
+        }
+        ptr += (size_t) n;
+        left -= (size_t) n;
+    }
+    return true;
+}
+
+static void
+remove_output_file(const std::string &path)
+{
+#ifdef _WIN32
+    try {
+        _wremove(wstr_from_utf8(path).c_str());
+    } catch (...) {
+    }
+#else
+    unlink(path.c_str());
+#endif
+}
+
+/*
  * Write data to an indirect output argument. Only the @FD: designator is
  * supported for outputs (@ENV: is input-only), see section 7.1 of the draft.
  * Returns one of sop_err.
@@ -451,20 +540,27 @@ write_output(const std::string &arg, const std::string &data)
         }
         return SOP_UNSUPPORTED_SPECIAL_PREFIX;
     }
-    if (file_exists(arg)) {
-        warn_msg("output file '%s' already exists", arg.c_str());
-        return SOP_OUTPUT_EXISTS;
+    int fd = -1;
+    int err = create_output_file(arg, fd);
+    if (err != SOP_OK) {
+        return err;
     }
-    FILE *fp = fopen(arg.c_str(), "wb");
-    if (!fp) {
-        warn_msg("cannot open output file '%s'", arg.c_str());
+    bool written = write_output_fd(fd, data);
+#ifdef _WIN32
+    if (_close(fd) != 0) {
+        written = false;
+    }
+#else
+    if (close(fd) != 0) {
+        written = false;
+    }
+#endif
+    if (!written) {
+        remove_output_file(arg);
+        warn_msg("failed to write output file '%s'", arg.c_str());
         return SOP_UNSPECIFIED_FAILURE;
     }
-    bool res = (fwrite(data.data(), 1, data.size(), fp) == data.size());
-    if (fclose(fp) != 0) {
-        res = false;
-    }
-    return res ? SOP_OK : SOP_UNSPECIFIED_FAILURE;
+    return SOP_OK;
 }
 
 /* ---------- date handling (section 6.1 of the draft) ---------- */
@@ -612,42 +708,92 @@ format_iso8601(uint32_t stamp)
     return buf;
 }
 
+/*
+ * JSON string escaping that also validates UTF-8: a byte sequence which is
+ * not valid UTF-8 is replaced with the U+FFFD escape so the resulting JSON
+ * document is always valid UTF-8, as required by RFC 8259.
+ */
 static std::string
 json_escape(const std::string &s)
 {
     std::string res = "\"";
-    for (char c : s) {
-        switch (c) {
-        case '"':
-            res += "\\\"";
-            break;
-        case '\\':
-            res += "\\\\";
-            break;
-        case '\b':
-            res += "\\b";
-            break;
-        case '\f':
-            res += "\\f";
-            break;
-        case '\n':
-            res += "\\n";
-            break;
-        case '\r':
-            res += "\\r";
-            break;
-        case '\t':
-            res += "\\t";
-            break;
-        default:
-            if ((unsigned char) c < 0x20) {
-                char buf[8];
-                snprintf(buf, sizeof(buf), "\\u%04x", (unsigned char) c);
-                res += buf;
-            } else {
-                res += c;
+    for (size_t i = 0; i < s.size();) {
+        unsigned char c = (unsigned char) s[i];
+        if (c < 0x80) {
+            switch (c) {
+            case '"':
+                res += "\\\"";
+                break;
+            case '\\':
+                res += "\\\\";
+                break;
+            case '\b':
+                res += "\\b";
+                break;
+            case '\f':
+                res += "\\f";
+                break;
+            case '\n':
+                res += "\\n";
+                break;
+            case '\r':
+                res += "\\r";
+                break;
+            case '\t':
+                res += "\\t";
+                break;
+            default:
+                if (c < 0x20) {
+                    char buf[8];
+                    snprintf(buf, sizeof(buf), "\\u%04x", c);
+                    res += buf;
+                } else {
+                    res += (char) c;
+                }
+                break;
             }
-            break;
+            i++;
+            continue;
+        }
+        size_t   need = 0;
+        uint32_t cp = 0;
+        if ((c & 0xE0) == 0xC0) {
+            need = 1;
+            cp = c & 0x1F;
+        } else if ((c & 0xF0) == 0xE0) {
+            need = 2;
+            cp = c & 0x0F;
+        } else if ((c & 0xF8) == 0xF0) {
+            need = 3;
+            cp = c & 0x07;
+        }
+        bool valid = need && (i + need < s.size());
+        for (size_t j = 1; valid && j <= need; j++) {
+            unsigned char b = (unsigned char) s[i + j];
+            if ((b & 0xC0) != 0x80) {
+                valid = false;
+            } else {
+                cp = (cp << 6) | (b & 0x3F);
+            }
+        }
+        if (valid && (need == 1) && (cp < 0x80)) {
+            valid = false;
+        }
+        if (valid && (need == 2) && (cp < 0x800)) {
+            valid = false;
+        }
+        if (valid && (need == 3) && ((cp < 0x10000) || (cp > 0x10FFFF))) {
+            valid = false;
+        }
+        if (valid && (cp >= 0xD800) && (cp <= 0xDFFF)) {
+            valid = false;
+        }
+        if (valid) {
+            res.append(s, i, need + 1);
+            i += need + 1;
+        } else {
+            res += "\\ufffd";
+            i++;
         }
     }
     res += "\"";
@@ -1251,6 +1397,39 @@ add_signatures_from_keys(rnp_op_sign_t                   op,
 }
 
 /*
+ * Import a certificate input into a throwaway key store to check that it does
+ * not carry secret key material (a KEYS object where CERTS are expected,
+ * section 7.2 of the draft). Inspecting a fresh key store keeps the result
+ * independent of the keys already loaded into the destination store.
+ */
+static int
+check_cert_blob(const std::vector<uint8_t> &blob)
+{
+    RnpFfi probe;
+    if (!probe.ok()) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    RnpInput in;
+    if (rnp_input_from_memory(&in.in, blob.data(), blob.size(), true)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    if (rnp_import_keys(
+          probe.get(), in.in, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SECRET_KEYS, NULL)) {
+        debug_msg("failed to import OpenPGP certificates");
+        return SOP_BAD_DATA;
+    }
+    size_t secrets = 0;
+    if (rnp_get_secret_key_count(probe.get(), &secrets)) {
+        return SOP_UNSPECIFIED_FAILURE;
+    }
+    if (secrets) {
+        warn_msg("certificate input contains secret key material");
+        return SOP_BAD_DATA;
+    }
+    return SOP_OK;
+}
+
+/*
  * Import OpenPGP material into the FFI key store. Fails with SOP_BAD_DATA
  * if the material cannot be parsed or if it contains secret key material
  * (a KEYS object where CERTS are expected, section 7.2 of the draft).
@@ -1258,24 +1437,17 @@ add_signatures_from_keys(rnp_op_sign_t                   op,
 static int
 import_certs(rnp_ffi_t ffi, const std::vector<uint8_t> &blob)
 {
+    int err = check_cert_blob(blob);
+    if (err != SOP_OK) {
+        return err;
+    }
     RnpInput in;
     if (rnp_input_from_memory(&in.in, blob.data(), blob.size(), true)) {
-        return SOP_UNSPECIFIED_FAILURE;
-    }
-    size_t sec_before = 0, sec_after = 0;
-    if (rnp_get_secret_key_count(ffi, &sec_before)) {
         return SOP_UNSPECIFIED_FAILURE;
     }
     if (rnp_import_keys(
           ffi, in.in, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SECRET_KEYS, NULL)) {
         debug_msg("failed to import OpenPGP certificates");
-        return SOP_BAD_DATA;
-    }
-    if (rnp_get_secret_key_count(ffi, &sec_after)) {
-        return SOP_UNSPECIFIED_FAILURE;
-    }
-    if (sec_after > sec_before) {
-        warn_msg("certificate input contains secret key material");
         return SOP_BAD_DATA;
     }
     return SOP_OK;
@@ -1296,12 +1468,12 @@ import_certs_fprs(rnp_ffi_t                   ffi,
         warn_msg("empty certificate input");
         return SOP_BAD_DATA;
     }
+    int err = check_cert_blob(blob);
+    if (err != SOP_OK) {
+        return err;
+    }
     RnpInput in;
     if (rnp_input_from_memory(&in.in, blob.data(), blob.size(), true)) {
-        return SOP_UNSPECIFIED_FAILURE;
-    }
-    size_t sec_before = 0, sec_after = 0;
-    if (rnp_get_secret_key_count(ffi, &sec_before)) {
         return SOP_UNSPECIFIED_FAILURE;
     }
     char *results = NULL;
@@ -1311,19 +1483,10 @@ import_certs_fprs(rnp_ffi_t                   ffi,
         warn_msg("failed to import OpenPGP certificates");
         return SOP_BAD_DATA;
     }
-    if (rnp_get_secret_key_count(ffi, &sec_after)) {
-        rnp_buffer_destroy(results);
-        return SOP_UNSPECIFIED_FAILURE;
-    }
-    if (sec_after > sec_before) {
-        rnp_buffer_destroy(results);
-        warn_msg("certificate input contains secret key material");
-        return SOP_BAD_DATA;
-    }
     if (!results) {
         return SOP_BAD_DATA;
     }
-    int err = SOP_OK;
+    err = SOP_OK;
     try {
         auto parsed = nlohmann::json::parse(results);
         if (!parsed.is_object() || !parsed.contains("keys") || !parsed["keys"].is_array()) {

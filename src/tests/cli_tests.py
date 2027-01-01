@@ -1626,7 +1626,7 @@ class Keystore(unittest.TestCase):
         self.assertRegex(out, r'(?s)^.*created version 6 successor key [0-9A-F]{64}.*$')
         self.assertRegex(out, r'(?s)^.*copied user ID: migrate-v4@rnp.*$')
         self.assertRegex(out, r'(?s)^.*cross-certification: [0-9A-F]{40} signed [0-9A-F]{64} and [0-9A-F]{64} signed [0-9A-F]{40}.*$')
-        self.assertRegex(out, r'(?s)^.*to publish the new key:\s+rnpkeys --homedir "[^"]*" --export-key [0-9A-F]{64}.*$')
+        self.assertRegex(out, r"(?s)^.*to publish the new key:\s+rnpkeys --homedir '[^']*' --export-key [0-9A-F]{64}.*$")
         m = re.search(r'created version 6 successor key ([0-9A-F]{64})', out)
         self.assertIsNotNone(m, 'successor fingerprint was not reported')
         successor = m.group(1)
@@ -1686,6 +1686,146 @@ class Keystore(unittest.TestCase):
                                         '--password', PASSWORD])
         self.assertEqual(ret, 0, 'revoked key migration failed: ' + err)
         self.assertRegex(out, r'(?s)^.*skipped: key is revoked.*$')
+
+    def test_rnpkeys_migrate_pqc_invalid_successor(self):
+        '''A version 6 certificate whose user ID contains a bogus signature
+        packet naming the old key in its issuer fingerprint subpacket must not
+        be mistaken for a cross-certified successor.'''
+        if not (RNP_PQC and RNP_CRYPTO_REFRESH):
+            self.skipTest('PQC with crypto-refresh support is required')
+        import base64
+        home = os.path.join(WORKDIR, 'migrate_forged_home')
+        os.mkdir(home, 0o700)
+        victim = 'forged-victim@rnp'
+        ret, _, err = run_proc(RNPK, ['--homedir', home, '--password', PASSWORD,
+                                      '--userid', victim, '--generate-key',
+                                      '--numbits', '1024', '--s2k-iterations', '65536'])
+        self.assertEqual(ret, 0, 'key generation failed: ' + err)
+        ret, out, err = run_proc(RNPK, ['--homedir', home, '--list-keys=json', victim])
+        self.assertEqual(ret, 0, err)
+        old_fpr = bytes.fromhex(json.loads(out)['keys'][0]['fingerprint'].lower())
+        self.assertEqual(len(old_fpr), 20)
+        ret, old_cert, err = run_proc(RNPK, ['--homedir', home, '--export-key', victim])
+        self.assertEqual(ret, 0, err)
+
+        cand_tsk, cand_forged, cert_file = reg_workfiles(
+            'forged_successor', '.tsk', '.forged.bin', '.old.asc')
+        ret, tsk_text, err = run_proc(RNPSOP, ['generate-key', '--profile=rfc9580',
+                                               'Candidate <candidate@rnp>'])
+        self.assertEqual(ret, 0, err)
+        with open(cand_tsk, 'w') as f:
+            f.write(tsk_text)
+        ret, cert_text, err = run_proc(RNPSOP, ['extract-cert', cand_tsk])
+        self.assertEqual(ret, 0, err)
+        # certify the old user ID with the candidate key (a normal third-party
+        # certification, merged into the victim's key on import)
+        ret, certified, err = run_proc(RNPSOP,
+                                       ['certify-userid', '--userid=' + victim, cand_tsk],
+                                       stdin=old_cert)
+        self.assertEqual(ret, 0, err)
+        with open(cert_file, 'w') as f:
+            f.write(certified)
+        # decode the candidate certificate and insert a bogus certification
+        # packet whose issuer fingerprint subpacket names the old key; its
+        # signature is not valid for any key
+        lines = cert_text.splitlines()
+        b64 = []
+        inside = False
+        for line in lines:
+            if line.startswith('-----BEGIN'):
+                inside = True
+                continue
+            if line.startswith('-----END'):
+                break
+            if inside and line and not line.startswith('='):
+                b64.append(line.strip())
+        cand = base64.b64decode(''.join(b64))
+        pkts = []
+        i = 0
+        while i < len(cand):
+            start = i
+            o = cand[i]
+            i += 1
+            if o & 0x40:
+                tag = o & 0x3f
+                b = cand[i]
+                i += 1
+                if b < 192:
+                    ln = b
+                elif b < 224:
+                    ln = ((b - 192) << 8) + cand[i] + 192
+                    i += 1
+                elif b == 255:
+                    ln = int.from_bytes(cand[i:i + 4], 'big')
+                    i += 4
+                else:
+                    self.fail('unexpected partial packet length')
+            else:
+                tag = (o >> 2) & 0x0f
+                lt = o & 3
+                if lt == 0:
+                    ln = cand[i]
+                    i += 1
+                elif lt == 1:
+                    ln = int.from_bytes(cand[i:i + 2], 'big')
+                    i += 2
+                elif lt == 2:
+                    ln = int.from_bytes(cand[i:i + 4], 'big')
+                    i += 4
+                else:
+                    ln = len(cand) - i
+            i += ln
+            pkts.append((tag, cand[start:i]))
+        hs = bytes([22, 33, 4]) + old_fpr
+        us = bytes([9, 16]) + old_fpr[-8:]
+        body = (bytes([4, 0x10, 22, 8]) + len(hs).to_bytes(2, 'big') + hs +
+                len(us).to_bytes(2, 'big') + us + b'\x00\x00' +
+                b'\x00\x01\x01' + b'\x00\x01\x01')
+        self.assertLess(len(body), 192)
+        forged_sig = bytes([0xC2, len(body)]) + body
+        forged = b''
+        inserted = False
+        for tag, raw in pkts:
+            forged += raw
+            if tag == 13 and not inserted:
+                forged += forged_sig
+                inserted = True
+        self.assertTrue(inserted, 'candidate certificate has no user ID packet')
+        with open(cand_forged, 'wb') as f:
+            f.write(forged)
+
+        ret, _, err = run_proc(RNPK, ['--homedir', home, '--import-keys', cert_file])
+        self.assertEqual(ret, 0, err)
+        ret, _, err = run_proc(RNPK, ['--homedir', home, '--import-keys', cand_forged])
+        self.assertEqual(ret, 0, err)
+        # the bogus certification is listed, but invalid
+        ret, out, err = run_proc(RNPK, ['--homedir', home, '--list-keys', '--with-sigs'])
+        self.assertEqual(ret, 0, err)
+        self.assertIn('[invalid]', out)
+
+        # the invalid issuer fingerprint must not suppress the migration
+        ret, out, err = run_proc(RNPK, ['--homedir', home, '--migrate-pqc', '--dry-run',
+                                        '--batch', '--notty'])
+        self.assertEqual(ret, 0, err)
+        self.assertNotIn('already has cross-certified version 6 successor key', out)
+        self.assertIn('would create a version 6 successor key', out)
+
+    def test_rnpkeys_migrate_pqc_export_command_quoting(self):
+        '''The published export command shell-quotes the homedir path.'''
+        if not (RNP_PQC and RNP_CRYPTO_REFRESH):
+            self.skipTest('PQC with crypto-refresh support is required')
+        home = os.path.join(WORKDIR, "migrate'q$x_home")
+        os.mkdir(home, 0o700)
+        ret, _, err = run_proc(RNPK, ['--homedir', home, '--password', PASSWORD,
+                                      '--userid', 'migrate-quote@rnp', '--generate-key',
+                                      '--numbits', '1024', '--s2k-iterations', '65536'])
+        self.assertEqual(ret, 0, 'key generation failed: ' + err)
+        ret, out, err = run_proc(RNPK, ['--homedir', home, '--migrate-pqc', '--batch',
+                                        '--password', PASSWORD])
+        self.assertEqual(ret, 0, 'migration failed: ' + err)
+        quoted = "'" + home.replace("'", "'\\''") + "'"
+        self.assertIn('to publish the new key:\n    rnpkeys --homedir ' + quoted +
+                      ' --export-key ', out)
 
     def test_rnpkeys_keygen_invalid_parameters(self):
         # Pass invalid numbits
@@ -8676,6 +8816,92 @@ class RnpSop(unittest.TestCase):
         ret, _, err = self.sop_run_bytes(['sign', '--as=bogus', tsk1], data)
         self.assertEqual(ret, 41)
 
+    def test_output_file_safety(self):
+        '''Output files are created exclusively, never through a symbolic
+        link, and secret outputs are created with 0600 permissions.'''
+        cert = self.write_keyfile('outsafe.cert', self.UID1)
+        tsk = self.write_keyfile('outsafe.tsk', self.UID1, secret=True)
+        pw, sk = reg_workfiles('outsafe', '.pw', '.sk')
+        write_fixture_file(pw)
+        content = b'output file safety\n'
+        # the session key output is created with 0600 permissions
+        ret, enc, err = self.sop_run_bytes(
+            ['encrypt', '--with-password=' + pw, '--session-key-out=' + sk], content)
+        self.assertEqual(ret, 0, err)
+        if not is_windows():
+            self.assertEqual(stat.S_IMODE(os.stat(sk).st_mode), 0o600)
+        # an existing output file is refused
+        ret, out, _ = self.sop_run_bytes(
+            ['encrypt', '--with-password=' + pw, '--session-key-out=' + sk], content)
+        self.assertEqual(ret, 59)
+        self.assertEqual(out, b'')
+        if is_windows():
+            return
+        # a dangling symbolic link is refused and its target is not created
+        target, link = reg_workfiles('outsafe', '.target', '.link')
+        os.symlink(target, link)
+        ret, out, _ = self.sop_run_bytes(
+            ['encrypt', '--with-password=' + pw, '--session-key-out=' + link], content)
+        self.assertEqual(ret, 59)
+        self.assertEqual(out, b'')
+        self.assertFalse(os.path.exists(target))
+        self.assertTrue(os.path.islink(link))
+        # a symbolic link to an existing file is not followed
+        victim, link2 = reg_workfiles('outsafe', '.victim', '.link2')
+        with open(victim, 'wb') as f:
+            f.write(b'keep me')
+        os.symlink(victim, link2)
+        ret, out, _ = self.sop_run_bytes(
+            ['encrypt', '--with-password=' + pw, '--session-key-out=' + link2], content)
+        self.assertEqual(ret, 59)
+        self.assertEqual(read_file_bytes(victim), b'keep me')
+        # other rnpsop output files use the same exclusive creation
+        mtarg, mlink = reg_workfiles('outsafe', '.micalg.target', '.micalg.link')
+        os.symlink(mtarg, mlink)
+        ret, out, _ = self.sop_run_bytes(
+            ['sign', '--with-key-password=' + pw, '--micalg-out=' + mlink, tsk],
+            b'hello\r\nworld\r\n')
+        self.assertEqual(ret, 59)
+        self.assertFalse(os.path.exists(mtarg))
+
+    def test_verifications_json_utf8(self):
+        '''Invalid UTF-8 in --verify-with names is replaced by U+FFFD in the
+        VERIFICATIONS JSON output.'''
+        if is_windows() or sys.platform == 'darwin':
+            self.skipTest('byte-range file names require a byte-oriented filesystem')
+        import subprocess
+        tsk = self.write_keyfile('utf8.tsk', self.UID1, secret=True)
+        pw, sig = reg_workfiles('utf8verify', '.pw', '.sig')
+        write_fixture_file(pw)
+        data = b'utf8 json test\n'
+        ret, sigbytes, err = self.sop_run_bytes(
+            ['sign', '--with-key-password=' + pw, tsk], data)
+        self.assertEqual(ret, 0, err)
+        with open(sig, 'wb') as f:
+            f.write(sigbytes)
+        ret, certbytes, err = self.sop_run_bytes(['extract-cert', tsk])
+        self.assertEqual(ret, 0, err)
+        badname = os.fsencode(WORKDIR) + b'/utf8-\xff.cert'
+        fd = os.open(badname, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, certbytes)
+        finally:
+            os.close(fd)
+        try:
+            proc = subprocess.run([os.fsencode(RNPSOP), b'verify', os.fsencode(sig),
+                                   badname],
+                                  input=data, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE)
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode())
+            out = proc.stdout.decode('utf-8')
+            self.assertNotIn('\ufffd', out)
+            self.assertIn('\\ufffd', out)
+            doc = json.loads(out[out.index('{'):].strip())
+            self.assertEqual(len(doc['signers']), 1)
+            self.assertIn('\ufffd', doc['signers'][0])
+        finally:
+            os.unlink(badname)
+
     def test_receipt(self):
         cert = self.write_keyfile('soprcpt.cert', self.UID1)
         tsk = self.write_keyfile('soprcpt.tsk', self.UID1, secret=True)
@@ -9461,6 +9687,12 @@ class RnpSop(unittest.TestCase):
         # secret material is not accepted as --merge-certs input
         ret, out, _ = self.sop_run_bytes(
             ['update-key', '--merge-certs', bob_tsk], read_file_bytes(alice_tsk))
+        self.assertEqual(ret, 41)
+        self.assertEqual(out, b'')
+        # ...including when the CERTS input repeats a secret key already
+        # imported from the standard input KEYS
+        ret, out, _ = self.sop_run_bytes(
+            ['update-key', '--merge-certs', alice_tsk], read_file_bytes(alice_tsk))
         self.assertEqual(ret, 41)
         self.assertEqual(out, b'')
 
@@ -11515,6 +11747,72 @@ class KeyListing(unittest.TestCase):
         ret, pretty, err = run_proc(RNPK, ['--keyfile', keyfile, '--list-keys'])
         self.assertEqual(ret, 0, err)
         self.assertNotIn('ssb', pretty)
+
+    def test_terminal_escape_injection(self):
+        '''User IDs and literal file names carrying control characters are
+        escaped in text output, while JSON output stays valid JSON.'''
+        home = os.path.join(WORKDIR, 'escape_home')
+        os.mkdir(home, 0o700)
+        uid = 'Evil \x1b[31mRED\x1b[0m \x07\x7f <escape@rnp>'
+        rnp_genkey_rsa(uid, 1024, PASSWORD, home)
+
+        def assert_escaped(out):
+            for ch in ('\x1b', '\x07', '\x7f'):
+                self.assertNotIn(ch, out)
+            self.assertIn('\\x1b', out)
+
+        # pretty and gpg key listings with signatures
+        ret, out, err = run_proc(RNPK, ['--homedir', home, '--list-keys',
+                                         '--with-sigs', '--notty'])
+        self.assertEqual(ret, 0, err)
+        assert_escaped(out)
+        ret, out, err = run_proc(RNPK, ['--homedir', home, '--list-keys=gpg',
+                                         '--with-sigs', '--notty'])
+        self.assertEqual(ret, 0, err)
+        assert_escaped(out)
+
+        # audit text output, while the JSON output preserves the user ID
+        ret, out, err = run_proc(RNPK, ['--homedir', home, '--audit', '--notty'])
+        assert_escaped(out)
+        ret, out, err = run_proc(RNPK, ['--homedir', home, '--audit', '--json'])
+        self.assertNotIn('\x1b', out)
+        doc = json.loads(out)
+        self.assertIn(uid, doc['keys'][0]['userids'])
+
+        if RNP_PQC and RNP_CRYPTO_REFRESH:
+            ret, out, err = run_proc(RNPK, ['--homedir', home, '--migrate-pqc',
+                                            '--dry-run', '--batch', '--notty'])
+            self.assertEqual(ret, 0, err)
+            assert_escaped(out)
+
+        # rnp --list-packets text output: user IDs are escaped...
+        certfile = reg_workfiles('escape', '.cert')[0]
+        ret, cert, err = run_proc(RNPK, ['--homedir', home, '--export-key', 'escape@rnp'])
+        self.assertEqual(ret, 0, err)
+        with open(certfile, 'w') as f:
+            f.write(cert)
+        ret, out, err = run_proc(RNP, ['--homedir', home, '--list-packets', certfile])
+        self.assertEqual(ret, 0, err)
+        assert_escaped(out)
+
+        # ...and so are literal data file names
+        def literal_packet(fname, data):
+            body = b'b' + bytes([len(fname)]) + fname + (0).to_bytes(4, 'little') + data
+            if len(body) < 192:
+                hdr = bytes([0xC0 | 11, len(body)])
+            elif len(body) < 8384:
+                rest = len(body) - 192
+                hdr = bytes([0xC0 | 11, (rest >> 8) + 192, rest & 0xff])
+            else:
+                hdr = bytes([0xC0 | 11, 255]) + len(body).to_bytes(4, 'big')
+            return hdr + body
+
+        litfile = reg_workfiles('escape', '.lit')[0]
+        with open(litfile, 'wb') as f:
+            f.write(literal_packet(b'evil \x1b[31mname\x1b[0m \x07\x7f.bin', b'data'))
+        ret, out, err = run_proc(RNP, ['--list-packets', litfile])
+        self.assertEqual(ret, 0, err)
+        assert_escaped(out)
 
     def check_schema(self, doc):
         schema_path = os.path.join(os.path.dirname(os.path.realpath(__file__)),
