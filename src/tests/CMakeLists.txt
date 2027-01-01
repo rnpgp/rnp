@@ -458,6 +458,17 @@ if(Python3_EXECUTABLE)
   )
   set_tests_properties(capability-generators PROPERTIES TIMEOUT 300)
 
+  # Cross-binding conformance corpus validation (issue #2984): manifest and
+  # fixture integrity, expected metadata and the generated coverage matrix.
+  add_test(
+    NAME conformance-corpus
+    COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/conformance_corpus.py"
+            --rnpkeys "$<TARGET_FILE:rnpkeys>"
+            --rnpsop "$<TARGET_FILE:rnpsop>"
+  )
+  set_tests_properties(conformance-corpus PROPERTIES TIMEOUT 300)
+
   # Golden CLI snapshots: every case runs the built binary in a fresh process
   # (so tests are re-entrant and never share getopt state) and compares the
   # normalized stdout, stderr and exit status against checked-in expectations

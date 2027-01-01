@@ -1,0 +1,74 @@
+= Cross-binding conformance
+
+:toc:
+
+== Corpus
+
+The versioned cross-binding OpenPGP conformance corpus lives in
+`conformance/v1/`. It is the shared source of truth for protocol and
+identifier behavior across librnp and the maintained bindings (Rust,
+TypeScript/WASM, Ruby, Python, PHP and Swift). The corpus contains test-only
+keys and messages; see `conformance/README.md` for the layout and runner
+protocol.
+
+Corpus version 1 covers:
+
+* version 4 RSA and version 6 ED448/X448 and post-quantum
+  (ML-DSA-65+ED25519 / ML-KEM-768+X25519) certificates;
+* detached signature verification, including tampered signatures and a
+  security-policy rejection/override case for SHA-1;
+* signing round trips with the matching secret keys;
+* SEIPD v1 CFB+MDC and SEIPD v2 AEAD encryption and decryption, including a
+  tampered ciphertext error case;
+* canonical operation receipt verification;
+* malformed certificate and tampered input error handling.
+
+Every binding vendors the corpus under `conformance/v1/`, declares its
+supported operations and feature tags in `conformance/capabilities.json`, and
+runs the corpus in its native test framework as part of CI. Unsupported
+operations or feature tags are reported as skips and reflected as `no` or
+`partial` in the coverage matrix; they are tracked as per-binding follow-up
+work.
+
+== FFI operation coverage matrix
+
+// BEGIN GENERATED MATRIX
+|===
+| Operation | rnp-rs | rnp-wasm | ruby-rnp | py-rnp | php-rnp | swift-librnp
+| `parse_certificate` | no | no | no | no | no | no
+| `verify_detached` | no | no | no | no | no | no
+| `sign_detached_roundtrip` | no | no | no | no | no | no
+| `encrypt_decrypt_roundtrip` | no | no | no | no | no | no
+| `decrypt` | no | no | no | no | no | no
+| `verify_receipt` | no | no | no | no | no | no
+| `policy_override` | no | no | no | no | no | no
+|===
+
+Binding capability snapshot:
+
+* `rnp-rs`: not reported
+* `rnp-wasm`: not reported
+* `ruby-rnp`: not reported
+* `py-rnp`: not reported
+* `php-rnp`: not reported
+* `swift-librnp`: not reported
+// END GENERATED MATRIX
+
+Legend: `yes` means every corpus case for the operation runs; `partial (n/m)`
+means the binding supports the operation but lacks features required by some
+cases; `no` means the binding does not expose the operation.
+
+== Updating
+
+After changing the corpus, update `conformance/v1/manifest.json` and the
+fixtures, run `tools/sync_conformance_corpus.sh` for each binding checkout,
+and run the binding test suites. Before a release, regenerate the matrix and
+capability snapshots:
+
+[source,sh]
+----
+tools/generate_conformance_matrix.py --bindings-root /path/to/rnpgp/checkouts
+----
+
+Commit the refreshed `conformance/bindings/*.json` and
+`docs/cross-binding-conformance.adoc` together with the release changes.
