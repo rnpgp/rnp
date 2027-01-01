@@ -1,0 +1,111 @@
+= Git-style subcommand CLI evaluation
+
+:toc:
+
+== Current CLI surface
+
+RNP ships three command-line programs with distinct roles:
+
+* `rnp` handles message operations: encrypt, decrypt, sign, clear-sign, verify,
+  armor/dearmor, list packets, policy explanation and capability reporting.
+* `rnpkeys` handles key and keyring operations: generate, list, import, export,
+  edit, revoke, remove, audit, migrate to post-quantum keys, split passphrases
+  and rebuild the keyring cache.
+* `rnpsop` implements the Stateless OpenPGP (SOP) command-line contract, which
+  is an external interface with its own subcommands, options and exit codes.
+  It must remain compatible with the SOP specification and is not a candidate
+  for the RNP-specific option parser.
+
+The option definitions for `rnp`, `rnpkeys` and `rnpsop` are already generated
+from one shared source (`rnp-cli-docgen`) used for the manual pages. Existing
+scripts, packaging, manuals and test suites depend on the current flag syntax
+and output formats.
+
+This document records a proposed design and compatibility policy for a
+git-style subcommand surface on `rnp`. It is an evaluation for owner approval,
+not an implemented interface.
+
+== Goals and non-goals
+
+Goals:
+
+* Make common tasks discoverable from one entry point (`rnp --help` plus
+  `rnp <group> --help`).
+* Use consistent verbs and option names for message and key operations while
+  preserving the existing generated option definitions.
+* Keep existing flag invocation working for scripts and distributors.
+* Keep `rnpsop` as a separate, externally specified interface.
+
+Non-goals:
+
+* Removing or changing `rnpsop` command names, output or exit codes.
+* Changing the on-disk keyring formats or cryptographic behaviour.
+* Breaking existing `rnp` or `rnpkeys` invocations during the first migration
+  phase.
+
+== Proposed command tree
+
+The names below are illustrative and require owner approval before
+implementation:
+
+----
+rnp encrypt | decrypt | sign | verify | clearsign | dearmor | enarmor
+rnp list-packets | explain-policy | capabilities | version
+rnp key generate | import | export | list | edit | revoke | remove
+rnp key audit | migrate-pqc | split-passphrase | rebuild-cache
+----
+
+`rnpsop` keeps its own top-level subcommands (`generate-key`, `encrypt`,
+`decrypt`, `sign`, `verify`, `inline-sign`, `inline-verify`, `armor`,
+`dearmor`, `revoke-key`, `certify-userid`, `list-profiles`, `version`, and any
+other SOP commands required by the targeted specification version).
+
+== Compatibility policy
+
+1. **Existing invocations remain valid.** `rnp --encrypt`, `rnp --sign`,
+   `rnpkeys --list-keys`, `rnpkeys --audit`, `rnpkeys --migrate-pqc` and the
+   existing short aliases keep working and keep their output for scripts.
+2. **Subcommands are additive.** `rnp <subcommand>` is recognised only when the
+   first non-option argument is not consumed by the existing option parser.
+   A file named like a subcommand remains accessible through `--` or the
+   existing `--output`/file options; the router must not change parsing of
+   legacy invocations.
+3. **Shared options stay shared.** Recipients, keyrings, passwords, profiles,
+   output and homedir options continue to come from the shared option
+   definitions; subcommands map to those options rather than duplicating them.
+4. **No silent behaviour changes.** If a subcommand and a legacy flag are
+   combined, the parser either honours both when their meaning is unambiguous
+   or fails with a clear diagnostic; it never guesses.
+5. **`rnpkeys` remains available.** A later phase may present `rnpkeys` as a
+   thin alias of `rnp key ...`, but only after the subcommand surface is
+   stable and the owner approves a deprecation timeline. `rnpsop` is never
+   aliased.
+
+== Migration phases
+
+* **Phase 0 (design):** approve this document and the command names; document
+  the mapping from existing flags to subcommands.
+* **Phase 1 (prototype):** implement the subcommand router over the existing
+  option parser, covering representative message and key commands with tests
+  that verify identical results and exit codes for the legacy and subcommand
+  forms. Legacy parsing remains the default for all existing forms.
+* **Phase 2 (documentation and completion):** update manuals, `rnp --help`,
+  shell completions and examples to prefer subcommands, while keeping the
+  legacy flag reference.
+* **Phase 3 (optional deprecation):** only with an explicit owner decision and
+  a major-version compatibility policy, add deprecation guidance for selected
+  legacy aliases. No removal is implied by this evaluation.
+
+== Risks and open decisions
+
+* Parsing ambiguity between a subcommand name and a positional file argument;
+  the prototype must test files named `key`, `sign`, `verify` and `encrypt`.
+* Man-page and completion generation currently derives from option groups;
+  subcommand help needs a source of truth that does not drift from the flags.
+* `rnpkeys` compatibility packaging and documentation; `rnpsop` is deliberately
+  excluded from the subcommand tree.
+* Open owner decisions: final command names, whether `rnpkeys` is retained
+  indefinitely, the deprecation timeline for any legacy alias, and whether the
+  prototype should be merged before Phase 2.
+
+No production CLI change is proposed by this document.

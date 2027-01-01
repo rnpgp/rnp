@@ -2,6 +2,7 @@
 items:
 - { title: Installation, path: installation/ }
 - { title: Command-line usage, path: cli-usage/ }
+- { title: "CLI subcommand design", path: cli-subcommand-design/ }
 - { title: Key listing, path: key-listing/ }
 - { title: "Keyring hygiene audit", path: keyring-audit/ }
 - { title: "Security and FIPS mode", path: security/ }
