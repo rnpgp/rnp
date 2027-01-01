@@ -6710,6 +6710,7 @@ TEST_F(rnp_tests, test_reprotect_keys)
       load_keys_gpg(ffi, "data/keyrings/1/pubring.gpg", "data/keyrings/1/secring.gpg"));
     assert_rnp_success(rnp_identifier_iterator_create(ffi, &it, "fingerprint"));
     assert_non_null(it);
+    bool cast5_rule_removed = false;
     do {
         ident = NULL;
         assert_rnp_success(rnp_identifier_iterator_next(it, &ident));
@@ -6720,6 +6721,14 @@ TEST_F(rnp_tests, test_reprotect_keys)
         assert_rnp_success(rnp_locate_key(ffi, "fingerprint", ident, &key));
         assert_rnp_success(rnp_key_unprotect(key, "password"));
         if (cast5_enabled()) {
+            if (!cast5_rule_removed) {
+                /* The default profile denies CAST5 for key protection creation. */
+                assert_int_equal(rnp_key_protect(key, "password", "CAST5", NULL, NULL, 65536),
+                                 RNP_ERROR_DEPRECATED_ALGORITHM);
+                assert_rnp_success(rnp_remove_security_rule(
+                  ffi, RNP_FEATURE_SYMM_ALG, "CAST5", 0, RNP_SECURITY_REMOVE_ALL, 0, nullptr));
+                cast5_rule_removed = true;
+            }
             assert_rnp_success(rnp_key_protect(key, "password", "CAST5", NULL, NULL, 65536));
         } else {
             assert_rnp_success(rnp_key_protect(key, "password", "AES128", NULL, NULL, 65536));

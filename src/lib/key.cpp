@@ -159,22 +159,39 @@ check_key_protection_policy(const SecurityProfile &     profile,
                        pgp_s2k_decode_iterations(static_cast<uint8_t>(s2k.iterations)) :
                        s2k.iterations;
     }
-    SecurityVerdict verdict =
+    SecurityVerdict verdict = SecurityVerdict::Allow;
+    auto            merge_verdict = [&verdict](SecurityVerdict v) {
+        if (security_verdict_rank(v) > security_verdict_rank(verdict)) {
+            verdict = v;
+        }
+    };
+    if (protection.symm_alg != PGP_SA_UNKNOWN) {
+        merge_verdict(
+          check_cipher_subject(profile, protection.symm_alg, action, time).verdict);
+    }
+    merge_verdict(
       check_s2k_subject(profile, static_cast<int>(s2k.specifier), iterations, action, time)
-        .verdict;
+        .verdict);
     /* Argon2 and the experimental GNU S2K do not derive the key with a
      * registry hash; hash_alg is unused there (and may be unknown). */
     const bool uses_hash = (s2k.specifier != PGP_S2KS_EXPERIMENTAL) &&
                            (static_cast<unsigned>(s2k.specifier) != S2K_TYPE_ARGON2) &&
                            (s2k.hash_alg != PGP_HASH_UNKNOWN);
     if (uses_hash) {
-        SecurityVerdict hverdict =
+        merge_verdict(
           check_hash_subject(profile, s2k.hash_alg, action, SecurityUsage::S2kKdf, time)
-            .verdict;
-        if (security_verdict_rank(hverdict) > security_verdict_rank(verdict)) {
-            verdict = hverdict;
-        }
+            .verdict);
     }
+#if defined(ENABLE_CRYPTO_REFRESH)
+    if ((s2k.usage == PGP_S2KU_AEAD) && (protection.aead_alg != PGP_AEAD_NONE) &&
+        (protection.aead_alg != PGP_AEAD_UNKNOWN)) {
+        SecuritySubject aead;
+        aead.type = FeatureType::Aead;
+        aead.feature = static_cast<int>(protection.aead_alg);
+        aead.action = action;
+        merge_verdict(profile.check(aead, time).verdict);
+    }
+#endif
     /* Creation refuses warn and deny; consumption accepts warn findings and
      * refuses only deny. */
     const bool refused = (action == SecurityAction::Encrypt) ?
