@@ -730,8 +730,13 @@ TEST_F(rnp_tests, test_security_fips_s2k_skesk)
         rnp_ffi_destroy(ffi);
     };
     decrypt(NULL);
-    decrypt("{\"version\":2,\"rules\":[{\"kind\":\"s2k\",\"type\":\"argon2\","
-            "\"verdict\":\"allow\",\"override\":true}]}");
+    /* The RFC 9580 A.12.1 Argon2 SKESK vector requests m = 2^21 KiB (2 GiB),
+     * which does not fit in a 32-bit address space. The policy-denial path
+     * above is still exercised there; only the success path needs 64-bit. */
+    if (sizeof(size_t) > 4) {
+        decrypt("{\"version\":2,\"rules\":[{\"kind\":\"s2k\",\"type\":\"argon2\","
+                "\"verdict\":\"allow\",\"override\":true}]}");
+    }
 #endif
 }
 
