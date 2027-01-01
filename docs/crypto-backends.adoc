@@ -83,8 +83,8 @@ registry behind this report is the single source of truth for algorithm
 metadata (`src/lib/crypto/alg_registry.cpp`); consistency tests fail the build
 when a compiled-in algorithm is missing from the registry, when a registry
 entry claims an algorithm the build does not support, or when a consumer
-drifts from the registry. The published per-backend capability matrix built on
-top of it is tracked separately (#2645).
+drifts from the registry. The per-backend capability matrix generated from
+the same registry is committed at `docs/algorithm-capability-matrix.md`.
 
 The report also carries the FIPS boundary at the document top level,
 separately from the per-algorithm `fipsProhibited` flag:
