@@ -1577,7 +1577,9 @@ TEST_F(rnp_tests, test_keyring_cache_rejects_insecure_permissions_and_symlinks)
     assert_int_equal(0, stat(cache_path(ring).c_str(), &st));
     assert_int_equal(st.st_mode & (S_IWGRP | S_IWOTH), 0);
 
-    /* A world-writable cache is rejected as well. */
+    /* A world-writable cache is rejected as well. The test deliberately makes the
+     * cache file world-writable to exercise the loader's rejection path. */
+    // codeql[cpp/world-writable-file-creation]
     assert_int_equal(0, chmod(cache_path(ring).c_str(), 0606));
     rnp::KeyStoreCache::reset_stats();
     assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
