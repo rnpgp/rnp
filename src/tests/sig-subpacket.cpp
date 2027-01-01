@@ -81,7 +81,7 @@ expect_roundtrip(const std::vector<uint8_t> &bytes)
 {
     auto parsed = Raw::create(100, true, false);
     ASSERT_NE(parsed, nullptr);
-    ASSERT_TRUE(parsed->parse(bytes.data(), bytes.size()));
+    ASSERT_TRUE(parsed->parse(bytes));
     EXPECT_EQ(parsed->write(), bytes);
 }
 
@@ -116,6 +116,31 @@ build_sig_with_malformed_subpkt(bool malformed_hashed)
     std::vector<uint8_t> out(mem, mem + dst.writeb);
     dst_close(&dst, true);
     return out;
+}
+
+TEST_F(rnp_tests, packet_body_read_bounds)
+{
+    const std::vector<uint8_t> data = {1, 2, 3, 4};
+    pgp_packet_body_t          pkt(data);
+    std::vector<uint8_t>       val;
+    uint32_t                   num = 0;
+
+    pkt.skip(1);
+    /* a wrong length must not change the position, even if adding it wraps around */
+    assert_false(pkt.get(val, 4));
+    assert_false(pkt.get(val, SIZE_MAX));
+    assert_false(pkt.get(num));
+    assert_int_equal(pkt.left(), 3);
+    assert_true(pkt.get(val, 3));
+    assert_true(val == std::vector<uint8_t>({2, 3, 4}));
+    assert_true(pkt.get(val, 0));
+    assert_true(val.empty());
+
+    pkt.skip_back(2);
+    assert_int_equal(pkt.left(), 2);
+    pkt.skip(3);
+    assert_int_equal(pkt.left(), 0);
+    assert_false(pkt.get(val, 1));
 }
 
 TEST_F(rnp_tests, sig_unhashed_malformed_subpacket_skipped)
@@ -245,7 +270,7 @@ TEST_F(rnp_tests, replacement_key_forward_single_target_roundtrip)
     expect_roundtrip(bytes);
 
     auto parsed = Raw::create(100, true, false);
-    ASSERT_TRUE(parsed->parse(bytes.data(), bytes.size()));
+    ASSERT_TRUE(parsed->parse(bytes));
     const auto *rk = dynamic_cast<const ReplacementKey *>(parsed.get());
     ASSERT_NE(rk, nullptr);
     ASSERT_EQ(rk->targets().size(), 1);
@@ -266,7 +291,7 @@ TEST_F(rnp_tests, replacement_key_backward_multiple_targets)
     expect_roundtrip(bytes);
 
     auto parsed = Raw::create(100, true, false);
-    ASSERT_TRUE(parsed->parse(bytes.data(), bytes.size()));
+    ASSERT_TRUE(parsed->parse(bytes));
     const auto *rk = dynamic_cast<const ReplacementKey *>(parsed.get());
     ASSERT_NE(rk, nullptr);
     EXPECT_TRUE(rk->backward_references());
@@ -295,7 +320,7 @@ TEST_F(rnp_tests, replacement_key_forward_multiple_records_malformed)
     /* Forward references MUST carry exactly one target record, so the
      * subpacket is malformed and its records are ignored, but it still
      * parses and round-trips. */
-    ASSERT_TRUE(parsed->parse(bytes.data(), bytes.size()));
+    ASSERT_TRUE(parsed->parse(bytes));
     const auto *rk = dynamic_cast<const ReplacementKey *>(parsed.get());
     ASSERT_NE(rk, nullptr);
     EXPECT_TRUE(rk->malformed());
@@ -319,7 +344,7 @@ TEST_F(rnp_tests, replacement_key_unknown_version_record_preserved)
     expect_roundtrip(bytes);
 
     auto parsed = Raw::create(100, true, false);
-    ASSERT_TRUE(parsed->parse(bytes.data(), bytes.size()));
+    ASSERT_TRUE(parsed->parse(bytes));
     const auto *rk = dynamic_cast<const ReplacementKey *>(parsed.get());
     ASSERT_NE(rk, nullptr);
     ASSERT_EQ(rk->targets().size(), 2);
@@ -340,7 +365,7 @@ TEST_F(rnp_tests, replacement_key_v5_target_record)
     expect_roundtrip(bytes);
 
     auto parsed = Raw::create(100, true, false);
-    ASSERT_TRUE(parsed->parse(bytes.data(), bytes.size()));
+    ASSERT_TRUE(parsed->parse(bytes));
     const auto *rk = dynamic_cast<const ReplacementKey *>(parsed.get());
     ASSERT_NE(rk, nullptr);
     ASSERT_EQ(rk->targets().size(), 1);
@@ -366,7 +391,7 @@ TEST_F(rnp_tests, replacement_key_short_record_is_skipped)
     expect_roundtrip(bytes);
     auto parsed = Raw::create(100, true, false);
     ASSERT_NE(parsed, nullptr);
-    ASSERT_TRUE(parsed->parse(bytes.data(), bytes.size()));
+    ASSERT_TRUE(parsed->parse(bytes));
     const auto *rk = dynamic_cast<const ReplacementKey *>(parsed.get());
     ASSERT_NE(rk, nullptr);
     EXPECT_FALSE(rk->malformed());
@@ -391,7 +416,7 @@ TEST_F(rnp_tests, replacement_key_trailing_octets_ignored)
     expect_roundtrip(bytes);
     auto parsed = Raw::create(100, true, false);
     ASSERT_NE(parsed, nullptr);
-    ASSERT_TRUE(parsed->parse(bytes.data(), bytes.size()));
+    ASSERT_TRUE(parsed->parse(bytes));
     const auto *rk = dynamic_cast<const ReplacementKey *>(parsed.get());
     ASSERT_NE(rk, nullptr);
     EXPECT_FALSE(rk->malformed());
@@ -409,7 +434,7 @@ TEST_F(rnp_tests, replacement_key_overrun_record_malformed)
     expect_roundtrip(bytes);
     auto parsed = Raw::create(100, true, false);
     ASSERT_NE(parsed, nullptr);
-    ASSERT_TRUE(parsed->parse(bytes.data(), bytes.size()));
+    ASSERT_TRUE(parsed->parse(bytes));
     const auto *rk = dynamic_cast<const ReplacementKey *>(parsed.get());
     ASSERT_NE(rk, nullptr);
     EXPECT_TRUE(rk->malformed());
@@ -423,7 +448,7 @@ TEST_F(rnp_tests, replacement_key_zero_records_malformed)
     expect_roundtrip(bytes);
     auto parsed = Raw::create(100, true, false);
     ASSERT_NE(parsed, nullptr);
-    ASSERT_TRUE(parsed->parse(bytes.data(), bytes.size()));
+    ASSERT_TRUE(parsed->parse(bytes));
     const auto *rk = dynamic_cast<const ReplacementKey *>(parsed.get());
     ASSERT_NE(rk, nullptr);
     EXPECT_TRUE(rk->malformed());
@@ -435,7 +460,7 @@ TEST_F(rnp_tests, replacement_key_empty_body_malformed)
     std::vector<uint8_t> bytes;
     auto                 parsed = Raw::create(100, true, false);
     ASSERT_NE(parsed, nullptr);
-    ASSERT_TRUE(parsed->parse(bytes.data(), bytes.size()));
+    ASSERT_TRUE(parsed->parse(bytes));
     const auto *rk = dynamic_cast<const ReplacementKey *>(parsed.get());
     ASSERT_NE(rk, nullptr);
     EXPECT_TRUE(rk->malformed());
@@ -456,7 +481,7 @@ TEST_F(rnp_tests, replacement_key_zero_length_record_ignored)
     expect_roundtrip(bytes);
     auto parsed = Raw::create(100, true, false);
     ASSERT_NE(parsed, nullptr);
-    ASSERT_TRUE(parsed->parse(bytes.data(), bytes.size()));
+    ASSERT_TRUE(parsed->parse(bytes));
     const auto *rk = dynamic_cast<const ReplacementKey *>(parsed.get());
     ASSERT_NE(rk, nullptr);
     EXPECT_FALSE(rk->malformed());
@@ -476,7 +501,7 @@ TEST_F(rnp_tests, replacement_key_unknown_class_bits_preserved)
     const auto bytes = sub.write();
     expect_roundtrip(bytes);
     auto parsed = Raw::create(100, true, false);
-    ASSERT_TRUE(parsed->parse(bytes.data(), bytes.size()));
+    ASSERT_TRUE(parsed->parse(bytes));
     const auto *rk = dynamic_cast<const ReplacementKey *>(parsed.get());
     ASSERT_NE(rk, nullptr);
     EXPECT_EQ(rk->raw_class(), 0xFE);

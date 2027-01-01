@@ -108,7 +108,7 @@ static ReplacementRawPtr
 make_raw_replacement_key(const std::vector<uint8_t> &body)
 {
     auto sub = pgp::pkt::sigsub::Raw::create(100, true, false);
-    if (!sub || !sub->parse(body.data(), body.size())) {
+    if (!sub || !sub->parse(body)) {
         return nullptr;
     }
     return sub;
@@ -339,7 +339,7 @@ TEST_F(rnp_tests, replacement_key_v4_fixed_imprint_kat)
     bytes.insert(bytes.end(), imbin, imbin + sizeof(imbin));
     auto sub = pgp::pkt::sigsub::Raw::create(100, true, false);
     assert_non_null(sub);
-    assert_true(sub->parse(bytes.data(), bytes.size()));
+    assert_true(sub->parse(bytes));
     const auto *rk = dynamic_cast<const ReplacementKey *>(sub.get());
     assert_non_null(rk);
     assert_false(rk->malformed());

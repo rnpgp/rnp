@@ -73,7 +73,7 @@ signature_hash_key(const pgp_key_pkt_t &key, rnp::Hash &hash, pgp_version_t pgpv
             throw rnp::rnp_exception(RNP_ERROR_BAD_FORMAT);
         }
         uint8_t hdr[3] = {0x99, 0x00, 0x00};
-        write_uint16(hdr + 1, key.pub_data.size());
+        write_uint16(&hdr[1], key.pub_data.size());
         hash.add(hdr, 3);
         hash.add(key.pub_data);
         break;
@@ -84,7 +84,7 @@ signature_hash_key(const pgp_key_pkt_t &key, rnp::Hash &hash, pgp_version_t pgpv
             throw rnp::rnp_exception(RNP_ERROR_BAD_FORMAT);
         }
         uint8_t hdr[5] = {0x9A, 0x00, 0x00, 0x00, 0x00};
-        write_uint32(hdr + 1, key.pub_data.size());
+        write_uint32(&hdr[1], key.pub_data.size());
         hash.add(&hdr, 5);
         hash.add(key.pub_data);
         break;
@@ -96,7 +96,7 @@ signature_hash_key(const pgp_key_pkt_t &key, rnp::Hash &hash, pgp_version_t pgpv
             throw rnp::rnp_exception(RNP_ERROR_BAD_FORMAT);
         }
         uint8_t hdr[5] = {0x9b, 0x00, 0x00, 0x00, 0x00};
-        write_uint32(hdr + 1, key.pub_data.size());
+        write_uint32(&hdr[1], key.pub_data.size());
         hash.add(hdr, sizeof(hdr));
         hash.add(key.pub_data);
         break;
@@ -122,7 +122,7 @@ signature_hash_userid(const pgp_userid_pkt_t &uid, rnp::Hash &hash, pgp_version_
         throw rnp::rnp_exception(RNP_ERROR_BAD_PARAMETERS);
     }
     uint8_t hdr[5] = {spec.uid_hash_prefix, 0, 0, 0, 0};
-    write_uint32(hdr + 1, uid.uid.size());
+    write_uint32(&hdr[1], uid.uid.size());
     hash.add(hdr, 5);
     hash.add(uid.uid.data(), uid.uid.size());
 }
@@ -863,66 +863,69 @@ rnp_result_t
 Signature::parse_v2v3(pgp_packet_body_t &pkt)
 {
     /* parse v2/v3-specific fields, not the whole signature */
-    uint8_t buf[16] = {};
-    if (!pkt.get(buf, 16)) {
+    if (pkt.left() < 16) {
         RNP_LOG("cannot get enough bytes");
         return RNP_ERROR_BAD_FORMAT;
     }
     /* length of hashed data, 5 */
-    if (buf[0] != 5) {
+    uint8_t hlen = 0;
+    if (!pkt.get(hlen) || (hlen != 5)) {
         RNP_LOG("wrong length of hashed data");
         return RNP_ERROR_BAD_FORMAT;
     }
     /* hashed data */
-    hashed_data.assign(buf + 1, buf + 6);
+    pkt.get(hashed_data, hlen);
     /* signature type */
-    type_ = (pgp_sig_type_t) buf[1];
+    type_ = (pgp_sig_type_t) hashed_data[0];
     /* creation time */
-    creation_time = read_uint32(&buf[2]);
+    creation_time = read_uint32(&hashed_data[1]);
     /* signer's key id */
     static_assert(std::tuple_size<decltype(signer)>::value == PGP_KEY_ID_SIZE,
                   "v3 signer field size mismatch");
-    memcpy(signer.data(), &buf[6], PGP_KEY_ID_SIZE);
+    pkt.get(signer);
     /* public key algorithm: the persistent symmetric algorithm can only be
      * used in version 6 signatures (Section 7 of the draft), so the wire ID
      * 0 is not mapped on the v2/v3 path */
-    palg = (pgp_pubkey_alg_t) buf[14];
+    uint8_t alg = 0;
+    pkt.get(alg);
+    palg = (pgp_pubkey_alg_t) alg;
     /* hash algorithm */
-    halg = (pgp_hash_alg_t) buf[15];
+    pkt.get(alg);
+    halg = (pgp_hash_alg_t) alg;
     return RNP_SUCCESS;
 }
 
 #define MAX_SUBPACKETS 64
 
 bool
-Signature::parse_subpackets(uint8_t *buf, size_t len, bool hashed, size_t depth)
+Signature::parse_subpackets(pgp_packet_body_t &pkt, bool hashed, size_t depth)
 {
-    bool res = true;
+    bool    res = true;
+    uint8_t len = 0;
 
-    while (len) {
+    while (pkt.get(len)) {
         if (subpkts.size() >= MAX_SUBPACKETS) {
             RNP_LOG("too many signature subpackets");
             return false;
         }
-        if (len < 2) {
-            RNP_LOG("got single byte %" PRIu8, *buf);
+        if (!pkt.left()) {
+            RNP_LOG("got single byte %" PRIu8, len);
             return false;
         }
 
         /* subpacket length */
-        size_t splen = *buf++;
-        len--;
-        if ((splen >= 192) && (splen < 255)) {
-            splen = ((splen - 192) << 8) + *buf++ + 192;
-            len--;
-        } else if (splen == 255) {
-            if (len < 4) {
-                RNP_LOG("got 4-byte len but only %zu bytes in buffer", len);
+        size_t splen = len;
+        if ((len >= 192) && (len < 255)) {
+            uint8_t low = 0;
+            pkt.get(low);
+            splen = ((splen - 192) << 8) + low + 192;
+        } else if (len == 255) {
+            uint32_t len32 = 0;
+            if (!pkt.get(len32)) {
+                RNP_LOG("got 4-byte len but only %zu bytes in buffer", pkt.left());
                 return false;
             }
-            splen = read_uint32(buf);
-            buf += 4;
-            len -= 4;
+            splen = len32;
         }
 
         if (!splen) {
@@ -932,16 +935,18 @@ Signature::parse_subpackets(uint8_t *buf, size_t len, bool hashed, size_t depth)
 
         /* subpacket data */
         bool truncated = false;
-        if (len < splen) {
+        if (pkt.left() < splen) {
             /* Truncated subpacket, as seen in the PGP Global Directory verification key
              * (issue 1474). Clamp it to the remaining bytes, as GnuPG does, instead of
              * failing the whole signature. */
-            RNP_LOG("got subpacket len %zu, while only %zu bytes left", splen, len);
-            splen = len;
+            RNP_LOG("got subpacket len %zu, while only %zu bytes left", splen, pkt.left());
+            splen = pkt.left();
             truncated = true;
         }
 
-        auto subpkt = sigsub::Raw::create(buf, splen, hashed, depth);
+        std::vector<uint8_t> data;
+        pkt.get(data, splen);
+        auto subpkt = sigsub::Raw::create(data, hashed, depth);
         if (!subpkt) {
             /* Do not fail the whole signature if the trailing truncated subpacket cannot
              * be parsed - the data is already damaged, so just stop parsing it. */
@@ -952,16 +957,12 @@ Signature::parse_subpackets(uint8_t *buf, size_t len, bool hashed, size_t depth)
              * damaged in transit, so a malformed one is skipped instead of failing
              * the whole signature (issue #1479). */
             if (!hashed) {
-                len -= splen;
-                buf += splen;
                 continue;
             }
             res = false;
         } else {
             subpkts.items.push_back(std::move(subpkt));
         }
-        len -= splen;
-        buf += splen;
     }
     return res;
 }
@@ -1050,12 +1051,12 @@ Signature::parse_v4up(pgp_packet_body_t &pkt, size_t depth)
     /* hashed subpackets length */
 
     size_t splen = 0;
-    auto   hash_begin = pkt.cur();
+    size_t left = pkt.left();
     if (!get_subpkt_len(pkt, splen)) {
         RNP_LOG("cannot get hashed len");
         return RNP_ERROR_BAD_FORMAT;
     }
-    size_t splen_size = pkt.cur() - hash_begin;
+    size_t splen_size = left - pkt.left();
     /* hashed subpackets length + splen_size bytes of length of unhashed subpackets. v6 splen
      * is 32-bit, so do not add it to anything: the sum may wrap with a 32-bit size_t. */
     if ((splen > pkt.left()) || (pkt.left() - splen < splen_size)) {
@@ -1063,18 +1064,20 @@ Signature::parse_v4up(pgp_packet_body_t &pkt, size_t depth)
         return RNP_ERROR_BAD_FORMAT;
     }
     /* building hashed data */
-    size_t hlen = 4 + splen + splen_size;
-    hashed_data.resize(hlen);
-    hashed_data[0] = version;
     static_assert(sizeof(buf) == 3, "Wrong signature header size.");
     pkt.skip_back(3 + splen_size);
 
-    if (!pkt.get(hashed_data.data() + 1, hlen - 1)) {
+    std::vector<uint8_t> data;
+    if (!pkt.get(data, 3 + splen_size + splen)) {
         RNP_LOG("cannot get hashed subpackets data");
         return RNP_ERROR_BAD_FORMAT;
     }
+    hashed_data = {static_cast<uint8_t>(version)};
+    hashed_data.insert(hashed_data.end(), data.begin(), data.end());
     /* parsing hashed subpackets */
-    if (!parse_subpackets(hashed_data.data() + 4 + splen_size, splen, true, depth)) {
+    pgp_packet_body_t hashed(data);
+    hashed.skip(3 + splen_size);
+    if (!parse_subpackets(hashed, true, depth)) {
         RNP_LOG("failed to parse hashed subpackets");
         return RNP_ERROR_BAD_FORMAT;
     }
@@ -1084,15 +1087,15 @@ Signature::parse_v4up(pgp_packet_body_t &pkt, size_t depth)
         RNP_LOG("cannot get unhashed len");
         return RNP_ERROR_BAD_FORMAT;
     }
-    if (pkt.left() < splen) {
+    if (!pkt.get(data, splen)) {
         RNP_LOG("not enough data for unhashed subpackets");
         return RNP_ERROR_BAD_FORMAT;
     }
-    if (!parse_subpackets(pkt.cur(), splen, false, depth)) {
+    pgp_packet_body_t unhashed(data);
+    if (!parse_subpackets(unhashed, false, depth)) {
         RNP_LOG("failed to parse unhashed subpackets");
         return RNP_ERROR_BAD_FORMAT;
     }
-    pkt.skip(splen);
     return RNP_SUCCESS;
 }
 
@@ -1324,7 +1327,7 @@ Signature::write_material(const SigMaterial &material)
     invalidate_raw();
     pgp_packet_body_t pktbody(PGP_PKT_SIGNATURE);
     material.write(pktbody);
-    material_buf.assign(pktbody.data(), pktbody.data() + pktbody.size());
+    pktbody.get(material_buf, pktbody.left());
 }
 
 void
@@ -1351,7 +1354,7 @@ Signature::fill_hashed_data()
         hbody.add_byte(halg);
         hbody.add_subpackets(*this, true);
     }
-    hashed_data.assign(hbody.data(), hbody.data() + hbody.size());
+    hbody.get(hashed_data, hbody.left());
 }
 
 #if defined(ENABLE_CRYPTO_REFRESH)

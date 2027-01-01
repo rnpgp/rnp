@@ -1349,7 +1349,7 @@ read_signature(Reader &r)
         raw.reserve(data.size() + 1);
         raw.push_back((uint8_t)((critical ? 0x80 : 0) | raw_type));
         raw.insert(raw.end(), data.begin(), data.end());
-        auto sub = pgp::pkt::sigsub::Raw::create(raw.data(), raw.size(), hashed != 0, 0);
+        auto sub = pgp::pkt::sigsub::Raw::create(raw, hashed != 0);
         if (!sub) {
             RNP_LOG("keyring cache: failed to parse signature subpacket %u", raw_type);
             return nullptr;

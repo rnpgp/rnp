@@ -35,6 +35,8 @@
 #include "fingerprint.hpp"
 #include "types.h"
 
+struct pgp_packet_body_t;
+
 /**
  * @brief Signature subpacket classes.
  */
@@ -118,7 +120,7 @@ class Raw {
 
     virtual void write_data(){};
     virtual bool check_size(size_t size) const noexcept;
-    virtual bool parse_data(const uint8_t *data, size_t size);
+    virtual bool parse_data(pgp_packet_body_t &pkt);
 
   public:
     Raw(uint8_t rawtype, bool hashed, bool critical);
@@ -163,13 +165,13 @@ class Raw {
 
     virtual const std::vector<uint8_t> &write();
 
-    virtual bool parse(const uint8_t *data, size_t size, size_t depth = 0);
+    virtual bool parse(const std::vector<uint8_t> &data, size_t depth = 0);
 
     static RawPtr create(uint8_t type, bool hashed = true, bool critical = false);
 
     static RawPtr create(Type type, bool hashed = true, bool critical = false);
 
-    static RawPtr create(const uint8_t *data, size_t size, bool hashed, size_t depth = 0);
+    static RawPtr create(const std::vector<uint8_t> &data, bool hashed, size_t depth = 0);
 
     virtual RawPtr clone() const;
 };
@@ -182,7 +184,7 @@ class Time : public Raw {
   protected:
     void write_data() override;
     bool check_size(size_t size) const noexcept override;
-    bool parse_data(const uint8_t *data, size_t size) override;
+    bool parse_data(pgp_packet_body_t &pkt) override;
 
   public:
     Time(Type type, bool hashed, bool critical) : Raw(type, hashed, critical), time_(0)
@@ -245,7 +247,7 @@ class Bool : public Raw {
 
     void write_data() override;
     bool check_size(size_t size) const noexcept override;
-    bool parse_data(const uint8_t *data, size_t size) override;
+    bool parse_data(pgp_packet_body_t &pkt) override;
 
   public:
     Bool(Type type, bool hashed, bool critical) : Raw(type, hashed, critical), value_(false)
@@ -289,7 +291,7 @@ class Trust : public Raw {
   protected:
     void write_data() override;
     bool check_size(size_t size) const noexcept override;
-    bool parse_data(const uint8_t *data, size_t size) override;
+    bool parse_data(pgp_packet_body_t &pkt) override;
 
   public:
     Trust(bool hashed = true, bool critical = false)
@@ -333,7 +335,7 @@ class String : public Raw {
 
   protected:
     void write_data() override;
-    bool parse_data(const uint8_t *data, size_t size) override;
+    bool parse_data(pgp_packet_body_t &pkt) override;
 
   public:
     String(Type type, bool hashed, bool critical) : Raw(type, hashed, critical)
@@ -392,7 +394,7 @@ class Preferred : public Raw {
   protected:
     void write_data() override;
     bool check_size(size_t size) const noexcept override;
-    bool parse_data(const uint8_t *data, size_t size) override;
+    bool parse_data(pgp_packet_body_t &pkt) override;
 
   public:
     Preferred(Type type, bool hashed, bool critical) : Raw(type, hashed, critical){};
@@ -473,7 +475,7 @@ class RevocationKey : public Raw {
   protected:
     void write_data() override;
     bool check_size(size_t size) const noexcept override;
-    bool parse_data(const uint8_t *data, size_t size) override;
+    bool parse_data(pgp_packet_body_t &pkt) override;
 
   public:
     RevocationKey(bool hashed = true, bool critical = false)
@@ -530,7 +532,7 @@ class IssuerKeyID : public Raw {
   protected:
     void write_data() override;
     bool check_size(size_t size) const noexcept override;
-    bool parse_data(const uint8_t *data, size_t size) override;
+    bool parse_data(pgp_packet_body_t &pkt) override;
 
   public:
     IssuerKeyID(bool hashed = true, bool critical = false)
@@ -565,7 +567,7 @@ class NotationData : public Raw {
   protected:
     void write_data() override;
     bool check_size(size_t size) const noexcept override;
-    bool parse_data(const uint8_t *data, size_t size) override;
+    bool parse_data(pgp_packet_body_t &pkt) override;
 
   public:
     NotationData(bool hashed = true, bool critical = false)
@@ -607,7 +609,7 @@ class Flags : public Raw {
 
     void write_data() override;
     bool check_size(size_t size) const noexcept override;
-    bool parse_data(const uint8_t *data, size_t size) override;
+    bool parse_data(pgp_packet_body_t &pkt) override;
 
   public:
     Flags(Type type, bool hashed = true, bool critical = false)
@@ -726,7 +728,7 @@ class KeyFlags : public Flags {
 
   protected:
     void write_data() override;
-    bool parse_data(const uint8_t *data, size_t size) override;
+    bool parse_data(pgp_packet_body_t &pkt) override;
 
   public:
     KeyFlags(bool hashed = true, bool critical = false)
@@ -783,7 +785,7 @@ class RevocationReason : public Raw {
   protected:
     void write_data() override;
     bool check_size(size_t size) const noexcept override;
-    bool parse_data(const uint8_t *data, size_t size) override;
+    bool parse_data(pgp_packet_body_t &pkt) override;
 
   public:
     RevocationReason(bool hashed = true, bool critical = false)
@@ -852,7 +854,7 @@ class EmbeddedSignature : public Raw {
   protected:
     void write_data() override;
     bool check_size(size_t size) const noexcept override;
-    bool parse_data(const uint8_t *data, size_t size) override;
+    bool parse_data(pgp_packet_body_t &pkt) override;
 
   public:
     EmbeddedSignature(const EmbeddedSignature &src);
@@ -876,7 +878,7 @@ class IssuerFingerprint : public Raw {
   protected:
     void write_data() override;
     bool check_size(size_t size) const noexcept override;
-    bool parse_data(const uint8_t *data, size_t size) override;
+    bool parse_data(pgp_packet_body_t &pkt) override;
 
   public:
     IssuerFingerprint(bool hashed = true, bool critical = false)
@@ -923,7 +925,7 @@ class IntendedRecipientFingerprint : public Raw {
   protected:
     void write_data() override;
     bool check_size(size_t size) const noexcept override;
-    bool parse_data(const uint8_t *data, size_t size) override;
+    bool parse_data(pgp_packet_body_t &pkt) override;
 
   public:
     IntendedRecipientFingerprint(bool hashed = true, bool critical = false)
@@ -1031,7 +1033,7 @@ class ReplacementKey : public Raw {
 
   protected:
     void write_data() override;
-    bool parse_data(const uint8_t *data, size_t size) override;
+    bool parse_data(pgp_packet_body_t &pkt) override;
 
   public:
     ReplacementKey(bool hashed = true, bool critical = false)
