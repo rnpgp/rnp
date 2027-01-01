@@ -11122,8 +11122,8 @@ try {
     if (key->is_on_token() || key->has_tpm()) {
         return RNP_ERROR_KEY_ON_TOKEN;
     }
-    pgp_key_pkt_t *   decrypted_key = NULL;
-    WipingString      pass(password);
+    pgp_key_pkt_t *decrypted_key = NULL;
+    WipingString   pass(password);
     if (key->encrypted()) {
         if (rnp_result_t policy = key->check_protection_policy(handle->ffi->context,
                                                                rnp::SecurityAction::Decrypt)) {
@@ -11271,8 +11271,8 @@ try {
     if (key->is_on_token() || key->has_tpm()) {
         return RNP_ERROR_KEY_ON_TOKEN;
     }
-    pgp_key_pkt_t *   decrypted_key = NULL;
-    WipingString      pass(password);
+    pgp_key_pkt_t *decrypted_key = NULL;
+    WipingString   pass(password);
     if (key->encrypted()) {
         if (rnp_result_t policy = key->check_protection_policy(handle->ffi->context,
                                                                rnp::SecurityAction::Decrypt)) {

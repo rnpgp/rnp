@@ -366,8 +366,8 @@ parse_share_header(const std::string &doc, parsed_share &out)
         if (sep == std::string::npos) {
             return RNP_ERROR_BAD_FORMAT;
         }
-        std::string key = line.substr(0, sep);
-        std::string val = line.substr(sep + 2);
+        std::string  key = line.substr(0, sep);
+        std::string  val = line.substr(sep + 2);
         WipingString val_wiper{val};
         if (key == "Version") {
             if (have_version || !parse_uint(val, version)) {
