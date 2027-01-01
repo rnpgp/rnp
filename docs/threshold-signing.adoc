@@ -1,0 +1,135 @@
+= Threshold signing and long-term key custody
+
+:toc:
+
+== Scope and current state
+
+RNP already supports two mechanisms related to custody of signing keys:
+
+* *M-of-N passphrase splitting* (`link:passphrase-splitting.adoc[M-of-N
+  passphrase splitting]`, `rnpkeys --split-passphrase`) splits a key's unlock
+secret into shares. Unlocking with `M` shares reconstructs the passphrase in
+process memory; signing still happens with one reconstructed key, and the key
+material exists in usable form for the duration of the operation.
+* *External signer callbacks* (`rnp_ffi_set_external_signer()` and
+  `rnp_key_set_external()`, documented in
+  `link:hardware-tokens.adoc[Hardware tokens]` and `include/rnp/rnp.h`) let an
+  application delegate signing to an external key store or service while RNP
+  builds the OpenPGP packet structure and verifies the result as an ordinary
+  OpenPGP signature.
+
+This document assesses threshold signing, in which no single participant and
+no single process can produce a valid signature without `M` of `N`
+participants, as a possible 2027 custody feature. It proposes no production
+changes; a prototype would require an owner decision on use case and scheme
+scope.
+
+== Constraints imposed by OpenPGP
+
+An OpenPGP signature packet is produced by one signing key and verified
+against that key's public key. OpenPGP has no standard representation for a
+signature that requires several independent key shares, and no assigned
+algorithm identifier for a threshold signature scheme. Existing deployments
+use one of two general patterns instead:
+
+* *One key, external signer*: the private key is never assembled in the
+  client; a signing service or hardware-backed custody system holds shares or
+  protected key material and returns a standard signature. This is compatible
+  with every OpenPGP verifier because the wire format does not change.
+* *Multiple independent keys*: each custodian has a separate OpenPGP key and a
+  document carries one signature per custodian. This needs no sharing of key
+  material and is fully interoperable, but it is a multi-signature approval
+  policy rather than threshold signing of a single key, and verification
+  policy must require the expected set of signers.
+
+A native threshold algorithm inside librnp would require an OpenPGP
+specification and algorithm identifier, backend support in the cryptographic
+libraries, and an update to the security profile and capability registry. It
+would also create a new key type that existing verifiers cannot check.
+
+== Options considered
+
+[cols="1,3,3",options="header"]
+|===
+| Option | Fit with RNP | Main costs and risks
+
+| External signer callback
+| Works today: `rnp_op_sign`/`rnp_op_sign_detached` call the registered
+external signer; the application can authenticate to a threshold service
+over a local socket, HSM or network API. Key deletion/revocation and policy
+checks remain in RNP.
+| Trust in the signing service and its share storage; availability during
+signing; remote authentication and replay protection; the service must
+enforce its own approval quorum and audit policy.
+
+| M-of-N OpenPGP keys with multi-signature policy
+| Works with current signature verification and policy/receipt support;
+custodians retain independent keys and lifecycles.
+| Does not protect a single existing key; verifiers must require the right
+signer set; more certificates and signatures to manage; no shared-secret
+recovery.
+
+| Native threshold signing in librnp
+| Attractive for single-key transparency, but not interoperable until an
+OpenPGP standard and identifiers exist; requires new cryptographic backend
+code and test vectors.
+| Standards dependency, large security-review surface, algorithm registry,
+CBOM and policy updates, and risk of non-standard keys that other
+implementations cannot use.
+
+| M-of-N passphrase splitting (existing)
+| Protects the unlock secret for one key and works with existing OpenPGP
+keys.
+| Reconstructs the complete passphrase during signing; a compromised signing
+process can capture it; does not provide share-based signature production.
+|===
+
+== Security model and requirements
+
+A threshold custody design must protect against a compromised client, a
+single compromised custodian, and a malicious signing request. At minimum:
+
+* *Quorum enforcement*: fewer than `M` shares must not reveal key material or
+  produce a signature; any `M` participants must be able to sign if the
+  protocol is available.
+* *Authenticated protocol*: each participant and the client must authenticate
+  to the signing coordinator; requests must carry the document hash or
+  well-defined message, purpose, key identifier and policy context, and must
+  bind to a single signing session to prevent replay or cross-protocol use.
+* *Share protection*: shares must be protected at rest and in use (hardware
+  store, sealed storage or a dedicated custody process), with authenticated
+  backup and recovery. Compromise recovery requires resharing or key rotation
+  with an explicit revocation plan.
+* *Fail-closed behaviour*: aborted or timed-out sessions must not leave
+  partial signatures, reusable nonces or unlocked key material behind.
+* *Auditing*: every signing attempt should produce a signed operation receipt
+  (see `link:receipts.adoc[Operation receipts]`) with the key, document hash,
+  policy decision and participating identities, without recording secrets.
+* *Compatibility and limits*: the scheme must produce ordinary OpenPGP
+  signatures accepted by unmodified implementations, and must state the
+  supported algorithms, key formats, and what happens if a custodian is
+  unavailable or a share is lost.
+
+== Recommendation
+
+For 2027, integrate threshold custody through the existing *external signer
+callback* rather than introducing a new OpenPGP key type or non-standard
+algorithm identifier:
+
+1. Document and test an external-signer integration pattern for signing and
+   for key custody, including authentication, request binding, signed
+   operation receipts and failure handling. This keeps signatures
+   interoperable and uses the existing registry, policy and receipt layers.
+2. For single-key custody where no threshold service is available, keep
+   M-of-N passphrase splitting as the documented mechanism and state clearly
+   that it reconstructs the passphrase in the signing process.
+3. Monitor OpenPGP standardization and cryptographic-library support for
+   threshold signature algorithms. A native implementation should begin only
+   after an owner-approved scheme and algorithm identifier exist, with test
+   vectors and a security review comparable to the post-quantum composites.
+
+No production code or algorithm identifier changes are proposed by this
+assessment. The open decisions are the target use case (release signing,
+certificate authority signing, or user message signing), the scheme family if
+a native implementation is ever pursued, and which external-custody
+integrations receive reference examples.

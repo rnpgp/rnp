@@ -6,6 +6,7 @@ items:
 - { title: "Keyring hygiene audit", path: keyring-audit/ }
 - { title: "Security and FIPS mode", path: security/ }
 - { title: "M-of-N passphrase splitting", path: passphrase-splitting/ }
+- { title: "Threshold signing and key custody", path: threshold-signing/ }
 - { title: C API usage, path: c-usage/ }
 - { title: "Operation receipts", path: receipts/ }
 - { title: "Hardware tokens", path: hardware-tokens/ }
