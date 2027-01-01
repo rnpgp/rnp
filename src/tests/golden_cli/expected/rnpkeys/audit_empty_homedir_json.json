@@ -1,0 +1,22 @@
+{
+  "exit": 0,
+  "stdout": [
+    "{",
+    "  \"schema_version\": 1,",
+    "  \"keys\": [],",
+    "  \"summary\": {",
+    "    \"keys\": 0,",
+    "    \"findings\": 0,",
+    "    \"warnings\": 0,",
+    "    \"failures\": 0,",
+    "    \"severity\": \"clean\"",
+    "  }",
+    "}",
+    ""
+  ],
+  "stderr": [
+    "Keyring directory '<HOME>' is empty.",
+    "Use \"rnpkeys\" command to generate a new key or import existing keys from the file or GnuPG keyrings.",
+    ""
+  ]
+}

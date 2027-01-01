@@ -312,5 +312,10 @@
       "policy.json": "{\"version\":2,\"rules\":[{\"type\":\"hash\",\"algorithm\":\"SHA1\",\"action\":\"verify-data\",\"created_before\":1547856000,\"verdict\":\"warn\"}]}\n"
     },
     "argv": ["--policy-file", "policy.json", "--explain-policy", "--operation", "verify", "--algorithm", "SHA1", "--subject-created", "1500000000", "--current-time", "1800000000"]
+  },
+  {
+    "name": "explain_policy_profile_pq_only",
+    "description": "The pq-only named profile disables classical public-key algorithms",
+    "argv": ["--security-profile", "pq-only", "--explain-policy", "--operation", "encrypt", "--algorithm", "RSA", "--key-bits", "2048", "--current-time", "1800000000"]
   }
 ]

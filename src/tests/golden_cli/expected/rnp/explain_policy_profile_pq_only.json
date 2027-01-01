@@ -1,0 +1,18 @@
+{
+  "exit": 0,
+  "stdout": [
+    "operation: encrypt",
+    "time: 1800000000",
+    "subject: public-key RSA bits=2048 strength=112",
+    "algorithm: RSA",
+    "type: public-key",
+    "decision: rejected",
+    "verdict: deny",
+    "level: prohibited",
+    "rule: public-key RSA action=any verdict=deny level=prohibited from=0 override=no",
+    "origin: environment",
+    "source: --security-profile",
+    ""
+  ],
+  "stderr": []
+}
