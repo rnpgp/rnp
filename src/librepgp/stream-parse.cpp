@@ -4941,7 +4941,7 @@ finish:
     free(readbuf);
     /* A resource limit recorded while validating keys or signatures takes
      * precedence over the generic error produced by the interrupted operation. */
-    if (handler && handler->ctx && handler->ctx->resource_error) {
+    if (handler->ctx && handler->ctx->resource_error) {
         res = handler->ctx->resource_error;
     }
     return res;
