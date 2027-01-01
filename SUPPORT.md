@@ -22,6 +22,8 @@ Do not open a public GitHub issue for security vulnerabilities. Report suspected
 - Email the `rnpgp/rnp` maintainers at `security@rnpgp.org`.
 - Submit a report through the Ribose Security Feedback form at <https://www.ribose.com/security/feedback>.
 
+The advisory portal at <https://www.rnpgp.org/advisories/> publishes CSAF 2.0 advisories with affected, not-affected and fixed version ranges at <https://www.rnpgp.org/security/csaf/index.json>, OpenVEX statements at <https://www.rnpgp.org/security/vex/rnp.json>, and RFC 9116 security contact metadata at <https://www.rnpgp.org/.well-known/security.txt>.
+
 Ribose operates as a CVE Numbering Authority (CNA) and publishes security advisories and machine-readable vulnerability feeds at <https://cve.ribose.com>. The authoritative per-package vulnerability feeds for `rnpgp/rnp` (`pkg:github/rnpgp/rnp`) are published at:
 
 - The OSV feed for `rnpgp/rnp` is published at <https://cve.ribose.com/feeds/osv/rnp.json>.
