@@ -1,0 +1,106 @@
+= Keyring metadata for account scoping, sync and attestations
+
+:toc:
+
+== Scope and current state
+
+An RNP keyring is an OpenPGP key store: transferable public keys, secret
+keys and their packets. RNP supports standard keyring formats and additional
+provider-backed and cached keyring modes; operations export, import, merge,
+validate and sign raw OpenPGP key material. Applications that need to associate
+keys with accounts, synchronisation state, policy overrides or attestations
+currently keep that information in their own tables or files beside the
+keyring.
+
+This document records requirements and a recommendation for an optional
+richer metadata model. No format or API implementation is proposed without
+owner approval.
+
+== Requirements
+
+Any metadata model must:
+
+* **Preserve OpenPGP interoperability.** Exported public and secret keys must
+  remain bit-identical to the standard packets; fingerprints, signatures,
+  certifications and key material must not change, and external tools must
+  still read the keyring.
+* **Keep account and sync state out of exported keys.** Account names, remote
+  identifiers, last-seen times, attestations and policy overrides are local
+  application data and must never be uploaded, exported or synchronised as
+  part of a public key.
+* **Be optional and backwards compatible.** Existing keyrings without metadata
+  must keep working unchanged; a missing or corrupt metadata file must not
+  silently discard or change key material.
+* **Address keys by fingerprint.** A metadata record belongs to a primary key
+  fingerprint (40 or 64 hex characters) so v4, v6 and post-quantum keys use the
+  same model; subkey and User ID references are stable within the key.
+* **Support validation and versioning.** The schema must be versioned, reject
+  malformed or unknown-version input explicitly, preserve unknown fields only
+  when a forward-compatible option is chosen, and be covered by round-trip and
+  negative tests.
+* **Be safe to update concurrently.** Metadata updates must be atomic and
+  never partially written; a process crash must leave either the previous or
+  the new state, and key material writes must not be interleaved with metadata
+  updates.
+* **Be explicitly private.** The store is local; logging, error messages and
+  backups must treat metadata as potentially sensitive application data.
+
+== Options
+
+[cols="1,3,3",options="header"]
+|===
+| Option | Advantages | Problems
+
+| Extend the keyring file format with custom packets or headers
+| One file to move; metadata travels with the keyring.
+| Alters the OpenPGP keyring stream, risks breaking external tools and
+append-only/byte-exact imports, and leaks local account or sync data on key
+export. Rejected.
+
+| Sidecar metadata file beside the keyring
+| Keeps OpenPGP files untouched; one file per keyring; easy to back up,
+version, validate and migrate; leaves export/import paths unchanged.
+| Requires an explicit path or discovery convention and atomic write rules;
+operators must back up the sidecar together with the keyring.
+
+| Application-owned metadata with RNP callbacks
+| Maximum flexibility for existing databases and multi-tenant services; RNP
+stays stateless.
+| Each integration reimplements validation and consistency; no shared schema
+or tooling, and metadata cannot be inspected or migrated uniformly.
+
+| Extend the in-memory key handle with opaque application pointers only
+| Simple for embedding applications.
+| Does not persist or synchronise anything and is lost on reload.
+|===
+
+== Recommendation
+
+Adopt an optional *sidecar metadata file* next to a keyring (for example,
+`<keyring>.metadata.json`), with a versioned JSON schema keyed by primary key
+fingerprint. Keep it out of OpenPGP exports and out of the standard keyring
+file. The model should cover:
+
+* account or tenant identifiers scoped by the application;
+* synchronisation state such as remote source, revision token and last
+  successful sync time;
+* local policy overrides that reference the existing policy engine rather
+  than duplicating its rules;
+* attestation references (receipt identifiers, verification results or
+  external attestation documents) without embedding secrets;
+* free-form application tags only if explicitly namespaced.
+
+The sidecar should be written atomically (temporary file plus rename), be
+validated completely before replacement, and be preserved by backup/restore
+tooling alongside the keyring. It must not change `rnpgx` packet handling,
+fingerprint calculation, key export or signature verification; any later
+implementation should add tests proving that standard keyrings remain
+byte-identical with and without the sidecar and that malformed sidecars fail
+closed.
+
+== Open decisions
+
+Whether to proceed with this model, the exact sidecar filename/discovery rule,
+and whether RNP should provide parsing/writing helpers or only document the
+schema are owner decisions. Until then, applications can keep metadata in
+their own storage while using RNP's standard keyring formats and exports.
