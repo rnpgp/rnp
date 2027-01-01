@@ -1,6 +1,28 @@
 = Security and FIPS mode
 :toc:
 
+== Vulnerability reporting and advisory feeds
+
+Report suspected vulnerabilities privately through GitHub vulnerability
+reporting, email to `security@rnpgp.org`, or the Ribose security feedback
+form, as described in link:../SECURITY.md[`SECURITY.md`]. Do not open a public
+issue for a security vulnerability.
+
+The advisory portal publishes each advisory in machine-readable form:
+
+* CSAF 2.0 advisories with affected, not-affected and fixed version ranges:
+  https://www.rnpgp.org/security/csaf/index.json[CSAF index^] and
+  https://www.rnpgp.org/.well-known/csaf/provider-metadata.json[provider metadata^].
+* OpenVEX statements: https://www.rnpgp.org/security/vex/rnp.json[aggregate feed^]
+  and per-CVE documents under https://www.rnpgp.org/security/vex/[`/security/vex/`^].
+* RFC 9116 security contact metadata:
+  https://www.rnpgp.org/.well-known/security.txt[`security.txt`^].
+
+The CNA also publishes OSV, GHSA, CSAF 2.0 and OpenVEX feeds at
+https://cve.ribose.com[cve.ribose.com^]. The advisory portal validates the
+generated CSAF, OpenVEX and `security.txt` documents during builds, in tests,
+and against the deployed endpoints after publication.
+
 == Security profiles
 
 The built-in security profiles are defined from one shared rule set

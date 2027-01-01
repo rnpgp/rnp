@@ -13,6 +13,12 @@ A report may also be submitted through the Ribose Security Feedback form at <htt
 
 ## Advisories and vulnerability feeds
 
+The RNP advisory portal at <https://www.rnpgp.org/advisories/> publishes each advisory together with machine-readable documents and an RFC 9116 `security.txt` file:
+
+- CSAF 2.0 advisories, including affected, not-affected and fixed version ranges: <https://www.rnpgp.org/security/csaf/index.json> (provider metadata at <https://www.rnpgp.org/.well-known/csaf/provider-metadata.json>).
+- OpenVEX statements: <https://www.rnpgp.org/security/vex/rnp.json>, with one document per CVE under <https://www.rnpgp.org/security/vex/>.
+- Security contact metadata: <https://www.rnpgp.org/.well-known/security.txt>.
+
 Ribose operates as a CVE Numbering Authority (CNA) and publishes security advisories at <https://cve.ribose.com>. The authoritative machine-readable vulnerability feeds for `rnpgp/rnp` (package `pkg:github/rnpgp/rnp`) are published at the following addresses.
 
 - The OSV feed is published at <https://cve.ribose.com/feeds/osv/rnp.json>.
