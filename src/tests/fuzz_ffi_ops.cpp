@@ -73,6 +73,9 @@ TEST_F(rnp_tests, test_fuzz_ffi_ops)
         run_ffi_ops(with_op(3, payload));
     }
 
+    /* iterative base64 import + rnp_guess_contents */
+    run_ffi_ops(with_op(4, file_to_vec("data/keyrings/1/pubring.gpg")));
+
     /* degenerate inputs */
     const uint8_t tiny[] = {0x02};
     assert_int_equal(ffi_ops_LLVMFuzzerTestOneInput(tiny, 1), 0);

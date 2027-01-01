@@ -928,7 +928,7 @@ encrypted_add_password_v5(pgp_dest_encrypted_param_t &     param,
 {
 #if !defined(ENABLE_AEAD)
     RNP_LOG("AEAD support is not enabled.");
-    return RNP_ERROR_NOT_IMPLEMENTED;
+    return false;
 #else
     /* AEAD-encrypted v5 packet */
     if ((param.ctx.aalg != PGP_AEAD_EAX) && (param.ctx.aalg != PGP_AEAD_OCB)
@@ -957,7 +957,8 @@ encrypted_add_password_v5(pgp_dest_encrypted_param_t &     param,
 
     /* set additional data */
     if (!encrypted_sesk_set_ad(kcrypt, skey)) {
-        return false; // LCOV_EXCL_LINE
+        pgp_cipher_aead_destroy(&kcrypt); // LCOV_EXCL_LINE
+        return false;                     // LCOV_EXCL_LINE
     }
 
     /* calculate nonce */
@@ -984,7 +985,7 @@ encrypted_add_password_v6(pgp_dest_encrypted_param_t &     param,
 {
 #if !defined(ENABLE_AEAD)
     RNP_LOG("AEAD support is not enabled.");
-    return RNP_ERROR_NOT_IMPLEMENTED;
+    return false;
 #else
     if ((param.ctx.aalg != PGP_AEAD_EAX) && (param.ctx.aalg != PGP_AEAD_OCB)
 #if defined(ENABLE_AEAD_GCM)
@@ -1033,7 +1034,8 @@ encrypted_add_password_v6(pgp_dest_encrypted_param_t &     param,
 
     /* set additional data */
     if (!encrypted_sesk_set_ad(kcrypt, skey)) {
-        return false; // LCOV_EXCL_LINE
+        pgp_cipher_aead_destroy(&kcrypt); // LCOV_EXCL_LINE
+        return false;                     // LCOV_EXCL_LINE
     }
 
     /* calculate nonce */

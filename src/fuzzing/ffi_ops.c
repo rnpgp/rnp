@@ -134,6 +134,29 @@ ffi_ops_decrypt(rnp_ffi_t ffi, const uint8_t *data, size_t size)
     ffi_ops_verify(ffi, data + 1 + pwdlen, size - 1 - pwdlen);
 }
 
+static void
+ffi_ops_import_keys_base64(rnp_ffi_t ffi, const uint8_t *data, size_t size)
+{
+    rnp_input_t input = NULL;
+    if (rnp_input_from_memory(&input, data, size, false)) {
+        return;
+    }
+    uint32_t flags = RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SECRET_KEYS |
+                     RNP_LOAD_SAVE_SINGLE | RNP_LOAD_SAVE_BASE64;
+    for (int i = 0; i < 4; i++) {
+        char *       results = NULL;
+        rnp_result_t ret = rnp_import_keys(ffi, input, flags, &results);
+        rnp_buffer_destroy(results);
+        if (ret) {
+            break;
+        }
+        char *contents = NULL;
+        (void) rnp_guess_contents(input, &contents);
+        rnp_buffer_destroy(contents);
+    }
+    rnp_input_destroy(input);
+}
+
 #ifdef RNP_RUN_TESTS
 int ffi_ops_LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 int
@@ -155,7 +178,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     const uint8_t *payload = data + 1;
     size_t         payload_size = size - 1;
 
-    switch (data[0] % 4) {
+    switch (data[0] % 5) {
     case 0:
         /* key import (strict + permissive) */
         ffi_ops_import_keys(ffi, payload, payload_size);
@@ -168,10 +191,14 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         /* decryption with a fuzzed password */
         ffi_ops_decrypt(ffi, payload, payload_size);
         break;
-    default:
+    case 3:
         /* op sequence: import keys, then verify a message over the same key store */
         ffi_ops_import_keys(ffi, payload, payload_size);
         ffi_ops_verify(ffi, payload, payload_size);
+        break;
+    default:
+        /* iterative base64 import interleaved with rnp_guess_contents */
+        ffi_ops_import_keys_base64(ffi, payload, payload_size);
         break;
     }
 

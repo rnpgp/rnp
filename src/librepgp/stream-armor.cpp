@@ -1026,10 +1026,7 @@ armored_src_read(pgp_source_t *src, void *buf, size_t len, size_t *readres)
         if (param->restlen - param->restpos >= len) {
             memcpy(bufptr, &param->rest[param->restpos], len);
             param->restpos += len;
-            try {
-                param->crc_ctx->add(bufptr, len);
-            } catch (const std::exception &e) {
-                RNP_LOG("%s", e.what());
+            if (!param->eofb64 && !armored_update_crc(param, bufptr, len)) {
                 return false;
             }
             *readres = len;
@@ -1118,7 +1115,6 @@ armored_src_read(pgp_source_t *src, void *buf, size_t len, size_t *readres)
             param->readsrc->skip(read);
             /* check for eof for base64-encoded data without headers */
             if (param->noheaders && param->readsrc->eof()) {
-                param->readsrc->skip(read);
                 param->eofb64 = true;
             } else {
                 continue;

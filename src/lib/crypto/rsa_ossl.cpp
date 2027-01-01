@@ -185,10 +185,13 @@ bld_params(const Key &key, bool secret)
     auto q1 = BN_CTX_get(bnctx.get());
     auto dp = BN_CTX_get(bnctx.get());
     auto dq = BN_CTX_get(bnctx.get());
-    if (!BN_copy(p1, p.get()) || !BN_sub_word(p1, 1) || !BN_copy(q1, q.get()) ||
-        !BN_sub_word(q1, 1) || !BN_mod(dp, d.get(), p1, bnctx.get()) ||
-        !BN_mod(dq, d.get(), q1, bnctx.get())) {
-        RNP_LOG("Failed to calculate dP or dQ."); // LCOV_EXCL_LINE
+    if (!p1 || !q1 || !dp || !dq || !BN_copy(p1, p.get()) || !BN_sub_word(p1, 1) ||
+        !BN_copy(q1, q.get()) || !BN_sub_word(q1, 1) ||
+        !BN_mod(dp, d.get(), p1, bnctx.get()) || !BN_mod(dq, d.get(), q1, bnctx.get())) {
+        /* LCOV_EXCL_START */
+        RNP_LOG("Failed to calculate dP or dQ.");
+        return nullptr;
+        /* LCOV_EXCL_END */
     }
     /* Push params */
     if (!OSSL_PARAM_BLD_push_BN(bld.get(), OSSL_PKEY_PARAM_RSA_D, d.get()) ||

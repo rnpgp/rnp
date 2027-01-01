@@ -1467,6 +1467,7 @@ signed_src_update(pgp_source_t *src, const void *buf, size_t len)
         signed_src_update(src, buf, len - 1);
         uint8_t last = *((uint8_t *) buf + len - 1);
         signed_src_update(src, &last, 1);
+        return;
     }
     pgp_source_signed_param_t *param = (pgp_source_signed_param_t *) src->param;
     try {
@@ -2831,6 +2832,7 @@ encrypted_try_password(pgp_source_encrypted_param_t *param, const char *password
             /* set additional data */
             if (!encrypted_sesk_set_ad(crypt, skey)) {
                 RNP_LOG("failed to set ad");
+                pgp_cipher_aead_destroy(&crypt);
                 continue;
             }
 

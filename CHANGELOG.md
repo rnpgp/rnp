@@ -720,6 +720,16 @@
   out-of-range access to a `std::vector` or a `std::string` stops the program instead of
   reading or writing other memory. The new `ENABLE_BOUNDS_CHECKS` CMake option turns the
   checks off. (#2944)
+* Harden armored and signed stream handling, OpenSSL key and cipher allocation
+  checks, and packet-grip dumping: read headerless base64 armor through the
+  CRC-aware path without touching an absent CRC context, avoid a double skip
+  when the base64 source is exhausted, stop a signed-stream update after
+  handling a wrapped buffer, release AEAD contexts when setting additional
+  data fails, return failure from password-based key wrapping when AEAD is
+  disabled, check the `BN_CTX_get()` results in the OpenSSL RSA and ElGamal
+  key paths, avoid zero-length MPI comparisons and copies, preserve an empty
+  embedded-signature copy, and report a grip calculation failure in the
+  packet dumper instead of aborting.
 
 #### FFI
 
