@@ -236,8 +236,9 @@ def main():
         )
         check(os.path.exists(committed), "committed capability matrix exists")
         if os.path.exists(committed):
+            committed_text = read_file(committed).replace(b"\r\n", b"\n")
             check(
-                read_file(m_report) == read_file(committed),
+                read_file(m_report) == committed_text,
                 "committed capability matrix matches the generator output",
             )
 
