@@ -805,6 +805,7 @@ TEST_F(rnp_tests, test_ffi_verify_resource_profile)
 
     auto verify_profile = [&](uint64_t              max_signatures,
                               uint64_t              max_packets,
+                              uint64_t              max_keys,
                               rnp_result_t &        res,
                               std::vector<uint8_t> &out) {
         out.clear();
@@ -819,6 +820,9 @@ TEST_F(rnp_tests, test_ffi_verify_resource_profile)
         profile.max_signatures = max_signatures;
         if (max_packets) {
             profile.max_packets = max_packets;
+        }
+        if (max_keys) {
+            profile.max_keys = max_keys;
         }
         assert_rnp_success(rnp_op_verify_set_resource_profile(op, &profile));
         res = rnp_op_verify_execute(op);
@@ -835,19 +839,28 @@ TEST_F(rnp_tests, test_ffi_verify_resource_profile)
 
     std::vector<uint8_t> out;
     rnp_result_t         res = RNP_SUCCESS;
-    verify_profile(2, 0, res, out);
+    verify_profile(2, 0, 0, res, out);
     assert_rnp_success(res);
     assert_int_equal(out.size(), strlen(plaintext));
 
     /* the signature limit: the second signature exceeds it, output is withheld */
-    verify_profile(1, 0, res, out);
+    verify_profile(1, 0, 0, res, out);
     assert_int_equal(res, RNP_ERROR_RESOURCE_LIMIT);
     assert_true(out.empty());
 
     /* the packet count limit below the number of packets in the message */
-    verify_profile(2, 1, res, out);
+    verify_profile(2, 1, 0, res, out);
     assert_int_equal(res, RNP_ERROR_RESOURCE_LIMIT);
     assert_true(out.empty());
+
+    /* the key limit: the message is signed by two distinct keys */
+    verify_profile(2, 0, 1, res, out);
+    assert_int_equal(res, RNP_ERROR_RESOURCE_LIMIT);
+
+    /* a key limit equal to the number of distinct signer keys allows the message */
+    verify_profile(2, 0, 2, res, out);
+    assert_rnp_success(res);
+    assert_int_equal(out.size(), strlen(plaintext));
 
     for (auto *key : keys) {
         rnp_key_handle_destroy(key);
@@ -4773,6 +4786,53 @@ TEST_F(rnp_tests, test_ffi_entropy_encoding_roundtrip)
     bad.checksum_bits = 512;
     assert_rnp_failure(rnp_entropy_encode_human_readable(ffi, &bad, &structured, &flat));
     assert_rnp_failure(rnp_entropy_encoding_validate("!0000 00000", &bad));
+
+    /* Invalid params: more data groups than alphabet symbols (group ids would repeat). */
+    bad = {};
+    bad.entropy_bits = 512; /* 128 hex chars / 4 = 32 groups, alphabet has 16 */
+    bad.group_size = 4;
+    assert_rnp_failure(rnp_entropy_encode_human_readable(ffi, &bad, &structured, &flat));
+    assert_int_equal(rnp_entropy_encoding_validate("12AB34CD", &bad),
+                     RNP_ERROR_BAD_PARAMETERS);
+
+    /* Invalid params: checksum_id in the alphabet is refused even with group ids off. */
+    bad = {};
+    bad.entropy_bits = 64;
+    bad.group_size = 4;
+    bad.disable_group_ids = true;
+    bad.checksum_id = '0';
+    assert_rnp_failure(rnp_entropy_encode_human_readable(ffi, &bad, &structured, &flat));
+    assert_int_equal(rnp_entropy_decode_human_readable("00000 00000", &bad, &decoded_flat),
+                     RNP_ERROR_BAD_PARAMETERS);
+
+    /* Invalid params: separator must not be empty or overlap alphabet/checksum id. */
+    bad = {};
+    bad.entropy_bits = 64;
+    bad.group_size = 4;
+    bad.separator = "0";
+    assert_rnp_failure(rnp_entropy_encode_human_readable(ffi, &bad, &structured, &flat));
+    bad.separator = "";
+    assert_rnp_failure(rnp_entropy_encode_human_readable(ffi, &bad, &structured, &flat));
+    bad.separator = "!"; /* default auto-picked checksum id */
+    assert_rnp_failure(rnp_entropy_encode_human_readable(ffi, &bad, &structured, &flat));
+
+    /* Without a checksum, the flat form is still validated for length and alphabet. */
+    bad = {};
+    bad.entropy_bits = 32; /* 8 chars, two groups of 4 */
+    bad.group_size = 4;
+    bad.disable_checksum = true;
+    bad.disable_group_ids = true;
+    assert_int_equal(rnp_entropy_decode_human_readable("12AB3", &bad, &decoded_flat),
+                     RNP_ERROR_BAD_PARAMETERS);
+    assert_int_equal(rnp_entropy_decode_human_readable("12AB 34", &bad, &decoded_flat),
+                     RNP_ERROR_BAD_PARAMETERS);
+    assert_int_equal(rnp_entropy_encoding_validate("12AB3", &bad), RNP_ERROR_BAD_PARAMETERS);
+    decoded_flat = NULL;
+    assert_rnp_success(rnp_entropy_decode_human_readable("12AB 34CD", &bad, &decoded_flat));
+    assert_string_equal(decoded_flat, "12AB34CD");
+    rnp_buffer_destroy(decoded_flat);
+    decoded_flat = NULL;
+    assert_rnp_success(rnp_entropy_encoding_validate("12AB 34CD", &bad));
 
     rnp_ffi_destroy(ffi);
 }

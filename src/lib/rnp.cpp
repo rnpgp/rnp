@@ -109,6 +109,40 @@ static rnp::Key *get_key_require_secret(rnp_key_handle_t handle);
 static void      ensure_key_validated(rnp_ffi_t ffi, rnp::Key *key);
 static void      ensure_key_validated(rnp_key_handle_t handle, rnp::Key *key);
 
+/* Local password copy that is securely wiped when it goes out of scope. */
+struct WipingString {
+    std::string value;
+
+    explicit WipingString(const char *src) : value(src ? src : "")
+    {
+    }
+    WipingString(const char *src, size_t len) : value(src, len)
+    {
+    }
+    ~WipingString()
+    {
+        if (!value.empty()) {
+            rnp::secure_wipe(&value[0], value.size());
+        }
+    }
+    WipingString(const WipingString &) = delete;
+    WipingString &operator=(const WipingString &) = delete;
+};
+
+/* Wipes every string in a list when the list goes out of scope. */
+struct WipingStringList {
+    std::vector<std::string> &list;
+
+    ~WipingStringList()
+    {
+        for (auto &item : list) {
+            if (!item.empty()) {
+                rnp::secure_wipe(&item[0], item.size());
+            }
+        }
+    }
+};
+
 static bool rnp_password_cb_bounce(const pgp_password_ctx_t *ctx,
                                    char *                    password,
                                    size_t                    password_size,
@@ -5265,6 +5299,16 @@ try {
             op->decrypt_kparam = nullptr;
         }
     } kparam_scope{op};
+    /* The digest wrappers are stack objects owned by this call; clear the
+     * handle pointers on every exit path, including exceptions. */
+    struct DigestScope {
+        rnp_op_verify_t op;
+        ~DigestScope()
+        {
+            op->digest_source = nullptr;
+            op->digest_dest = nullptr;
+        }
+    } digest_scope{op};
     // cppcheck-suppress autoVariables
     op->decrypt_kparam = &kparam;
 
@@ -6666,20 +6710,67 @@ parse_preferences(nlohmann::ordered_json &jso, rnp::UserPrefs &prefs)
     return jso.empty();
 }
 
+static rnp::SecurityVerdict
+check_generate_key_usage_policy(rnp_ffi_t        ffi,
+                                pgp_pubkey_alg_t alg,
+                                uint32_t         bits,
+                                pgp_curve_t      curve,
+                                uint8_t          version,
+                                uint32_t         key_flags)
+{
+    struct UsageFlag {
+        uint32_t      flag;
+        rnp::KeyUsage usage;
+    };
+    static const UsageFlag usage_flags[] = {
+      {PGP_KF_CERTIFY, rnp::KeyUsage::Certify},
+      {PGP_KF_SIGN, rnp::KeyUsage::Sign},
+      {PGP_KF_ENCRYPT, rnp::KeyUsage::Encrypt},
+      {PGP_KF_AUTH, rnp::KeyUsage::Authenticate},
+    };
+    const uint64_t       now = ffi->context.time();
+    bool                 evaluated = false;
+    rnp::SecurityVerdict worst = rnp::SecurityVerdict::Allow;
+    for (const auto &uf : usage_flags) {
+        if (!(key_flags & uf.flag)) {
+            continue;
+        }
+        evaluated = true;
+        rnp::SecurityVerdict verdict =
+          rnp::check_public_key_subject(ffi->context.profile,
+                                        alg,
+                                        bits,
+                                        curve,
+                                        version,
+                                        rnp::SecurityAction::GenerateKey,
+                                        now,
+                                        uf.usage);
+        if (rnp::security_verdict_rank(verdict) > rnp::security_verdict_rank(worst)) {
+            worst = verdict;
+        }
+    }
+    if (!evaluated) {
+        worst = rnp::check_public_key_subject(ffi->context.profile,
+                                              alg,
+                                              bits,
+                                              curve,
+                                              version,
+                                              rnp::SecurityAction::GenerateKey,
+                                              now);
+    }
+    return worst;
+}
+
 static rnp_result_t
 check_generate_key_policy(rnp_ffi_t        ffi,
                           pgp_pubkey_alg_t alg,
                           uint32_t         bits = 0,
                           pgp_curve_t      curve = PGP_CURVE_UNKNOWN,
-                          uint8_t          version = 0)
+                          uint8_t          version = 0,
+                          uint32_t         key_flags = 0)
 {
-    if (rnp::check_public_key_subject(ffi->context.profile,
-                                      alg,
-                                      bits,
-                                      curve,
-                                      version,
-                                      rnp::SecurityAction::GenerateKey,
-                                      ffi->context.time()) != rnp::SecurityVerdict::Allow) {
+    if (check_generate_key_usage_policy(ffi, alg, bits, curve, version, key_flags) !=
+        rnp::SecurityVerdict::Allow) {
         FFI_LOG(ffi, "Refusing to generate key with deprecated/disallowed algorithm");
         return RNP_ERROR_DEPRECATED_ALGORITHM;
     }
@@ -6687,7 +6778,7 @@ check_generate_key_policy(rnp_ffi_t        ffi,
 }
 
 static rnp_result_t
-check_generate_key_policy(rnp_ffi_t ffi, rnp::KeygenParams &keygen)
+check_generate_key_policy(rnp_ffi_t ffi, rnp::KeygenParams &keygen, uint32_t key_flags = 0)
 {
     uint32_t    bits = static_cast<uint32_t>(keygen.key_params().bits());
     pgp_curve_t curve = PGP_CURVE_UNKNOWN;
@@ -6695,7 +6786,7 @@ check_generate_key_policy(rnp_ffi_t ffi, rnp::KeygenParams &keygen)
         curve = ecc->curve();
     }
     return check_generate_key_policy(
-      ffi, keygen.alg(), bits, curve, static_cast<uint8_t>(keygen.version()));
+      ffi, keygen.alg(), bits, curve, static_cast<uint8_t>(keygen.version()), key_flags);
 }
 
 static std::unique_ptr<rnp::KeygenParams>
@@ -7197,12 +7288,14 @@ try {
     }
 
     if (prim_keygen) {
-        if (rnp_result_t policy_ret = check_generate_key_policy(ffi, *prim_keygen)) {
+        if (rnp_result_t policy_ret =
+              check_generate_key_policy(ffi, *prim_keygen, cert.flags)) {
             return policy_ret;
         }
     }
     if (sub_keygen) {
-        if (rnp_result_t policy_ret = check_generate_key_policy(ffi, *sub_keygen)) {
+        if (rnp_result_t policy_ret =
+              check_generate_key_policy(ffi, *sub_keygen, binding.flags)) {
             return policy_ret;
         }
     }
@@ -8101,23 +8194,13 @@ try {
         return RNP_ERROR_NOT_SUPPORTED;
     }
 
-    if (rnp::check_public_key_subject(
-          op->ffi->context.profile,
-          op->request().keygen.alg(),
-          static_cast<uint32_t>(op->request().keygen.key_params().bits()),
-          [&]() {
-              if (auto *ecc =
-                    dynamic_cast<pgp::ECCKeyParams *>(&op->request().keygen.key_params())) {
-                  return ecc->curve();
-              }
-              return (pgp_curve_t) PGP_CURVE_UNKNOWN;
-          }(),
-          static_cast<uint8_t>(op->request().keygen.version()),
-          rnp::SecurityAction::GenerateKey,
-          op->ffi->context.time()) != rnp::SecurityVerdict::Allow) {
+    uint32_t key_flags =
+      op->request().primary ? op->request().cert.flags : op->request().binding.flags;
+    if (rnp_result_t policy_ret =
+          check_generate_key_policy(op->ffi, op->request().keygen, key_flags)) {
         FFI_LOG(op->ffi, "Refusing to generate key with deprecated/disallowed algorithm");
         op->abort_execution();
-        return RNP_ERROR_DEPRECATED_ALGORITHM;
+        return policy_ret;
     }
     rnp::Key pub;
     rnp::Key sec;
@@ -8162,14 +8245,13 @@ try {
     }
 
     /* encrypt secret key if requested */
-    if (op->request().has_password &&
-        !sec.protect(
-          op->request().protection,
-          std::string(op->request().password.data(), op->request().password.size() - 1),
-          op->ffi->context)) {
-        FFI_LOG(op->ffi, "failed to encrypt the key");
-        ret = RNP_ERROR_BAD_PARAMETERS;
-        goto done;
+    if (op->request().has_password) {
+        WipingString pass(op->request().password.data(), op->request().password.size() - 1);
+        if (!sec.protect(op->request().protection, pass.value, op->ffi->context)) {
+            FFI_LOG(op->ffi, "failed to encrypt the key");
+            ret = RNP_ERROR_BAD_PARAMETERS;
+            goto done;
+        }
     }
 
     /* add secret key to the keyring */
@@ -8479,7 +8561,8 @@ try {
                                           secret_key->curve(),
                                           static_cast<uint8_t>(secret_key->version()),
                                           rnp::SecurityAction::SignKey,
-                                          handle->ffi->context.time()) !=
+                                          handle->ffi->context.time(),
+                                          rnp::KeyUsage::Certify) !=
             rnp::SecurityVerdict::Allow) {
             FFI_LOG(handle->ffi,
                     "Refusing to certify userid with deprecated/disallowed key alg");
@@ -9208,7 +9291,9 @@ try {
                                           signer->curve(),
                                           static_cast<uint8_t>(signer->version()),
                                           rnp::SecurityAction::SignKey,
-                                          now) != rnp::SecurityVerdict::Allow) {
+                                          now,
+                                          rnp::KeyUsage::Certify) !=
+            rnp::SecurityVerdict::Allow) {
             FFI_LOG(sig->ffi,
                     "Refusing to create key signature with deprecated/disallowed key alg");
             return RNP_ERROR_DEPRECATED_ALGORITHM;
@@ -11038,7 +11123,7 @@ try {
         return RNP_ERROR_KEY_ON_TOKEN;
     }
     pgp_key_pkt_t *   decrypted_key = NULL;
-    const std::string pass = password;
+    WipingString      pass(password);
     if (key->encrypted()) {
         if (rnp_result_t policy = key->check_protection_policy(handle->ffi->context,
                                                                rnp::SecurityAction::Decrypt)) {
@@ -11059,8 +11144,9 @@ try {
     rnp_result_t policy_error = RNP_SUCCESS;
     bool         res =
       decrypted_key ?
-                key->protect(*decrypted_key, protection, pass, handle->ffi->context, &policy_error) :
-                key->protect(protection, pass, handle->ffi->context, &policy_error);
+                key->protect(
+          *decrypted_key, protection, pass.value, handle->ffi->context, &policy_error) :
+                key->protect(protection, pass.value, handle->ffi->context, &policy_error);
     delete decrypted_key;
     if (!res) {
         return policy_error ? policy_error : RNP_ERROR_GENERIC;
@@ -11186,7 +11272,7 @@ try {
         return RNP_ERROR_KEY_ON_TOKEN;
     }
     pgp_key_pkt_t *   decrypted_key = NULL;
-    const std::string pass = password;
+    WipingString      pass(password);
     if (key->encrypted()) {
         if (rnp_result_t policy = key->check_protection_policy(handle->ffi->context,
                                                                rnp::SecurityAction::Decrypt)) {
@@ -11262,7 +11348,7 @@ try {
      * export and key-store writes all read. Calling encrypt_secret_key alone
      * would leave the stale raw packet in place, so unlocking would decrypt
      * the old, possibly unprotected data and succeed with any password. */
-    rnp_result_t ret = key->write_sec_rawpkt(target, pass, handle->ffi->context) ?
+    rnp_result_t ret = key->write_sec_rawpkt(target, pass.value, handle->ffi->context) ?
                          RNP_SUCCESS :
                          RNP_ERROR_GENERIC;
     if (ret == RNP_SUCCESS) {
@@ -11386,11 +11472,12 @@ try {
         return RNP_ERROR_NULL_POINTER;
     }
     *passphrase = NULL;
-    if (!count) {
+    if (!count || (count > rnp::passphrase_split::MAX_SHARES)) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
 
     std::vector<std::string> docs;
+    WipingStringList         docs_wiper{docs};
     docs.reserve(count);
     for (size_t i = 0; i < count; i++) {
         if (!shares[i]) {
@@ -11400,6 +11487,7 @@ try {
     }
 
     std::vector<std::string> share_pw;
+    WipingStringList         share_pw_wiper{share_pw};
     if (share_passphrases) {
         share_pw.reserve(count);
         for (size_t i = 0; i < count; i++) {
@@ -11409,11 +11497,6 @@ try {
 
     rnp::SecureBytes secret;
     rnp_result_t     ret = rnp::passphrase_split::reconstruct(docs, share_pw, secret);
-    for (auto &pw : share_pw) {
-        if (!pw.empty()) {
-            rnp_buffer_clear(&pw[0], pw.size());
-        }
-    }
     if (ret != RNP_SUCCESS) {
         return ret;
     }
@@ -13638,6 +13721,8 @@ try {
     if (rnp_output_to_memory(&keys_output, 0)) {
         return RNP_ERROR_GENERIC;
     }
+    /* The buffer holds unencrypted transferable secret keys: wipe it on close. */
+    mem_dest_secure_memory(&keys_output->dst, true);
     for (size_t i = 0; i < key_count; i++) {
         if (!keys_to_backup[i]) {
             rnp_output_destroy(keys_output);
@@ -13661,6 +13746,10 @@ try {
      * concatenated transferable keys as the literal data. */
     rnp_input_t  payload_input = NULL;
     rnp_result_t r = rnp_input_from_memory(&payload_input, keys_buf, keys_len, true);
+    if (!r) {
+        /* The copied input buffer contains secret keys: wipe it on destroy. */
+        mem_src_secure_memory(&payload_input->src, true);
+    }
     rnp_output_destroy(keys_output);
     if (r) {
         return r;
@@ -13740,6 +13829,8 @@ try {
     if (rnp_output_to_memory(&plaintext_output, 0)) {
         return RNP_ERROR_GENERIC;
     }
+    /* The plaintext contains unencrypted transferable secret keys: wipe it on close. */
+    mem_dest_secure_memory(&plaintext_output->dst, true);
     rnp_op_verify_t verify = NULL;
     rnp_result_t    r = rnp_op_verify_create(&verify, ffi, input, plaintext_output);
     if (r) {
@@ -13779,13 +13870,13 @@ try {
         if (sig_r) {
             continue;
         }
-        char *keyid = NULL;
-        rnp_key_get_keyid(sig_key, &keyid);
-        char *expected_keyid = NULL;
-        rnp_key_get_keyid(signing_key_public, &expected_keyid);
-        bool match = keyid && expected_keyid && strcmp(keyid, expected_keyid) == 0;
-        free(keyid);
-        free(expected_keyid);
+        char *fp = NULL;
+        char *expected_fp = NULL;
+        bool  match = !rnp_key_get_fprint(sig_key, &fp) &&
+                     !rnp_key_get_fprint(signing_key_public, &expected_fp) && fp &&
+                     expected_fp && strcmp(fp, expected_fp) == 0;
+        rnp_buffer_destroy(fp);
+        rnp_buffer_destroy(expected_fp);
         rnp_key_handle_destroy(sig_key);
         if (match) {
             rnp_result_t status = rnp_op_verify_signature_get_status(sig);
@@ -13818,6 +13909,8 @@ try {
         rnp_output_destroy(plaintext_output);
         return r;
     }
+    /* The imported plaintext is a transferable secret key: wipe the copy on destroy. */
+    mem_src_secure_memory(&keys_input->src, true);
     char *results = NULL;
     r = rnp_import_keys(ffi, keys_input, RNP_LOAD_SAVE_SECRET_KEYS, &results);
     if (r) {

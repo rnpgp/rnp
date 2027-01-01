@@ -75,7 +75,8 @@ SecurityRule::operator==(const SecurityRule &src) const
            (integrity == src.integrity) && (seipd_version == src.seipd_version) &&
            (s2k_type == src.s2k_type) && (min_s2k_iterations == src.min_s2k_iterations) &&
            (max_s2k_iterations == src.max_s2k_iterations) &&
-           (created_before == src.created_before) && (created_after == src.created_after);
+           (created_before == src.created_before) && (created_after == src.created_after) &&
+           (descriptor_only == src.descriptor_only);
 }
 
 bool
@@ -114,6 +115,9 @@ feature_matches(FeatureType type, int rule_feature, int subject_feature) noexcep
 bool
 SecurityRule::matches(const SecuritySubject &subject, uint64_t ftime) const noexcept
 {
+    if (descriptor_only && subject.operation_subject) {
+        return false;
+    }
     if ((type != FeatureType::Any) && (type != subject.type)) {
         return false;
     }
@@ -404,6 +408,9 @@ append_builtin_profile_rules(std::vector<SecurityRule> &out,
             rule.max_bits = row.max_bits;
             rule.pqc_class = row.pqc_class;
             rule.key_usage = row.key_usage;
+            /* Built-in key-usage thresholds are audit/descriptor-scoped; see
+             * SecurityRule::descriptor_only. */
+            rule.descriptor_only = row.key_usage != KeyUsage::Any;
             rule.usage = row.usage;
             rule.integrity = row.integrity;
             rule.curve = row.curve;
@@ -1241,6 +1248,24 @@ check_s2k_subject(const SecurityProfile &       profile,
     return profile.check(subject, time, findings);
 }
 
+KeyUsage
+key_usage_for_action(SecurityAction action) noexcept
+{
+    switch (action) {
+    case SecurityAction::SignData:
+    case SecurityAction::VerifyData:
+        return KeyUsage::Sign;
+    case SecurityAction::SignKey:
+    case SecurityAction::VerifyKey:
+        return KeyUsage::Certify;
+    case SecurityAction::Encrypt:
+    case SecurityAction::Decrypt:
+        return KeyUsage::Encrypt;
+    default:
+        return KeyUsage::Any;
+    }
+}
+
 SecurityVerdict
 check_public_key_subject(const SecurityProfile &       profile,
                          pgp_pubkey_alg_t              alg,
@@ -1249,6 +1274,7 @@ check_public_key_subject(const SecurityProfile &       profile,
                          uint8_t                       version,
                          SecurityAction                action,
                          uint64_t                      time,
+                         KeyUsage                      key_usage,
                          std::vector<SecurityFinding> *findings)
 {
     SecuritySubject subject;
@@ -1258,6 +1284,8 @@ check_public_key_subject(const SecurityProfile &       profile,
     subject.curve = static_cast<int16_t>(curve);
     subject.key_version = version;
     subject.action = action;
+    subject.key_usage = key_usage;
+    subject.operation_subject = true;
     normalize_security_subject(subject);
     SecurityDecision               decision = profile.check(subject, time, findings);
     SecurityVerdict                worst = decision.verdict;
@@ -1272,6 +1300,8 @@ check_public_key_subject(const SecurityProfile &       profile,
         cs.curve = static_cast<int16_t>(comp.curve);
         cs.key_version = version;
         cs.action = action;
+        cs.key_usage = key_usage;
+        cs.operation_subject = true;
         cs.algorithm_name = comp.name;
         SecurityDecision cd = profile.check(cs, time, findings);
         if (security_verdict_rank(cd.verdict) > security_verdict_rank(worst)) {

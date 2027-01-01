@@ -270,7 +270,15 @@ struct parsed_share {
     size_t               shares = 0;
     size_t               index = 0;
     std::vector<uint8_t> identifier;
-    std::vector<uint8_t> payload; /* 256-byte share payload */
+    SecureBytes          payload; /* 256-byte share payload */
+    /* Header-parsed fields needed to decrypt and verify the payload. */
+    bool                 encrypted = false;
+    size_t               iterations = 0;
+    std::vector<uint8_t> salt;
+    std::vector<uint8_t> iv;
+    SecureBytes          share_data;
+    std::vector<uint8_t> checksum;
+    std::string          header;
 };
 
 std::vector<std::string>
@@ -297,13 +305,35 @@ split_lines(const std::string &doc)
     return lines;
 }
 
+/* Wipes a string's buffer when it goes out of scope. */
+struct WipingString {
+    std::string &value;
+    ~WipingString()
+    {
+        if (!value.empty()) {
+            secure_wipe(&value[0], value.size());
+        }
+    }
+};
+
+/* Wipes all lines of a parsed share document; the Share field is secret material. */
+struct WipingLines {
+    std::vector<std::string> &lines;
+    ~WipingLines()
+    {
+        for (auto &line : lines) {
+            if (!line.empty()) {
+                secure_wipe(&line[0], line.size());
+            }
+        }
+    }
+};
+
 rnp_result_t
-parse_share(const std::string &doc,
-            const std::string &passphrase,
-            bool               has_passphrase,
-            parsed_share &     out)
+parse_share_header(const std::string &doc, parsed_share &out)
 {
     std::vector<std::string> lines = split_lines(doc);
+    WipingLines              line_wiper{lines};
     if ((lines.size() < 3) || (lines.front() != DOC_BEGIN) || (lines.back() != DOC_END)) {
         return RNP_ERROR_BAD_FORMAT;
     }
@@ -312,7 +342,8 @@ parse_share(const std::string &doc,
     std::vector<uint8_t> salt;
     std::vector<uint8_t> iv;
     std::vector<uint8_t> checksum;
-    std::vector<uint8_t> share_data;
+    std::vector<uint8_t> share_data_hex;
+    SecureBytes          share_data;
     std::string          encryption;
     size_t               version = 0;
     size_t               iterations = 0;
@@ -337,6 +368,7 @@ parse_share(const std::string &doc,
         }
         std::string key = line.substr(0, sep);
         std::string val = line.substr(sep + 2);
+        WipingString val_wiper{val};
         if (key == "Version") {
             if (have_version || !parse_uint(val, version)) {
                 return RNP_ERROR_BAD_FORMAT;
@@ -389,9 +421,11 @@ parse_share(const std::string &doc,
             }
             have_iv = true;
         } else if (key == "Share") {
-            if (have_share || !from_hex(val, PAYLOAD_SIZE, share_data)) {
+            if (have_share || !from_hex(val, PAYLOAD_SIZE, share_data_hex)) {
                 return RNP_ERROR_BAD_FORMAT;
             }
+            /* move into secure storage immediately, wiping the plain vector */
+            share_data = SecureBytes(std::move(share_data_hex));
             have_share = true;
         } else if (key == "Checksum") {
             if (have_checksum || !from_hex(val, CHECKSUM_SIZE, checksum)) {
@@ -435,44 +469,61 @@ parse_share(const std::string &doc,
         return RNP_ERROR_BAD_FORMAT;
     }
 
-    std::string hdr = header_lines(static_cast<uint8_t>(version),
-                                   identifier,
-                                   out.threshold,
-                                   out.shares,
-                                   out.index,
-                                   encrypted,
-                                   iterations,
-                                   salt,
-                                   iv);
-
+    out.header = header_lines(static_cast<uint8_t>(version),
+                              identifier,
+                              out.threshold,
+                              out.shares,
+                              out.index,
+                              encrypted,
+                              iterations,
+                              salt,
+                              iv);
     out.identifier = std::move(identifier);
-    out.payload.assign(PAYLOAD_SIZE, 0);
-    if (encrypted) {
+    out.encrypted = encrypted;
+    out.iterations = iterations;
+    out.salt = std::move(salt);
+    out.iv = std::move(iv);
+    out.checksum = std::move(checksum);
+    out.share_data = std::move(share_data);
+    return RNP_SUCCESS;
+}
+
+rnp_result_t
+parse_share_payload(parsed_share &out, const std::string &passphrase, bool has_passphrase)
+{
+    SecureBytes payload;
+    if (out.encrypted) {
+        std::vector<uint8_t> zeros(PAYLOAD_SIZE, 0);
+        payload = SecureBytes(std::move(zeros));
         if (!has_passphrase) {
             return RNP_ERROR_BAD_PASSWORD;
         }
         if (!decrypt_payload(passphrase,
-                             salt,
-                             iv,
-                             iterations,
-                             share_data.data(),
+                             out.salt,
+                             out.iv,
+                             out.iterations,
+                             out.share_data.data(),
                              PAYLOAD_SIZE,
-                             out.payload.data())) {
+                             payload.data())) {
             return RNP_ERROR_BAD_PASSWORD;
         }
     } else {
-        out.payload = std::move(share_data);
+        if (out.share_data.size() != PAYLOAD_SIZE) {
+            return RNP_ERROR_BAD_FORMAT;
+        }
+        payload = std::move(out.share_data);
     }
 
     std::vector<uint8_t> expected;
-    if (!compute_checksum(hdr, out.payload.data(), out.payload.size(), expected)) {
+    if (!compute_checksum(out.header, payload.data(), payload.size(), expected)) {
         return RNP_ERROR_GENERIC;
     }
-    if (!ct_equal(expected.data(), checksum.data(), CHECKSUM_SIZE)) {
+    if (!ct_equal(expected.data(), out.checksum.data(), CHECKSUM_SIZE)) {
         /* A wrong passphrase produces a checksum mismatch, so report it as a bad
          * password for protected shares and as corruption for plain ones. */
-        return encrypted ? RNP_ERROR_BAD_PASSWORD : RNP_ERROR_BAD_FORMAT;
+        return out.encrypted ? RNP_ERROR_BAD_PASSWORD : RNP_ERROR_BAD_FORMAT;
     }
+    out.payload = std::move(payload);
     return RNP_SUCCESS;
 }
 
@@ -604,7 +655,7 @@ reconstruct(const std::vector<std::string> &shares,
             const std::vector<std::string> &share_passwords,
             SecureBytes &                   out_secret)
 {
-    if (shares.empty()) {
+    if (shares.empty() || (shares.size() > MAX_SHARES)) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
     if (!share_passwords.empty() && (share_passwords.size() != shares.size())) {
@@ -612,38 +663,58 @@ reconstruct(const std::vector<std::string> &shares,
     }
 
     std::vector<parsed_share> parsed(shares.size());
-    for (size_t i = 0; i < shares.size(); i++) {
+    auto                      parse_payload = [&](size_t i) -> rnp_result_t {
         std::string passphrase;
         bool        has_passphrase = false;
         if (!share_passwords.empty()) {
             passphrase = share_passwords[i];
             has_passphrase = !passphrase.empty();
         }
-        rnp_result_t res = parse_share(shares[i], passphrase, has_passphrase, parsed[i]);
-        if (!passphrase.empty()) {
-            secure_wipe(&passphrase[0], passphrase.size());
+        WipingString passphrase_wiper{passphrase};
+        return parse_share_payload(parsed[i], passphrase, has_passphrase);
+    };
+
+    /* Parse the first share header and reject impossible thresholds before any
+     * KDF work is spent on share payloads. */
+    rnp_result_t res = parse_share_header(shares[0], parsed[0]);
+    if (res != RNP_SUCCESS) {
+        return res;
+    }
+    const parsed_share &first = parsed[0];
+    if (parsed.size() < first.threshold) {
+        return RNP_ERROR_NOT_ENOUGH_DATA;
+    }
+    bool seen_index[MAX_SHARES + 1] = {};
+    seen_index[first.index] = true;
+    res = parse_payload(0);
+    if (res != RNP_SUCCESS) {
+        return res;
+    }
+
+    /* Validate each following header (set identity and duplicate index) before
+     * spending KDF work on its payload. */
+    for (size_t i = 1; i < parsed.size(); i++) {
+        res = parse_share_header(shares[i], parsed[i]);
+        if (res != RNP_SUCCESS) {
+            return res;
         }
+        if ((parsed[i].identifier != first.identifier) ||
+            (parsed[i].threshold != first.threshold) || (parsed[i].shares != first.shares)) {
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+        if (seen_index[parsed[i].index]) {
+            return RNP_ERROR_BAD_PARAMETERS;
+        }
+        seen_index[parsed[i].index] = true;
+        res = parse_payload(i);
         if (res != RNP_SUCCESS) {
             return res;
         }
     }
 
-    const parsed_share & first = parsed[0];
     std::vector<uint8_t> xs(parsed.size());
     for (size_t i = 0; i < parsed.size(); i++) {
-        if ((parsed[i].identifier != first.identifier) ||
-            (parsed[i].threshold != first.threshold) || (parsed[i].shares != first.shares)) {
-            return RNP_ERROR_BAD_PARAMETERS;
-        }
-        for (size_t j = 0; j < i; j++) {
-            if (parsed[i].index == parsed[j].index) {
-                return RNP_ERROR_BAD_PARAMETERS;
-            }
-        }
         xs[i] = static_cast<uint8_t>(parsed[i].index);
-    }
-    if (parsed.size() < first.threshold) {
-        return RNP_ERROR_NOT_ENOUGH_DATA;
     }
 
     /* Precompute Lagrange basis coefficients at x = 0. */
@@ -665,7 +736,7 @@ reconstruct(const std::vector<std::string> &shares,
     for (size_t pos = 0; pos < PAYLOAD_SIZE; pos++) {
         uint8_t acc = 0;
         for (size_t i = 0; i < parsed.size(); i++) {
-            acc ^= gf_mul(parsed[i].payload[pos], coeffs[i]);
+            acc ^= gf_mul(parsed[i].payload.data()[pos], coeffs[i]);
         }
         payload.data()[pos] = acc;
     }

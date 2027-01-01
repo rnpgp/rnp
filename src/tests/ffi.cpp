@@ -1670,13 +1670,21 @@ TEST_F(rnp_tests, test_ffi_signatures_dump)
     /* json_object_put removed: jso */
     rnp_signature_handle_destroy(sighandle);
 
-    /* validate a timestamp signature (signature type 0x40) via detached verification */
+    /* A timestamp signature (type 0x40) is not a document signature: detached
+     * verification with a data source must reject it. */
     load_keys_gpg(ffi, "data/test_stream_signatures/pubkey-timestamp.asc");
     assert_rnp_success(rnp_input_from_path(&input, "data/test_stream_signatures/source.txt"));
     assert_rnp_success(
       rnp_input_from_path(&signature, "data/test_stream_signatures/signature-timestamp.asc"));
-    /* call verify detached to obtain signatures */
     assert_rnp_success(rnp_op_verify_detached_create(&verify, ffi, input, signature));
+    assert_int_equal(rnp_op_verify_execute(verify), RNP_ERROR_SIGNATURE_INVALID);
+    assert_rnp_success(rnp_op_verify_destroy(verify));
+    assert_rnp_success(rnp_input_destroy(input));
+    input = NULL;
+    /* verify the timestamp signature through the dedicated timestamp API */
+    assert_rnp_success(
+      rnp_input_from_path(&input, "data/test_stream_signatures/signature-timestamp.asc"));
+    assert_rnp_success(rnp_op_verify_timestamp_create(&verify, ffi, input));
     assert_rnp_success(rnp_op_verify_execute(verify));
     /* get signature and check it */
     sig_count = 0;

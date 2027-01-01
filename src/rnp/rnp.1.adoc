@@ -180,7 +180,7 @@ To verify the detached signature of a file _file.ext_, the detached signature fi
 +
 Also you may use option *--source* to specify the exact source for the signed data. +
 +
-Timestamp signatures (OpenPGP signature type 0x40) are self-contained: they hash no document data (standalone construction), so *rnp* verifies them without a source file and ignores any *--source* data. Any tampering with the timestamp signature or with its embedded target signature invalidates it. +
+Timestamp signatures (OpenPGP signature type 0x40) are self-contained: they hash no document data (standalone construction), so *rnp* verifies them without a source file. They are not document signatures and are rejected when a source file is supplied with *--source*. Any tampering with the timestamp signature or with its embedded target signature invalidates it. +
 +
 If data is encrypted, you may be asked for password as in the *--decrypt* command.
 

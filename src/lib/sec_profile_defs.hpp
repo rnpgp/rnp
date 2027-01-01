@@ -610,6 +610,9 @@ struct SecuritySubject {
     uint64_t       created{0}; /* claimed creation time of a signature subject */
     bool           strength_set{false};
     bool           revocation{false};
+    /* True when the subject describes an ordinary key operation; built-in
+     * descriptor-scoped key-usage thresholds do not apply to such subjects. */
+    bool           operation_subject{false};
     std::string    algorithm_name; /* optional canonical algorithm name */
 
     void

@@ -116,7 +116,8 @@ resolve_signers(rnp_ffi_t                                  ffi,
                                         sinfo.key->curve(),
                                         static_cast<uint8_t>(sinfo.key->version()),
                                         rnp::SecurityAction::SignData,
-                                        now);
+                                        now,
+                                        rnp::KeyUsage::Sign);
         if (pk_verdict != rnp::SecurityVerdict::Allow) {
             const char *alg_name = rnp::registry::pk_name_by_id(sinfo.key->alg());
             FFI_LOG(
@@ -281,7 +282,8 @@ EncryptRequest::prepare(rnp_ffi_t ffi, rnp_ctx_t &ctx)
                                         recipient->curve(),
                                         static_cast<uint8_t>(recipient->version()),
                                         rnp::SecurityAction::Encrypt,
-                                        now);
+                                        now,
+                                        rnp::KeyUsage::Encrypt);
         if (rv != rnp::SecurityVerdict::Allow) {
             FFI_LOG(ffi, "Refusing to encrypt to deprecated/disallowed recipient key");
             return RNP_ERROR_DEPRECATED_ALGORITHM;
@@ -319,7 +321,7 @@ EncryptRequest::prepare(rnp_ffi_t ffi, rnp_ctx_t &ctx)
                 return RNP_ERROR_BAD_PARAMETERS;
             }
             integrity_subject.integrity = rnp::IntegrityMode::Aead;
-            integrity_subject.seipd_version = 2;
+            integrity_subject.seipd_version = ctx.seipdv2_capable() ? 2 : 1;
         } else {
             integrity_subject.integrity = rnp::IntegrityMode::Mdc;
             integrity_subject.seipd_version = 1;

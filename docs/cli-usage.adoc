@@ -235,9 +235,9 @@ rnp --verify document.txt.ts.sig
 `--timestamp` expects exactly one OpenPGP signature packet as input (binary or
 armored) and outputs only the timestamp signature packet(s); `--armor` produces an
 ASCII-armored PGP SIGNATURE block. Timestamp signatures are verified with
-`rnp --verify`, which requires no `--source`; the detached verification path accepts
-them as well and ignores the source data for them. `--timestamp` cannot be combined
-with `--clearsign`, `--encrypt` or `--text`.
+`rnp --verify`, which requires no `--source`; they are not document signatures and
+are rejected when a `--source` data file is supplied. `--timestamp` cannot be
+combined with `--clearsign`, `--encrypt` or `--text`.
 
 From the FFI, use `rnp_op_sign_timestamp_create()` to create timestamp signatures and
 `rnp_op_verify_timestamp_create()` to verify them without a source stream; see

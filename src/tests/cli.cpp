@@ -668,19 +668,20 @@ TEST_F(rnp_tests, test_cli_timestamp_signature)
                               NULL));
     assert_true(rnp_file_exists(ts_arm.c_str()));
 
-    /* verify a timestamp signature without any source file, and with --source */
+    /* verify a timestamp signature without any source file; it is not a document
+     * signature and must be rejected when a data source is supplied */
     assert_int_equal(0, call_rnp("rnp", "--homedir", KEYS "/1", "--verify", ts.c_str(), NULL));
     assert_int_equal(
       0, call_rnp("rnp", "--homedir", KEYS "/1", "--verify", ts_arm.c_str(), NULL));
-    assert_int_equal(0,
-                     call_rnp("rnp",
-                              "--homedir",
-                              KEYS "/1",
-                              "--verify",
-                              "--source",
-                              FILES "/hello.txt",
-                              ts.c_str(),
-                              NULL));
+    assert_int_not_equal(0,
+                         call_rnp("rnp",
+                                  "--homedir",
+                                  KEYS "/1",
+                                  "--verify",
+                                  "--source",
+                                  FILES "/hello.txt",
+                                  ts.c_str(),
+                                  NULL));
 
     /* the target detached signature still verifies */
     assert_int_equal(0,

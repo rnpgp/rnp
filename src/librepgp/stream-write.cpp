@@ -1283,16 +1283,15 @@ encrypted_start_aead(pgp_dest_encrypted_param_t *param, uint8_t *enckey)
 #endif
 }
 
-static bool
-seipdv2_capable(rnp_ctx_t &ctx)
+bool
+rnp_ctx_t::seipdv2_capable()
 {
 #if defined(ENABLE_CRYPTO_REFRESH)
     bool use_v6_pkesk =
-      ctx.enable_pkesk_v6 && !ctx.recipients.empty() && ctx.pkeskv6_capable(&ctx.key_provider);
-    bool use_v6_skesk = ctx.enable_skesk_v6 && (ctx.aalg != PGP_AEAD_NONE);
-    return (use_v6_pkesk || ctx.recipients.empty()) && (use_v6_skesk || ctx.passwords.empty());
+      enable_pkesk_v6 && !recipients.empty() && pkeskv6_capable(&key_provider);
+    bool use_v6_skesk = enable_skesk_v6 && (aalg != PGP_AEAD_NONE);
+    return (use_v6_pkesk || recipients.empty()) && (use_v6_skesk || passwords.empty());
 #else
-    (void) ctx;
     return false;
 #endif
 }
@@ -1351,7 +1350,7 @@ init_encrypted_dst(rnp_ctx_t &ctx, pgp_dest_t &dst, pgp_dest_t &writedst)
     param->auth_type = ctx.aalg == PGP_AEAD_NONE ? rnp::AuthType::MDC : rnp::AuthType::AEADv1;
 
 #if defined(ENABLE_CRYPTO_REFRESH)
-    if (seipdv2_capable(ctx)) {
+    if (ctx.seipdv2_capable()) {
         param->auth_type = rnp::AuthType::AEADv2;
     }
 #endif
@@ -2888,7 +2887,7 @@ rnp_encrypt_sign_src(rnp_ctx_t &ctx, pgp_source_t &src, pgp_dest_t &dst)
 
         /* Determine whether the message uses a v6 literal header before the
          * encrypting stream consumes and clears the password list. */
-        bool v6_output = seipdv2_capable(ctx);
+        bool v6_output = ctx.seipdv2_capable();
 
         /* pushing encrypting stream, which will write to the output or armoring stream */
         pipeline.add<EncryptedDestNode>(ctx, pipeline.downstream(*outdst));

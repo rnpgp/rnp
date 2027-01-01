@@ -116,6 +116,41 @@ resource_time_exceeded(rnp_ctx_t *rctx)
     return true;
 }
 
+/* Request a key from the operation's key provider while enforcing the per-operation
+ * max_keys limit. Distinct keys (by fingerprint) are counted; a repeated lookup of the
+ * same key does not consume a new slot. */
+static rnp::Key *
+request_key_limited(pgp_parse_handler_t * handler,
+                    const rnp::KeySearch &search,
+                    pgp_op_t              op,
+                    bool                  secret = false)
+{
+    rnp::Key * key = handler->key_provider->request_key(search, op, secret);
+    rnp_ctx_t *rctx = handler->ctx;
+    if (!key || !rctx || !rctx->max_keys) {
+        return key;
+    }
+    const auto &fp = key->fp();
+    for (const auto &seen : rctx->res_key_fps) {
+        if (seen == fp) {
+            return key;
+        }
+    }
+    if (rctx->res_key_fps.size() >= rctx->max_keys) {
+        RNP_LOG("the number of keys exceeds the resource limit");
+        rctx->resource_error = RNP_ERROR_RESOURCE_LIMIT;
+        return nullptr;
+    }
+    try {
+        rctx->res_key_fps.push_back(fp);
+    } catch (const std::exception &e) {
+        RNP_LOG("%s", e.what());
+        rctx->resource_error = RNP_ERROR_OUT_OF_MEMORY;
+        return nullptr;
+    }
+    return key;
+}
+
 struct PartialSourceDeleter {
     void
     operator()(pgp_source_t *src) const noexcept
@@ -1368,15 +1403,16 @@ get_hash_for_sig(pgp_source_signed_param_t &param, rnp::SignatureInfo &sinfo)
 static void
 signed_validate_signature(pgp_source_signed_param_t &param, rnp::SignatureInfo &sinfo)
 {
-    /* Check signature type. Signed-data verification accepts document signatures
-     * (0x00/0x01) and timestamp signatures (0x40). In self-contained timestamp
-     * verification mode (ctx->timestamp_only) only timestamp signatures are accepted. */
-    if (param.handler->ctx && param.handler->ctx->timestamp_only &&
-        (sinfo.sig->type() != PGP_SIG_TIMESTAMP)) {
-        RNP_LOG("Not a timestamp signature: type %d", (int) sinfo.sig->type());
-        sinfo.validity.add_error(RNP_ERROR_SIG_NOT_TIMESTAMP);
-    }
-    if (!sinfo.sig->is_data_signature()) {
+    /* Check signature type. Ordinary signed-data verification accepts document
+     * signatures (0x00/0x01) only: timestamp signatures (0x40) hash no document data,
+     * so accepting them here would attribute arbitrary data to the timestamp signer.
+     * They are verified exclusively in timestamp verification mode. */
+    if (param.handler->ctx && param.handler->ctx->timestamp_only) {
+        if (sinfo.sig->type() != PGP_SIG_TIMESTAMP) {
+            RNP_LOG("Not a timestamp signature: type %d", (int) sinfo.sig->type());
+            sinfo.validity.add_error(RNP_ERROR_SIG_NOT_TIMESTAMP);
+        }
+    } else if (!sinfo.sig->is_document()) {
         RNP_LOG("Invalid document signature type: %d", (int) sinfo.sig->type());
         sinfo.validity.add_error(RNP_ERROR_SIG_NOT_DOCUMENT);
     }
@@ -1393,10 +1429,10 @@ signed_validate_signature(pgp_source_signed_param_t &param, rnp::SignatureInfo &
         return;
     }
     /* Get the public key */
-    auto key = param.handler->key_provider->request_key(*search, PGP_OP_VERIFY);
+    auto key = request_key_limited(param.handler, *search, PGP_OP_VERIFY);
     if (!key) {
         /* fallback to secret key */
-        if (!(key = param.handler->key_provider->request_key(*search, PGP_OP_VERIFY, true))) {
+        if (!(key = request_key_limited(param.handler, *search, PGP_OP_VERIFY, true))) {
             RNP_LOG("signer's key not found");
             sinfo.validity.mark_validated(RNP_ERROR_SIG_NO_SIGNER_KEY);
             return;
@@ -2472,6 +2508,8 @@ encrypted_decrypt_session_key(const encrypted_key_try_env &env,
         pk_subject.curve = static_cast<int16_t>(seckey.curve());
         pk_subject.key_version = static_cast<uint8_t>(seckey.version());
         pk_subject.action = rnp::SecurityAction::Decrypt;
+        pk_subject.key_usage = rnp::KeyUsage::Encrypt;
+        pk_subject.operation_subject = true;
         rnp::normalize_security_subject(pk_subject);
         rnp::SecurityDecision pdecision =
           env.sec_ctx.profile.check(pk_subject, env.sec_ctx.time(), nullptr);
@@ -2497,6 +2535,8 @@ encrypted_decrypt_session_key(const encrypted_key_try_env &env,
             cs.curve = static_cast<int16_t>(comp.curve);
             cs.key_version = pk_subject.key_version;
             cs.action = rnp::SecurityAction::Decrypt;
+            cs.key_usage = rnp::KeyUsage::Encrypt;
+            cs.operation_subject = true;
             cs.algorithm_name = comp.name;
             rnp::normalize_security_subject(cs);
             rnp::SecurityDecision cd =
@@ -3510,7 +3550,7 @@ encrypted_try_hidden_concurrent(pgp_parse_handler_t *         handler,
 
     bool limit_hit = false;
     for (;;) {
-        auto seckey = handler->key_provider->request_key(search, PGP_OP_DECRYPT, true);
+        auto seckey = request_key_limited(handler, search, PGP_OP_DECRYPT, true);
         if (!seckey) {
             /* The provider exhausted its keys (or its total try budget) for this PKESK. */
             break;
@@ -4017,12 +4057,11 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
             }
 
             /* Get the key if any */
-            auto seckey = handler->key_provider->request_key(*search, PGP_OP_DECRYPT, true);
+            auto seckey = request_key_limited(handler, *search, PGP_OP_DECRYPT, true);
             if (!seckey && !hidden) {
                 /* A key marked as external for decryption may have only its public part
                  * loaded; try the public key in that case. */
-                auto pubkey =
-                  handler->key_provider->request_key(*search, PGP_OP_DECRYPT, false);
+                auto pubkey = request_key_limited(handler, *search, PGP_OP_DECRYPT, false);
                 if (pubkey && (pubkey->external() || pubkey->has_pkcs11())) {
                     seckey = pubkey;
                 }
@@ -4900,5 +4939,10 @@ finish:
         pipe_src->stop();
     }
     free(readbuf);
+    /* A resource limit recorded while validating keys or signatures takes
+     * precedence over the generic error produced by the interrupted operation. */
+    if (handler && handler->ctx && handler->ctx->resource_error) {
+        res = handler->ctx->resource_error;
+    }
     return res;
 }
