@@ -310,6 +310,34 @@ imported, for example with
 `RNP_LOG_CONSOLE=1 rnpkeys --import key.asc`. A release build writes the log
 only when the `RNP_LOG_CONSOLE` variable is set to a value other than `0`.
 
+=== Internet-Draft code-point compatibility plan
+
+Identifiers 37 to 44 are Internet-Draft code points from
+`draft-ietf-openpgp-nist-bp-comp` and may be assigned or renumbered before the
+document is published as an RFC. rnp 0.19.0 identifies them as
+`draft-ietf-openpgp-nist-bp-comp (Internet-Draft; code point unassigned)` in
+`rnp --capabilities` and in the algorithm registry, and documentation,
+CBOM output and algorithm metadata keep them distinct from the RFC 9980
+identifiers 30 to 36.
+
+If the draft changes these identifiers, the compatibility policy is:
+
+* Keep decoding keys and signatures that use the draft identifiers written by
+  rnp 0.19.0, and report them as draft Internet-Draft identifiers rather than
+  silently renumbering existing keys.
+* Add final identifiers alongside the draft decoding; key generation uses the
+  assigned identifiers once they are final, while existing certificates remain
+  readable.
+* Update the algorithm registry (`src/lib/crypto/alg_registry.cpp`), the
+  `rnp --capabilities` snapshot, and the registry and legacy-identifier tests
+  in the same change, together with the migration note in this document and
+  the changelog.
+
+The same rule applies to any future composite algorithm added from an
+Internet-Draft: draft code points stay marked as draft until assigned by the
+responsible specification, and a published identifier is never reused for a
+different algorithm.
+
 [[provider-model]]
 == Provider and legacy model
 

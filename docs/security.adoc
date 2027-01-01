@@ -583,6 +583,70 @@ Revoked keys, keys without a secret key (including secret key stubs with
 unavailable material) and keys with unsupported versions are reported and
 skipped.
 
+=== End-to-end migration workflow
+
+The migration runs in five stages; the commands below are covered by the CLI
+tests and the capability-generator test suite.
+
+.Inventory and audit
+[source,console]
+----
+rnpkeys --homedir ${keyringdir} --audit
+rnpkeys --homedir ${keyringdir} --audit --json > audit.json
+rnp --capabilities > capabilities.json
+cmake --build build --target cbom
+----
+`rnpkeys --audit` reports weak algorithms, legacy hashes, missing or excessive
+expiration, revoked/expired keys still marked usable, and the
+`no_post_quantum_path` warning; see link:keyring-audit.adoc[Keyring hygiene
+audit]. `rnp --capabilities` records the build's algorithms and policy status,
+and the `cbom` target writes the CycloneDX CBOM for that build (see
+link:cbom.adoc[CBOM]). Keep both reports with the migration record.
+
+.Preview and migrate
+[source,console]
+----
+rnpkeys --homedir ${keyringdir} --migrate-pqc --dry-run
+rnpkeys --homedir ${keyringdir} --migrate-pqc
+----
+The dry run changes nothing and needs no password. The real run adds the
+RFC 9980 signing and encryption subkeys to a version 6 primary key, or creates
+a cross-certified version 6 successor for a version 4 key as described above.
+For protected keys, supply the password at the prompt or with `--password` /
+`--pass-fd`; in `--batch` mode one of those sources is required.
+
+.Publish and distribute
+[source,console]
+----
+rnpkeys --homedir ${keyringdir} --export-key <successor fingerprint>
+rnpkeys --homedir ${keyringdir} --export-key <old fingerprint>
+----
+Publish both certificates during the transition. New deployments can start
+directly with an RFC 9980 key using
+`rnpsop generate-key --profile=rfc9980`, which produces the version 6
+ML-DSA-65+Ed25519 primary key and ML-KEM-768+X25519 subkey shape (or a
+signing-only key with `--signing-only`).
+
+.Enforce and verify
+Use the `rfc9980`/`security` profile for new operations and the `hybrid`
+preset while classical correspondents remain. The `rnp`
+`--security-profile=pq-only` preset and `rnpsop encrypt --profile=rfc9980`
+reject classical public-key algorithms that the profile disables;
+`rnp --explain-policy --operation verify --algorithm ML-DSA-65+ED25519`
+explains the decision for a verification subject. `rnpsop` subcommands accept
+`--receipt FILE` (optionally with `--receipt-key KEYS`) to write a signed
+operation receipt for encryption or verification, and the CBOM and capability
+report can be compared before and after migration to confirm the algorithm
+surface.
+
+.Retire legacy keys
+Keep the old key available while correspondents move, sign with both keys
+where a peer does not yet support RFC 9980, and then revoke the old key with
+`rnpkeys --homedir ${keyringdir} --revoke-key <old key>` (use `--rev-type 1`
+to mark it superseded). If a transition must be paused or rolled back before
+retirement, keep the old key active and relax the profile to `hybrid` rather
+than revoking it; an old key that has been revoked cannot be restored.
+
 === Cross-certification workflow
 
 For a version 4 key the migration produces two related certificates:
