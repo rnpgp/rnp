@@ -29,6 +29,7 @@
 #include <algorithm>
 #include "ec.h"
 #include "ec_ossl.h"
+#include "ecdh.h"
 #include "types.h"
 #include "mem.h"
 #include "utils.h"
@@ -379,12 +380,14 @@ rnp_result_t
 validate_key(const Key &key, bool secret)
 {
     if (key.curve == PGP_CURVE_25519) {
-        /* No key check implementation for x25519 in the OpenSSL yet, so just basic size checks
-         */
         if ((key.p.size() != 33) || (key.p[0] != 0x40)) {
             return RNP_ERROR_BAD_PARAMETERS;
         }
-        if (secret && key.x.size() != 32) {
+        if (!secret) {
+            return RNP_SUCCESS;
+        }
+        if (!ecdh::x25519_pubkey_matches_secret(key)) {
+            RNP_LOG("X25519 public key does not match the secret key");
             return RNP_ERROR_BAD_PARAMETERS;
         }
         return RNP_SUCCESS;
@@ -403,9 +406,8 @@ validate_key(const Key &key, bool secret)
     int res = 1;
 #if !defined(LIBRESSL_VERSION_NUMBER)
     /* EVP_PKEY_check / EVP_PKEY_public_check are OpenSSL-internal APIs not
-     * exposed by LibreSSL or BoringSSL. On those backends the validation
-     * is best-effort skipped — rnp's callers perform higher-level key
-     * sanity checks elsewhere. */
+     * exposed by LibreSSL or BoringSSL. On LibreSSL the EC_KEY level check
+     * below is used instead. */
     res = secret ? EVP_PKEY_check(ctx.get()) : EVP_PKEY_public_check(ctx.get());
     if (res < 0) {
         /* LCOV_EXCL_START */
@@ -414,7 +416,14 @@ validate_key(const Key &key, bool secret)
         /* LCOV_EXCL_END */
     }
 #else
-    (void) secret;
+    /* EC_KEY_check_key() verifies the public point and, if the private key is
+     * set, that the private key matches the public key. */
+    auto ec = EVP_PKEY_get0_EC_KEY(evpkey.get());
+    if (!ec) {
+        RNP_LOG("Failed to retrieve EC key: %lu", ERR_peek_last_error());
+        return RNP_ERROR_GENERIC;
+    }
+    res = EC_KEY_check_key(ec);
 #endif
     if (res <= 0) {
         return RNP_ERROR_GENERIC;

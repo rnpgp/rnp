@@ -730,6 +730,51 @@ TEST_F(rnp_tests, test_cipher_encrypt_blocks)
     }
 }
 
+#if defined(CRYPTO_BACKEND_OPENSSL)
+/* The OpenSSL backend must report a failed CFB keystream generation instead of
+ * continuing with a short or unencrypted block. */
+TEST_F(rnp_tests, test_cipher_cfb_backend_failure)
+{
+    if (!pgp_is_sa_supported(PGP_SA_AES_128, true)) {
+        return;
+    }
+    static const uint8_t key[16] = {0};
+    static const uint8_t iv[16] = {0};
+    pgp_crypt_t          crypt;
+    std::vector<uint8_t> data(8, 0x5a);
+
+    /* A block size which is not the block size of the underlying cipher makes
+     * EVP_EncryptUpdate() report a short output, which has to be an error. */
+    assert_true(pgp_cipher_cfb_start(&crypt, PGP_SA_AES_128, key, iv));
+    crypt.blocksize = 8;
+    assert_int_not_equal(0, pgp_cipher_encrypt_blocks(&crypt, data.data(), 1));
+    assert_int_equal(0, pgp_cipher_cfb_finish(&crypt));
+
+    /* bulk decryption of a full block */
+    assert_true(pgp_cipher_cfb_start(&crypt, PGP_SA_AES_128, key, iv));
+    crypt.blocksize = 8;
+    assert_int_not_equal(0, pgp_cipher_cfb_decrypt(&crypt, data.data(), data.data(), 8));
+    assert_int_equal(0, pgp_cipher_cfb_finish(&crypt));
+
+    /* partial block decryption */
+    assert_true(pgp_cipher_cfb_start(&crypt, PGP_SA_AES_128, key, iv));
+    crypt.blocksize = 8;
+    assert_int_not_equal(0, pgp_cipher_cfb_decrypt(&crypt, data.data(), data.data(), 4));
+    assert_int_equal(0, pgp_cipher_cfb_finish(&crypt));
+
+    /* encryption */
+    assert_true(pgp_cipher_cfb_start(&crypt, PGP_SA_AES_128, key, iv));
+    crypt.blocksize = 8;
+    assert_int_not_equal(0, pgp_cipher_cfb_encrypt(&crypt, data.data(), data.data(), 4));
+    assert_int_equal(0, pgp_cipher_cfb_finish(&crypt));
+
+    /* the block count guard of the OpenSSL backend must also fail */
+    assert_true(pgp_cipher_cfb_start(&crypt, PGP_SA_AES_128, key, iv));
+    assert_int_not_equal(0, pgp_cipher_encrypt_blocks(&crypt, data.data(), (size_t) INT_MAX));
+    assert_int_equal(0, pgp_cipher_cfb_finish(&crypt));
+}
+#endif
+
 TEST_F(rnp_tests, test_cipher_cfb_parallel_decrypt)
 {
     cfb_test_rng rng(0x765c0f0d5eedULL);
@@ -2500,6 +2545,16 @@ TEST_F(rnp_tests, test_validate_key_material)
     ekey.ec().p[10] -= 2;
     assert_rnp_success(decrypt_secret_key(&key, NULL));
     assert_true(key.material->secret());
+    /* a secret scalar which does not match the public point must be rejected */
+    key.material->validate(global_ctx);
+    assert_true(key.material->valid());
+    ekey = pgp::ECDSATestKeyMaterial(dynamic_cast<pgp::ECDSAKeyMaterial &>(*key.material));
+    ekey.ec().x[ekey.ec().x.size() - 1] ^= 1;
+    ekey.validate(global_ctx);
+    assert_false(ekey.valid());
+    ekey.ec().x[ekey.ec().x.size() - 1] ^= 1;
+    ekey.validate(global_ctx);
+    assert_true(ekey.valid());
     key = pgp_key_pkt_t();
 
     /* ECDH key */
@@ -2523,6 +2578,16 @@ TEST_F(rnp_tests, test_validate_key_material)
     ehkey.ec().p = ehp;
     assert_rnp_success(decrypt_secret_key(&key, NULL));
     assert_true(key.material->secret());
+    /* a secret scalar which does not match the public point must be rejected */
+    key.material->validate(global_ctx);
+    assert_true(key.material->valid());
+    ehkey = pgp::ECDHTestKeyMaterial(dynamic_cast<pgp::ECDHKeyMaterial &>(*key.material));
+    ehkey.ec().x[ehkey.ec().x.size() - 1] ^= 1;
+    ehkey.validate(global_ctx);
+    assert_false(ehkey.valid());
+    ehkey.ec().x[ehkey.ec().x.size() - 1] ^= 1;
+    ehkey.validate(global_ctx);
+    assert_true(ehkey.valid());
     key = pgp_key_pkt_t();
 
     /* EDDSA key, just test for header since any value can be secret key */
@@ -2534,6 +2599,18 @@ TEST_F(rnp_tests, test_validate_key_material)
     edkey.validate(global_ctx);
     assert_false(edkey.valid());
     edkey.ec().p[0] -= 2;
+    /* the public key must match the secret seed */
+    assert_rnp_success(decrypt_secret_key(&key, NULL));
+    assert_true(key.material->secret());
+    key.material->validate(global_ctx);
+    assert_true(key.material->valid());
+    edkey = pgp::EDDSATestKeyMaterial(dynamic_cast<pgp::EDDSAKeyMaterial &>(*key.material));
+    edkey.ec().p[32] ^= 1;
+    edkey.validate(global_ctx);
+    assert_false(edkey.valid());
+    edkey.ec().p[32] ^= 1;
+    edkey.validate(global_ctx);
+    assert_true(edkey.valid());
     key = pgp_key_pkt_t();
 
     /* x25519 key, same as the previous - botan calculates pub key from the secret one */
@@ -2545,6 +2622,20 @@ TEST_F(rnp_tests, test_validate_key_material)
     ehkey.validate(global_ctx);
     assert_false(ehkey.valid());
     ehkey.ec().p[0] -= 2;
+    /* the public key must match the secret scalar */
+    assert_rnp_success(decrypt_secret_key(&key, NULL));
+    assert_true(key.material->secret());
+    key.material->validate(global_ctx);
+    assert_true(key.material->valid());
+    ehkey = pgp::ECDHTestKeyMaterial(dynamic_cast<pgp::ECDHKeyMaterial &>(*key.material));
+    assert_int_equal(ehkey.ec().x.size(), 32);
+    /* flip a middle byte: the first and last bytes are affected by the X25519 clamping */
+    ehkey.ec().x[16] ^= 1;
+    ehkey.validate(global_ctx);
+    assert_false(ehkey.valid());
+    ehkey.ec().x[16] ^= 1;
+    ehkey.validate(global_ctx);
+    assert_true(ehkey.valid());
     key = pgp_key_pkt_t();
 }
 

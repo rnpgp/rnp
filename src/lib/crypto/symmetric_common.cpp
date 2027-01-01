@@ -56,17 +56,19 @@ namespace {
  * them all. */
 constexpr size_t CFB_DECRYPT_BATCH_BLOCKS = 32;
 
-void
+bool
 cfb_encrypt(pgp_crypt_t *crypt, uint8_t *out, const uint8_t *in, size_t len)
 {
     const size_t blsize = crypt->blocksize;
     if (!blsize) {
-        return;
+        return true;
     }
 
     while (len) {
         if (!crypt->cfb.remaining) {
-            pgp_cipher_encrypt_block(crypt, crypt->cfb.iv, blsize);
+            if (pgp_cipher_encrypt_block(crypt, crypt->cfb.iv, blsize)) {
+                return false;
+            }
             crypt->cfb.remaining = blsize;
         }
 
@@ -83,14 +85,15 @@ cfb_encrypt(pgp_crypt_t *crypt, uint8_t *out, const uint8_t *in, size_t len)
         len -= count;
         crypt->cfb.remaining -= count;
     }
+    return true;
 }
 
-void
+bool
 cfb_decrypt(pgp_crypt_t *crypt, uint8_t *out, const uint8_t *in, size_t len)
 {
     const size_t blsize = crypt->blocksize;
     if (!blsize || !len) {
-        return;
+        return true;
     }
 
     /* Finish a partially consumed keystream block first, after which `iv` holds
@@ -108,7 +111,7 @@ cfb_decrypt(pgp_crypt_t *crypt, uint8_t *out, const uint8_t *in, size_t len)
         len -= count;
         crypt->cfb.remaining -= count;
         if (crypt->cfb.remaining) {
-            return;
+            return true;
         }
     }
 
@@ -123,11 +126,15 @@ cfb_decrypt(pgp_crypt_t *crypt, uint8_t *out, const uint8_t *in, size_t len)
         if (nblocks > 1) {
             std::memcpy(ks + blsize, in, (nblocks - 1) * blsize);
         }
+        ks_used = std::max(ks_used, nblocks * blsize);
         /* Remember the feedback block for the next batch before the output
          * overwrites the input when decrypting in place. */
         std::memcpy(crypt->cfb.iv, in + (nblocks - 1) * blsize, blsize);
-        pgp_cipher_encrypt_blocks(crypt, ks, nblocks);
-        ks_used = std::max(ks_used, nblocks * blsize);
+        if (pgp_cipher_encrypt_blocks(crypt, ks, nblocks)) {
+            /* Do not leave the partially computed keystream on the stack. */
+            secure_clear(ks, ks_used);
+            return false;
+        }
         for (size_t i = 0; i < nblocks * blsize; i++) {
             out[i] = in[i] ^ ks[i];
         }
@@ -144,7 +151,9 @@ cfb_decrypt(pgp_crypt_t *crypt, uint8_t *out, const uint8_t *in, size_t len)
     /* Partial final block: generate the next keystream block and consume only
      * its first `len` bytes. */
     if (len) {
-        pgp_cipher_encrypt_block(crypt, crypt->cfb.iv, blsize);
+        if (pgp_cipher_encrypt_block(crypt, crypt->cfb.iv, blsize)) {
+            return false;
+        }
         crypt->cfb.remaining = blsize;
         for (size_t i = 0; i < len; i++) {
             const uint8_t cipher_byte = in[i];
@@ -153,6 +162,7 @@ cfb_decrypt(pgp_crypt_t *crypt, uint8_t *out, const uint8_t *in, size_t len)
         }
         crypt->cfb.remaining -= len;
     }
+    return true;
 }
 
 } // namespace
@@ -160,15 +170,13 @@ cfb_decrypt(pgp_crypt_t *crypt, uint8_t *out, const uint8_t *in, size_t len)
 int
 pgp_cipher_cfb_encrypt(pgp_crypt_t *crypt, uint8_t *output, const uint8_t *input, size_t len)
 {
-    cfb_encrypt(crypt, output, input, len);
-    return 0;
+    return cfb_encrypt(crypt, output, input, len) ? 0 : -1;
 }
 
 int
 pgp_cipher_cfb_decrypt(pgp_crypt_t *crypt, uint8_t *output, const uint8_t *input, size_t len)
 {
-    cfb_decrypt(crypt, output, input, len);
-    return 0;
+    return cfb_decrypt(crypt, output, input, len) ? 0 : -1;
 }
 
 size_t

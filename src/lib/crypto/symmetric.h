@@ -133,7 +133,8 @@ bool pgp_cipher_cfb_start(pgp_crypt_t *  crypt,
 int pgp_cipher_cfb_finish(pgp_crypt_t *crypt);
 
 /* Encrypt or decrypt data in CFB mode. The input and output buffers may be
- * the same. Both functions return 0. */
+ * the same. Both functions return 0 on success and non-zero if the backend
+ * failed to produce a keystream block. */
 int pgp_cipher_cfb_encrypt(pgp_crypt_t *  crypt,
                            uint8_t *      output,
                            const uint8_t *input,
@@ -147,7 +148,8 @@ int pgp_cipher_cfb_decrypt(pgp_crypt_t *  crypt,
  * block. */
 void pgp_cipher_cfb_resync(pgp_crypt_t *crypt, const uint8_t *buf);
 
-/* Encrypt one block in place using the block cipher of a CFB context. */
+/* Encrypt one block in place using the block cipher of a CFB context.
+ * Returns 0 on success. */
 int pgp_cipher_encrypt_block(pgp_crypt_t *crypt, uint8_t *block, size_t blsize);
 
 /* Encrypt `nblocks` consecutive blocks in place using the block cipher of a CFB

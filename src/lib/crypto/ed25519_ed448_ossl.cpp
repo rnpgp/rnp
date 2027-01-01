@@ -31,6 +31,7 @@
 #include <openssl/evp.h>
 #include <openssl/err.h>
 #include <cassert>
+#include <cstring>
 
 static rnp_result_t
 ed_generate_native(rnp::RNG *            rng,
@@ -143,22 +144,37 @@ ed25519_verify_native(const std::vector<uint8_t> &sig,
     return ed_verify_native(sig, key, hash, hash_len, EVP_PKEY_ED25519);
 }
 
-rnp_result_t
-ed25519_validate_key_native(rnp::RNG *rng, const pgp_ed25519_key_t *key, bool secret)
+static rnp_result_t
+ed_validate_key_native(
+  const pgp_ed25519_key_t *key, bool secret, int nid, size_t keylen, const char *name)
 {
     rnp::ossl::evp::PKey pub(
-      EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, NULL, key->pub.data(), key->pub.size()));
+      EVP_PKEY_new_raw_public_key(nid, NULL, key->pub.data(), key->pub.size()));
     if (!pub) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
     if (secret) {
-        rnp::ossl::evp::PKey priv(EVP_PKEY_new_raw_private_key(
-          EVP_PKEY_ED25519, NULL, key->priv.data(), key->priv.size()));
+        rnp::ossl::evp::PKey priv(
+          EVP_PKEY_new_raw_private_key(nid, NULL, key->priv.data(), key->priv.size()));
         if (!priv) {
+            return RNP_ERROR_SIGNING_FAILED;
+        }
+        uint8_t derived[ED448_KEY_LEN] = {0};
+        size_t  derived_len = sizeof(derived);
+        if ((key->pub.size() != keylen) ||
+            (EVP_PKEY_get_raw_public_key(priv.get(), derived, &derived_len) <= 0) ||
+            (derived_len != keylen) || (memcmp(derived, key->pub.data(), keylen) != 0)) {
+            RNP_LOG("%s public key does not match the secret key", name);
             return RNP_ERROR_SIGNING_FAILED;
         }
     }
     return RNP_SUCCESS;
+}
+
+rnp_result_t
+ed25519_validate_key_native(rnp::RNG *rng, const pgp_ed25519_key_t *key, bool secret)
+{
+    return ed_validate_key_native(key, secret, EVP_PKEY_ED25519, ED25519_KEY_LEN, "Ed25519");
 }
 
 #if defined(ENABLE_CRYPTO_REFRESH)
@@ -192,18 +208,6 @@ ed448_verify_native(const std::vector<uint8_t> &sig,
 rnp_result_t
 ed448_validate_key_native(rnp::RNG *rng, const pgp_ed448_key_t *key, bool secret)
 {
-    rnp::ossl::evp::PKey pub(
-      EVP_PKEY_new_raw_public_key(EVP_PKEY_ED448, NULL, key->pub.data(), key->pub.size()));
-    if (!pub) {
-        return RNP_ERROR_BAD_PARAMETERS;
-    }
-    if (secret) {
-        rnp::ossl::evp::PKey priv(EVP_PKEY_new_raw_private_key(
-          EVP_PKEY_ED448, NULL, key->priv.data(), key->priv.size()));
-        if (!priv) {
-            return RNP_ERROR_SIGNING_FAILED;
-        }
-    }
-    return RNP_SUCCESS;
+    return ed_validate_key_native(key, secret, EVP_PKEY_ED448, ED448_KEY_LEN, "Ed448");
 }
 #endif

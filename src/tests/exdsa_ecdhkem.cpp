@@ -29,6 +29,7 @@
 #include "rnp_tests.h"
 #include "crypto/exdsa_ecdhkem.h"
 #include "crypto/x25519_x448.h"
+#include "crypto/ed25519_ed448.h"
 
 /* The Brainpool curves are optional (ENABLE_BRAINPOOL), so they are only
  * exercised when the build provides them. */
@@ -144,6 +145,15 @@ TEST_F(rnp_tests, test_x25519_x448_native_kem)
         assert_rnp_failure(x25519_validate_key_native(&global_ctx.rng, &pub_only, true));
         pgp_x25519_key_t full_key{pub, priv};
         assert_rnp_success(x25519_validate_key_native(&global_ctx.rng, &full_key, true));
+
+        /* a public key which does not match the secret key must be rejected */
+        std::vector<uint8_t> priv2, pub2;
+        assert_rnp_success(generate_x25519_native(&global_ctx.rng, priv2, pub2));
+        pgp_x25519_key_t wrong_key{pub2, priv};
+        assert_rnp_failure(x25519_validate_key_native(&global_ctx.rng, &wrong_key, true));
+        pgp_x25519_key_t wrong_pub_only{pub2, {}};
+        assert_rnp_success(
+          x25519_validate_key_native(&global_ctx.rng, &wrong_pub_only, false));
     }
 
     /* native X448 KEM encryption roundtrip: the ephemeral key is 56 bytes,
@@ -180,6 +190,54 @@ TEST_F(rnp_tests, test_x25519_x448_native_kem)
         assert_rnp_failure(x448_validate_key_native(&global_ctx.rng, &pub_only, true));
         pgp_x448_key_t full_key{pub, priv};
         assert_rnp_success(x448_validate_key_native(&global_ctx.rng, &full_key, true));
+
+        /* a public key which does not match the secret key must be rejected */
+        std::vector<uint8_t> priv2, pub2;
+        assert_rnp_success(generate_x448_native(&global_ctx.rng, priv2, pub2));
+        pgp_x448_key_t wrong_key{pub2, priv};
+        assert_rnp_failure(x448_validate_key_native(&global_ctx.rng, &wrong_key, true));
+        pgp_x448_key_t wrong_pub_only{pub2, {}};
+        assert_rnp_success(x448_validate_key_native(&global_ctx.rng, &wrong_pub_only, false));
+    }
+}
+
+TEST_F(rnp_tests, test_ed25519_ed448_native_validate_key)
+{
+    {
+        std::vector<uint8_t> priv, pub;
+        assert_rnp_success(generate_ed25519_native(&global_ctx.rng, priv, pub));
+        assert_int_equal(priv.size(), ED25519_KEY_LEN);
+        assert_int_equal(pub.size(), ED25519_KEY_LEN);
+
+        pgp_ed25519_key_t pub_only{pub, {}};
+        assert_rnp_success(ed25519_validate_key_native(&global_ctx.rng, &pub_only, false));
+        assert_rnp_failure(ed25519_validate_key_native(&global_ctx.rng, &pub_only, true));
+        pgp_ed25519_key_t full_key{pub, priv};
+        assert_rnp_success(ed25519_validate_key_native(&global_ctx.rng, &full_key, true));
+
+        /* a public key which does not match the secret key must be rejected */
+        std::vector<uint8_t> priv2, pub2;
+        assert_rnp_success(generate_ed25519_native(&global_ctx.rng, priv2, pub2));
+        pgp_ed25519_key_t wrong_key{pub2, priv};
+        assert_rnp_failure(ed25519_validate_key_native(&global_ctx.rng, &wrong_key, true));
+    }
+    {
+        std::vector<uint8_t> priv, pub;
+        assert_rnp_success(generate_ed448_native(&global_ctx.rng, priv, pub));
+        assert_int_equal(priv.size(), ED448_KEY_LEN);
+        assert_int_equal(pub.size(), ED448_KEY_LEN);
+
+        pgp_ed448_key_t pub_only{pub, {}};
+        assert_rnp_success(ed448_validate_key_native(&global_ctx.rng, &pub_only, false));
+        assert_rnp_failure(ed448_validate_key_native(&global_ctx.rng, &pub_only, true));
+        pgp_ed448_key_t full_key{pub, priv};
+        assert_rnp_success(ed448_validate_key_native(&global_ctx.rng, &full_key, true));
+
+        /* a public key which does not match the secret key must be rejected */
+        std::vector<uint8_t> priv2, pub2;
+        assert_rnp_success(generate_ed448_native(&global_ctx.rng, priv2, pub2));
+        pgp_ed448_key_t wrong_key{pub2, priv};
+        assert_rnp_failure(ed448_validate_key_native(&global_ctx.rng, &wrong_key, true));
     }
 }
 

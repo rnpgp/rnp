@@ -26,6 +26,7 @@
 
 #include <string>
 #include <cassert>
+#include <cstring>
 #include "eddsa.h"
 #include "ec.h"
 #include "ec_ossl.h"
@@ -42,11 +43,29 @@ namespace eddsa {
 rnp_result_t
 validate_key(rnp::RNG &rng, const ec::Key &key, bool secret)
 {
-    /* Not implemented in the OpenSSL, so just do basic size checks. */
     if ((key.p.size() != 33) || (key.p[0] != 0x40)) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
-    if (secret && key.x.size() > 32) {
+    if (!secret) {
+        return RNP_SUCCESS;
+    }
+    /* An empty secret is rejected here as well, like the Botan backend does.
+     * A shorter-than-32-bytes value is left-padded by load_key() since its
+     * most significant byte may be zero. */
+    if (!key.x.size() || (key.x.size() > 32)) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    auto evpkey = ec::load_key(key.p, &key.x, PGP_CURVE_ED25519);
+    if (!evpkey) {
+        RNP_LOG("Failed to load EdDSA private key");
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    uint8_t derived[32] = {0};
+    size_t  derived_len = sizeof(derived);
+    if ((EVP_PKEY_get_raw_public_key(evpkey.get(), derived, &derived_len) <= 0) ||
+        (derived_len != sizeof(derived)) ||
+        (memcmp(derived, key.p.data() + 1, sizeof(derived)) != 0)) {
+        RNP_LOG("EdDSA public key does not match the secret key");
         return RNP_ERROR_BAD_PARAMETERS;
     }
     return RNP_SUCCESS;
