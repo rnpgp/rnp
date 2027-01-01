@@ -95,14 +95,28 @@ cmake --build "${RNP_CHK}"/build --parallel "$(nproc)"
 ctest --test-dir "${RNP_CHK}"/build --output-on-failure --no-tests=error \
       -R '^(cli-golden|cli-consistency)$'
 
+# Generate the source-build CBOM and algorithm capability matrix from the
+# same built rnp binary, then validate them before attaching to the release.
+RNP_BIN="${RNP_CHK}/build/src/rnp/rnp"
+RNP_CBOM="${RNP_ART}/rnp-${RNP_REF}-source-cbom.json"
+RNP_MATRIX="${RNP_ART}/rnp-${RNP_REF}-algorithm-capability-matrix.md"
+python3 "${RNP_UNP}/tools/generate-cbom.py" \
+    --rnp "${RNP_BIN}" --output "${RNP_CBOM}"
+python3 "${RNP_UNP}/tools/generate-capability-matrix.py" \
+    --rnp "${RNP_BIN}" --output "${RNP_MATRIX}"
+python3 "${RNP_UNP}/tools/validate_release_metadata.py" \
+    "${RNP_CBOM}" --matrix "${RNP_MATRIX}"
+
 # Copy artifacts to the /opt/artifacts (skip when the renamed tarball
 # already lives there)
 if [ "$(dirname "${RNP_TGZ}")" != "${RNP_ART}" ]; then
     cp "${RNP_TGZ}" "${RNP_ART}"
 fi
 
-# Calculate sha256 sums
+# Calculate sha256 sums for every generated release artifact
 pushd "${RNP_ART}"
 RNP_SHA="$(basename "${RNP_TGZ%.tar.gz}.sha256")"
 sha256sum "$(basename "${RNP_TGZ}")" > "${RNP_SHA}"
+sha256sum "$(basename "${RNP_CBOM}")" > "$(basename "${RNP_CBOM%.json}.json.sha256")"
+sha256sum "$(basename "${RNP_MATRIX}")" > "$(basename "${RNP_MATRIX%.md}.md.sha256")"
 popd

@@ -42,21 +42,29 @@ cmake --build build --target cbom
 `tools/generate-cbom.py` runs `rnp --capabilities` on the built binary (or
 reads a previously captured report via `--capability-report FILE`) and
 renders the document. It needs only Python 3; validating the output against
-the official CycloneDX 1.6 schema additionally needs the `jsonschema` module
+the official CycloneDX 1.7 schema additionally needs the `jsonschema` module
 (the schema itself is fetched from the CycloneDX specification repository at
-validation time). Nothing generates or validates the CBOM by default: it is
-an opt-in build target and the `capability-generators` ctest
-(determinism, registry consistency, schema validity), plus a drafted CI
-step awaiting an owner decision.
+validation time). The `capability-generators` ctest checks determinism,
+registry consistency and schema validity on CI, and the release build scripts
+run `tools/validate_release_metadata.py` over every generated CBOM and
+capability matrix before attaching them to a release.
 
-Release builds attach `rnp-<version>-<backend>-cbom.json` to the release
-assets; the existing local signing pipeline signs and checksums everything
-except `.asc`/`.sha256`, so the CBOM receives a PGP signature and sidecar
-checksum with no pipeline changes.
+Release builds attach the generated documents beside every artifact:
+
+* source tarball: `rnp-<tag>-source-cbom.json` and
+  `rnp-<tag>-algorithm-capability-matrix.md`;
+* prebuilt static-library tarballs:
+  `rnp-<version>-<target>-<backend>-cbom.json` and
+  `rnp-<version>-<target>-<backend>-algorithm-capability-matrix.md`.
+
+Each carries a `.sha256` sidecar. The release signing pipeline
+(`ci/release-sign.sh`) verifies every sidecar and signs every artifact,
+including the CBOM and capability matrix, with the classical and
+post-quantum release keys.
 
 == Document shape
 
-The CBOM is a CycloneDX 1.6 document (`cryptoProperties`, the published
+The CBOM is a CycloneDX 1.7 document (`cryptoProperties`, the published
 ECMA-424 specification):
 
 - `metadata.component` is the librnp library, tagged with the crypto backend
@@ -84,7 +92,7 @@ when an algorithm appears or disappears.
 == Consuming the CBOM as an integrator
 
 * Validate it against the official
-  https://cyclonedx.org/[CycloneDX 1.6 schema] and feed it to any
+  https://cyclonedx.org/[CycloneDX 1.7 schema] and feed it to any
   CycloneDX-aware tooling (grype, dependency-track, OWASP software
   composition analysis, or the CADI discovery drafts).
 * Read the `dependencies[].provides` edge from the librnp component to

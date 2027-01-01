@@ -223,7 +223,7 @@ jobs:
 #     Already installed on GHA: build-essential libbz2-dev zlib1g-dev
         run: |
           sudo apt-get -y update
-          sudo apt-get -y install cmake libbz2-dev ${{ matrix.backend_package }} asciidoctor
+          sudo apt-get -y install cmake libbz2-dev python3-jsonschema ${{ matrix.backend_package }} asciidoctor
 
       - name: Configure
         run: |
@@ -293,21 +293,11 @@ jobs:
           retention-days: 5
           if-no-files-found: ignore
 
-      # Draft: per-build CBOM and capability-matrix generation (issues
-      # #2645 / #2646), off by default pending an owner decision. The
-      # capability-generators ctest above already exercises both generators
-      # on every CI run; this step would additionally emit the artifacts:
-      #   - build/rnp-<version>-<backend>-cbom.json: upload as a workflow or
-      #     release artifact (the release signing pipeline attaches the
-      #     .asc/.sha256 sidecars with no changes), and
-      #   - docs/algorithm-capability-matrix.md: regenerated in the checkout;
-      #     on a release build the resulting diff is committed to ship the
-      #     per-release matrix.
-      # - name: Generate CBOM and capability matrix
-      #   run: |
-      #     pip install jsonschema
-      #     cmake --build build --target cbom
-      #     cmake --build build --target capability-matrix
+      # The capability-generators ctest above generates and validates both
+      # the CBOM and capability matrix (including CycloneDX 1.7 schema
+      # validation when python3-jsonschema is installed, as in this job).
+      # Release build scripts emit the per-artifact copies and validate them
+      # with tools/validate_release_metadata.py.
 
   # Ubuntu 22.04 LTS (jammy) coverage as a container on a current runner:
   # the ubuntu-22.04 runner image entered deprecation on 2026-09-17 and is
@@ -343,7 +333,7 @@ jobs:
       - name: Install container toolchain
         run: |
           apt-get -y update
-          apt-get -y install curl ca-certificates git gnupg python3 sudo build-essential cmake libbz2-dev zlib1g-dev ${{ matrix.backend.package }}
+          apt-get -y install curl ca-certificates git gnupg python3 python3-jsonschema sudo build-essential cmake libbz2-dev zlib1g-dev ${{ matrix.backend.package }}
           mkdir -p /etc/apt/keyrings
           curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg
           echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" > /etc/apt/sources.list.d/nodesource.list

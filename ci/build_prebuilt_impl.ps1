@@ -28,6 +28,10 @@
 # Output (in -OutputRoot):
 #   rnp-<version>-<target>-<backend>[-debug].tar.gz
 #   rnp-<version>-<target>-<backend>[-debug].sha256
+#   rnp-<version>-<target>-<backend>[-debug]-cbom.json
+#   rnp-<version>-<target>-<backend>[-debug]-cbom.json.sha256
+#   rnp-<version>-<target>-<backend>[-debug]-algorithm-capability-matrix.md
+#   rnp-<version>-<target>-<backend>[-debug]-algorithm-capability-matrix.md.sha256
 #   rnp-<version>-<target>-<backend>[-debug].tar.gz.asc      (classical
 #   rnp-<version>-<target>-<backend>[-debug].tar.gz.pq.asc   signatures, see lib/sign.ps1)
 
@@ -357,6 +361,8 @@ if (Test-Path $nlohmannHeader) {
 Write-SbomManifest -Name 'rnp' -ComponentVersion $rnpVer -License 'BSD-2-Clause' -Homepage 'https://github.com/rnpgp/rnp'
 Write-SbomManifest -Name 'sexpp' -ComponentVersion $sexppVer -License 'MIT' -Homepage 'https://github.com/rnpgp/sexpp'
 Write-SbomManifest -Name 'nlohmann-json' -ComponentVersion $nlohmannVer -License 'MIT' -Homepage 'https://github.com/nlohmann/json'
+# Bundled SHA-1 collision detection (src/lib/crypto/sha1cd); first-party RNP code.
+Write-SbomManifest -Name 'sha1cd' -ComponentVersion $rnpVer -License 'BSD-2-Clause' -Homepage 'https://github.com/rnpgp/rnp'
 Write-SbomManifest -Name 'zlib' -ComponentVersion (Version-OrDefault 'zlib' '1.3.1') -License 'Zlib' -Homepage 'https://zlib.net'
 Write-SbomManifest -Name 'bzip2' -ComponentVersion (Version-OrDefault 'bzip2' '1.0.8') -License 'bzip2-1.0.6' -Homepage 'https://sourceware.org/bzip2/'
 if ($Backend -eq 'botan') {
@@ -410,6 +416,37 @@ Produced by ci/build_prebuilt.ps1 in the rnp repository
 "@
 Set-Content -Path (Join-Path $Staging 'MANIFEST.txt') -Value $manifest -Encoding utf8
 
+# Generate the per-artifact CBOM and capability matrix from the built rnp
+# binary. An ARM64 cross-build on an x64 host cannot execute the built rnp.exe.
+$Cbom = $null
+$Matrix = $null
+$BuiltRnpExe = Join-Path $RnpBuild 'src\rnp\rnp.exe'
+$BuiltRnpkeysExe = Join-Path $RnpBuild 'src\rnpkeys\rnpkeys.exe'
+$CanRunBuiltRnp = -not ($Arch -eq 'arm64' -and $env:PROCESSOR_ARCHITECTURE -ne 'ARM64')
+if ($CanRunBuiltRnp) {
+    if (-not (Test-Path $BuiltRnpExe)) {
+        throw "Built rnp executable not found at $BuiltRnpExe"
+    }
+    $PythonExe = $null
+    foreach ($candidate in @('python', 'python3')) {
+        $found = Get-Command $candidate -ErrorAction SilentlyContinue
+        if ($found) { $PythonExe = $found.Source; break }
+    }
+    if (-not $PythonExe) {
+        throw 'Python 3 is required to generate the release CBOM and capability matrix'
+    }
+    $Cbom = Join-Path $ArtifactDir "$TarballName-cbom.json"
+    $Matrix = Join-Path $ArtifactDir "$TarballName-algorithm-capability-matrix.md"
+    & $PythonExe (Join-Path $RnpSrc 'tools\generate-cbom.py') --rnp $BuiltRnpExe --output $Cbom
+    if ($LASTEXITCODE -ne 0) { throw 'CBOM generation failed' }
+    & $PythonExe (Join-Path $RnpSrc 'tools\generate-capability-matrix.py') --rnp $BuiltRnpExe --output $Matrix
+    if ($LASTEXITCODE -ne 0) { throw 'Capability matrix generation failed' }
+    & $PythonExe (Join-Path $RnpSrc 'tools\validate_release_metadata.py') $Cbom --matrix $Matrix
+    if ($LASTEXITCODE -ne 0) { throw 'Release metadata validation failed' }
+} else {
+    Write-Warning 'Skipping CBOM and capability matrix generation for cross-built ARM64 rnp.exe.'
+}
+
 # Tarball. Use Windows native tar.exe (C:\Windows\System32\tar.exe,
 # preinstalled on Windows 10 1803+ and Windows Server 2019+). The MSYS2 tar
 # from Git for Windows that comes first in PATH can't write to Windows-style
@@ -434,6 +471,15 @@ $hash = (Get-FileHash -Path $Tarball -Algorithm SHA256).Hash.ToLower()
 "$hash  $TarballName.tar.gz" |
     Set-Content -Path (Join-Path $ArtifactDir "$TarballName.sha256") -Encoding ascii
 
+if ($Cbom) {
+    foreach ($meta in @($Cbom, $Matrix)) {
+        $metaName = Split-Path $meta -Leaf
+        $metaHash = (Get-FileHash -Path $meta -Algorithm SHA256).Hash.ToLower()
+        "$metaHash  $metaName" |
+            Set-Content -Path (Join-Path $ArtifactDir "$metaName.sha256") -Encoding ascii
+    }
+}
+
 # PGP detached signatures, made with the rnp built above: see lib/sign.ps1
 # (the PowerShell counterpart of lib/sign.sh). A release (tag) build must
 # produce both signatures; other builds skip them when no key is configured.
@@ -447,8 +493,14 @@ if ($Arch -eq 'arm64' -and $env:PROCESSOR_ARCHITECTURE -ne 'ARM64') {
     }
     Write-Warning 'Skipping ARM64 signing on a non-ARM64 host.'
 } else {
+    if (Test-Path $BuiltRnpExe) { $RnpExe = $BuiltRnpExe }
+    if (Test-Path $BuiltRnpkeysExe) { $RnpkeysExe = $BuiltRnpkeysExe }
     . (Join-Path $ScriptDir 'lib\sign.ps1')
     Invoke-PgpSign $Tarball
+    if ($Cbom) {
+        Invoke-PgpSign $Cbom
+        Invoke-PgpSign $Matrix
+    }
 }
 
 Write-Host ''

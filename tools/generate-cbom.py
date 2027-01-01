@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate a CycloneDX 1.6 Cryptography Bill of Materials (issue #2646).
+"""Generate a CycloneDX 1.7 Cryptography Bill of Materials (issue #2646).
 
 Consumes the machine-readable capability report produced by the single
 algorithm registry (`rnp --capabilities`, src/lib/crypto/alg_registry.cpp)
@@ -25,9 +25,9 @@ timestamp would break byte-identical regeneration and the release-side
 diffability the issue asks for). The same build always produces
 byte-identical output; a changed algorithm set changes the serial number.
 
-Note on the CycloneDX line: this generates specVersion 1.6 - the published
+Note on the CycloneDX line: this generates specVersion 1.7 - the published
 ECMA-424 specification with `cryptoProperties` and the `provides`
-dependency relation, validated against the official bom-1.6.schema.json.
+dependency relation, validated against the official bom-1.7.schema.json.
 """
 
 import argparse
@@ -46,7 +46,7 @@ from capability_common import (  # noqa: E402
     version_slug,
 )
 
-CYCLONEDX_SCHEMA = "http://cyclonedx.org/schema/bom-1.6.schema.json"
+CYCLONEDX_SCHEMA = "http://cyclonedx.org/schema/bom-1.7.schema.json"
 
 # bom-ref namespace of the librnp component; also used as its purl.
 LIBRNP_REF = "pkg:generic/rnpgp/librnp@%s"
@@ -57,7 +57,7 @@ LIBRNP_REF = "pkg:generic/rnpgp/librnp@%s"
 # by rule* (documented here), never hand-listed per algorithm, so new
 # registry rows flow through without edits. Fields a rule cannot derive are
 # omitted (every field except cryptoProperties.assetType is optional in the
-# CycloneDX 1.6 schema).
+# CycloneDX 1.7 schema).
 
 # Names where the trailing digits encode a strength parameter set
 # (AES128 -> "128", SHA3-256 -> "256"); grouped as (family prefix regex).
@@ -254,7 +254,7 @@ def build_cbom(doc):
     bom = {
         "$schema": CYCLONEDX_SCHEMA,
         "bomFormat": "CycloneDX",
-        "specVersion": "1.6",
+        "specVersion": "1.7",
         "serialNumber": "urn:uuid:%s" % uuid.uuid5(uuid.NAMESPACE_URL, serial_input),
         "version": 1,
         "metadata": {"component": librnp},
@@ -284,7 +284,7 @@ def write_cbom(doc, output_dir=None, output=None):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Generate the CycloneDX 1.6 CBOM from the "
+        description="Generate the CycloneDX 1.7 CBOM from the "
         "`rnp --capabilities` report (issue #2646)."
     )
     parser.add_argument("--rnp", metavar="PATH", help="path to the built rnp binary")

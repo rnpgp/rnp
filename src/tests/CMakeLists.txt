@@ -443,7 +443,7 @@ foreach(suite IN LISTS suitelist)
 endforeach()
 
 # capability-matrix / CBOM generator tests (issues #2645, #2646):
-# determinism, registry consistency and CycloneDX 1.6 schema validity.
+# determinism, registry consistency and CycloneDX 1.7 schema validity.
 # The schema is fetched from the CycloneDX specification repo at test time
 # and cached; without network (or jsonschema) the test degrades to the
 # structural checks and says so.
