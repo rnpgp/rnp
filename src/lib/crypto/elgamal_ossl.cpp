@@ -269,7 +269,7 @@ Key::decrypt_pkcs1(rnp::RNG &rng, rnp::secure_bytes &out, const Encrypted &in) c
     BN_CTX_start(ctx.get());
     auto    s = BN_CTX_get(ctx.get());
     rnp::bn m(BN_new());
-    if (!op || !og || !ox || !c1 || !c2 || !m) {
+    if (!op || !og || !ox || !c1 || !c2 || !s || !m) {
         /* LCOV_EXCL_START */
         RNP_LOG("Allocation failed.");
         return RNP_ERROR_OUT_OF_MEMORY;
@@ -277,7 +277,7 @@ Key::decrypt_pkcs1(rnp::RNG &rng, rnp::secure_bytes &out, const Encrypted &in) c
     }
     /* initialize Montgomery context */
     rnp::ossl::BNMontCtx mctx(BN_MONT_CTX_new());
-    if (BN_MONT_CTX_set(mctx.get(), op.get(), ctx.get()) < 1) {
+    if (!mctx || (BN_MONT_CTX_set(mctx.get(), op.get(), ctx.get()) < 1)) {
         /* LCOV_EXCL_START */
         RNP_LOG("Failed to setup Montgomery context.");
         return RNP_ERROR_GENERIC;

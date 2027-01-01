@@ -80,8 +80,12 @@ mpi::operator==(const mpi &src) const
     for (idx2 = 0; (idx2 < src.size()) && !src[idx2]; idx2++)
         ;
 
-    return ((size() - idx1) == (src.size() - idx2) &&
-            !memcmp(data() + idx1, src.data() + idx2, size() - idx1));
+    size_t len1 = size() - idx1;
+    size_t len2 = src.size() - idx2;
+    if (len1 != len2) {
+        return false;
+    }
+    return !len1 || !memcmp(data() + idx1, src.data() + idx2, len1);
 }
 
 bool
@@ -111,7 +115,9 @@ mpi::assign(const uint8_t *val, size_t size)
 void
 mpi::copy(uint8_t *dst) const noexcept
 {
-    memcpy(dst, data_.data(), data_.size());
+    if (!data_.empty()) {
+        memcpy(dst, data_.data(), data_.size());
+    }
 }
 
 void

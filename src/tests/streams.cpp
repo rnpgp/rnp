@@ -29,6 +29,7 @@
 #include "rnp.h"
 #include "crypto/hash.hpp"
 #include "crypto/hash_crc24.hpp"
+#include "crypto/mpi.hpp"
 #include "crypto/signatures.h"
 #include "key.hpp"
 #include <time.h>
@@ -3120,4 +3121,139 @@ TEST_F(rnp_tests, test_multithread_stream_pipeline_file)
     unlink(plain_path);
     unlink(enc_path);
     unlink(dec_path);
+}
+
+static std::string
+encode_raw_base64(const std::vector<uint8_t> &in)
+{
+    static const char tbl[] =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((in.size() + 2) / 3) * 4);
+    for (size_t i = 0; i < in.size(); i += 3) {
+        uint32_t v = static_cast<uint32_t>(in[i]) << 16;
+        if (i + 1 < in.size()) {
+            v |= static_cast<uint32_t>(in[i + 1]) << 8;
+        }
+        if (i + 2 < in.size()) {
+            v |= in[i + 2];
+        }
+        out.push_back(tbl[(v >> 18) & 0x3f]);
+        out.push_back(tbl[(v >> 12) & 0x3f]);
+        out.push_back(i + 1 < in.size() ? tbl[(v >> 6) & 0x3f] : '=');
+        out.push_back(i + 2 < in.size() ? tbl[v & 0x3f] : '=');
+    }
+    return out;
+}
+
+TEST_F(rnp_tests, test_stream_armored_noheaders_rest_peek)
+{
+    std::vector<uint8_t> plain(4096);
+    for (size_t i = 0; i < plain.size(); i++) {
+        plain[i] = static_cast<uint8_t>((i * 37 + 13) & 0xff);
+    }
+    std::string b64_plain = encode_raw_base64(plain);
+
+    pgp_source_t memsrc = {};
+    pgp_source_t armsrc = {};
+    assert_rnp_success(init_mem_src(&memsrc, b64_plain.data(), b64_plain.size(), false));
+    assert_rnp_success(init_armored_src(&armsrc, &memsrc, true));
+
+    std::vector<uint8_t> decoded;
+    uint8_t              chunk[17];
+    size_t               nread = 0;
+    while (armsrc.read(chunk, sizeof(chunk), &nread) && nread > 0) {
+        decoded.insert(decoded.end(), chunk, chunk + nread);
+    }
+    assert_false(armsrc.error());
+    assert_int_equal(decoded.size(), plain.size());
+    assert_true(memcmp(decoded.data(), plain.data(), plain.size()) == 0);
+    armsrc.close();
+    memsrc.close();
+
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+
+    rnp_op_generate_t gen = NULL;
+    assert_rnp_success(rnp_op_generate_create(&gen, ffi, "EDDSA"));
+    assert_rnp_success(rnp_op_generate_set_userid(gen, "b64rest@example.com"));
+    assert_rnp_success(rnp_op_generate_execute(gen));
+    rnp_key_handle_t key = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(gen, &key));
+    rnp_op_generate_destroy(gen);
+
+    rnp_output_t out = NULL;
+    assert_rnp_success(rnp_output_to_memory(&out, 0));
+    assert_rnp_success(rnp_key_export(key, out, RNP_KEY_EXPORT_PUBLIC));
+    uint8_t *buf = NULL;
+    size_t   len = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(out, &buf, &len, false));
+    std::vector<uint8_t> one_key(buf, buf + len);
+    assert_true(one_key.size() > 0 && one_key.size() < 1024);
+    rnp_output_destroy(out);
+    rnp_key_handle_destroy(key);
+    rnp_ffi_destroy(ffi);
+
+    std::vector<uint8_t> raw;
+    while (raw.size() < 36000) {
+        raw.insert(raw.end(), one_key.begin(), one_key.end());
+    }
+    std::string b64 = encode_raw_base64(raw);
+
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    rnp_input_t input = NULL;
+    assert_rnp_success(rnp_input_from_memory(
+      &input, reinterpret_cast<const uint8_t *>(b64.data()), b64.size(), false));
+
+    char *results = NULL;
+    assert_rnp_success(
+      rnp_import_keys(ffi,
+                      input,
+                      RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SINGLE | RNP_LOAD_SAVE_BASE64,
+                      &results));
+    rnp_buffer_destroy(results);
+
+    char *contents = NULL;
+    assert_rnp_success(rnp_guess_contents(input, &contents));
+    assert_non_null(contents);
+    rnp_buffer_destroy(contents);
+
+    results = NULL;
+    assert_rnp_success(
+      rnp_import_keys(ffi,
+                      input,
+                      RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SINGLE | RNP_LOAD_SAVE_BASE64,
+                      &results));
+    rnp_buffer_destroy(results);
+    rnp_input_destroy(input);
+    rnp_ffi_destroy(ffi);
+}
+
+TEST_F(rnp_tests, test_sig_subpacket_embedded_copy_empty)
+{
+    pgp::pkt::sigsub::EmbeddedSignature empty_sub;
+    pgp::pkt::sigsub::EmbeddedSignature copied(empty_sub);
+    assert_null(copied.signature());
+    auto cloned = empty_sub.clone();
+    assert_non_null(cloned);
+}
+
+TEST_F(rnp_tests, test_mpi_empty_ops)
+{
+    pgp::mpi a;
+    pgp::mpi b;
+    assert_true(a == b);
+    assert_false(a != b);
+
+    uint8_t  nonzero = 1;
+    pgp::mpi c;
+    c.assign(&nonzero, 1);
+    assert_false(a == c);
+    assert_true(a != c);
+
+    uint8_t buf[4] = {0xaa, 0xbb, 0xcc, 0xdd};
+    a.copy(buf);
+    assert_int_equal(buf[0], 0xaa);
+    a.forget();
+    assert_int_equal(a.size(), 0);
 }

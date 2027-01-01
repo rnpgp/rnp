@@ -604,7 +604,9 @@ Features::clone() const
 /* Embedded signature signature subpacket */
 EmbeddedSignature::EmbeddedSignature(const EmbeddedSignature &src) : Raw(src)
 {
-    signature_ = std::unique_ptr<Signature>(new Signature(*src.signature_));
+    if (src.signature_) {
+        signature_ = std::unique_ptr<Signature>(new Signature(*src.signature_));
+    }
 }
 
 EmbeddedSignature::EmbeddedSignature(bool hashed, bool critical)

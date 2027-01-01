@@ -86,5 +86,26 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     rnp_input_destroy(input4);
     rnp_ffi_destroy(ffi);
 
+    /* try iterative base64 import interleaved with rnp_guess_contents */
+    rnp_input_t input5 = NULL;
+    ffi = NULL;
+    if (!rnp_input_from_memory(&input5, data, size, false) &&
+        !rnp_ffi_create(&ffi, "GPG", "GPG")) {
+        uint32_t b64_flags = RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SECRET_KEYS |
+                             RNP_LOAD_SAVE_SINGLE | RNP_LOAD_SAVE_BASE64;
+        do {
+            results = NULL;
+            ret = rnp_import_keys(ffi, input5, b64_flags, &results);
+            rnp_buffer_destroy(results);
+            if (!ret) {
+                char *contents = NULL;
+                (void) rnp_guess_contents(input5, &contents);
+                rnp_buffer_destroy(contents);
+            }
+        } while (!ret);
+    }
+    rnp_input_destroy(input5);
+    rnp_ffi_destroy(ffi);
+
     return 0;
 }

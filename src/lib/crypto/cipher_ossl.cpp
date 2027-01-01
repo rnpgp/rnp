@@ -107,8 +107,12 @@ Cipher_OpenSSL::encryption(pgp_symm_alg_t    cipher, // cppcheck-suppress duplIn
     if (!ossl_ctx) {
         return NULL;
     }
-    return std::unique_ptr<Cipher_OpenSSL>(new (std::nothrow)
-                                             Cipher_OpenSSL(cipher, ossl_ctx, tag_size, true));
+    auto res = std::unique_ptr<Cipher_OpenSSL>(
+      new (std::nothrow) Cipher_OpenSSL(cipher, ossl_ctx, tag_size, true));
+    if (!res) {
+        EVP_CIPHER_CTX_free(ossl_ctx);
+    }
+    return res;
 }
 
 std::unique_ptr<Cipher_OpenSSL>
@@ -122,8 +126,12 @@ Cipher_OpenSSL::decryption(pgp_symm_alg_t    cipher, // cppcheck-suppress duplIn
     if (!ossl_ctx) {
         return NULL;
     }
-    return std::unique_ptr<Cipher_OpenSSL>(
+    auto res = std::unique_ptr<Cipher_OpenSSL>(
       new (std::nothrow) Cipher_OpenSSL(cipher, ossl_ctx, tag_size, false));
+    if (!res) {
+        EVP_CIPHER_CTX_free(ossl_ctx);
+    }
+    return res;
 }
 
 bool
@@ -194,7 +202,7 @@ Cipher_OpenSSL::update(uint8_t *      output,
         RNP_LOG("EVP_CipherUpdate failed: %lu", ERR_peek_last_error());
         return false;
     }
-    assert((size_t) outl < output_length);
+    assert(static_cast<size_t>(outl) <= output_length);
     *input_consumed = input_length;
     *output_written = (size_t) outl;
     return true;

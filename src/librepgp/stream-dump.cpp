@@ -1647,8 +1647,12 @@ DumpContextDst::dump_key()
 
     if (dump_grips) {
         if (key.material) {
-            KeyGrip grip = key.material->grip();
-            print_grip(grip);
+            try {
+                KeyGrip grip = key.material->grip();
+                print_grip(grip);
+            } catch (const std::exception &) {
+                dst_printf(dst, "grip: failed to calculate\n");
+            }
         } else {
             dst_printf(dst, "grip: failed to calculate\n");
         }
@@ -3315,9 +3319,13 @@ DumpContextJson::dump_key(nlohmann::ordered_json &pkt)
 
     if (dump_grips) {
         if (key.material) {
-            KeyGrip grip = key.material->grip();
-            if (!add_grip(pkt, "grip", grip)) {
-                return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+            try {
+                KeyGrip grip = key.material->grip();
+                if (!add_grip(pkt, "grip", grip)) {
+                    return RNP_ERROR_OUT_OF_MEMORY; // LCOV_EXCL_LINE
+                }
+            } catch (const std::exception &) {
+                pkt["grip"] = "failed to calculate";
             }
         } else {
             return RNP_ERROR_BAD_PARAMETERS; // LCOV_EXCL_LINE
