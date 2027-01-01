@@ -4445,8 +4445,9 @@ try {
         return ret;
     }
 
-    auto &   result = op->result();
-    uint64_t started = op->ffi->context.time();
+    auto &     result = op->result();
+    uint64_t   started = op->ffi->context.time();
+    const bool receipt = op->request().receipt_enabled;
     result.input_digest.reset();
     result.output_digest.reset();
     result.receipt.reset();
@@ -4457,22 +4458,26 @@ try {
     if (ret) {
         /* Validation failed before execution consumed the streams, so the
          * request stays configurable as before. */
-        result.input_digest.finish();
-        result.output_digest.finish();
-        fill_encrypt_receipt(
-          result, op->ffi, op->request(), ctx, started, op->ffi->context.time(), ret);
+        if (receipt) {
+            result.input_digest.finish();
+            result.output_digest.finish();
+            fill_encrypt_receipt(
+              result, op->ffi, op->request(), ctx, started, op->ffi->context.time(), ret);
+        }
         op->abort_execution();
         return ret;
     }
 
     rnp::DigestSource input_src;
     rnp::DigestDest   output_dst;
-    if (!input_src.wrap(op->input->src, result.input_digest) ||
-        !output_dst.wrap(op->output->dst, result.output_digest)) {
+    if (receipt && (!input_src.wrap(op->input->src, result.input_digest) ||
+                    !output_dst.wrap(op->output->dst, result.output_digest))) {
         ret = RNP_ERROR_OUT_OF_MEMORY;
-    } else {
+    } else if (receipt) {
         ret = rnp_encrypt_sign_src(ctx, input_src.get(), output_dst.get());
         output_dst.flush();
+    } else {
+        ret = rnp_encrypt_sign_src(ctx, op->input->src, op->output->dst);
     }
     if (ret) {
         result.clear_session_key();
@@ -4482,10 +4487,12 @@ try {
 
     dst_flush(&op->output->dst);
     op->output->keep = ret == RNP_SUCCESS;
-    result.input_digest.finish();
-    result.output_digest.finish();
-    fill_encrypt_receipt(
-      result, op->ffi, op->request(), ctx, started, op->ffi->context.time(), ret);
+    if (receipt) {
+        result.input_digest.finish();
+        result.output_digest.finish();
+        fill_encrypt_receipt(
+          result, op->ffi, op->request(), ctx, started, op->ffi->context.time(), ret);
+    }
     op->end_stream_execution();
     return ret;
 }
@@ -4500,13 +4507,27 @@ try {
 FFI_GUARD
 
 rnp_result_t
+rnp_op_encrypt_set_receipt_enabled(rnp_op_encrypt_t op, bool enabled)
+try {
+    if (!op) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    if (op->executed()) {
+        return RNP_ERROR_BAD_STATE;
+    }
+    op->request().receipt_enabled = enabled;
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
 rnp_op_encrypt_get_receipt(rnp_op_encrypt_t op, char **receipt)
 try {
     if (!op || !receipt) {
         return RNP_ERROR_NULL_POINTER;
     }
     *receipt = nullptr;
-    if (!op->executed() && op->result().receipt.operation.empty()) {
+    if (!op->request().receipt_enabled || op->result().receipt.operation.empty()) {
         return RNP_ERROR_BAD_STATE;
     }
     return ret_str_value(op->result().receipt.canonical_json().c_str(), receipt);
@@ -4765,8 +4786,9 @@ try {
         return ret;
     }
 
-    auto &   result = op->result();
-    uint64_t started = op->ffi->context.time();
+    auto &     result = op->result();
+    uint64_t   started = op->ffi->context.time();
+    const bool receipt = op->request().receipt_enabled;
     result.input_digest.reset();
     result.output_digest.reset();
     result.receipt.reset();
@@ -4777,30 +4799,36 @@ try {
     if (ret) {
         /* Validation failed before execution consumed the streams, so the
          * request stays configurable as before. */
-        result.input_digest.finish();
-        result.output_digest.finish();
-        fill_sign_receipt(
-          result, op->ffi, op->request(), ctx, started, op->ffi->context.time(), ret);
+        if (receipt) {
+            result.input_digest.finish();
+            result.output_digest.finish();
+            fill_sign_receipt(
+              result, op->ffi, op->request(), ctx, started, op->ffi->context.time(), ret);
+        }
         op->abort_execution();
         return ret;
     }
 
     rnp::DigestSource input_src;
     rnp::DigestDest   output_dst;
-    if (!input_src.wrap(op->input->src, result.input_digest) ||
-        !output_dst.wrap(op->output->dst, result.output_digest)) {
+    if (receipt && (!input_src.wrap(op->input->src, result.input_digest) ||
+                    !output_dst.wrap(op->output->dst, result.output_digest))) {
         ret = RNP_ERROR_OUT_OF_MEMORY;
-    } else {
+    } else if (receipt) {
         ret = rnp_sign_src(ctx, input_src.get(), output_dst.get());
         output_dst.flush();
+    } else {
+        ret = rnp_sign_src(ctx, op->input->src, op->output->dst);
     }
 
     dst_flush(&op->output->dst);
     op->output->keep = ret == RNP_SUCCESS;
-    result.input_digest.finish();
-    result.output_digest.finish();
-    fill_sign_receipt(
-      result, op->ffi, op->request(), ctx, started, op->ffi->context.time(), ret);
+    if (receipt) {
+        result.input_digest.finish();
+        result.output_digest.finish();
+        fill_sign_receipt(
+          result, op->ffi, op->request(), ctx, started, op->ffi->context.time(), ret);
+    }
     op->end_stream_execution();
     return ret;
 }
@@ -4815,13 +4843,27 @@ try {
 FFI_GUARD
 
 rnp_result_t
+rnp_op_sign_set_receipt_enabled(rnp_op_sign_t op, bool enabled)
+try {
+    if (!op) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    if (op->executed()) {
+        return RNP_ERROR_BAD_STATE;
+    }
+    op->request().receipt_enabled = enabled;
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
 rnp_op_sign_get_receipt(rnp_op_sign_t op, char **receipt)
 try {
     if (!op || !receipt) {
         return RNP_ERROR_NULL_POINTER;
     }
     *receipt = nullptr;
-    if (!op->executed() && op->result().receipt.operation.empty()) {
+    if (!op->request().receipt_enabled || op->result().receipt.operation.empty()) {
         return RNP_ERROR_BAD_STATE;
     }
     return ret_str_value(op->result().receipt.canonical_json().c_str(), receipt);
@@ -5236,8 +5278,9 @@ try {
         return ret;
     }
 
-    auto &   result = op->result();
-    uint64_t started = op->ffi->context.time();
+    auto &     result = op->result();
+    uint64_t   started = op->ffi->context.time();
+    const bool receipt = op->request().receipt_enabled;
     result.input_digest.reset();
     result.output_digest.reset();
     result.source_digest.reset();
@@ -5300,19 +5343,22 @@ try {
     rnp::DigestSource input_src;
     rnp::DigestSource detached_src;
     rnp::DigestDest   output_dst;
-    bool              wrapped = input_src.wrap(op->input->src, result.input_digest);
-    if (wrapped && op->detached_input) {
-        wrapped = detached_src.wrap(op->detached_input->src, result.source_digest);
-    }
-    if (wrapped && op->output) {
-        wrapped = output_dst.wrap(op->output->dst, result.output_digest);
+    bool              wrapped = true;
+    if (receipt) {
+        wrapped = input_src.wrap(op->input->src, result.input_digest);
+        if (wrapped && op->detached_input) {
+            wrapped = detached_src.wrap(op->detached_input->src, result.source_digest);
+        }
+        if (wrapped && op->output) {
+            wrapped = output_dst.wrap(op->output->dst, result.output_digest);
+        }
     }
     if (!wrapped) {
         ret = RNP_ERROR_OUT_OF_MEMORY;
     } else {
-        op->digest_source = op->detached_input ? &detached_src : nullptr;
-        op->digest_dest = op->output ? &output_dst : nullptr;
-        ret = process_pgp_source(&handler, input_src.get());
+        op->digest_source = (receipt && op->detached_input) ? &detached_src : nullptr;
+        op->digest_dest = (receipt && op->output) ? &output_dst : nullptr;
+        ret = process_pgp_source(&handler, receipt ? input_src.get() : op->input->src);
         result.findings.insert(
           result.findings.end(), ctx.security_findings.begin(), ctx.security_findings.end());
         op->decrypt_kparam = nullptr;
@@ -5356,10 +5402,12 @@ try {
         dst_flush(&op->output->dst);
         op->output->keep = ret == RNP_SUCCESS;
     }
-    result.input_digest.finish();
-    result.output_digest.finish();
-    result.source_digest.finish();
-    fill_verify_receipt(op, started, op->ffi->context.time(), ret);
+    if (receipt) {
+        result.input_digest.finish();
+        result.output_digest.finish();
+        result.source_digest.finish();
+        fill_verify_receipt(op, started, op->ffi->context.time(), ret);
+    }
     result.status = ret;
     op->end_execution();
     return ret;
@@ -5636,6 +5684,20 @@ try {
 FFI_GUARD
 
 rnp_result_t
+rnp_op_verify_set_receipt_enabled(rnp_op_verify_t op, bool enabled)
+try {
+    if (!op) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    if (op->executed()) {
+        return RNP_ERROR_BAD_STATE;
+    }
+    op->request().receipt_enabled = enabled;
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
 rnp_op_verify_set_receipt_operation(rnp_op_verify_t op, const char *operation)
 try {
     if (!op || !operation) {
@@ -5656,7 +5718,7 @@ try {
         return RNP_ERROR_NULL_POINTER;
     }
     *receipt = nullptr;
-    if (!op->executed() && op->result().receipt.operation.empty()) {
+    if (!op->request().receipt_enabled || op->result().receipt.operation.empty()) {
         return RNP_ERROR_BAD_STATE;
     }
     return ret_str_value(op->result().receipt.canonical_json().c_str(), receipt);

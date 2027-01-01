@@ -50,12 +50,27 @@ A failed verification still writes a receipt; its `status` is `failure` and
 
 === FFI
 
-The FFI returns the unsigned canonical JSON receipt after an operation has
-executed:
+Receipt collection is opt-in at the FFI. Enable it before executing an
+operation with one of:
+
+- `rnp_op_sign_set_receipt_enabled()`
+- `rnp_op_encrypt_set_receipt_enabled()`
+- `rnp_op_verify_set_receipt_enabled()`
+
+Receipt collection is disabled by default so that operations which do not
+need a receipt do not hash their input and output streams. `rnp` and `rnpsop`
+enable it automatically when `--receipt` is given.
+
+After an operation with receipt collection enabled has executed, the FFI
+returns the unsigned canonical JSON receipt with:
 
 - `rnp_op_sign_get_receipt()`
 - `rnp_op_encrypt_get_receipt()`
 - `rnp_op_verify_get_receipt()`
+
+Calling a getter without having enabled receipt collection, or before
+execution, returns `RNP_ERROR_BAD_STATE`. The receipt is still available
+after a failed operation when collection was enabled.
 
 Use `rnp_op_verify_set_receipt_operation()` to record `verify` or `decrypt`
 explicitly when the caller exposes both operations (the default is `decrypt`

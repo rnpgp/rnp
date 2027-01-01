@@ -350,6 +350,7 @@ struct SignRequest {
     SignConfig config;
     bool       clearsign{false};
     bool       detached{false};
+    bool       receipt_enabled{false};
     /* timestamp signature mode (type 0x40, timestamp-signature construction): the input
      * source holds the signature being timestamped, not data to sign. */
     bool                                timestamp{false};
@@ -373,6 +374,7 @@ struct SignResult {
 /** Typed request for encryption (and encrypt-and-sign) operations. */
 struct EncryptRequest {
     SignConfig     config;
+    bool           receipt_enabled{false};
     pgp_symm_alg_t ealg{DEFAULT_PGP_SYMM_ALG};
     bool           ealg_explicit{false};
     pgp_aead_alg_t aalg{PGP_AEAD_NONE};
@@ -434,6 +436,7 @@ struct EncryptResult {
 /** Typed request for verification and decryption operations. */
 struct VerifyRequest {
     bool detached{false};
+    bool receipt_enabled{false};
     /* self-contained timestamp signature verification (type 0x40): no detached source
      * is read and only timestamp signatures are accepted. */
     bool                           timestamp{false};

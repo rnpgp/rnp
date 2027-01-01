@@ -35,15 +35,12 @@
 
 namespace rnp {
 
-Digest::Digest()
-{
-    reset();
-}
+Digest::Digest() = default;
 
 void
 Digest::reset()
 {
-    hash_ = Hash::create(PGP_HASH_SHA256);
+    hash_.reset();
     bytes_ = 0;
     finished_ = false;
     sha256_.clear();
@@ -52,8 +49,11 @@ Digest::reset()
 void
 Digest::add(const void *buf, size_t len)
 {
-    if (!hash_ || finished_ || !len || !buf) {
+    if (finished_ || !len || !buf) {
         return;
+    }
+    if (!hash_) {
+        hash_ = Hash::create(PGP_HASH_SHA256);
     }
     hash_->add(buf, len);
     bytes_ += len;
@@ -62,8 +62,11 @@ Digest::add(const void *buf, size_t len)
 void
 Digest::finish()
 {
-    if (!hash_ || finished_) {
+    if (finished_) {
         return;
+    }
+    if (!hash_) {
+        hash_ = Hash::create(PGP_HASH_SHA256);
     }
     uint8_t digest[PGP_MAX_HASH_SIZE] = {};
     size_t  size = hash_->size();

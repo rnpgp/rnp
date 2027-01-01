@@ -289,9 +289,11 @@
 * Emit signed operation receipts for sign, encrypt, decrypt and verify. Add
   `rnp <op> --receipt <file>` (with `--receipt-key <key>` where the operation
   has no signing key) and the `rnpsop --receipt <file>` option; add
-  `rnp_op_sign_get_receipt()`, `rnp_op_encrypt_get_receipt()`,
-  `rnp_op_verify_get_receipt()` and `rnp_op_verify_set_receipt_operation()` to
-  the FFI. Receipts are canonical, versioned JSON documents recording the rnp
+  `rnp_op_sign_set_receipt_enabled()`, `rnp_op_encrypt_set_receipt_enabled()`,
+  `rnp_op_verify_set_receipt_enabled()`, `rnp_op_sign_get_receipt()`,
+  `rnp_op_encrypt_get_receipt()`, `rnp_op_verify_get_receipt()` and
+  `rnp_op_verify_set_receipt_operation()` to the FFI. Receipts are canonical,
+  versioned JSON documents recording the rnp
   version, operation, mode, algorithm and hash, key fingerprints, policy
   profile, timestamps, input and output SHA-256 digests, and failure reasons
   for failed verifications, signed as detached OpenPGP signatures verifiable
