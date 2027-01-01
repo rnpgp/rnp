@@ -1832,6 +1832,9 @@ set_security_preset_internal(rnp_ffi_t       ffi,
     case RNP_SECURITY_PRESET_PQ_ONLY:
         value = rnp::SecurityPreset::PqOnly;
         break;
+    case RNP_SECURITY_PRESET_DE_VS:
+        value = rnp::SecurityPreset::DeVs;
+        break;
     default:
         return RNP_ERROR_BAD_PARAMETERS;
     }
@@ -1915,6 +1918,35 @@ try {
         return ret;
     }
     rnp::apply_parsed_security_policy(ffi->profile(), parsed);
+    return RNP_SUCCESS;
+}
+FFI_GUARD
+
+rnp_result_t
+rnp_load_system_crypto_policy_file(rnp_ffi_t ffi, const char *path, char **error)
+try {
+    if (error) {
+        *error = NULL;
+    }
+    if (!ffi || !path) {
+        return RNP_ERROR_NULL_POINTER;
+    }
+    std::vector<rnp::SecurityRule> rules;
+    std::string                    err;
+    rnp_result_t                   ret =
+      rnp::load_system_crypto_policy_file(path, rnp::RuleOrigin::System, rules, err);
+    if (ret) {
+        FFI_LOG(ffi, "%s", err.c_str());
+        if (error) {
+            if (ret_str_value(err.c_str(), error)) {
+                *error = NULL;
+            }
+        }
+        return ret;
+    }
+    for (const auto &rule : rules) {
+        ffi->profile().add_rule(rule);
+    }
     return RNP_SUCCESS;
 }
 FFI_GUARD

@@ -32,6 +32,7 @@
 
 #include "config.h"
 #include "crypto/alg_registry.h"
+#include "sec_profile_defs.hpp"
 #include <rnp/rnp.h>
 #include <rnp/rnp_err.h>
 #include <algorithm>
@@ -1593,6 +1594,38 @@ dump_json(void)
         row["parameters"] = params_json(info);
         algs.push_back(row);
     }
+    nlohmann::ordered_json    profiles = nlohmann::ordered_json::array();
+    size_t                    profile_count = 0;
+    const BuiltinProfileSpec *specs = builtin_profiles(&profile_count);
+    for (size_t i = 0; i < profile_count; i++) {
+        const auto &           spec = specs[i];
+        nlohmann::ordered_json row;
+        row["name"] = spec.name;
+        nlohmann::ordered_json aliases = nlohmann::ordered_json::array();
+        for (const char *const *alias = spec.aliases; *alias; alias++) {
+            aliases.push_back(*alias);
+        }
+        row["aliases"] = aliases;
+        const BuiltinProfileSpec *base = builtin_profile_by_id(spec.base);
+        if (base) {
+            row["base"] = base->name;
+        } else {
+            row["base"] = nullptr;
+        }
+        nlohmann::ordered_json usage = nlohmann::ordered_json::array();
+        if (spec.usage & ProfileUsageEncrypt) {
+            usage.push_back("encrypt");
+        }
+        if (spec.usage & ProfileUsageGenerateKey) {
+            usage.push_back("generate-key");
+        }
+        if (spec.usage & ProfileUsageUpdateKey) {
+            usage.push_back("update-key");
+        }
+        row["usage"] = usage;
+        profiles.push_back(row);
+    }
+    doc["securityProfiles"] = profiles;
     doc["algorithms"] = algs;
     return doc.dump(2);
 }

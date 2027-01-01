@@ -4,17 +4,20 @@
 == Security profiles
 
 The built-in security profiles are defined from one shared rule set
-(`src/lib/sec_profile_defs.hpp`): `default`, `fips`, `rfc4880` (aliases
-`compatibility`, `librepgp`, `librepgp-compatibility` and `v5`), `rfc9580`
-(alias `performance`), `rfc9980` (alias `security`), and
-`draft-dkg-openpgp-compat-2026-02` (generation-only v4 compatibility profile
-for `rnpsop generate-key` and `rnp_op_generate_set_profile()`). Each rule
-names an algorithm from the
+(`src/lib/sec_profile_defs.hpp`): `default`, `fips`, `de-vs` (aliases `devs`,
+`vs-nfd` and `bsi`), `rfc4880` (aliases `compatibility`, `librepgp`,
+`librepgp-compatibility` and `v5`), `rfc9580` (alias `performance`), `rfc9980`
+(alias `security`), and `draft-dkg-openpgp-compat-2026-02` (generation-only v4
+compatibility profile for `rnpsop generate-key` and
+`rnp_op_generate_set_profile()`). Each rule names an algorithm from the
 algorithm registry and carries its feature type, action, security level
 (or verdict), effective time, and override flag. The same definition compiles
 into the active `SecurityProfile`, drives the named `rnpsop` profiles, and
 provides the policy and FIPS status reported by `rnp --capabilities` and the
-CBOM.
+CBOM. The `rnp --capabilities` JSON includes a `securityProfiles` array listing
+every built-in profile with its name, aliases, base profile and rnpsop usage,
+and the CBOM generator records each profile as an `rnp:security-profile`
+property.
 
 The security policy is one decision engine with an attribute-aware subject:
 
@@ -183,6 +186,7 @@ addition to its non-approved algorithm rows.
 
 When several rules match a lookup, the deterministic order is:
 
+. a locked system-policy rule (see below);
 . an explicit override rule;
 . the most specific match (more concrete subject facets and action);
 . `deny` > `warn` > `allow`;
@@ -192,8 +196,16 @@ When several rules match a lookup, the deterministic order is:
 
 A prohibited (`Disabled`) rule takes precedence over regular allow, warn and
 insecure rules regardless of specificity or effective time, and can only be
-relaxed by an explicit override rule. The built-in FIPS rows use this so that
-non-approved algorithms remain prohibited.
+relaxed by an explicit override rule. The built-in FIPS and de-vs rows use
+this so that non-approved algorithms remain prohibited.
+
+Rules loaded from a locked system crypto-policy configuration carry a
+`locked` flag and are evaluated in their own highest-precedence group: later
+policy files, environment policies, security presets and API calls cannot
+relax or remove them, even with `override: true` or a more specific rule.
+A locked rule is printed with `locked=yes` by `--explain-policy` and the FFI
+explanation calls. Rules from a configuration file that sets `locked = false`
+follow the normal precedence order and can be overridden.
 
 === Evaluation time
 
@@ -410,6 +422,11 @@ an `rnp` security context is created, with the `environment` origin:
 * `RNP_SECURITY_POLICY`: inline JSON policy object (or a path to a policy
   file when the value does not start with `{`).
 
+The system crypto-policy configuration is loaded from
+`/etc/rnp/system-crypto-policy.conf` when present; `RNP_SYSTEM_CRYPTO_POLICY_FILE`
+selects a different path and is an error when the named file cannot be read
+(see the system crypto-policy configuration section below).
+
 === Layered configuration
 
 Rule layers are loaded in deterministic order:
@@ -418,6 +435,9 @@ Rule layers are loaded in deterministic order:
 . the FIPS profile rows when active (`fips`);
 . the system-wide policy file (`system`): `/etc/rnp/security-policy.json`, or
   the path in `RNP_SYSTEM_SECURITY_POLICY_FILE`;
+. the system crypto-policy configuration (`system`, locked by default):
+  `/etc/rnp/system-crypto-policy.conf`, or the path in
+  `RNP_SYSTEM_CRYPTO_POLICY_FILE`;
 . the per-user policy file (`system`):
   `$XDG_CONFIG_HOME/rnp/security-policy.json` (or
   `$HOME/.config/rnp/security-policy.json`), or the path in
@@ -451,8 +471,11 @@ the findings accessors and the `rnp --explain-policy` output.
 | `fips` | Rules compiled from the built-in FIPS profile rows when `rnp` is
   built with `ENABLE_FIPS_MODE=On`, or the FIPS rows applied by a named
   policy. The source is `fips`.
-| `system` | Rules loaded from the system-wide or per-user policy file. The
-  source is the policy file path.
+| `system` | Rules loaded from the system-wide or per-user policy file, or from a
+  system crypto-policy configuration (`/etc/rnp/system-crypto-policy.conf`,
+  `RNP_SYSTEM_CRYPTO_POLICY_FILE`, `--system-crypto-policy-file` or
+  `rnp_load_system_crypto_policy_file()`). The source is the policy file
+  path. Configuration rules are locked unless the file sets `locked = false`.
 | `environment` | Rules supplied by the process environment: the
   `RNP_SECURITY_POLICY_FILE` and `RNP_SECURITY_POLICY` environment variables,
   the CLI compatibility flags (`--allow-weak-hash`, `--allow-sha1-key-sigs`,
@@ -493,6 +516,76 @@ if (ret != RNP_SUCCESS) {
 }
 ----
 
+=== de-vs compliance profile
+
+The `de-vs` named profile (aliases `devs`, `vs-nfd` and `bsi`) expresses the
+BSI OpenPGP requirements of BSI TR-03116-4 section 5 (edition 2025-07-03)
+together with the RSA key-size and AEAD selection from BSI TR-02102-1. It is
+selected through `rnp --security-profile de-vs`, the
+`rnp_ffi_apply_security_profile()` named policy, or the
+`RNP_SECURITY_PRESET_DE_VS` preset constant. The matrix disables:
+
+[cols="1,2,2",options="header"]
+|===
+| Category | Allowed | Denied (prohibited)
+| Hash | SHA-256, SHA-384, SHA-512 | MD5, SHA-1, SHA-224, RIPEMD-160, SHA3-256, SHA3-512, SM3
+| Cipher | AES-128, AES-192, AES-256 | IDEA, TripleDES, CAST5, Blowfish, Twofish, Camellia-128/192/256, SM4
+| Public key | ECDSA and ECDH on NIST P-256/P-384/P-521 and brainpoolP256/384/512r1; RSA with at least 3072 bits | DSA, ElGamal, EdDSA, Ed25519, Ed448, Curve25519/X25519, X448, secp256k1, SM2, all ML-KEM/ML-DSA/SLH-DSA composites, Persistent Symmetric, RSA below 3072 bits
+| AEAD | OCB | EAX, GCM
+| Integrity | MDC, AEAD | none (unprotected data)
+| S2K | iterated-and-salted with an approved hash | simple, salted, Argon2, experimental
+|===
+
+The `de-vs` rows inherit the `default` profile as their base. They are regular
+named-policy rules, so an explicitly added `override: true` rule or a local
+policy file can relax a single subject when an organisation needs a documented
+exception; use a locked system crypto-policy configuration when the matrix
+must not be relaxed by lower layers.
+
+=== System crypto-policy configuration
+
+A system or distribution crypto-policy configuration maps an administrator's
+algorithm allow/deny lists and mandatory profile choices onto security rules.
+The format is line-oriented `key = value`; `#` starts a comment and blank
+lines are ignored. Supported keys are:
+
+[cols="1,2",options="header"]
+|===
+| Key | Meaning
+| `profile = NAME` | Add the rules of a built-in profile (`de-vs`, `fips`, `rfc4880`, `rfc9580`, `rfc9980`, `default`). May be repeated.
+| `locked = true` or `false` | Whether the generated rules are locked (default `true`).
+| `min_strength = BITS` | Deny any subject whose derived security strength is below `BITS`.
+| `allow-<category> = ...` | Allowlist; a deny rule is generated for every other algorithm, curve, S2K type or integrity mode in the category.
+| `deny-<category> = ...` | Deny the listed algorithms.
+|===
+
+Categories are `hash`, `cipher`, `public-key`, `aead`, `s2k`, `integrity`
+and `curve`. Values are separated by commas or whitespace; a single curve name
+containing spaces (for example `NIST P-256`) is accepted, and multiple curves
+should be comma-separated. The following example selects the de-vs matrix,
+requires at least 128-bit strength, and restricts ciphers, hashes and curves
+further:
+
+----
+# /etc/rnp/system-crypto-policy.conf
+profile = de-vs
+locked = true
+min_strength = 128
+allow-cipher = AES256
+allow-hash = SHA256, SHA384, SHA512
+allow-curve = NIST P-256, NIST P-384, brainpoolP256r1, brainpoolP384r1
+----
+
+Rules generated from the file carry the `system` origin, the file path as
+their source and the locked flag. Load the file explicitly with
+`rnp --system-crypto-policy-file FILE` or
+`rnp_load_system_crypto_policy_file(ffi, path, &error)`, or let it load
+automatically from `/etc/rnp/system-crypto-policy.conf` or the path in
+`RNP_SYSTEM_CRYPTO_POLICY_FILE`. An invalid or unreadable configured file is
+reported through `rnp_get_last_security_policy_error()` and the CLI error
+message. The `rnp --explain-policy` output marks locked rules with
+`locked=yes`.
+
 === Post-quantum security presets
 
 Named policies classify public-key algorithms by the algorithm registry's
@@ -513,14 +606,19 @@ NIST quantum security level and can be applied with
   algorithms are allowed.
 `fips`::
   Adds the FIPS profile rows (non-approved algorithms disabled).
+`de-vs` (aliases `devs`, `vs-nfd`)::
+  Adds the BSI OpenPGP compliance matrix described above, including hashes,
+  ciphers, S2K, integrity, AEAD, public-key algorithms and curves. Select it
+  with `rnp --security-profile de-vs` or `RNP_SECURITY_PRESET_DE_VS`.
 
 Named policies can be composed with `+`, for example `default+no-pq`.
-`default` is a no-op term that documents the starting profile. The presets
-leave symmetric algorithms and hashes untouched. Rules added by a preset or
-named policy are replaced by the next call, while rules added with
-`rnp_add_security_rule()` are preserved. As with other security rules, apply
-a preset before loading keyrings (or reload the keyrings afterwards), because
-signature validation results are cached.
+`default` is a no-op term that documents the starting profile. The classical,
+hybrid, pq-only and fips presets leave symmetric algorithms and hashes
+untouched; `de-vs` applies the full compliance matrix. Rules added by a preset
+or named policy are replaced by the next call, while rules added with
+`rnp_add_security_rule()` and locked system-policy rules are preserved. As
+with other security rules, apply a preset before loading keyrings (or reload
+the keyrings afterwards), because signature validation results are cached.
 
 === Hybrid deployment with classical hardware
 

@@ -161,6 +161,7 @@ set(RNP_TEST_SOURCES
   rng-randomness.cpp
   s2k-iterations.cpp
   security-profile.cpp
+  security-devs.cpp
   security-policy-v2.cpp
   streams.cpp
   support.cpp

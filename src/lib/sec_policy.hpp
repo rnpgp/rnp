@@ -86,6 +86,22 @@ rnp_result_t load_security_policy_file(const std::string &        path,
                                        std::vector<SecurityRule> &rules,
                                        std::string &              error);
 
+/** Parse a system crypto-policy configuration file (documented in
+ *  docs/security.adoc). Line-oriented `key = value` format with profile,
+ *  locked, min_strength and allow/deny lists. Rules carry `origin`, the
+ *  file path as source and the locked flag. */
+rnp_result_t parse_system_crypto_policy_text(const std::string &        text,
+                                             const std::string &        source,
+                                             RuleOrigin                 origin,
+                                             std::vector<SecurityRule> &rules,
+                                             std::string &              error);
+
+/** Load and parse a system crypto-policy configuration file. */
+rnp_result_t load_system_crypto_policy_file(const std::string &        path,
+                                            RuleOrigin                 origin,
+                                            std::vector<SecurityRule> &rules,
+                                            std::string &              error);
+
 /** Apply parsed profile-level options and rules to a profile. */
 void apply_parsed_security_policy(SecurityProfile &           profile,
                                   const ParsedSecurityPolicy &parsed);

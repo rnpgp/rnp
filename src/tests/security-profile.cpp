@@ -364,7 +364,7 @@ TEST_F(rnp_tests, test_security_profile_compiled_rule_sets)
      * profile can be looked up by id. */
     size_t                         profile_count = 0;
     const rnp::BuiltinProfileSpec *profiles = rnp::builtin_profiles(&profile_count);
-    assert_int_equal(profile_count, 6);
+    assert_int_equal(profile_count, 7);
     std::set<std::string> names;
     for (size_t i = 0; i < profile_count; i++) {
         assert_true(names.insert(profiles[i].name).second);
@@ -860,6 +860,10 @@ TEST_F(rnp_tests, test_security_profile_aliases)
     } cases[] = {
       {"default", rnp::BuiltinProfile::Default},
       {"fips", rnp::BuiltinProfile::Fips},
+      {"de-vs", rnp::BuiltinProfile::DeVs},
+      {"devs", rnp::BuiltinProfile::DeVs},
+      {"vs-nfd", rnp::BuiltinProfile::DeVs},
+      {"bsi", rnp::BuiltinProfile::DeVs},
       {"rfc4880", rnp::BuiltinProfile::Rfc4880},
       {"compatibility", rnp::BuiltinProfile::Rfc4880},
       {"rfc9580", rnp::BuiltinProfile::Rfc9580},

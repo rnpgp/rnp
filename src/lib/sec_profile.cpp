@@ -65,7 +65,7 @@ SecurityRule::operator==(const SecurityRule &src) const
 {
     return (type == src.type) && (feature == src.feature) && (level == src.level) &&
            (verdict == src.verdict) && (from == src.from) && (until == src.until) &&
-           (override == src.override) && (action == src.action) &&
+           (override == src.override) && (locked == src.locked) && (action == src.action) &&
            (min_bits == src.min_bits) && (max_bits == src.max_bits) &&
            (bits_lt == src.bits_lt) && (bits_gt == src.bits_gt) &&
            (min_strength == src.min_strength) && (max_strength == src.max_strength) &&
@@ -301,9 +301,10 @@ SecurityProfile::del_rule(const SecurityRule &rule)
         if ((item.type != rule.type) || (item.from != rule.from) ||
             (item.level != rule.level) || (item.verdict != rule.verdict) ||
             (item.until != rule.until) || (item.override != rule.override) ||
-            (item.action != rule.action) || (item.min_bits != rule.min_bits) ||
-            (item.max_bits != rule.max_bits) || (item.bits_lt != rule.bits_lt) ||
-            (item.bits_gt != rule.bits_gt) || (item.min_strength != rule.min_strength) ||
+            (item.locked != rule.locked) || (item.action != rule.action) ||
+            (item.min_bits != rule.min_bits) || (item.max_bits != rule.max_bits) ||
+            (item.bits_lt != rule.bits_lt) || (item.bits_gt != rule.bits_gt) ||
+            (item.min_strength != rule.min_strength) ||
             (item.max_strength != rule.max_strength) || (item.curve != rule.curve) ||
             (item.key_version != rule.key_version) ||
             (item.pqc_category != rule.pqc_category) || (item.pqc_class != rule.pqc_class) ||
@@ -455,11 +456,40 @@ append_builtin_profile_rules(std::vector<SecurityRule> &out,
 } // namespace
 
 bool
+append_builtin_profile_rules_for(std::vector<SecurityRule> &out,
+                                 BuiltinProfile             id,
+                                 RuleOrigin                 origin,
+                                 const char *               source,
+                                 bool                       include_base,
+                                 bool                       locked)
+{
+    size_t start = out.size();
+    if (!append_builtin_profile_rules(out, id, origin, include_base)) {
+        return false;
+    }
+    for (size_t i = start; i < out.size(); i++) {
+        out[i].locked = locked;
+        if (source) {
+            out[i].source = source;
+        }
+    }
+    return true;
+}
+
+bool
 SecurityProfile::set_preset(SecurityPreset preset, RuleOrigin origin, const char *source)
 {
     if ((preset != SecurityPreset::Hybrid) && (preset != SecurityPreset::Classical) &&
-        (preset != SecurityPreset::PqOnly)) {
+        (preset != SecurityPreset::PqOnly) && (preset != SecurityPreset::DeVs)) {
         return false;
+    }
+    std::vector<SecurityRule> generated;
+    if (preset == SecurityPreset::DeVs) {
+        if (!append_builtin_profile_rules(generated, BuiltinProfile::DeVs, origin, false)) {
+            return false;
+        }
+    } else {
+        generated = preset_pqc_rules(preset, origin, source);
     }
     /* Remove the rules added by the previous preset call (if any). */
     for (const auto &old : preset_rules_) {
@@ -469,7 +499,6 @@ SecurityProfile::set_preset(SecurityPreset preset, RuleOrigin origin, const char
         }
     }
     preset_rules_.clear();
-    auto generated = preset_pqc_rules(preset, origin, source);
     for (const auto &rule : generated) {
         rules_.push_back(rule);
         preset_rules_.push_back(rule);
@@ -532,9 +561,16 @@ SecurityProfile::apply_named_policy(const std::string &names,
                 error = "unknown security policy '" + term + "'";
                 return false;
             }
+        } else if ((term == "de-vs") || (term == "devs") || (term == "vs-nfd")) {
+            preset = SecurityPreset::DeVs;
+            if (!append_builtin_profile_rules(
+                  generated, BuiltinProfile::DeVs, origin, false)) {
+                error = "unknown security policy '" + term + "'";
+                return false;
+            }
         } else {
             error = "unknown security policy '" + term +
-                    "'; expected default, hybrid, classical, no-pq, pq-only or fips";
+                    "'; expected default, hybrid, classical, no-pq, pq-only, fips or de-vs";
             return false;
         }
     }
@@ -568,6 +604,8 @@ SecurityProfile::preset_name() const noexcept
         return "hybrid";
     case SecurityPreset::PqOnly:
         return "pq-only";
+    case SecurityPreset::DeVs:
+        return "de-vs";
     default:
         return nullptr;
     }
@@ -585,7 +623,7 @@ SecurityProfile::clear_rules(FeatureType type, int feature)
     rules_.erase(std::remove_if(rules_.begin(),
                                 rules_.end(),
                                 [type, feature](const SecurityRule &item) {
-                                    if (item.type != type) {
+                                    if (item.locked || (item.type != type)) {
                                         return false;
                                     }
                                     return (item.feature == feature) ||
@@ -599,17 +637,21 @@ SecurityProfile::clear_rules(FeatureType type, int feature)
 void
 SecurityProfile::clear_rules(FeatureType type)
 {
-    rules_.erase(
-      std::remove_if(rules_.begin(),
-                     rules_.end(),
-                     [type](const SecurityRule &item) { return item.type == type; }),
-      rules_.end());
+    rules_.erase(std::remove_if(rules_.begin(),
+                                rules_.end(),
+                                [type](const SecurityRule &item) {
+                                    return !item.locked && (item.type == type);
+                                }),
+                 rules_.end());
 }
 
 void
 SecurityProfile::clear_rules()
 {
-    rules_.clear();
+    rules_.erase(std::remove_if(rules_.begin(),
+                                rules_.end(),
+                                [](const SecurityRule &item) { return !item.locked; }),
+                 rules_.end());
 }
 
 void
@@ -770,6 +812,7 @@ select_rule_subject(const std::vector<SecurityRule> &rules,
                     const SecuritySubject &          subject,
                     uint64_t                         time) noexcept
 {
+    RankedRule best_locked;
     RankedRule best_override;
     RankedRule best_prohibited;
     RankedRule best_regular;
@@ -782,6 +825,12 @@ select_rule_subject(const std::vector<SecurityRule> &rules,
         candidate.rule = &rule;
         candidate.index = idx;
         candidate.specificity = rule.specificity(subject);
+        if (rule.locked) {
+            if (candidate.better_than(best_locked, false)) {
+                best_locked = candidate;
+            }
+            continue;
+        }
         if (rule.override) {
             if (candidate.better_than(best_override, true)) {
                 best_override = candidate;
@@ -797,6 +846,9 @@ select_rule_subject(const std::vector<SecurityRule> &rules,
         if (candidate.better_than(best_regular, false)) {
             best_regular = candidate;
         }
+    }
+    if (best_locked.rule) {
+        return best_locked;
     }
     if (best_override.rule) {
         return best_override;
@@ -1318,6 +1370,9 @@ security_rule_summary(const SecurityRule &rule)
         out << " until=" << rule.until;
     }
     out << " override=" << (rule.override ? "yes" : "no");
+    if (rule.locked) {
+        out << " locked=yes";
+    }
     if (rule.min_bits) {
         out << " min_bits=" << rule.min_bits;
     }

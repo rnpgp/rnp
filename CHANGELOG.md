@@ -4,6 +4,14 @@
 
 #### Added
 
+* Add the `de-vs` built-in security profile (aliases `devs`, `vs-nfd` and
+  `bsi`) and `RNP_SECURITY_PRESET_DE_VS` expressing the BSI OpenPGP
+  compliance matrix for hashes, ciphers, public-key algorithms, curves, AEAD
+  modes, integrity and S2K; add system crypto-policy configuration files
+  (`rnp --system-crypto-policy-file`, `rnp_load_system_crypto_policy_file()`,
+  `RNP_SYSTEM_CRYPTO_POLICY_FILE`) with locked rules that lower layers cannot
+  relax or remove, `locked=yes` reporting in `--explain-policy`, and
+  `securityProfiles`/CBOM profile reporting. (#2979)
 * Implement draft-17 `rnpsop encrypt` recipient handling: repeatable
   `--with-key=KEYS` encrypts to a secret key from each KEYS object (including
   Persistent Symmetric Keys unlocked with `--with-key-password`), each CERTS

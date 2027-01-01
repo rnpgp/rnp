@@ -492,6 +492,9 @@ handle_rnp_option(cli::RnpOptions &opts, const cli::ParsedOption &parsed)
     case cli::RNP_OPT_POLICY_FILE:
         opts.policy_file = parsed.value;
         return 0;
+    case cli::RNP_OPT_SYSTEM_CRYPTO_POLICY_FILE:
+        opts.system_crypto_policy_file = parsed.value;
+        return 0;
     case cli::RNP_OPT_OPERATION:
         opts.operation = parsed.value;
         return 0;
@@ -727,6 +730,9 @@ rnp_options_to_cfg(const cli::RnpOptions &opts, rnp_cfg &cfg)
     }
     if (opts.policy_file.present()) {
         cfg.set_str(CFG_POLICY_FILE, opts.policy_file.value());
+    }
+    if (opts.system_crypto_policy_file.present()) {
+        cfg.set_str(CFG_SYSTEM_CRYPTO_POLICY_FILE, opts.system_crypto_policy_file.value());
     }
     if (opts.operation.present()) {
         cfg.set_str(CFG_OPERATION, opts.operation.value());

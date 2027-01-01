@@ -1,0 +1,9 @@
+{
+  "exit": 2,
+  "stdout": [],
+  "stderr": [
+    "Failed to load system crypto policy file: policy file 'system-policy.conf': line 1: unknown policy key 'bogus'",
+    "fatal: cannot initialise",
+    ""
+  ]
+}

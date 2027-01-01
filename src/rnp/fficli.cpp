@@ -780,6 +780,20 @@ cli_rnp_t::init(const rnp_cfg &cfg)
 
     lazy_secret_loaded_ = false;
 
+    if (cfg_.has(CFG_SYSTEM_CRYPTO_POLICY_FILE)) {
+        const std::string &policy_file = cfg_.get_str(CFG_SYSTEM_CRYPTO_POLICY_FILE);
+        char *             policy_error = NULL;
+        rnp_result_t       pret =
+          rnp_load_system_crypto_policy_file(ffi, policy_file.c_str(), &policy_error);
+        if (pret) {
+            ERR_MSG("Failed to load system crypto policy file: %s",
+                    policy_error ? policy_error : rnp_result_to_string(pret));
+            rnp_buffer_destroy(policy_error);
+            goto done;
+        }
+        rnp_buffer_destroy(policy_error);
+    }
+
     if (cfg_.has(CFG_POLICY_FILE)) {
         const std::string &policy_file = cfg_.get_str(CFG_POLICY_FILE);
         char *             policy_error = NULL;
