@@ -13,6 +13,7 @@ items:
 - { title: "TPM 2.0-backed keys", path: tpm/ }
 - { title: "Consuming librnp", path: packaging/ }
 - { title: "Keyring cache", path: keyring-cache/ }
+- { title: "Keyring metadata", path: keyring-metadata/ }
 - { title: Benchmarks, path: benchmarks/ }
 - title: Developing RNP
   path: develop/
