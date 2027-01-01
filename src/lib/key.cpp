@@ -183,6 +183,57 @@ check_key_protection_policy(const SecurityProfile &     profile,
     return refused ? RNP_ERROR_DEPRECATED_ALGORITHM : RNP_SUCCESS;
 }
 
+SecurityVerdict
+check_hardware_key_strength(const SecurityProfile &       profile,
+                            const Key &                   key,
+                            uint64_t                      time,
+                            std::vector<SecurityFinding> *findings)
+{
+    if (!key.is_hardware_backed()) {
+        return SecurityVerdict::Allow;
+    }
+    uint32_t bits = 0;
+    if (key.material()) {
+        bits = static_cast<uint32_t>(key.material()->bits());
+    }
+    return check_public_key_subject(profile,
+                                    key.alg(),
+                                    bits,
+                                    key.curve(),
+                                    static_cast<uint8_t>(key.version()),
+                                    SecurityAction::GenerateKey,
+                                    time,
+                                    findings);
+}
+
+SecurityVerdict
+check_key_use_policy(const SecurityProfile &       profile,
+                     const Key &                   key,
+                     SecurityAction                action,
+                     uint64_t                      time,
+                     std::vector<SecurityFinding> *findings)
+{
+    uint32_t bits = 0;
+    if (key.material()) {
+        bits = static_cast<uint32_t>(key.material()->bits());
+    }
+    SecurityVerdict verdict = check_public_key_subject(profile,
+                                                       key.alg(),
+                                                       bits,
+                                                       key.curve(),
+                                                       static_cast<uint8_t>(key.version()),
+                                                       action,
+                                                       time,
+                                                       findings);
+    if ((action != SecurityAction::GenerateKey) && key.is_hardware_backed()) {
+        SecurityVerdict floor = check_hardware_key_strength(profile, key, time, findings);
+        if (security_verdict_rank(floor) > security_verdict_rank(verdict)) {
+            verdict = floor;
+        }
+    }
+    return verdict;
+}
+
 /* Note that this function essentially serves two purposes.
  * - In the case of a protected key, it requests a password and
  *   uses it to decrypt the key and fill in key->key.seckey.
@@ -754,17 +805,8 @@ key_allowed_for_op(const SecurityContext *sec_ctx, pgp_op_t op, const Key *key) 
         return true;
     }
     auto allowed = [&](SecurityAction action) {
-        uint32_t bits = 0;
-        if (key->material()) {
-            bits = static_cast<uint32_t>(key->material()->bits());
-        }
-        return check_public_key_subject(sec_ctx->profile,
-                                        key->alg(),
-                                        bits,
-                                        key->curve(),
-                                        static_cast<uint8_t>(key->version()),
-                                        action,
-                                        sec_ctx->time()) == SecurityVerdict::Allow;
+        return check_key_use_policy(sec_ctx->profile, *key, action, sec_ctx->time()) ==
+               SecurityVerdict::Allow;
     };
     if (op == PGP_OP_ENCRYPT) {
         return allowed(SecurityAction::Encrypt);
@@ -1757,6 +1799,12 @@ Key::has_tpm() const noexcept
 }
 
 bool
+Key::is_hardware_backed() const noexcept
+{
+    return external() || has_pkcs11() || has_tpm() || is_on_token();
+}
+
+bool
 Key::has_secret() const noexcept
 {
     if (!is_secret()) {
@@ -2732,6 +2780,21 @@ Key::validate_sig(SignatureInfo &          sinfo,
     /* Validate signature itself */
     auto res = signature_validate(
       *sinfo.sig, *pkt_.material, hash, ctx, hdr, static_cast<uint8_t>(pkt_.version));
+    const bool revocation = (sinfo.sig->type() == PGP_SIG_REV_KEY) ||
+                            (sinfo.sig->type() == PGP_SIG_REV_SUBKEY) ||
+                            (sinfo.sig->type() == PGP_SIG_REV_CERT);
+    if (is_hardware_backed() && !revocation) {
+        std::vector<SecurityFinding> hw_findings;
+        SecurityVerdict              hw_verdict =
+          check_hardware_key_strength(ctx.profile, *this, ctx.time(), &hw_findings);
+        for (const auto &finding : hw_findings) {
+            res.add_finding(finding);
+        }
+        if (hw_verdict == SecurityVerdict::Deny) {
+            RNP_LOG("signing key strength is disallowed by the security profile");
+            res.add_error(RNP_ERROR_DEPRECATED_ALGORITHM);
+        }
+    }
     if (!sinfo.signer_valid && !valid_at(sinfo.sig->creation())) {
         RNP_LOG("invalid or untrusted key");
         res.add_error(RNP_ERROR_SIG_SIGNER_UNTRUSTED);
@@ -3245,17 +3308,8 @@ check_key_sign_policy(const Key &signer, pgp_hash_alg_t halg, const SecurityCont
         RNP_LOG("Refusing key signature with weak hash algorithm %d", (int) halg);
         throw rnp_exception(RNP_ERROR_SIG_WEAK_HASH);
     }
-    uint32_t bits = 0;
-    if (signer.material()) {
-        bits = static_cast<uint32_t>(signer.material()->bits());
-    }
-    if (check_public_key_subject(ctx.profile,
-                                 signer.alg(),
-                                 bits,
-                                 signer.curve(),
-                                 static_cast<uint8_t>(signer.version()),
-                                 SecurityAction::SignKey,
-                                 ctx.time()) != SecurityVerdict::Allow) {
+    if (check_key_use_policy(ctx.profile, signer, SecurityAction::SignKey, ctx.time()) !=
+        SecurityVerdict::Allow) {
         RNP_LOG("Refusing key signature with deprecated/disallowed algorithm %d",
                 (int) signer.alg());
         throw rnp_exception(RNP_ERROR_DEPRECATED_ALGORITHM);

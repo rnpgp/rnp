@@ -1674,6 +1674,13 @@ check_signer_key(rnp::Key &key, rnp::SecurityContext &sec_ctx)
         RNP_LOG("attempt to sign to the key with invalid material");
         return RNP_ERROR_NO_SUITABLE_KEY;
     }
+    if (key.is_hardware_backed() &&
+        rnp::check_key_use_policy(
+          sec_ctx.profile, key, rnp::SecurityAction::SignData, sec_ctx.time()) !=
+          rnp::SecurityVerdict::Allow) {
+        RNP_LOG("signing key is disallowed by the security profile");
+        return RNP_ERROR_DEPRECATED_ALGORITHM;
+    }
     return RNP_SUCCESS;
 }
 

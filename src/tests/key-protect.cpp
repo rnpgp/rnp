@@ -29,6 +29,7 @@
 #include "rnp_tests.h"
 #include "support.h"
 #include "keygen.hpp"
+#include "key_material.hpp"
 #include "crypto/s2k.h"
 
 bool
@@ -447,6 +448,37 @@ TEST_F(rnp_tests, test_key_rawpkt_sec_data)
     assert_true(copy.rawpkt().data() == skey.rawpkt().data());
 }
 
+TEST_F(rnp_tests, test_hardware_key_strength_policy)
+{
+    /* A 1024-bit RSA key is below the FIPS 112-bit strength floor. Software
+     * keys are left to the OpenSSL FIPS provider, but hardware-backed keys
+     * bypass it and must be rejected by the profile at use time. */
+    rnp::KeygenParams keygen(PGP_PKA_RSA, global_ctx);
+    auto &            rsap = dynamic_cast<pgp::RSAKeyParams &>(keygen.key_params());
+    rsap.set_bits(1024);
+    keygen.set_version(PGP_V4);
+    rnp::CertParams cert;
+    cert.userid = "weak <weak@rnp>";
+    rnp::Key skey, pkey;
+    assert_true(keygen.generate(cert, skey, pkey));
+
+    auto     fips = rnp::compile_security_profile(rnp::BuiltinProfile::Fips);
+    uint64_t now = 1800000000; /* 2027-01-15, before the 2031 transition rules */
+
+    assert_true(rnp::check_hardware_key_strength(fips, pkey, now) ==
+                rnp::SecurityVerdict::Allow);
+    assert_true(rnp::check_key_use_policy(fips, pkey, rnp::SecurityAction::SignData, now) ==
+                rnp::SecurityVerdict::Allow);
+
+    pkey.set_external(true);
+    assert_true(rnp::check_hardware_key_strength(fips, pkey, now) ==
+                rnp::SecurityVerdict::Deny);
+    assert_true(rnp::check_key_use_policy(fips, pkey, rnp::SecurityAction::SignData, now) ==
+                rnp::SecurityVerdict::Deny);
+    assert_true(rnp::check_key_use_policy(fips, pkey, rnp::SecurityAction::GenerateKey, now) ==
+                rnp::SecurityVerdict::Deny);
+}
+
 #if defined(ENABLE_CRYPTO_REFRESH)
 TEST_F(rnp_tests, test_key_protect_v6_argon2)
 {
@@ -513,6 +545,9 @@ TEST_F(rnp_tests, test_key_protect_v6_argon2)
     assert_false(skey.protect(protbad, "password", global_ctx));
     protbad.argon2_p = 256; /* truncated to zero */
     assert_false(skey.protect(protbad, "password", global_ctx));
+    protbad.argon2_p = 4;
+    protbad.argon2_m_kib = (size_t) 1 << (PGP_S2K_ARGON2_MAX_M + 1); /* 4 GiB, above cap */
+    assert_false(skey.protect(protbad, "password", global_ctx));
     /* the failed protection attempts did not touch the key */
     {
         pgp_key_pkt_t pkt;
@@ -530,10 +565,50 @@ TEST_F(rnp_tests, test_key_protect_v6_argon2)
     /* parameter validity constraints, shared with the key derivation */
     assert_true(pgp_s2k_argon2_params_valid(1, 4, 21)); /* RFC 9106 first set */
     assert_true(pgp_s2k_argon2_params_valid(3, 4, PGP_S2K_ARGON2_DEFAULT_M));
-    assert_true(pgp_s2k_argon2_params_valid(1, 1, 31)); /* maximal memory */
+    assert_true(pgp_s2k_argon2_params_valid(1, 1, PGP_S2K_ARGON2_MAX_M));
+    assert_false(pgp_s2k_argon2_params_valid(1, 1, PGP_S2K_ARGON2_MAX_M + 1));
     assert_false(pgp_s2k_argon2_params_valid(0, 4, 16));
     assert_false(pgp_s2k_argon2_params_valid(3, 0, 16));
+    assert_true(pgp_s2k_argon2_params_valid(PGP_S2K_ARGON2_MAX_T, 4, 16));
+    assert_false(pgp_s2k_argon2_params_valid(PGP_S2K_ARGON2_MAX_T + 1, 4, 16));
+    assert_true(pgp_s2k_argon2_params_valid(3, PGP_S2K_ARGON2_MAX_P, 16));
+    assert_false(pgp_s2k_argon2_params_valid(3, PGP_S2K_ARGON2_MAX_P + 1, 16));
     assert_false(pgp_s2k_argon2_params_valid(1, 4, 4));  /* below 3 + ceil(log2(4)) */
     assert_false(pgp_s2k_argon2_params_valid(3, 4, 32)); /* over the wire maximum */
+}
+
+TEST_F(rnp_tests, test_s2k_argon2_oversized_rejected)
+{
+    /* Oversized on-wire parameters are rejected at parse time (the path used
+     * for SKESK, secret-key and persistent-symmetric-key protection) and
+     * again before derivation allocates any memory. */
+    std::vector<uint8_t> body = {PGP_S2KS_ARGON2};
+    body.insert(body.end(), 16, 0x11); /* salt */
+    body.push_back(1);                 /* t */
+    body.push_back(1);                 /* p */
+    body.push_back(PGP_S2K_ARGON2_MAX_M + 1);
+    pgp_packet_body_t pkt(body);
+    pgp_s2k_t         s2k;
+    assert_false(pkt.get(s2k));
+
+    body.back() = PGP_S2K_ARGON2_MAX_M;
+    pgp_packet_body_t pkt_ok(body);
+    assert_true(pkt_ok.get(s2k));
+    assert_int_equal(s2k.argon2_encoded_m, PGP_S2K_ARGON2_MAX_M);
+    pgp_s2k_t valid_s2k = s2k;
+
+    body[17] = PGP_S2K_ARGON2_MAX_T + 1;
+    pgp_packet_body_t pkt_bad_t(body);
+    assert_false(pkt_bad_t.get(s2k));
+
+    body[17] = 1;
+    body[18] = PGP_S2K_ARGON2_MAX_P + 1;
+    pgp_packet_body_t pkt_bad_p(body);
+    assert_false(pkt_bad_p.get(s2k));
+
+    s2k = valid_s2k;
+    s2k.argon2_encoded_m = PGP_S2K_ARGON2_MAX_M + 1;
+    uint8_t key[32] = {0};
+    assert_false(pgp_s2k_derive_key(&s2k, "password", key, sizeof(key)));
 }
 #endif

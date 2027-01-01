@@ -11722,6 +11722,10 @@ tpm_generate_key_rsa(rnp_ffi_t         ffi,
         FFI_LOG(ffi, "Unsupported RSA key size for a TPM-backed key: %u", bits);
         return RNP_ERROR_BAD_PARAMETERS;
     }
+    if (rnp_result_t policy =
+          check_generate_key_policy(ffi, PGP_PKA_RSA, bits, PGP_CURVE_UNKNOWN, PGP_V4)) {
+        return policy;
+    }
     std::string            auth_str = auth ? auth : "";
     std::string            policy_str = policy ? policy : "";
     rnp::tpm::KeyInfo      info;
@@ -11813,6 +11817,15 @@ tpm_generate_key_ec(rnp_ffi_t         ffi,
     if ((curve_id == PGP_CURVE_UNKNOWN) || (curve_id == PGP_CURVE_MAX)) {
         FFI_LOG(ffi, "Unsupported curve for a TPM-backed key: %s", curve_name);
         return RNP_ERROR_BAD_PARAMETERS;
+    }
+    auto curve_desc = pgp::ec::Curve::get(curve_id);
+    if (rnp_result_t policy =
+          check_generate_key_policy(ffi,
+                                    PGP_PKA_ECDSA,
+                                    curve_desc ? static_cast<uint32_t>(curve_desc->bitlen) : 0,
+                                    curve_id,
+                                    PGP_V4)) {
+        return policy;
     }
     std::string           auth_str = auth ? auth : "";
     std::string           policy_str = policy ? policy : "";
@@ -12301,6 +12314,32 @@ try {
             }
         }
     }
+    uint32_t         policy_bits = 0;
+    pgp_curve_t      policy_curve = PGP_CURVE_UNKNOWN;
+    pgp_pubkey_alg_t policy_alg = kg.algorithm;
+    if (policy_alg == PGP_PKA_NOTHING) {
+        rnp::smartcard::TokenSlotAlgorithm slot_alg;
+        rnp_result_t                       ret =
+          rnp::smartcard::token_slot_algorithm(token->serial, kg.slot, slot_alg);
+        if (ret) {
+            return ret;
+        }
+        policy_alg = slot_alg.algorithm;
+        policy_bits = slot_alg.bits;
+        policy_curve = slot_alg.curve;
+    } else if (policy_alg == PGP_PKA_RSA) {
+        policy_bits = kg.rsa_bits;
+    } else {
+        policy_curve = kg.curve;
+        auto desc = pgp::ec::Curve::get(kg.curve);
+        policy_bits = desc ? static_cast<uint32_t>(desc->bitlen) : 0;
+    }
+    if (policy_alg != PGP_PKA_NOTHING) {
+        if (rnp_result_t ret = check_generate_key_policy(
+              token->ffi, policy_alg, policy_bits, policy_curve, PGP_V4)) {
+            return ret;
+        }
+    }
     std::vector<uint8_t> packet;
     std::vector<uint8_t> fp;
     rnp_result_t         ret =
@@ -12334,6 +12373,21 @@ try {
     }
     if (sec->is_on_token()) {
         return RNP_ERROR_KEY_ON_TOKEN;
+    }
+    if (sec->material()) {
+        uint32_t bits = static_cast<uint32_t>(sec->material()->bits());
+        if (rnp::check_public_key_subject(token->ffi->context.profile,
+                                          sec->alg(),
+                                          bits,
+                                          sec->curve(),
+                                          static_cast<uint8_t>(sec->version()),
+                                          rnp::SecurityAction::GenerateKey,
+                                          token->ffi->context.time()) !=
+            rnp::SecurityVerdict::Allow) {
+            FFI_LOG(token->ffi,
+                    "Refusing to import a key with deprecated/disallowed algorithm");
+            return RNP_ERROR_DEPRECATED_ALGORITHM;
+        }
     }
     if (sec->is_locked()) {
         if (rnp_result_t policy = sec->check_protection_policy(token->ffi->context,

@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <vector>
 #if defined(_WIN32)
@@ -209,6 +210,8 @@ ck_function_list *g_fl = nullptr;
 bool              g_initialized = false;
 ck_version        g_fl_version{};
 size_t            g_fn_count = 0;
+std::mutex        g_module_mutex;
+size_t            g_active_uses = 0;
 
 template <typename Fn>
 Fn
@@ -233,7 +236,7 @@ function_list_size(ck_version version)
 }
 
 void
-unload_module()
+unload_module_locked()
 {
     if (g_fl && g_initialized) {
         auto finalize = fn_at<ck_finalize_fn>(*g_fl, FN_FINALIZE);
@@ -256,7 +259,7 @@ unload_module()
 }
 
 bool
-ensure_loaded()
+ensure_loaded_locked()
 {
     if (!g_fl) {
         if (g_module_path.empty()) {
@@ -318,18 +321,50 @@ ensure_loaded()
     if (!g_initialized) {
         auto init = fn_at<ck_initialize_fn>(*g_fl, FN_INITIALIZE);
         if (!init) {
-            unload_module();
+            unload_module_locked();
             return false;
         }
         ck_rv rv = init(nullptr);
         if ((rv != CKR_OK) && (rv != CKR_CRYPTOKI_ALREADY_INITIALIZED)) {
-            unload_module();
+            unload_module_locked();
             return false;
         }
         g_initialized = true;
     }
     return true;
 }
+
+/* Hold a module reference for the whole operation so that the module cannot
+ * be unloaded (C_Finalize + dlclose) while a call or session is in flight. */
+struct ModuleUse {
+    bool active{false};
+
+    ModuleUse()
+    {
+        std::lock_guard<std::mutex> lock(g_module_mutex);
+        if (ensure_loaded_locked()) {
+            ++g_active_uses;
+            active = true;
+        }
+    }
+
+    ~ModuleUse()
+    {
+        if (!active) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(g_module_mutex);
+        --g_active_uses;
+    }
+
+    ModuleUse(const ModuleUse &) = delete;
+    ModuleUse &operator=(const ModuleUse &) = delete;
+
+    explicit operator bool() const noexcept
+    {
+        return active;
+    }
+};
 
 struct Session {
     ck_session_handle h{};
@@ -498,7 +533,9 @@ open_uri_session(const rnp::Key &               key,
                  Session &                      session,
                  ck_object_handle &             priv)
 {
-    if (!ensure_loaded()) {
+    /* Callers hold a ModuleUse reference, so the function list cannot be
+     * unloaded while this session is open. */
+    if (!g_fl) {
         return RNP_ERROR_NOT_SUPPORTED;
     }
     auto get_slot_list = fn_at<ck_get_slot_list_fn>(*g_fl, FN_GET_SLOT_LIST);
@@ -664,22 +701,28 @@ percent_decode(const std::string &in, std::vector<uint8_t> &out)
 bool
 set_module(const char *module_path)
 {
-    std::string path = module_path ? module_path : "";
+    std::string                 path = module_path ? module_path : "";
+    std::lock_guard<std::mutex> lock(g_module_mutex);
     if (path == g_module_path) {
-        return path.empty() ? true : ensure_loaded();
+        return path.empty() ? true : ensure_loaded_locked();
     }
-    unload_module();
+    if (g_active_uses) {
+        RNP_LOG("PKCS#11 module is in use; cannot reconfigure");
+        return false;
+    }
+    unload_module_locked();
     g_module_path = path;
     if (g_module_path.empty()) {
         return true;
     }
-    return ensure_loaded();
+    return ensure_loaded_locked();
 }
 
 bool
 available()
 {
-    return ensure_loaded();
+    std::lock_guard<std::mutex> lock(g_module_mutex);
+    return ensure_loaded_locked();
 }
 
 bool
@@ -1120,6 +1163,10 @@ sign(const rnp::Key &               key,
      std::vector<uint8_t> &         raw_sig)
 {
     raw_sig.clear();
+    ModuleUse module;
+    if (!module) {
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
 #if defined(ENABLE_PQC) && defined(ENABLE_CRYPTO_REFRESH)
     switch (key.alg()) {
     case PGP_PKA_DILITHIUM3_ED25519:
@@ -1331,6 +1378,28 @@ montgomery_public_value(const std::vector<uint8_t> &in,
     return true;
 }
 
+/* Montgomery shared secrets are little-endian and must stay full length. */
+bool
+is_montgomery_curve(pgp_curve_t curve)
+{
+    return (curve == PGP_CURVE_25519)
+#if defined(ENABLE_CRYPTO_REFRESH)
+           || (curve == PGP_CURVE_448)
+#endif
+      ;
+}
+
+bool
+is_all_zero(const uint8_t *data, size_t len)
+{
+    for (size_t i = 0; i < len; i++) {
+        if (data[i]) {
+            return false;
+        }
+    }
+    return len > 0;
+}
+
 #if defined(ENABLE_PQC)
 namespace {
 
@@ -1354,11 +1423,7 @@ prepare_ecdh_point(pgp_curve_t                 curve,
         return false;
     }
     field = curve_desc->bytes();
-    bool montgomery = curve == PGP_CURVE_25519;
-#if defined(ENABLE_CRYPTO_REFRESH)
-    montgomery = montgomery || (curve == PGP_CURVE_448);
-#endif
-    if (montgomery) {
+    if (is_montgomery_curve(curve)) {
         return montgomery_public_value(ciphertext, field, point);
     }
     point = ciphertext;
@@ -1503,12 +1568,22 @@ decrypt_composite(const rnp::Key &               key,
             RNP_LOG("PKCS#11 ECDH derivation failed for composite key");
             return RNP_ERROR_DECRYPT_FAILED;
         }
+        const bool montgomery = is_montgomery_curve(curve);
         if (secret.size() > field) {
             secure_clear(secret.data(), secret.size());
             return RNP_ERROR_DECRYPT_FAILED;
         }
         if (secret.size() < field) {
-            secret.insert(secret.begin(), field - secret.size(), 0x00);
+            if (montgomery) {
+                secret.resize(field, 0);
+            } else {
+                secret.insert(secret.begin(), field - secret.size(), 0x00);
+            }
+        }
+        if (montgomery && is_all_zero(secret.data(), secret.size())) {
+            secure_clear(secret.data(), secret.size());
+            RNP_LOG("PKCS#11 ECDH derivation returned an all-zero shared secret");
+            return RNP_ERROR_DECRYPT_FAILED;
         }
         ecc_keyshare.assign(secret.begin(), secret.end());
         secure_clear(secret.data(), secret.size());
@@ -1521,6 +1596,12 @@ decrypt_composite(const rnp::Key &               key,
         auto     ret = km->priv().decapsulate_ecdh(&rng, ecdh_ct, ecc_keyshare);
         if (ret) {
             return ret;
+        }
+        if (is_montgomery_curve(curve) &&
+            is_all_zero(ecc_keyshare.data(), ecc_keyshare.size())) {
+            wipe_vector(ecc_keyshare);
+            RNP_LOG("ECDH decapsulation returned an all-zero shared secret");
+            return RNP_ERROR_DECRYPT_FAILED;
         }
     }
 
@@ -1617,6 +1698,11 @@ decrypt_x25519_x448_session_key(const rnp::Key &               key,
         /* Montgomery shared secrets are little-endian. */
         secret.resize(field, 0);
     }
+    if (is_all_zero(secret.data(), secret.size())) {
+        secure_clear(secret.data(), secret.size());
+        RNP_LOG("PKCS#11 X25519/X448 ECDH derivation returned an all-zero shared secret");
+        return RNP_ERROR_DECRYPT_FAILED;
+    }
     if (is_x448) {
         ret = x448_decrypt_with_secret(out, *pubkey, *material, secret.data(), secret.size());
     } else {
@@ -1635,6 +1721,10 @@ decrypt_session_key(const rnp::Key &               key,
                     const pgp_password_provider_t &password_provider,
                     rnp::secure_bytes &            out)
 {
+    ModuleUse module;
+    if (!module) {
+        return RNP_ERROR_NOT_SUPPORTED;
+    }
 #if defined(ENABLE_PQC)
     switch (sesskey.alg) {
     case PGP_PKA_KYBER768_X25519:
@@ -1705,6 +1795,11 @@ decrypt_session_key(const rnp::Key &               key,
             } else {
                 secret.insert(secret.begin(), field - secret.size(), 0x00);
             }
+        }
+        if (montgomery && is_all_zero(secret.data(), secret.size())) {
+            secure_clear(secret.data(), secret.size());
+            RNP_LOG("PKCS#11 ECDH derivation returned an all-zero shared secret");
+            return RNP_ERROR_DECRYPT_FAILED;
         }
         auto dret = pgp::ecdh::decrypt_pkcs5_with_secret(out, ecdh_mat->enc, eckey, secret);
         secure_clear(secret.data(), secret.size());

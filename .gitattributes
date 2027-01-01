@@ -1,1 +1,2 @@
 .gitignore	-text
+src/tests/data/rnpsop/*.msg -text

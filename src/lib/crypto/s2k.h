@@ -53,8 +53,9 @@ int pgp_s2k_argon2(uint8_t *      out,
 uint8_t pgp_s2k_argon2_encode_m(size_t m_kib);
 
 /** @brief Check whether Argon2 parameters are usable for key derivation:
- *  t and p must be non-zero, encoded_m must be between 3 + ceil(log2(p))
- *  (memory of at least 8 * p KiB) and 31.
+ *  t and p must be non-zero and no greater than PGP_S2K_ARGON2_MAX_T /
+ *  PGP_S2K_ARGON2_MAX_P, encoded_m must be between 3 + ceil(log2(p))
+ *  (memory of at least 8 * p KiB) and PGP_S2K_ARGON2_MAX_M.
  *  @return true if parameters are valid, false otherwise
  */
 bool pgp_s2k_argon2_params_valid(uint8_t t, uint8_t p, uint8_t encoded_m);
@@ -65,6 +66,19 @@ bool pgp_s2k_argon2_params_valid(uint8_t t, uint8_t p, uint8_t encoded_m);
 #define PGP_S2K_ARGON2_DEFAULT_T 3
 #define PGP_S2K_ARGON2_DEFAULT_P 4
 #define PGP_S2K_ARGON2_DEFAULT_M 16
+
+/** @brief Maximum accepted on-wire Argon2 memory exponent. 21 is 2^21 KiB
+ *  (2 GiB), the first recommended Argon2id parameter set of RFC 9106. The
+ *  wire field can encode up to 31 (2 TiB); values above this bound are not
+ *  used by standard parameter sets and would let an untrusted SKESK or
+ *  secret-key packet request an excessive allocation during derivation. */
+#define PGP_S2K_ARGON2_MAX_M 21
+
+/** @brief Maximum accepted Argon2 time and parallelism parameters. The RFC
+ *  9106 recommended sets use t = 1 or 3 and p = 4; the wire fields allow 255,
+ *  which would let an untrusted SKESK request an excessive CPU workload. */
+#define PGP_S2K_ARGON2_MAX_T 16
+#define PGP_S2K_ARGON2_MAX_P 16
 #endif
 
 int pgp_s2k_iterated(pgp_hash_alg_t alg,
