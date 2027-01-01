@@ -100,6 +100,34 @@ The FFI lives in `include/rnp/rnp.h` (public) and `src/lib/rnp.cpp`
 - Add a test in `src/tests/ffi*.cpp` that exercises both the success and
   the failure paths (NULL args, wrong type, etc.).
 
+## Documentation contributions
+
+User-facing documentation lives in `docs/` (AsciiDoc), man page sources in
+`src/*/*.adoc`, and the C API reference is generated from the Doxygen comments
+in `include/rnp/rnp.h`.
+
+The published documentation hub is at <https://www.rnpgp.org/docs/>; the site
+source is <https://github.com/rnpgp/rnpgp.github.io>. The site fetches the
+release tag pinned in `src/content/software/rnp.md` and renders the man pages
+and C API reference from that tag.
+
+To update documentation:
+
+1. Edit the relevant `.adoc` file in `docs/`, the man page source, or the
+   Doxygen comment in the public header.
+2. Regenerate man pages when changing a man page source:
+   `ci/regen-man-pages.sh`.
+3. Preview the site with `npm run build` and `npm run check:links` in a
+   checkout of `rnpgp/rnpgp.github.io` (the pinned `docs_ref` tag controls
+   which release documentation is shown).
+4. Open a pull request to `rnpgp/rnp` for the source change; maintainers
+   update the site's pinned tag when the change ships in a release. Site-only
+   changes (hub layout, tutorials, generated API reference rendering) go to
+   `rnpgp/rnpgp.github.io`.
+
+API reference entries are taken automatically from `RNP_API` declarations and
+their preceding doc comments, so keep the header documentation accurate.
+
 ## Adding a new build option
 
 If you're adding a CMake option, follow the existing `ENABLE_*` pattern.
