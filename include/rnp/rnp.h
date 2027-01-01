@@ -181,8 +181,9 @@ typedef uint32_t rnp_result_t;
  *  - RNP_SECURITY_PRESET_PQ_ONLY: classical public-key algorithms are
  *    disabled; only post-quantum algorithms are allowed.
  *  - RNP_SECURITY_PRESET_DE_VS: the BSI TR-03116-4 OpenPGP compliance
- *    profile rows are added (AES, SHA-2 >= 256, RSA >= 3072, ECDSA/ECDH on
- *    the approved NIST and brainpool curves, iterated-and-salted S2K).
+ *    profile rows are added (SHA-2 >= 256, AES CFB+MDC, RSA >= 3072,
+ *    ECDSA/ECDH on the approved NIST and brainpool curves,
+ *    iterated-and-salted S2K; RFC 9580 AEAD modes are prohibited).
  *
  * Symmetric algorithms and hashes are not affected by the classical, hybrid
  * and pq-only presets; the de-vs preset applies its full rule matrix.
