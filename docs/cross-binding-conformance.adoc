@@ -35,23 +35,23 @@ work.
 // BEGIN GENERATED MATRIX
 |===
 | Operation | rnp-rs | rnp-wasm | ruby-rnp | py-rnp | php-rnp | swift-librnp
-| `parse_certificate` | no | no | no | no | no | no
-| `verify_detached` | no | no | no | no | no | no
-| `sign_detached_roundtrip` | no | no | no | no | no | no
-| `encrypt_decrypt_roundtrip` | no | no | no | no | no | no
-| `decrypt` | no | no | no | no | no | no
-| `verify_receipt` | no | no | no | no | no | no
-| `policy_override` | no | no | no | no | no | no
+| `parse_certificate` | yes | yes | yes | yes | yes | yes
+| `verify_detached` | yes | yes | yes | yes | yes | yes
+| `sign_detached_roundtrip` | yes | yes | yes | yes | yes | yes
+| `encrypt_decrypt_roundtrip` | yes | yes | yes | yes | yes | yes
+| `decrypt` | yes | yes | yes | yes | yes | yes
+| `verify_receipt` | yes | yes | yes | yes | yes | yes
+| `policy_override` | yes | yes | yes | yes | yes | yes
 |===
 
 Binding capability snapshot:
 
-* `rnp-rs`: not reported
-* `rnp-wasm`: not reported
-* `ruby-rnp`: not reported
-* `py-rnp`: not reported
-* `php-rnp`: not reported
-* `swift-librnp`: not reported
+* `rnp-rs` (`tests/conformance.rs`): features `crypto-refresh`, `pqc`, `aead`, `security-rules` — crypto-refresh and pqc are opt-in Cargo features (pqc implies crypto-refresh) and require a librnp built with ENABLE_CRYPTO_REFRESH=ON / ENABLE_PQC=ON; cases needing them are skipped with a visible message when the linked librnp lacks them. aead is probed at runtime via supported_features.
+* `rnp-wasm` (`test/node/conformance.test.ts`): features `crypto-refresh`, `pqc`, `aead`, `security-rules` — Crypto-refresh, AEAD and security-profile rules are available in every build variant; the post-quantum composites are in the pqc variant (RNPWASM_VARIANT=pqc). PQC-tagged cases skip visibly when the default variant is loaded and run in the pqc CI job.
+* `ruby-rnp` (`spec/conformance_spec.rb`): features `crypto-refresh`, `pqc`, `aead`, `security-rules` — FFI binding: feature and operation support follows the linked librnp build. crypto-refresh and pqc require librnp built with ENABLE_CRYPTO_REFRESH/ENABLE_PQC and a supporting backend (ED448/X448 and ML-DSA-65+ED25519/ML-KEM-768+X25519); aead requires an AEAD backend; security-rules requires rnp_add_security_rule. Cases whose required capability tags or FFI entry points are unavailable at runtime are skipped by the RSpec runner with a reason. The runner is part of the normal suite (bundle exec rake).
+* `py-rnp` (`tests/test_conformance.py`): features `crypto-refresh`, `pqc`, `aead`, `security-rules` — Runs against the loaded librnp; feature checks use rnp.supports() and a security-rule probe, and cases needing an unavailable feature skip visibly.
+* `php-rnp` (`tests/030-conformance.phpt`): features `crypto-refresh`, `pqc`, `aead`, `security-rules` — Native PHPT runner executed by the regular test suite. php-rnp is a thin wrapper over librnp, so feature support depends on the librnp build and crypto backend: feature tags are checked at runtime from rnp_supported_features() and rnp_add_security_rule(), and feature-gated cases whose corpus keys cannot be loaded are reported as SKIP. Cases requiring unavailable feature tags are skipped visibly; mismatches on supported cases fail the test.
+* `swift-librnp` (`Tests/ConformanceTests/ConformanceTests.swift`): features `crypto-refresh`, `pqc`, `aead`, `security-rules` — Runs every v1 case through Librnp against the vendored RNPFramework (librnp 0.19 with Botan); runtime probes skip crypto-refresh, PQC, AEAD or security-rule cases when the linked librnp lacks the required API.
 // END GENERATED MATRIX
 
 Legend: `yes` means every corpus case for the operation runs; `partial (n/m)`

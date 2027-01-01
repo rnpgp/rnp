@@ -1,0 +1,21 @@
+{
+  "binding": "swift-librnp",
+  "corpus_version": 1,
+  "features": [
+    "crypto-refresh",
+    "pqc",
+    "aead",
+    "security-rules"
+  ],
+  "notes": "Runs every v1 case through Librnp against the vendored RNPFramework (librnp 0.19 with Botan); runtime probes skip crypto-refresh, PQC, AEAD or security-rule cases when the linked librnp lacks the required API.",
+  "operations": {
+    "decrypt": true,
+    "encrypt_decrypt_roundtrip": true,
+    "parse_certificate": true,
+    "policy_override": true,
+    "sign_detached_roundtrip": true,
+    "verify_detached": true,
+    "verify_receipt": true
+  },
+  "runner": "Tests/ConformanceTests/ConformanceTests.swift"
+}

@@ -1,0 +1,21 @@
+{
+  "binding": "rnp-rs",
+  "corpus_version": 1,
+  "features": [
+    "crypto-refresh",
+    "pqc",
+    "aead",
+    "security-rules"
+  ],
+  "notes": "crypto-refresh and pqc are opt-in Cargo features (pqc implies crypto-refresh) and require a librnp built with ENABLE_CRYPTO_REFRESH=ON / ENABLE_PQC=ON; cases needing them are skipped with a visible message when the linked librnp lacks them. aead is probed at runtime via supported_features.",
+  "operations": {
+    "decrypt": true,
+    "encrypt_decrypt_roundtrip": true,
+    "parse_certificate": true,
+    "policy_override": true,
+    "sign_detached_roundtrip": true,
+    "verify_detached": true,
+    "verify_receipt": true
+  },
+  "runner": "tests/conformance.rs"
+}

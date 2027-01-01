@@ -1,0 +1,21 @@
+{
+  "binding": "rnp-wasm",
+  "corpus_version": 1,
+  "features": [
+    "crypto-refresh",
+    "pqc",
+    "aead",
+    "security-rules"
+  ],
+  "notes": "Crypto-refresh, AEAD and security-profile rules are available in every build variant; the post-quantum composites are in the pqc variant (RNPWASM_VARIANT=pqc). PQC-tagged cases skip visibly when the default variant is loaded and run in the pqc CI job.",
+  "operations": {
+    "decrypt": true,
+    "encrypt_decrypt_roundtrip": true,
+    "parse_certificate": true,
+    "policy_override": true,
+    "sign_detached_roundtrip": true,
+    "verify_detached": true,
+    "verify_receipt": true
+  },
+  "runner": "test/node/conformance.test.ts"
+}

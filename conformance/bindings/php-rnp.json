@@ -1,0 +1,21 @@
+{
+  "binding": "php-rnp",
+  "corpus_version": 1,
+  "features": [
+    "crypto-refresh",
+    "pqc",
+    "aead",
+    "security-rules"
+  ],
+  "notes": "Native PHPT runner executed by the regular test suite. php-rnp is a thin wrapper over librnp, so feature support depends on the librnp build and crypto backend: feature tags are checked at runtime from rnp_supported_features() and rnp_add_security_rule(), and feature-gated cases whose corpus keys cannot be loaded are reported as SKIP. Cases requiring unavailable feature tags are skipped visibly; mismatches on supported cases fail the test.",
+  "operations": {
+    "decrypt": true,
+    "encrypt_decrypt_roundtrip": true,
+    "parse_certificate": true,
+    "policy_override": true,
+    "sign_detached_roundtrip": true,
+    "verify_detached": true,
+    "verify_receipt": true
+  },
+  "runner": "tests/030-conformance.phpt"
+}
