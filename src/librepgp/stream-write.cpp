@@ -171,6 +171,10 @@ typedef struct pgp_dest_signed_param_t {
     bool                 clr_start{}; /* we are on the start of the line */
     uint8_t              clr_buf[CT_BUF_LEN]{}; /* buffer to hold partial line data */
     size_t               clr_buflen{};          /* number of bytes in buffer */
+    /* Trailing spaces/tabs of the current cleartext line which have not been hashed
+     * yet: whether they are interior or line-trailing is only known once the next
+     * chunk of the line is seen. */
+    std::vector<uint8_t> clr_pending_ws;
 
     pgp_literal_hdr_t lhdr{}; /* literal packet header, needed for v5 sigs */
     bool              has_lhdr = false;
@@ -679,8 +683,8 @@ encrypted_dst_close(pgp_dest_t *dst, bool discard)
     dst->param = NULL;
 }
 
-/* Prepare the PKESK packet for one recipient: resolve the encryption-capable key
- * and encrypt the session key to it. The packet is written separately, so the
+/* Prepare the PKESK packet for one recipient: encrypt the session key to the already
+ * resolved and validated recipient key. The packet is written separately, so the
  * per-recipient public-key operations can run concurrently. */
 static rnp_result_t
 encrypted_prepare_pkesk(rnp_ctx_t &                 ctx,
@@ -690,17 +694,6 @@ encrypted_prepare_pkesk(rnp_ctx_t &                 ctx,
                         pgp_pkesk_version_t         pkesk_version,
                         pgp_pk_sesskey_t &          pkey)
 {
-    /* Use primary key if good for encryption, otherwise look in subkey list */
-    auto *origkey = userkey;
-    userkey = find_suitable_key(
-      PGP_OP_ENCRYPT, userkey, &ctx.key_provider, false, false, false, &ctx.sec_ctx);
-    if (!userkey) {
-        /* distinguish a policy rejection from a genuinely unusable key */
-        if (find_suitable_key(PGP_OP_ENCRYPT, origkey, &ctx.key_provider)) {
-            return RNP_ERROR_DEPRECATED_ALGORITHM;
-        }
-        return RNP_ERROR_NO_SUITABLE_KEY;
-    }
 #if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
     /* A persistent symmetric key is a secret key: unlock the recipient copy if
      * it is protected, like the signing path does for its signer. */
@@ -809,8 +802,10 @@ encrypted_write_pkesk(pgp_dest_encrypted_param_t &param, const pgp_pk_sesskey_t 
 /* Prepare the PKESK packets of all recipients in recipient order. The public-key
  * operations are independent of each other, so with enough recipients they run
  * on worker threads; if threads are unavailable the same work is done serially
- * on this thread. Recipients that need the password provider keep the serial
- * path. */
+ * on this thread. Recipient keys are resolved and validated on the calling thread
+ * before any worker is started, so the workers never touch the key provider (and
+ * therefore never invoke a user key callback or key validation) on another thread.
+ * Recipients that need the password provider keep the serial path. */
 static rnp_result_t
 encrypted_prepare_pkesks(rnp_ctx_t &                    ctx,
                          pgp_dest_encrypted_param_t &   param,
@@ -821,12 +816,36 @@ encrypted_prepare_pkesks(rnp_ctx_t &                    ctx,
     std::vector<rnp::Key *>   recipients(ctx.recipients.begin(), ctx.recipients.end());
     const size_t              count = recipients.size();
     std::vector<rnp_result_t> results(count, RNP_ERROR_GENERIC);
+    std::vector<rnp::Key *>   resolved(count, nullptr);
     pkesks.resize(count);
+
+    /* Resolve every recipient on the calling thread. This is where the key provider
+     * may be consulted and key validation/state updates happen. */
+    for (size_t i = 0; i < count; i++) {
+        auto *origkey = recipients[i];
+        if (!origkey) {
+            results[i] = RNP_ERROR_NO_SUITABLE_KEY;
+            continue;
+        }
+        auto *key = find_suitable_key(
+          PGP_OP_ENCRYPT, origkey, &ctx.key_provider, false, false, false, &ctx.sec_ctx);
+        if (!key) {
+            /* distinguish a policy rejection from a genuinely unusable key */
+            if (find_suitable_key(PGP_OP_ENCRYPT, origkey, &ctx.key_provider)) {
+                results[i] = RNP_ERROR_DEPRECATED_ALGORITHM;
+            } else {
+                results[i] = RNP_ERROR_NO_SUITABLE_KEY;
+            }
+            continue;
+        }
+        resolved[i] = key;
+    }
 
     bool serial = false;
 #if defined(ENABLE_PERSISTENT_SYMMETRIC_KEYS)
-    for (auto *recipient : recipients) {
-        if (recipient && (recipient->alg() == PGP_PKA_PERSISTENT_SYMMETRIC)) {
+    for (size_t i = 0; i < count; i++) {
+        auto *key = resolved[i] ? resolved[i] : recipients[i];
+        if (key && (key->alg() == PGP_PKA_PERSISTENT_SYMMETRIC)) {
             serial = true;
             break;
         }
@@ -846,9 +865,12 @@ encrypted_prepare_pkesks(rnp_ctx_t &                    ctx,
             if (i >= count) {
                 break;
             }
+            if (!resolved[i]) {
+                continue;
+            }
             try {
                 results[i] = encrypted_prepare_pkesk(
-                  ctx, param, recipients[i], enckey, pkesk_version, pkesks[i]);
+                  ctx, param, resolved[i], enckey, pkesk_version, pkesks[i]);
             } catch (const std::exception &e) {
                 RNP_LOG("failed to prepare PKESK: %s", e.what());
                 results[i] = RNP_ERROR_GENERIC;
@@ -1492,15 +1514,45 @@ cleartext_dst_writeline(pgp_dest_signed_param_t *param,
                 end--;
             }
 
-            /* hashing line body and \r\n */
-            param->hashes.add(buf, end);
+            /* hashing line body and \r\n. Whitespace held back from a previous chunk
+             * of this line is interior now that content follows it, or trailing
+             * together with this chunk and therefore dropped. */
+            if (end) {
+                if (!param->clr_pending_ws.empty()) {
+                    param->hashes.add(param->clr_pending_ws.data(),
+                                      param->clr_pending_ws.size());
+                    param->clr_pending_ws.clear();
+                }
+                param->hashes.add(buf, end);
+            } else {
+                param->clr_pending_ws.clear();
+            }
             if (hashcrlf) {
                 param->hashes.add(ST_CRLF, 2);
             }
             param->clr_start = hashcrlf;
         } else if (len > 0) {
-            /* hashing just line's data */
-            param->hashes.add(buf, len);
+            /* Only hash up to the last non-whitespace byte: trailing spaces/tabs may
+             * still turn out to be the line-trailing whitespace, which is only known
+             * when the rest of the line arrives (it may cross the 4k chunk boundary). */
+            size_t end = len;
+            while ((end > 0) && ((buf[end - 1] == CH_SPACE) || (buf[end - 1] == CH_TAB))) {
+                end--;
+            }
+            if (end) {
+                if (!param->clr_pending_ws.empty()) {
+                    param->hashes.add(param->clr_pending_ws.data(),
+                                      param->clr_pending_ws.size());
+                    param->clr_pending_ws.clear();
+                }
+                param->hashes.add(buf, end);
+                if (end < len) {
+                    param->clr_pending_ws.insert(
+                      param->clr_pending_ws.end(), buf + end, buf + len);
+                }
+            } else {
+                param->clr_pending_ws.insert(param->clr_pending_ws.end(), buf, buf + len);
+            }
             param->clr_start = false;
         }
     } catch (const std::exception &e) {
@@ -1877,6 +1929,8 @@ cleartext_dst_finish(pgp_dest_t *dst)
     if (param->clr_buflen > 0) {
         cleartext_dst_writeline(param, param->clr_buf, param->clr_buflen, true);
     }
+    /* whitespace held from a long line without a line ending is line-trailing */
+    param->clr_pending_ws.clear();
     /* trailing line ending which is not hashed */
     dst_write(param->writedst, ST_LF, 1);
 

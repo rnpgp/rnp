@@ -171,7 +171,9 @@ Hold the decrypted output in memory until the integrity of the encrypted data ha
 Process only the outermost OpenPGP stream layer. For example, decrypting
 an encrypted compressed signed message with *--unwrap* outputs the compressed
 packet stream; running *--unwrap* again decompresses it, and a further run
-verifies the signature and outputs the content.
+verifies the signature and outputs the content. With *--verify*, *--unwrap*
+fails when unwrapping stops at an inner layer before any signed data, because
+no signature could be verified.
 
 *-v*, *--verify*::
 Verify signature(s) without writing embedded data out, if any (unless option _--output_ is specified). +

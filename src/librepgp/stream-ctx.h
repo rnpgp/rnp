@@ -36,6 +36,7 @@
 #include <list>
 #include <vector>
 #include <chrono>
+#include <mutex>
 #include "key.hpp"
 #include "crypto/mem.h"
 #include "crypto/secure_bytes.h"
@@ -211,8 +212,11 @@ typedef struct rnp_ctx_t {
     rnp::SecurityContext &         sec_ctx;            /* security context */
     rnp::KeyProvider &             key_provider;       /* Key provider */
     pgp_password_provider_t &      pass_provider;      /* Password provider */
-    /* Policy findings collected during this operation (warn/deny subjects). */
+    /* Policy findings collected during this operation (warn/deny subjects).
+     * May be appended from worker threads during parallel public-key trial decryption,
+     * so every access must hold security_findings_mtx. */
     std::vector<rnp::SecurityFinding> security_findings;
+    std::mutex                        security_findings_mtx;
     /* Operation-scoped rule overrides (for example the verify allow_unprotected
      * flag, compiled into an override rule so the same engine decides). */
     std::vector<rnp::SecurityRule> security_extra_rules;

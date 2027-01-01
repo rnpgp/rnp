@@ -1450,3 +1450,173 @@ TEST_F(rnp_tests, test_ffi_timestamp_signature)
     assert_rnp_success(rnp_key_handle_destroy(tskey));
     assert_rnp_success(rnp_ffi_destroy(ffi));
 }
+
+namespace {
+
+struct chunked_cleartext_input {
+    const std::string *data;
+    size_t             pos;
+    size_t             chunk;
+};
+
+bool
+chunked_cleartext_reader(void *app_ctx, void *buf, size_t len, size_t *read)
+{
+    auto * state = static_cast<chunked_cleartext_input *>(app_ctx);
+    size_t left = state->data->size() - state->pos;
+    size_t n = left < state->chunk ? left : state->chunk;
+    if (n > len) {
+        n = len;
+    }
+    if (n) {
+        memcpy(buf, state->data->data() + state->pos, n);
+    }
+    state->pos += n;
+    *read = n;
+    return true;
+}
+
+void
+cleartext_longline_sign(rnp_ffi_t             ffi,
+                        rnp_key_handle_t      key,
+                        rnp_input_t           input,
+                        std::vector<uint8_t> &signedmsg)
+{
+    rnp_output_t  output = NULL;
+    rnp_op_sign_t op = NULL;
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_op_sign_cleartext_create(&op, ffi, input, output));
+    assert_rnp_success(rnp_op_sign_add_signature(op, key, NULL));
+    assert_rnp_success(rnp_op_sign_execute(op));
+    rnp_op_sign_destroy(op);
+    uint8_t *buf = NULL;
+    size_t   len = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, false));
+    signedmsg.assign(buf, buf + len);
+    rnp_output_destroy(output);
+}
+
+void
+cleartext_longline_verify(rnp_ffi_t ffi, const std::vector<uint8_t> &msg, rnp_result_t &res)
+{
+    rnp_input_t     input = NULL;
+    rnp_output_t    output = NULL;
+    rnp_op_verify_t verify = NULL;
+    assert_rnp_success(rnp_input_from_memory(&input, msg.data(), msg.size(), false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_op_verify_create(&verify, ffi, input, output));
+    res = rnp_op_verify_execute(verify);
+    if (res == RNP_SUCCESS) {
+        size_t                    count = 0;
+        rnp_op_verify_signature_t sig = NULL;
+        assert_rnp_success(rnp_op_verify_get_signature_count(verify, &count));
+        assert_int_equal(count, 1);
+        assert_rnp_success(rnp_op_verify_get_signature_at(verify, 0, &sig));
+        rnp_result_t status = rnp_op_verify_signature_get_status(sig);
+        if (status != RNP_SUCCESS) {
+            res = status;
+        }
+    }
+    rnp_op_verify_destroy(verify);
+    rnp_input_destroy(input);
+    rnp_output_destroy(output);
+}
+
+} // namespace
+
+/* Trailing spaces/tabs of a cleartext line are stripped before hashing regardless of
+ * where the 4096-byte read chunk boundary falls, and interior whitespace is kept. */
+TEST_F(rnp_tests, test_ffi_cleartext_long_line_whitespace)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    rnp_key_handle_t key = NULL;
+    assert_rnp_success(
+      rnp_generate_key_ec(ffi, "NIST P-256", "cleartext-long-line", NULL, &key));
+    assert_non_null(key);
+
+    const std::string              long_a(4090, 'a');
+    const std::vector<std::string> messages = {
+      long_a + std::string(20, ' ') + "\n",
+      std::string(4000, 'a') + std::string(300, ' ') + "\n",
+      long_a + std::string(20, ' ') + "b\n",
+      long_a + std::string(20, ' ') + "\r\n",
+      std::string(5000, ' ') + "\n",
+      "short\n" + std::string(4090, 'b') + std::string(30, '\t') + "\n",
+    };
+    for (const auto &msg : messages) {
+        rnp_input_t input = NULL;
+        assert_rnp_success(
+          rnp_input_from_memory(&input, (const uint8_t *) msg.data(), msg.size(), false));
+        std::vector<uint8_t> signedmsg;
+        cleartext_longline_sign(ffi, key, input, signedmsg);
+        rnp_input_destroy(input);
+        assert_false(signedmsg.empty());
+        rnp_result_t res = RNP_ERROR_GENERIC;
+        cleartext_longline_verify(ffi, signedmsg, res);
+        assert_rnp_success(res);
+    }
+
+    /* trailing whitespace which straddles the chunk boundary is stripped: removing it
+     * from the signed text keeps the signature valid */
+    {
+        const std::string msg = long_a + std::string(20, ' ') + "\n";
+        rnp_input_t       input = NULL;
+        assert_rnp_success(
+          rnp_input_from_memory(&input, (const uint8_t *) msg.data(), msg.size(), false));
+        std::vector<uint8_t> signedmsg;
+        cleartext_longline_sign(ffi, key, input, signedmsg);
+        rnp_input_destroy(input);
+        std::string       text(signedmsg.begin(), signedmsg.end());
+        const std::string spaces(20, ' ');
+        auto              pos = text.find(long_a);
+        ASSERT_NE(pos, std::string::npos);
+        auto sp = text.find(spaces, pos);
+        ASSERT_NE(sp, std::string::npos);
+        text.erase(sp, spaces.size());
+        std::vector<uint8_t> modified(text.begin(), text.end());
+        rnp_result_t         res = RNP_ERROR_GENERIC;
+        cleartext_longline_verify(ffi, modified, res);
+        assert_rnp_success(res);
+    }
+
+    /* whitespace which straddles the chunk boundary but is followed by content is
+     * interior and remains signed */
+    {
+        const std::string msg = long_a + std::string(20, ' ') + "b\n";
+        rnp_input_t       input = NULL;
+        assert_rnp_success(
+          rnp_input_from_memory(&input, (const uint8_t *) msg.data(), msg.size(), false));
+        std::vector<uint8_t> signedmsg;
+        cleartext_longline_sign(ffi, key, input, signedmsg);
+        rnp_input_destroy(input);
+        std::string text(signedmsg.begin(), signedmsg.end());
+        auto        pos = text.find(long_a);
+        ASSERT_NE(pos, std::string::npos);
+        ASSERT_EQ(text[pos + long_a.size()], ' ');
+        text[pos + long_a.size()] = 'X';
+        std::vector<uint8_t> modified(text.begin(), text.end());
+        rnp_result_t         res = RNP_SUCCESS;
+        cleartext_longline_verify(ffi, modified, res);
+        assert_rnp_failure(res);
+    }
+
+    /* input delivered in small chunks splits long lines in the signer as well */
+    {
+        const std::string msg =
+          std::string(3990, 'x') + std::string(50, ' ') + "tail" + std::string(20, ' ') + "\n";
+        chunked_cleartext_input state{&msg, 0, 1000};
+        rnp_input_t             input = NULL;
+        assert_rnp_success(
+          rnp_input_from_callback(&input, chunked_cleartext_reader, NULL, &state));
+        std::vector<uint8_t> signedmsg;
+        cleartext_longline_sign(ffi, key, input, signedmsg);
+        rnp_input_destroy(input);
+        rnp_result_t res = RNP_ERROR_GENERIC;
+        cleartext_longline_verify(ffi, signedmsg, res);
+        assert_rnp_success(res);
+    }
+
+    rnp_key_handle_destroy(key);
+    rnp_ffi_destroy(ffi);
+}

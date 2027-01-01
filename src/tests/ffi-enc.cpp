@@ -855,6 +855,117 @@ TEST_F(rnp_tests, test_ffi_verify_resource_profile)
     rnp_ffi_destroy(ffi);
 }
 
+/* Packets skipped inside an encrypted container (padding and unknown non-critical
+ * packets before the SEIPD packet) must count against the packet limit. */
+TEST_F(rnp_tests, test_ffi_encrypted_container_packet_limit)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+
+    rnp_op_generate_t gen = NULL;
+    rnp_key_handle_t  primary = NULL;
+    assert_rnp_success(rnp_op_generate_create(&gen, ffi, "ECDSA"));
+    assert_rnp_success(rnp_op_generate_set_curve(gen, "NIST P-256"));
+    assert_rnp_success(rnp_op_generate_set_userid(gen, "encrypted-packet-limit"));
+    assert_rnp_success(rnp_op_generate_execute(gen));
+    assert_rnp_success(rnp_op_generate_get_key(gen, &primary));
+    assert_rnp_success(rnp_op_generate_destroy(gen));
+    gen = NULL;
+
+    assert_rnp_success(rnp_op_generate_subkey_create(&gen, ffi, primary, "ECDH"));
+    assert_rnp_success(rnp_op_generate_set_curve(gen, "NIST P-256"));
+    assert_rnp_success(rnp_op_generate_execute(gen));
+    assert_rnp_success(rnp_op_generate_destroy(gen));
+
+    const char *     plaintext = "encrypted container packet limit";
+    rnp_input_t      input = NULL;
+    rnp_output_t     output = NULL;
+    rnp_op_encrypt_t enc = NULL;
+    assert_rnp_success(
+      rnp_input_from_memory(&input, (const uint8_t *) plaintext, strlen(plaintext), false));
+    assert_rnp_success(rnp_output_to_memory(&output, 0));
+    assert_rnp_success(rnp_op_encrypt_create(&enc, ffi, input, output));
+    assert_rnp_success(rnp_op_encrypt_add_recipient(enc, primary));
+    assert_rnp_success(rnp_op_encrypt_execute(enc));
+    assert_rnp_success(rnp_op_encrypt_destroy(enc));
+    assert_rnp_success(rnp_input_destroy(input));
+    uint8_t *encbuf = NULL;
+    size_t   enclen = 0;
+    assert_rnp_success(rnp_output_memory_get_buf(output, &encbuf, &enclen, true));
+    std::vector<uint8_t> msg(encbuf, encbuf + enclen);
+    rnp_buffer_destroy(encbuf);
+    assert_rnp_success(rnp_output_destroy(output));
+
+    /* locate the end of the first PKESK so a padding packet can be inserted before the
+     * encrypted data packet */
+    pgp_source_t     src = {};
+    pgp_pk_sesskey_t pkesk;
+    assert_rnp_success(init_mem_src(&src, msg.data(), msg.size(), false));
+    assert_rnp_success(pkesk.parse(src));
+    size_t pkesk_len = src.readb;
+    src.close();
+    assert_true(pkesk_len > 0 && pkesk_len < msg.size());
+
+    std::vector<uint8_t> padded(msg.begin(), msg.begin() + pkesk_len);
+    const uint8_t        pad_pkt[] = {0xD5, 0x01, 0x00}; /* new-format Padding packet */
+    padded.insert(padded.end(), pad_pkt, pad_pkt + sizeof(pad_pkt));
+    padded.insert(padded.end(), msg.begin() + pkesk_len, msg.end());
+
+    auto verify_limit = [&](const std::vector<uint8_t> &data,
+                            uint64_t                    max_packets,
+                            rnp_result_t &              res,
+                            std::string &               out) {
+        rnp_input_t     vin = NULL;
+        rnp_output_t    vout = NULL;
+        rnp_op_verify_t op = NULL;
+        assert_rnp_success(rnp_input_from_memory(&vin, data.data(), data.size(), false));
+        assert_rnp_success(rnp_output_to_memory(&vout, 0));
+        assert_rnp_success(rnp_op_verify_create(&op, ffi, vin, vout));
+        rnp_resource_profile_t profile;
+        rnp_resource_profile_init(&profile);
+        profile.max_packets = max_packets;
+        assert_rnp_success(rnp_op_verify_set_resource_profile(op, &profile));
+        res = rnp_op_verify_execute(op);
+        uint8_t *buf = NULL;
+        size_t   len = 0;
+        assert_rnp_success(rnp_output_memory_get_buf(vout, &buf, &len, false));
+        out.assign((const char *) buf, len);
+        rnp_op_verify_destroy(op);
+        rnp_input_destroy(vin);
+        rnp_output_destroy(vout);
+    };
+
+    /* find the packet count the unpadded message needs */
+    uint64_t threshold = 0;
+    for (uint64_t limit = 1; limit <= 32; limit++) {
+        rnp_result_t res = RNP_ERROR_GENERIC;
+        std::string  out;
+        verify_limit(msg, limit, res, out);
+        if (res == RNP_SUCCESS) {
+            threshold = limit;
+            assert_string_equal(out.c_str(), plaintext);
+            break;
+        }
+        assert_int_equal(res, RNP_ERROR_RESOURCE_LIMIT);
+    }
+    assert_true(threshold > 0);
+
+    /* the inserted padding packet exceeds the limit by one packet */
+    rnp_result_t res = RNP_SUCCESS;
+    std::string  out;
+    verify_limit(padded, threshold, res, out);
+    assert_int_equal(res, RNP_ERROR_RESOURCE_LIMIT);
+    assert_true(out.empty());
+
+    /* one more packet is allowed and the message still decrypts */
+    verify_limit(padded, threshold + 1, res, out);
+    assert_rnp_success(res);
+    assert_string_equal(out.c_str(), plaintext);
+
+    assert_rnp_success(rnp_key_handle_destroy(primary));
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}
+
 /* Legacy PKCS#1 v1.5 public-key encryption is disabled by the default
  * security profile, decryption remains allowed, and the action-scoped rules
  * can be overridden explicitly. */

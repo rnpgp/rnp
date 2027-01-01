@@ -4413,6 +4413,11 @@ cli_rnp_print_signatures(cli_rnp_t *rnp, const std::vector<rnp_op_verify_signatu
         }
 
         cli_rnp_print_sig_key_info(resfp, handle);
+        char *sigtype = NULL;
+        if (!rnp_signature_get_type(handle, &sigtype) && sigtype) {
+            fprintf(resfp, "signature type: %s\n", sigtype);
+            rnp_buffer_destroy(sigtype);
+        }
         rnp_key_handle_t key = NULL;
 
         if ((status != RNP_ERROR_KEY_NOT_FOUND) && !rnp_signature_get_signer(handle, &key)) {
@@ -4681,6 +4686,12 @@ cli_rnp_process_file(cli_rnp_t *rnp)
 
     rnp_op_verify_get_signature_count(verify, &scount);
     if (!scount) {
+        if (res && rnp->cfg().get_bool(CFG_UNWRAP) && rnp->cfg().get_bool(CFG_NO_OUTPUT)) {
+            ERR_MSG("No signature was verified: --unwrap stopped at an inner OpenPGP "
+                    "layer before any signed data. Run --unwrap again to reach the signed "
+                    "layer, or verify without --unwrap.");
+            res = false;
+        }
         goto done;
     }
 

@@ -29,6 +29,9 @@
 #include "../support.h"
 #include "librepgp/stream-common.h"
 #include "librepgp/stream-packet.h"
+#include "librepgp/stream-ctx.h"
+#include "librepgp/stream-write.h"
+#include "ffi-priv-types.h"
 
 #include <algorithm>
 #include <atomic>
@@ -259,6 +262,30 @@ checked_password_provider(rnp_ffi_t        ffi,
     return true;
 }
 
+struct key_provider_thread_ctx {
+    const rnp::KeyProvider *inner;
+    std::thread::id         main_thread;
+    std::atomic<size_t>     calls;
+    std::atomic<bool>       wrong_thread;
+
+    explicit key_provider_thread_ctx(const rnp::KeyProvider *provider)
+        : inner(provider), main_thread(std::this_thread::get_id()), calls(0),
+          wrong_thread(false)
+    {
+    }
+};
+
+rnp::Key *
+checking_key_provider(const pgp_key_request_ctx_t *ctx, void *userdata)
+{
+    auto *state = static_cast<key_provider_thread_ctx *>(userdata);
+    if (std::this_thread::get_id() != state->main_thread) {
+        state->wrong_thread = true;
+    }
+    state->calls++;
+    return state->inner->callback(ctx, state->inner->userdata);
+}
+
 } // namespace
 
 TEST_F(rnp_tests, test_issue_2834_max_threads_config)
@@ -464,3 +491,138 @@ TEST_F(rnp_tests, test_multithread_hidden_recipient_v6_anonymous)
     assert_rnp_success(rnp_ffi_destroy(ffi));
 }
 #endif
+
+/* Policy findings are produced both by the calling thread (cipher decryption in
+ * encrypted_commit_session_key) and by the concurrent hidden-recipient trial workers
+ * (public-key decryption checks). All of them must be recorded safely. */
+TEST_F(rnp_tests, test_multithread_hidden_recipient_policy_findings)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(rnp_ffi_set_max_threads(ffi, 4));
+
+    const size_t                  count = 8;
+    std::vector<rnp_key_handle_t> keys;
+    for (size_t i = 0; i < count; i++) {
+        rnp_key_handle_t key = NULL;
+        generate_key(ffi, "findings-hidden-" + std::to_string(i), key);
+        keys.push_back(key);
+    }
+    /* the first candidate decrypts, so the calling thread commits while other workers
+     * are still evaluating their candidates */
+    rnp_key_handle_t target = keys.front();
+
+    const std::string    plaintext = "hidden recipient policy findings";
+    std::vector<uint8_t> msg;
+    encrypt_hidden(ffi, target, plaintext, msg);
+
+    const char *policy =
+      "{\"version\":2,\"rules\":["
+      "{\"type\":\"cipher\",\"action\":\"decrypt\",\"verdict\":\"warn\"},"
+      "{\"type\":\"public-key\",\"algorithm\":\"ECDH\",\"action\":\"decrypt\","
+      "\"verdict\":\"warn\"}]}";
+    char *err = NULL;
+    assert_rnp_success(rnp_load_security_policy_json(
+      ffi, policy, RNP_SECURITY_ORIGIN_POLICY_FILE, "findings.json", &err));
+    assert_null(err);
+
+    for (int iter = 0; iter < 10; iter++) {
+        rnp_input_t     input = NULL;
+        rnp_output_t    output = NULL;
+        rnp_op_verify_t verify = NULL;
+        assert_rnp_success(rnp_input_from_memory(&input, msg.data(), msg.size(), false));
+        assert_rnp_success(rnp_output_to_memory(&output, 0));
+        assert_rnp_success(rnp_op_verify_create(&verify, ffi, input, output));
+        assert_rnp_success(rnp_op_verify_set_flags(verify, RNP_VERIFY_ALLOW_HIDDEN_RECIPIENT));
+        assert_rnp_success(rnp_op_verify_execute(verify));
+
+        uint8_t *buf = NULL;
+        size_t   len = 0;
+        assert_rnp_success(rnp_output_memory_get_buf(output, &buf, &len, true));
+        assert_int_equal(len, plaintext.size());
+        assert_memory_equal(buf, plaintext.data(), len);
+        rnp_buffer_destroy(buf);
+
+        size_t findings = 0;
+        assert_rnp_success(rnp_op_verify_get_findings_count(verify, &findings));
+        EXPECT_EQ(findings, 2u);
+        size_t symmetric = 0;
+        size_t public_key = 0;
+        for (size_t i = 0; i < findings; i++) {
+            char *type = NULL;
+            char *verdict = NULL;
+            assert_rnp_success(rnp_op_verify_get_finding_at(
+              verify, i, &type, NULL, NULL, &verdict, NULL, NULL, NULL));
+            if (type && verdict && !strcmp(verdict, "warn")) {
+                if (!strcmp(type, "symmetric")) {
+                    symmetric++;
+                } else if (!strcmp(type, "public-key")) {
+                    public_key++;
+                }
+            }
+            rnp_buffer_destroy(type);
+            rnp_buffer_destroy(verdict);
+        }
+        EXPECT_EQ(symmetric, 1u);
+        EXPECT_EQ(public_key, 1u);
+
+        assert_rnp_success(rnp_op_verify_destroy(verify));
+        assert_rnp_success(rnp_input_destroy(input));
+        assert_rnp_success(rnp_output_destroy(output));
+    }
+
+    for (auto *key : keys) {
+        assert_rnp_success(rnp_key_handle_destroy(key));
+    }
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}
+
+/* PKESK preparation runs on worker threads, but recipient key resolution (which may
+ * invoke the key provider and validate key state) must stay on the calling thread. */
+TEST_F(rnp_tests, test_multithread_pkesk_prepare_calling_thread_provider)
+{
+    rnp_ffi_t ffi = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(rnp_ffi_set_max_threads(ffi, 4));
+
+    const size_t                  count = 6;
+    std::vector<rnp_key_handle_t> keys;
+    for (size_t i = 0; i < count; i++) {
+        rnp_key_handle_t key = NULL;
+        generate_key(ffi, "provider-thread-" + std::to_string(i), key);
+        keys.push_back(key);
+    }
+
+    key_provider_thread_ctx prov_state(&ffi->key_provider);
+    rnp::KeyProvider        provider(checking_key_provider, &prov_state);
+    pgp_password_provider_t password_provider;
+    rnp_ctx_t               ctx(ffi->context, provider, password_provider);
+    ctx.max_threads = 4;
+    ctx.ealg = PGP_SA_AES_256;
+    ctx.ealg_explicit = true;
+    for (auto *key : keys) {
+        /* unresolved primary keys: the worker path would have to look up the
+         * encryption subkey through the key provider */
+        assert_non_null(key->pub);
+        ctx.recipients.push_back(key->pub);
+    }
+
+    const char * msg = "PKESK preparation provider thread test";
+    pgp_source_t src = {};
+    assert_rnp_success(init_mem_src(&src, msg, strlen(msg), false));
+    pgp_dest_t dst = {};
+    assert_rnp_success(init_mem_dest(&dst, NULL, 0));
+    rnp_result_t ret = rnp_encrypt_sign_src(ctx, src, dst);
+    assert_rnp_success(ret);
+    assert_true(dst.writeb > 0);
+    /* key resolution did query the provider, but only on the calling thread */
+    assert_true(prov_state.calls.load() > 0);
+    assert_false(prov_state.wrong_thread.load());
+
+    dst_close(&dst, true);
+    src.close();
+    for (auto *key : keys) {
+        assert_rnp_success(rnp_key_handle_destroy(key));
+    }
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}

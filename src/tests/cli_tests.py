@@ -7405,6 +7405,11 @@ class Encryption(unittest.TestCase):
         ret, out, err = run_proc(RNP, ['--list-packets', layer1])
         self.assertEqual(ret, 0, err)
         self.assertRegex(out, r'^:off 0: packet header 0x[0-9a-f]+ \(tag 8,')
+        # --verify --unwrap must not silently succeed when unwrapping stops at an inner
+        # layer before any signature could be verified
+        ret, out, err = run_proc(RNP, ['--homedir', RNPDIR, '--verify', '--unwrap', layer1])
+        self.assertNotEqual(ret, 0)
+        self.assertRegex(err, r'No signature was verified')
         # Second unwrap decompresses only, leaving the signed packet stream
         ret, _, err = run_proc(RNP, ['--decrypt', '--unwrap', layer1, '--output', layer2])
         self.assertEqual(ret, 0, err)
@@ -7413,6 +7418,12 @@ class Encryption(unittest.TestCase):
         self.assertRegex(out, r'^:off 0: packet header 0x[0-9a-f]+ \(tag 4,')
         self.assertRegex(out, r'One-pass signature packet')
         self.assertRegex(out, r'Literal data packet')
+        # --verify --unwrap on the signed layer verifies the signature and reports the
+        # signature type
+        ret, out, err = run_proc(RNP, ['--homedir', RNPDIR, '--verify', '--unwrap', layer2])
+        self.assertEqual(ret, 0, err)
+        self.assertRegex(err, RE_RNP_GOOD_SIGNATURE)
+        self.assertRegex(err, r'signature type: binary')
         # Third unwrap verifies the signature and outputs the literal contents
         ret, out, err = run_proc(RNP, ['--homedir', RNPDIR, '--decrypt', '--unwrap',
                                        layer2, '--output', dec])
