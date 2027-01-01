@@ -463,11 +463,9 @@ TEST_F(rnp_tests, test_security_devs_rule_matrix)
       rnp::SecurityVerdict::Deny);
 #endif
 
-    /* AEAD modes: OCB is the RFC 9580 AEAD mode allowed by the matrix;
-     * EAX and GCM are denied. */
-    EXPECT_EQ(check_aead(profile, PGP_AEAD_OCB, rnp::SecurityAction::Encrypt, now).verdict,
-              rnp::SecurityVerdict::Allow);
-    for (auto alg : {PGP_AEAD_EAX, PGP_AEAD_GCM}) {
+    /* AEAD modes: TR-03116-4 requires CFB+MDC, so all RFC 9580 AEAD modes
+     * (EAX, OCB, GCM) are denied. */
+    for (auto alg : {PGP_AEAD_EAX, PGP_AEAD_OCB, PGP_AEAD_GCM}) {
         auto decision = check_aead(profile, alg, rnp::SecurityAction::Encrypt, now);
         EXPECT_EQ(decision.verdict, rnp::SecurityVerdict::Deny);
         EXPECT_EQ(decision.source, "de-vs");
@@ -730,10 +728,25 @@ TEST_F(rnp_tests, test_security_devs_ffi_enforcement)
     assert_false(pw_msg.empty());
     assert_rnp_success(decrypt_message(ffi, pw_msg, plain));
     assert_string_equal(plain.c_str(), data.c_str());
-    auto aead_msg = encrypt_to_password(ffi, data, "SHA256", "AES256", "OCB");
-    assert_false(aead_msg.empty());
-    assert_rnp_success(decrypt_message(ffi, aead_msg, plain));
-    assert_string_equal(plain.c_str(), data.c_str());
+
+    /* AEAD modes are denied by the de-vs matrix: OCB encryption is refused. */
+    {
+        rnp_input_t      ainput = NULL;
+        rnp_output_t     aoutput = NULL;
+        rnp_op_encrypt_t aop = NULL;
+        assert_rnp_success(
+          rnp_input_from_memory(&ainput, (const uint8_t *) data.data(), data.size(), true));
+        assert_rnp_success(rnp_output_to_memory(&aoutput, 0));
+        assert_rnp_success(rnp_op_encrypt_create(&aop, ffi, ainput, aoutput));
+        assert_rnp_success(rnp_op_encrypt_set_aead(aop, "OCB"));
+        assert_rnp_success(rnp_op_encrypt_set_cipher(aop, "AES256"));
+        assert_rnp_success(
+          rnp_op_encrypt_add_password(aop, "password", "SHA256", 0, "AES256"));
+        assert_int_equal(rnp_op_encrypt_execute(aop), RNP_ERROR_BAD_PARAMETERS);
+        rnp_op_encrypt_destroy(aop);
+        rnp_input_destroy(ainput);
+        rnp_output_destroy(aoutput);
+    }
 
     {
         rnp_input_t      input = NULL;
@@ -822,10 +835,9 @@ TEST_F(rnp_tests, test_security_system_crypto_policy)
 {
     const uint64_t now = 1800000000;
 
-    /* Valid configuration: profile selection, minimum strength, allow/deny
-     * lists and locked rules with system origin and file path source. */
+    /* Valid configuration: minimum strength, allow/deny lists and locked
+     * rules with system origin and file path source. */
     const std::string config = "# distro policy\n"
-                               "profile = de-vs\n"
                                "locked = true\n"
                                "min_strength = 112\n"
                                "allow-hash = SHA256, SHA384\n"

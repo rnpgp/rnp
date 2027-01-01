@@ -1615,13 +1615,13 @@ builtin_profile_rules(size_t *count = nullptr)
        IntegrityMode::Any,
        PGP_CURVE_SM2_P_256},
       /* de-vs profile (BSI TR-03116-4 section 5, edition 2025-07-03, with
-       * RSA >= 3072 and OCB AEAD per BSI TR-02102-1):
-       * SHA-2 >= 256, AES-128/192/256 with CFB+MDC or OCB,
+       * RSA >= 3072 from BSI TR-02102-1):
+       * SHA-2 >= 256, AES-128/192/256 with CFB+MDC,
        * ECDSA/ECDH on NIST P-256/384/521 and brainpoolP256/384/512r1,
        * RSA >= 3072, iterated-and-salted S2K. The rows below deny the other
-       * hashes, ciphers, public-key algorithms and curves, EAX/GCM AEAD
-       * modes and non-iterated S2K; the default profile rules are inherited
-       * as the base. */
+       * hashes, ciphers, public-key algorithms and curves, all RFC 9580
+       * AEAD modes (TR-03116-4 requires CFB+MDC) and non-iterated S2K; the
+       * default profile rules are inherited as the base. */
       {BuiltinProfile::DeVs,
        FeatureType::Hash,
        RNP_ALGNAME_MD5,
@@ -1921,6 +1921,14 @@ builtin_profile_rules(size_t *count = nullptr)
       {BuiltinProfile::DeVs,
        FeatureType::Aead,
        "GCM",
+       SecurityAction::Any,
+       SecurityLevel::Disabled,
+       0,
+       false,
+       0},
+      {BuiltinProfile::DeVs,
+       FeatureType::Aead,
+       "OCB",
        SecurityAction::Any,
        SecurityLevel::Disabled,
        0,

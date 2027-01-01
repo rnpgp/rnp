@@ -519,8 +519,8 @@ if (ret != RNP_SUCCESS) {
 === de-vs compliance profile
 
 The `de-vs` named profile (aliases `devs`, `vs-nfd` and `bsi`) expresses the
-BSI OpenPGP requirements of BSI TR-03116-4 section 5 (edition 2025-07-03)
-together with the RSA key-size and AEAD selection from BSI TR-02102-1. It is
+BSI OpenPGP requirements of BSI TR-03116-4 section 5 (edition 2025-07-03),
+together with the RSA key-size recommendation from BSI TR-02102-1. It is
 selected through `rnp --security-profile de-vs`, the
 `rnp_ffi_apply_security_profile()` named policy, or the
 `RNP_SECURITY_PRESET_DE_VS` preset constant. The matrix disables:
@@ -531,16 +531,18 @@ selected through `rnp --security-profile de-vs`, the
 | Hash | SHA-256, SHA-384, SHA-512 | MD5, SHA-1, SHA-224, RIPEMD-160, SHA3-256, SHA3-512, SM3
 | Cipher | AES-128, AES-192, AES-256 | IDEA, TripleDES, CAST5, Blowfish, Twofish, Camellia-128/192/256, SM4
 | Public key | ECDSA and ECDH on NIST P-256/P-384/P-521 and brainpoolP256/384/512r1; RSA with at least 3072 bits | DSA, ElGamal, EdDSA, Ed25519, Ed448, Curve25519/X25519, X448, secp256k1, SM2, all ML-KEM/ML-DSA/SLH-DSA composites, Persistent Symmetric, RSA below 3072 bits
-| AEAD | OCB | EAX, GCM
+| AEAD | none | EAX, OCB, GCM
 | Integrity | MDC, AEAD | none (unprotected data)
 | S2K | iterated-and-salted with an approved hash | simple, salted, Argon2, experimental
 |===
 
-The `de-vs` rows inherit the `default` profile as their base. They are regular
-named-policy rules, so an explicitly added `override: true` rule or a local
-policy file can relax a single subject when an organisation needs a documented
-exception; use a locked system crypto-policy configuration when the matrix
-must not be relaxed by lower layers.
+The `de-vs` rows inherit the `default` profile as their base. The profile
+denies the RFC 9580 AEAD modes because TR-03116-4 section 5.4.1 requires
+AES CFB with an MDC. They are regular named-policy rules, so an explicitly
+added `override: true` rule or a local policy file can relax a single subject
+when an organisation needs a documented exception; use a locked system
+crypto-policy configuration when the matrix must not be relaxed by lower
+layers.
 
 === System crypto-policy configuration
 
