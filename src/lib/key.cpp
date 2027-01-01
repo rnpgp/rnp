@@ -2347,9 +2347,10 @@ Key::write(pgp_dest_t &dst, bool public_primary) const
         }
     }
 
-    /* write preserved raw packets which could not be parsed */
+    /* write preserved raw packets which could not be parsed; never emit secret
+     * material when writing public material */
     for (const auto &pkt : raw_extra_) {
-        if (public_primary && is_secret_key_pkt(pkt.tag())) {
+        if ((public_primary || !is_secret()) && is_secret_key_pkt(pkt.tag())) {
             continue;
         }
         pkt.write(dst);

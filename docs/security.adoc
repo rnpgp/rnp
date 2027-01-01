@@ -819,9 +819,15 @@ persisted; they are computed from the restored signature results by the normal
 validation path. Validation results that depend on a signer key outside the
 keyring are never cached.
 
-The cache file sits next to the keyring with the keyring's permissions. Its
+The cache file sits next to the keyring with the keyring's permissions
+except that group and world write bits are cleared; the mode is set on the
+temporary file descriptor before the cache is renamed into place. Its
 checksum detects corruption and truncation, but it is not signed or
-authenticated: anyone able to modify the cache file could also modify the
-keyring in the same directory, so the cache must be protected with the same
-care as the keyring. When validation fails for any reason the loader falls
-back to a full parse of the keyring or recomputes the affected validation.
+authenticated: a crafted cache carrying the current keyring hash can
+substitute parsed key data and validation results. The cache must be
+protected with the same care as the keyring file and its directory. On POSIX
+the loader rejects cache files that are symlinks or non-regular files, that
+are group- or world-writable, or that are not owned by the same user as the
+keyring; a symlinked or non-regular keyring path is not cached. When
+validation fails for any reason the loader falls back to a full parse of the
+keyring or recomputes the affected validation.

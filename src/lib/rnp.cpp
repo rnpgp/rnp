@@ -2501,12 +2501,20 @@ load_keys_from_input(rnp_ffi_t      ffi,
         return RNP_SUCCESS;
     }
 
+    /* The cache key must be the digest of the bytes that are actually parsed. The
+     * input file is already open; hashing this descriptor avoids race conditions
+     * where the path is replaced between opening and hashing. */
+    rnp::KeyStoreCache::KeyringDigest digest;
+    if (input->src.type == PGP_STREAM_FILE) {
+        digest.valid = file_src_digest(&input->src, digest.hash, &digest.size);
+    }
     const bool cache_allowed =
       !no_cache && !rnp::KeyStoreCache::disabled_by_env() && !input->path.empty() &&
+      digest.valid &&
       ((store->format == rnp::KeyFormat::GPG) || (store->format == rnp::KeyFormat::KBX));
     if (cache_allowed && !rebuild_cache) {
         bool validation_restored = false;
-        if (rnp::KeyStoreCache::load(input->path, *store, &validation_restored)) {
+        if (rnp::KeyStoreCache::load(input->path, *store, &validation_restored, &digest)) {
             if (!validation_restored && !store->disable_validation) {
                 /* The parsed keys were restored but their validation results are
                  * missing or stale (security profile, time horizon or validation
@@ -2517,7 +2525,7 @@ load_keys_from_input(rnp_ffi_t      ffi,
                     store->ensure_validated(key);
                 }
                 store->defer_validation = false;
-                (void) rnp::KeyStoreCache::save(input->path, *store, validation_time);
+                (void) rnp::KeyStoreCache::save(input->path, *store, validation_time, &digest);
             }
             return RNP_SUCCESS;
         }
@@ -2534,7 +2542,7 @@ load_keys_from_input(rnp_ffi_t      ffi,
         /* The validation cache horizon is computed relative to the time at
          * which validation began, so a transition during a long load cannot
          * produce a cache entry that outlives it. */
-        (void) rnp::KeyStoreCache::save(input->path, *store, validation_time);
+        (void) rnp::KeyStoreCache::save(input->path, *store, validation_time, &digest);
     }
     return RNP_SUCCESS;
 }
@@ -6159,10 +6167,14 @@ rnp_key_get_revoker(rnp_key_handle_t key)
     if (!exkey) {
         return NULL;
     }
+    ensure_key_validated(key, exkey);
     if (exkey->is_subkey()) {
-        return key->ffi->secring->primary_key(*exkey);
+        auto *primary = key->ffi->secring->primary_key(*exkey);
+        ensure_key_validated(key->ffi, primary);
+        return primary;
     }
     if (auto *seckey = get_key_require_secret(key)) {
+        ensure_key_validated(key->ffi, seckey);
         return seckey;
     }
     /* Search the secret keyring for a key designated as a revoker. */
@@ -6172,6 +6184,7 @@ rnp_key_get_revoker(rnp_key_handle_t key)
             continue;
         }
         if (revoker->has_secret() || revoker->is_on_token() || revoker->has_tpm()) {
+            ensure_key_validated(key->ffi, revoker);
             return revoker;
         }
     }
@@ -9376,6 +9389,7 @@ try {
     if (!key) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
+    ensure_key_validated(handle, key);
     const auto *rk = key->current_replacement_key();
     if (backward) {
         *backward = rk ? rk->backward_references() : false;
@@ -9399,6 +9413,7 @@ try {
     if (!key) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
+    ensure_key_validated(handle, key);
     auto targets = replacement_key_targets(key);
     if (idx >= targets.size()) {
         return RNP_ERROR_BAD_PARAMETERS;
@@ -9421,6 +9436,8 @@ try {
     if (!key || !ckey) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
+    ensure_key_validated(handle, key);
+    ensure_key_validated(candidate, ckey);
     *result = key->replacement_key_refers_to(*ckey);
     return RNP_SUCCESS;
 }
@@ -9437,6 +9454,8 @@ try {
     if (!key || !okey) {
         return RNP_ERROR_BAD_PARAMETERS;
     }
+    ensure_key_validated(handle, key);
+    ensure_key_validated(other, okey);
     *result = key->replacement_key_bound(*okey, handle->ffi->context.time());
     return RNP_SUCCESS;
 }
@@ -10304,6 +10323,28 @@ try {
     auto *key = get_key_prefer_public(primary_key);
     if (!key) {
         return RNP_ERROR_BAD_PARAMETERS;
+    }
+    ensure_key_validated(primary_key, key);
+    rnp::Key *primary = key;
+    if (!primary->is_primary() && primary->has_primary_fp()) {
+        if (auto *candidate = primary_key->ffi->pubring->get_key(primary->primary_fp())) {
+            primary = candidate;
+        } else if (auto *candidate =
+                     primary_key->ffi->secring->get_key(primary->primary_fp())) {
+            primary = candidate;
+        }
+    }
+    auto ensure_ring_key = [&](const pgp::Fingerprint &fp) {
+        if (auto *ringkey = primary_key->ffi->pubring->get_key(fp)) {
+            ensure_key_validated(primary_key->ffi, ringkey);
+        }
+        if (auto *ringkey = primary_key->ffi->secring->get_key(fp)) {
+            ensure_key_validated(primary_key->ffi, ringkey);
+        }
+    };
+    ensure_ring_key(primary->fp());
+    for (const auto &fp : primary->subkey_fps()) {
+        ensure_ring_key(fp);
     }
     auto *defkey = find_suitable_key(op,
                                      key,

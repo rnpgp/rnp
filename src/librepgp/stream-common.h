@@ -214,6 +214,17 @@ bool init_src_common(pgp_source_t *src, size_t paramsize);
  **/
 rnp_result_t init_file_src(pgp_source_t *src, const char *path);
 
+/** @brief compute the SHA-256 digest and size of the file behind an initialized
+ *         file source. The whole file is read from the beginning and the current
+ *         file position is restored before returning, so the source can still be
+ *         parsed afterwards. Fails if the source is not a seekable file source.
+ *  @param src initialized source structure
+ *  @param hash output buffer for the 32-byte SHA-256 digest
+ *  @param size if non-null, receives the number of bytes hashed
+ *  @return true on success, false otherwise
+ **/
+bool file_src_digest(pgp_source_t *src, uint8_t hash[32], uint64_t *size);
+
 /** @brief init stdin source
  *  @param src pre-allocated source structure
  *  @return RNP_SUCCESS or error code
@@ -337,6 +348,21 @@ rnp_result_t init_file_dest(pgp_dest_t *dst, const char *path, bool overwrite);
  *  @return RNP_SUCCESS or error code
  **/
 rnp_result_t init_tmpfile_dest(pgp_dest_t *dst, const char *path, bool overwrite);
+
+/** @brief init file destination using a temporary file name, like
+ *         init_tmpfile_dest(), but set the given permission bits on the temporary
+ *         file descriptor before it is renamed into place. This avoids a window
+ *         in which the final file exists with more permissive mode bits.
+ *  @param dst pre-allocated dest structure
+ *  @param path path to the file
+ *  @param overwrite overwrite existing file on rename
+ *  @param mode permission bits to apply to the temporary file (POSIX)
+ *  @return RNP_SUCCESS or error code
+ **/
+rnp_result_t init_tmpfile_dest_mode(pgp_dest_t *dst,
+                                    const char *path,
+                                    bool        overwrite,
+                                    unsigned    mode);
 
 /** @brief init stdout destination
  *  @param dst pre-allocated dest structure

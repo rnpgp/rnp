@@ -58,6 +58,16 @@ class KeyStore;
  */
 class KeyStoreCache {
   public:
+    /** Digest of the keyring bytes read from an already-open file descriptor.
+     * When supplied to load()/save() it is used instead of re-opening and hashing
+     * the keyring path, avoiding a time-of-check/time-of-use window between the
+     * parsed file and the cache key. */
+    struct KeyringDigest {
+        uint8_t  hash[32]{};
+        uint64_t size{0};
+        bool     valid{false};
+    };
+
     struct Stats {
         uint64_t hits{0};
         uint64_t misses{0};
@@ -81,7 +91,10 @@ class KeyStoreCache {
      * @brief Try to populate an empty store from the keyring cache.
      *
      * Returns false when the cache is missing, stale (keyring hash or librnp
-     * version mismatch), malformed, or belongs to another store format. The
+     * version mismatch), malformed, belongs to another store format, or when the
+     * keyring path or cache file is a symlink or non-regular file. On POSIX a
+     * cache file that is group- or world-writable, or not owned by the same user
+     * as the keyring file, is also rejected. The
      * store is left empty in that case, so the caller can fall back to a full
      * parse. On success the keys are inserted with deferred validation, i.e.
      * their status is computed when first requested, as on a normal load. When
@@ -96,25 +109,34 @@ class KeyStoreCache {
      * @param validation_restored if non-null, set to true when the validation
      *        section was restored; false when validation still has to be
      *        computed (missing/stale/corrupt validation section).
+     * @param digest if non-null and valid, digest of the keyring bytes that were
+     *        actually opened and parsed, used instead of hashing keyring_path.
      */
-    static bool load(const std::string &keyring_path,
-                     KeyStore &         store,
-                     bool *             validation_restored = nullptr);
+    static bool load(const std::string &  keyring_path,
+                     KeyStore &           store,
+                     bool *               validation_restored = nullptr,
+                     const KeyringDigest *digest = nullptr);
 
     /**
      * @brief Write the cache for a store loaded from a keyring file.
      *
      * Writes nothing and returns false when the store contains secret key
-     * material, uses an unsupported format, or on any I/O error. The cache file
-     * is written atomically and receives the permissions of the keyring file.
+     * material, uses an unsupported format, the keyring path is a symlink or
+     * non-regular file, or on any I/O error. The cache file is written atomically;
+     * its mode is set on the temporary descriptor before the rename and receives
+     * the permissions of the keyring file with group and world write bits
+     * cleared.
      *
      * @param evaluation_time time at which validation of the store began; the
      *        validation validity horizon is computed relative to it. Zero uses
      *        the store's security context time.
+     * @param digest if non-null and valid, digest of the keyring bytes that were
+     *        actually opened and parsed, used instead of hashing keyring_path.
      */
-    static bool save(const std::string &keyring_path,
-                     const KeyStore &   store,
-                     uint64_t           evaluation_time = 0);
+    static bool save(const std::string &  keyring_path,
+                     const KeyStore &     store,
+                     uint64_t             evaluation_time = 0,
+                     const KeyringDigest *digest = nullptr);
 
     static Stats stats();
     static void  reset_stats();

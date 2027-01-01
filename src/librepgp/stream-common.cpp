@@ -49,6 +49,7 @@
 #include "types.h"
 #include "file-utils.h"
 #include "crypto/mem.h"
+#include "crypto/hash.hpp"
 #include <algorithm>
 #include <memory>
 #include <system_error>
@@ -432,6 +433,16 @@ file_src_read(pgp_source_t *src, void *buf, size_t len, size_t *readres)
     return true;
 }
 
+static int64_t
+file_src_seek(int fd, int64_t offset, int whence)
+{
+#ifdef _WIN32
+    return _lseeki64(fd, offset, whence);
+#else
+    return lseek(fd, offset, whence);
+#endif
+}
+
 static void
 file_src_close(pgp_source_t *src)
 {
@@ -500,6 +511,55 @@ init_file_src(pgp_source_t *src, const char *path)
         close(fd);
     }
     return ret;
+}
+
+bool
+file_src_digest(pgp_source_t *src, uint8_t hash[32], uint64_t *size)
+{
+    if (!src || (src->type != PGP_STREAM_FILE) || !src->param) {
+        return false;
+    }
+    pgp_source_file_param_t *param = (pgp_source_file_param_t *) src->param;
+    int64_t                  pos = file_src_seek(param->fd, 0, SEEK_CUR);
+    if (pos < 0) {
+        return false;
+    }
+    if (file_src_seek(param->fd, 0, SEEK_SET) < 0) {
+        return false;
+    }
+    bool ok = false;
+    try {
+        auto h = rnp::Hash::create(PGP_HASH_SHA256);
+        if (h && (h->size() == 32)) {
+            uint8_t  buf[65536];
+            uint64_t total = 0;
+            while (true) {
+                int64_t n = read(param->fd, buf, sizeof(buf));
+                if (n < 0) {
+                    if (errno == EINTR) {
+                        continue;
+                    }
+                    break;
+                }
+                if (n == 0) {
+                    h->finish(hash);
+                    if (size) {
+                        *size = total;
+                    }
+                    ok = true;
+                    break;
+                }
+                h->add(buf, (size_t) n);
+                total += (uint64_t) n;
+            }
+        }
+    } catch (const std::exception &) {
+        ok = false;
+    }
+    if (file_src_seek(param->fd, pos, SEEK_SET) < 0) {
+        return false;
+    }
+    return ok;
 }
 
 rnp_result_t
@@ -969,8 +1029,9 @@ file_tmpdst_close(pgp_dest_t *dst, bool discard)
     dst->param = NULL;
 }
 
-rnp_result_t
-init_tmpfile_dest(pgp_dest_t *dst, const char *path, bool overwrite)
+static rnp_result_t
+init_tmpfile_dest_impl(
+  pgp_dest_t *dst, const char *path, bool overwrite, bool setmode, unsigned mode)
 {
     try {
         std::string tmp = std::string(path) + std::string(TMPDST_SUFFIX);
@@ -987,9 +1048,23 @@ init_tmpfile_dest(pgp_dest_t *dst, const char *path, bool overwrite)
                     errno);
             return RNP_ERROR_WRITE;
         }
+#ifndef _WIN32
+        /* Set the final mode on the temporary descriptor while the file is still
+         * private to the temporary name, before it is renamed into place. */
+        if (setmode && (fchmod(fd, (mode_t)(mode & 07777)) != 0)) {
+            RNP_LOG("failed to set temporary file mode. Error %d.", errno);
+            close(fd);
+            rnp_unlink(tmp.c_str());
+            return RNP_ERROR_WRITE;
+        }
+#else
+        (void) setmode;
+        (void) mode;
+#endif
         rnp_result_t res = init_fd_dest(dst, fd, tmp.c_str());
         if (res) {
             close(fd);
+            rnp_unlink(tmp.c_str());
             return res;
         }
     } catch (const std::exception &e) {
@@ -1003,6 +1078,18 @@ init_tmpfile_dest(pgp_dest_t *dst, const char *path, bool overwrite)
     dst->finish = file_tmpdst_finish;
     dst->close = file_tmpdst_close;
     return RNP_SUCCESS;
+}
+
+rnp_result_t
+init_tmpfile_dest(pgp_dest_t *dst, const char *path, bool overwrite)
+{
+    return init_tmpfile_dest_impl(dst, path, overwrite, false, 0);
+}
+
+rnp_result_t
+init_tmpfile_dest_mode(pgp_dest_t *dst, const char *path, bool overwrite, unsigned mode)
+{
+    return init_tmpfile_dest_impl(dst, path, overwrite, true, mode);
 }
 
 rnp_result_t
