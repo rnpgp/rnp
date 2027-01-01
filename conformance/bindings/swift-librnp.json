@@ -7,7 +7,7 @@
     "aead",
     "security-rules"
   ],
-  "notes": "Runs every v1 case through Librnp against the vendored RNPFramework (librnp 0.19 with Botan); runtime probes skip crypto-refresh, PQC, AEAD or security-rule cases when the linked librnp lacks the required API.",
+  "notes": "Runs every v1 case through Librnp against the vendored RNPFramework; runtime probes skip cases requiring APIs the linked librnp lacks. The vendored RNPFramework v0.4.1 ships librnp 0.19.0-rc.1, which cannot verify Ed448 signatures or encrypt to X448 subkeys (rnp#2648/#2649, fixed in 0.19.0-rc.2), so the classical v6 cases skip until the framework is rebuilt from 0.19.0-rc.2 or newer.",
   "operations": {
     "decrypt": true,
     "encrypt_decrypt_roundtrip": true,
