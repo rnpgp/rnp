@@ -155,11 +155,10 @@ typedef struct pgp_source_encrypted_param_t {
     size_t                     chunkidx{}; /* index of the current chunk */
     size_t  rawbytes{};                  /* number of bytes in cache read but not decrypted */
     uint8_t cache[PGP_AEAD_CACHE_LEN]{}; /* read cache */
-    size_t  cachelen{};                  /* number of bytes in the cache */
-    size_t  cachepos{};                  /* index of first unread byte in the cache */
     /* RFC 9580 §5.16.2: plaintext from a chunk must NOT be released until the
      * chunk's auth tag is verified. We accumulate decrypted-but-unverified
-     * plaintext in chunk_buf and only copy to cache after the tag succeeds. */
+     * plaintext in chunk_buf and only copy it to the reader after the tag
+     * succeeds. */
     rnp::secure_bytes    chunk_buf;        /* plaintext accumulator for current chunk */
     size_t               chunk_buflen{};   /* bytes accumulated so far in chunk_buf */
     size_t               chunk_bufpos{};   /* read offset for releasing verified data */
@@ -740,16 +739,15 @@ encrypted_start_aead_chunk(pgp_source_encrypted_param_t *param, size_t idx, bool
     return pgp_cipher_aead_start(&param->decrypt, nonce, nlen);
 }
 
-/* Append decrypted, not yet verified plaintext of the current chunk to chunk_buf. The buffer
- * grows with the data actually decrypted: the chunk size comes from the packet header, which
- * allows chunks of up to 2^62 bytes, so it must not decide the allocation. */
-static void
-encrypted_chunk_buf_append(pgp_source_encrypted_param_t *param,
-                           const uint8_t *               data,
-                           size_t                        len)
+/* Return a destination for `len` decrypted, not yet verified plaintext bytes at the end of
+ * chunk_buf. The buffer grows with the data actually decrypted: the chunk size comes from
+ * the packet header, which allows chunks of up to 2^62 bytes, so it must not decide the
+ * allocation. */
+static uint8_t *
+encrypted_chunk_buf_tail(pgp_source_encrypted_param_t *param, size_t len)
 {
     if (!len) {
-        return;
+        return nullptr;
     }
     size_t need = param->chunk_buflen + len;
     if (param->chunk_buf.size() < need) {
@@ -761,29 +759,14 @@ encrypted_chunk_buf_append(pgp_source_encrypted_param_t *param,
         param->chunk_buf.reserve(alloc > need ? alloc : need);
         param->chunk_buf.resize(need);
     }
-    memcpy(param->chunk_buf.data() + param->chunk_buflen, data, len);
-    param->chunk_buflen += len;
+    return param->chunk_buf.data() + param->chunk_buflen;
 }
 
-/* read and decrypt bytes to the cache. Should be called only on empty cache. */
+/* Decrypt the next chunk data directly into chunk_buf. Should be called only when no
+ * verified plaintext is waiting to be read. */
 static bool
 encrypted_src_read_aead_part(pgp_source_encrypted_param_t *param)
 {
-    param->cachepos = 0;
-    param->cachelen = 0;
-
-    /* Hand back the next batch of already-verified plaintext. */
-    if (param->chunk_verified && param->chunk_bufpos < param->chunk_buflen) {
-        size_t to_copy = param->chunk_buflen - param->chunk_bufpos;
-        if (to_copy > sizeof(param->cache)) {
-            to_copy = sizeof(param->cache);
-        }
-        memcpy(param->cache, param->chunk_buf.data() + param->chunk_bufpos, to_copy);
-        param->cachelen = to_copy;
-        param->chunk_bufpos += to_copy;
-        return true;
-    }
-
     if (param->auth_validated) {
         return true;
     }
@@ -803,10 +786,8 @@ encrypted_src_read_aead_part(pgp_source_encrypted_param_t *param)
     /* it is always 16 for defined EAX and OCB, however this may change in future */
     size_t taglen = pgp_cipher_aead_tag_len(param->aead_hdr.aalg);
 
-    /* Withheld plaintext must not surface as a zero-length read: the caller
-     * (src_read_aead) treats a successful part-read with cachelen == 0 as end
-     * of data. Keep consuming input until a whole chunk is verified and can
-     * be released (or the stream ends). */
+    /* Keep consuming input until a whole chunk is verified and can be released
+     * (or the stream ends). */
     for (;;) {
         size_t read = sizeof(param->cache) - 2 * PGP_AEAD_MAX_TAG_LEN - param->rawbytes;
         bool   chunkend = false;
@@ -867,23 +848,27 @@ encrypted_src_read_aead_part(pgp_source_encrypted_param_t *param)
         }
 
         if (!chunkend && !lastchunk) {
-            size_t used = 0;
-            bool   res = pgp_cipher_aead_update(
-              param->decrypt, param->cache, param->cache, param->rawbytes + read, used);
+            size_t   inlen = param->rawbytes + read;
+            size_t   used = 0;
+            uint8_t *out = encrypted_chunk_buf_tail(param, inlen);
+            bool     res = pgp_cipher_aead_update(param->decrypt, out, param->cache, inlen, used);
 
             param->chunkin += used;
-            if (res) {
-                /* Withhold plaintext until the chunk tag is verified: accumulate
-                 * it in chunk_buf instead of exposing it via cachelen. */
-                encrypted_chunk_buf_append(param, param->cache, used);
-                param->rawbytes = param->rawbytes + read - used;
-                /* Compact the un-decrypted remainder to the front of cache. */
-                if (used > 0 && param->rawbytes > 0) {
-                    memmove(param->cache, param->cache + used, param->rawbytes);
-                }
-            }
             if (!res) {
+                secure_clear(out, inlen);
+                if (!param->chunk_buf.empty() && param->chunk_buflen > 0) {
+                    secure_clear(param->chunk_buf.data(), param->chunk_buflen);
+                }
+                param->chunk_buflen = 0;
+                param->chunk_verified = false;
                 return false;
+            }
+            /* Plaintext is withheld in chunk_buf until the chunk tag is verified. */
+            param->chunk_buflen += used;
+            param->rawbytes = inlen - used;
+            /* Compact the un-decrypted remainder to the front of cache. */
+            if (used > 0 && param->rawbytes > 0) {
+                memmove(param->cache, param->cache + used, param->rawbytes);
             }
             /* Plaintext withheld until the chunk completes: read more input. */
             continue;
@@ -895,10 +880,16 @@ encrypted_src_read_aead_part(pgp_source_encrypted_param_t *param)
                 param->pkt.readsrc->skip(tagread - taglen);
             }
 
-            size_t finlen = param->rawbytes + read + tagread - taglen;
-            if (!pgp_cipher_aead_finish(&param->decrypt, param->cache, param->cache, finlen)) {
+            size_t   finlen = param->rawbytes + read + tagread - taglen;
+            size_t   final_used = finlen - taglen;
+            uint8_t *out = final_used ? encrypted_chunk_buf_tail(param, final_used) :
+                                        param->cache;
+            if (!pgp_cipher_aead_finish(&param->decrypt, out, param->cache, finlen)) {
                 RNP_LOG("failed to finalize aead chunk");
                 /* Zero unverified plaintext — tag verification failed. */
+                if (final_used) {
+                    secure_clear(out, final_used);
+                }
                 if (!param->chunk_buf.empty() && param->chunk_buflen > 0) {
                     secure_clear(param->chunk_buf.data(), param->chunk_buflen);
                 }
@@ -911,13 +902,11 @@ encrypted_src_read_aead_part(pgp_source_encrypted_param_t *param)
                 return false;
             }
             /* Chunk tag verified: the whole chunk's plaintext is authenticated.
-             * Append the final piece (now in cache[0..final_used]) to whatever the
-             * intermediate reads accumulated. Do NOT copy chunk_buf back into cache
-             * here: the last-chunk finish() below still needs the summary tag that
-             * sits right after this piece in cache. */
-            size_t final_used = finlen - taglen;
+             * The final piece was written directly after the intermediate reads in
+             * chunk_buf; the summary tag for a last chunk stays in cache at its
+             * peeked offset. */
             param->chunkin += final_used;
-            encrypted_chunk_buf_append(param, param->cache, final_used);
+            param->chunk_buflen += final_used;
             param->rawbytes = 0;
             param->chunk_verified = true;
             param->chunk_bufpos = 0;
@@ -963,17 +952,6 @@ encrypted_src_read_aead_part(pgp_source_encrypted_param_t *param)
         break;
     } /* for (;;) */
 
-    /* Release the first batch of verified plaintext. Subsequent calls drain the
-     * rest from chunk_buf before any new chunk is decrypted. */
-    if (param->chunk_verified && param->chunk_buflen > 0) {
-        size_t to_copy = param->chunk_buflen;
-        if (to_copy > sizeof(param->cache)) {
-            to_copy = sizeof(param->cache);
-        }
-        memcpy(param->cache, param->chunk_buf.data(), to_copy);
-        param->cachelen = to_copy;
-        param->chunk_bufpos = to_copy;
-    }
     param->rawbytes = 0;
     return true;
 }
@@ -995,12 +973,13 @@ encrypted_src_read_aead_held(pgp_source_encrypted_param_t *param,
             }
             break;
         }
-        size_t have = param->cachelen - param->cachepos;
-        if (have) {
-            if (!encrypted_auth_buf_append(param, param->cache + param->cachepos, have)) {
+        if (param->chunk_verified && param->chunk_bufpos < param->chunk_buflen) {
+            size_t have = param->chunk_buflen - param->chunk_bufpos;
+            if (!encrypted_auth_buf_append(
+                  param, param->chunk_buf.data() + param->chunk_bufpos, have)) {
                 break;
             }
-            param->cachepos = param->cachelen = 0;
+            param->chunk_bufpos = param->chunk_buflen;
         }
     }
     if (param->auth_output_error) {
@@ -1023,29 +1002,23 @@ encrypted_src_read_aead(pgp_source_t *src, void *buf, size_t len, size_t *read)
     }
     size_t left = len;
 
-    do {
-        /* check whether we have something in the cache */
-        size_t cbytes = param->cachelen - param->cachepos;
-        if (cbytes > 0) {
-            if (cbytes >= left) {
-                memcpy(buf, param->cache + param->cachepos, left);
-                param->cachepos += left;
-                if (param->cachepos == param->cachelen) {
-                    param->cachepos = param->cachelen = 0;
-                }
-                *read = len;
-                return true;
-            }
-            memcpy(buf, param->cache + param->cachepos, cbytes);
-            buf = (uint8_t *) buf + cbytes;
-            left -= cbytes;
+    while (left > 0) {
+        /* Release verified plaintext directly from chunk_buf. */
+        if (param->chunk_verified && param->chunk_bufpos < param->chunk_buflen) {
+            size_t to_copy = std::min(left, param->chunk_buflen - param->chunk_bufpos);
+            memcpy(buf, param->chunk_buf.data() + param->chunk_bufpos, to_copy);
+            param->chunk_bufpos += to_copy;
+            buf = (uint8_t *) buf + to_copy;
+            left -= to_copy;
+            continue;
         }
-
-        /* read something into cache */
+        if (param->auth_validated) {
+            break;
+        }
         if (!encrypted_src_read_aead_part(param)) {
             return false;
         }
-    } while ((left > 0) && (param->cachelen > 0));
+    }
 
     *read = len - left;
     return true;
