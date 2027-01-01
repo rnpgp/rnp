@@ -293,7 +293,9 @@ Hold the decrypted output in memory until the integrity of the encrypted data ha
 Process only the outermost OpenPGP stream layer. For example, decrypting
 an encrypted compressed signed message with \fB\-\-unwrap\fP outputs the compressed
 packet stream; running \fB\-\-unwrap\fP again decompresses it, and a further run
-verifies the signature and outputs the content.
+verifies the signature and outputs the content. With \fB\-\-verify\fP,
+\fB\-\-unwrap\fP fails when unwrapping stops at an inner layer before any signed
+data, because no signature could be verified.
 .RE
 .sp
 \fB\-v\fP, \fB\-\-verify\fP

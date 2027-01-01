@@ -116,6 +116,27 @@ resource_time_exceeded(rnp_ctx_t *rctx)
     return true;
 }
 
+/* Account for one packet seen against the resource profile. Returns false, with the
+ * resource error recorded in the operation context, when the time or packet count limit
+ * is exceeded. */
+static bool
+resource_packet_seen(rnp_ctx_t *rctx)
+{
+    if (!rctx) {
+        return true;
+    }
+    if (resource_time_exceeded(rctx)) {
+        return false;
+    }
+    rctx->res_packets++;
+    if (rctx->max_packets && (rctx->res_packets > rctx->max_packets)) {
+        RNP_LOG("the packet count exceeds the resource limit");
+        rctx->resource_error = RNP_ERROR_RESOURCE_LIMIT;
+        return false;
+    }
+    return true;
+}
+
 struct PartialSourceDeleter {
     void
     operator()(pgp_source_t *src) const noexcept
@@ -281,16 +302,23 @@ typedef struct pgp_source_signed_param_t {
     /* line ending of the last processed cleartext line, held back until the next line
      * is known to be cleartext too: the line ending right before the signature armor
      * is the separator and is not part of the signed message */
-    uint8_t           clr_pending_eol[2]{};
-    size_t            clr_pending_eollen{};
-    uint8_t           out[CT_BUF_LEN + 2]{}; /* cleartext output cache for easier parsing */
-    size_t            outlen{};              /* total bytes in out */
-    size_t            outpos{};              /* offset of first available byte in out */
-    bool              max_line_warn{}; /* warning about too long line is already issued */
-    size_t            text_line_len{}; /* length of a current line in a text document */
-    bool              text_last_cr{};  /* last processed text byte was a CR */
-    pgp_literal_hdr_t lhdr{};
-    bool              has_lhdr = false;
+    uint8_t clr_pending_eol[2]{};
+    size_t  clr_pending_eollen{};
+    /* Cleartext output cache for easier parsing. It normally holds one read chunk; it
+     * can grow when trailing whitespace held back from a long line turns out to be
+     * interior and must be output before the rest of the line. */
+    std::vector<uint8_t> out;
+    size_t               outlen{}; /* total bytes in out */
+    size_t               outpos{}; /* offset of first available byte in out */
+    /* Trailing spaces/tabs of the current cleartext line which have not yet been
+     * hashed or output. It is not known until the next byte whether they are interior
+     * (kept) or line-trailing (stripped), so they are held across read chunks. */
+    std::vector<uint8_t> clr_pending_ws;
+    bool                 max_line_warn{}; /* warning about too long line is already issued */
+    size_t               text_line_len{}; /* length of a current line in a text document */
+    bool                 text_last_cr{};  /* last processed text byte was a CR */
+    pgp_literal_hdr_t    lhdr{};
+    bool                 has_lhdr = false;
     /* Hash bytes as they are read through this source (a signature wrapping a non-literal
      * OpenPGP message), rather than relying on the final plaintext output. */
     bool hash_content = false;
@@ -1851,28 +1879,44 @@ cleartext_parse_headers(pgp_source_signed_param_t *param)
 }
 
 static void
+cleartext_out_append(pgp_source_signed_param_t *param, const uint8_t *buf, size_t len)
+{
+    if (!len) {
+        return;
+    }
+    if (param->outlen + len > param->out.size()) {
+        param->out.resize(param->outlen + len);
+    }
+    memcpy(param->out.data() + param->outlen, buf, len);
+    param->outlen += len;
+}
+
+static void
 cleartext_flush_pending_eol(pgp_source_signed_param_t *param)
 {
     if (!param->clr_pending_eollen) {
         return;
     }
-    if (param->outlen + param->clr_pending_eollen > sizeof(param->out)) {
-        /* LCOV_EXCL_START */
-        RNP_LOG("wrong state");
-        param->clr_pending_eollen = 0;
-        return;
-        /* LCOV_EXCL_END */
-    }
-    memcpy(param->out + param->outlen, param->clr_pending_eol, param->clr_pending_eollen);
-    param->outlen += param->clr_pending_eollen;
+    cleartext_out_append(param, param->clr_pending_eol, param->clr_pending_eollen);
     param->clr_pending_eollen = 0;
+}
+
+/* Append already-canonical line content to the cleartext output and the signature
+ * hashes. */
+static void
+cleartext_emit_line(pgp_source_signed_param_t *param,
+                    pgp_source_t *             src,
+                    const uint8_t *            buf,
+                    size_t                     len)
+{
+    cleartext_out_append(param, buf, len);
+    signed_src_update(src, buf, len);
 }
 
 static void
 cleartext_process_line(pgp_source_t *src, const uint8_t *buf, size_t len, bool eol)
 {
     pgp_source_signed_param_t *param = (pgp_source_signed_param_t *) src->param;
-    uint8_t *                  bufen = (uint8_t *) buf + len - 1;
 
     /* check for dashes only if we are not in the middle */
     if (!param->clr_mline && (len > 0) && (buf[0] == CH_DASH)) {
@@ -1903,28 +1947,42 @@ cleartext_process_line(pgp_source_t *src, const uint8_t *buf, size_t len, bool e
     }
 
     if (!len) {
+        if (eol) {
+            /* spaces/tabs held from a previous chunk were trailing this line */
+            param->clr_pending_ws.clear();
+        }
         return;
     }
 
-    if (len + param->outlen > sizeof(param->out)) {
-        /* LCOV_EXCL_START */
-        RNP_LOG("wrong state");
+    /* Find the end of the content in this segment. Spaces and tabs at the end of a
+     * chunk may be the line-trailing whitespace which RFC 4880 strips before hashing,
+     * or interior whitespace when more of the line follows in the next chunk. Hold
+     * them in clr_pending_ws until that is known, so canonicalization does not depend
+     * on the read chunk boundary.
+     * A carriage return that is not the CR of the line-ending CRLF is signed content
+     * and must be kept. */
+    size_t end = len;
+    while ((end > 0) && ((buf[end - 1] == CH_SPACE) || (buf[end - 1] == CH_TAB))) {
+        end--;
+    }
+    if (!end) {
+        if (eol) {
+            /* the whole segment and any held whitespace are trailing */
+            param->clr_pending_ws.clear();
+        } else {
+            param->clr_pending_ws.insert(param->clr_pending_ws.end(), buf, buf + len);
+        }
         return;
-        /* LCOV_EXCL_END */
     }
-
-    /* If we have eol after this line then strip trailing spaces and tabs.
-     * A carriage return that is not the CR of the line-ending CRLF is signed
-     * content and must be kept. */
-    if (eol) {
-        for (; (bufen >= buf) && ((*bufen == CH_SPACE) || (*bufen == CH_TAB)); bufen--)
-            ;
+    /* Non-whitespace content follows the held whitespace: it is interior, keep it. */
+    if (!param->clr_pending_ws.empty()) {
+        cleartext_emit_line(
+          param, src, param->clr_pending_ws.data(), param->clr_pending_ws.size());
+        param->clr_pending_ws.clear();
     }
-
-    if ((len = bufen + 1 - buf)) {
-        memcpy(param->out + param->outlen, buf, len);
-        param->outlen += len;
-        signed_src_update(src, buf, len);
+    cleartext_emit_line(param, src, buf, end);
+    if (!eol && (end < len)) {
+        param->clr_pending_ws.insert(param->clr_pending_ws.end(), buf + end, buf + len);
     }
 }
 
@@ -1943,15 +2001,17 @@ cleartext_src_read(pgp_source_t *src, void *buf, size_t len, size_t *readres)
 
     read = param->outlen - param->outpos;
     if (read >= len) {
-        memcpy(buf, param->out + param->outpos, len);
-        param->outpos += len;
-        if (param->outpos == param->outlen) {
-            param->outpos = param->outlen = 0;
+        if (len) {
+            memcpy(buf, param->out.data() + param->outpos, len);
+            param->outpos += len;
+            if (param->outpos == param->outlen) {
+                param->outpos = param->outlen = 0;
+            }
         }
         *readres = len;
         return true;
     } else if (read > 0) {
-        memcpy(buf, param->out + param->outpos, read);
+        memcpy(buf, param->out.data() + param->outpos, read);
         len -= read;
         buf = (uint8_t *) buf + read;
         param->outpos = param->outlen = 0;
@@ -1966,13 +2026,21 @@ cleartext_src_read(pgp_source_t *src, void *buf, size_t len, size_t *readres)
         if (!param->readsrc->peek(srcb, sizeof(srcb), &read)) {
             return false;
         } else if (!read) {
+            /* trailing spaces/tabs of a final line without a line ending are content */
+            if (!param->clr_pending_ws.empty()) {
+                cleartext_emit_line(
+                  param, src, param->clr_pending_ws.data(), param->clr_pending_ws.size());
+                param->clr_pending_ws.clear();
+            }
             /* no signature armor: keep the last line ending in the output */
             if (param->clr_pending_eollen) {
                 cleartext_flush_pending_eol(param);
                 read = param->outlen > len ? len : param->outlen;
-                memcpy(buf, param->out, read);
-                buf = (uint8_t *) buf + read;
-                len -= read;
+                if (read) {
+                    memcpy(buf, param->out.data(), read);
+                    buf = (uint8_t *) buf + read;
+                    len -= read;
+                }
                 if (read == param->outlen) {
                     param->outlen = 0;
                 } else {
@@ -2024,9 +2092,11 @@ cleartext_src_read(pgp_source_t *src, void *buf, size_t len, size_t *readres)
 
         /* put data from the param->out to buf */
         read = param->outlen > len ? len : param->outlen;
-        memcpy(buf, param->out, read);
-        buf = (uint8_t *) buf + read;
-        len -= read;
+        if (read) {
+            memcpy(buf, param->out.data(), read);
+            buf = (uint8_t *) buf + read;
+            len -= read;
+        }
 
         if (read == param->outlen) {
             param->outlen = 0;
@@ -2067,19 +2137,34 @@ append_security_finding_safe(std::vector<rnp::SecurityFinding> *findings,
     findings->push_back(finding);
 }
 
+/* Evaluate the security profile for a subject and collect any warn/deny finding in the
+ * operation context. The mutex is also used by append_security_finding_safe() from the
+ * parallel hidden-recipient trial decryption workers, so every access to
+ * security_findings takes it. */
+static rnp::SecurityDecision
+check_security(rnp_ctx_t &                           ctx,
+               const rnp::SecuritySubject &          subject,
+               const std::vector<rnp::SecurityRule> *extra_rules = nullptr)
+{
+    std::lock_guard<std::mutex> lock(ctx.security_findings_mtx);
+    if (extra_rules) {
+        return ctx.sec_ctx.profile.check_with_extra_rules(
+          subject, ctx.sec_ctx.time(), *extra_rules, &ctx.security_findings);
+    }
+    return ctx.sec_ctx.profile.check(subject, ctx.sec_ctx.time(), &ctx.security_findings);
+}
+
 static bool
 cipher_decryption_allowed(pgp_source_encrypted_param_t *param, pgp_symm_alg_t alg)
 {
     if (!param || !param->handler || !param->handler->ctx) {
         return true;
     }
-    auto &               sec_ctx = param->handler->ctx->sec_ctx;
     rnp::SecuritySubject subject;
     subject.type = rnp::FeatureType::Cipher;
     subject.feature = static_cast<int>(alg);
     subject.action = rnp::SecurityAction::Decrypt;
-    rnp::SecurityDecision decision =
-      sec_ctx.profile.check(subject, sec_ctx.time(), &param->handler->ctx->security_findings);
+    rnp::SecurityDecision decision = check_security(*param->handler->ctx, subject);
     /* warn is accepted (with a finding); only deny refuses processing. */
     return decision.verdict != rnp::SecurityVerdict::Deny;
 }
@@ -2090,14 +2175,12 @@ s2k_hash_decryption_allowed(pgp_source_encrypted_param_t *param, pgp_hash_alg_t 
     if (!param || !param->handler || !param->handler->ctx) {
         return true;
     }
-    auto &               sec_ctx = param->handler->ctx->sec_ctx;
     rnp::SecuritySubject subject;
     subject.type = rnp::FeatureType::Hash;
     subject.feature = static_cast<int>(halg);
     subject.action = rnp::SecurityAction::Decrypt;
     subject.usage = rnp::SecurityUsage::S2kKdf;
-    rnp::SecurityDecision decision =
-      sec_ctx.profile.check(subject, sec_ctx.time(), &param->handler->ctx->security_findings);
+    rnp::SecurityDecision decision = check_security(*param->handler->ctx, subject);
     /* Deprecated S2K hashes remain decryptable as legacy use (warn finding);
      * only a deny verdict rejects. */
     return decision.verdict != rnp::SecurityVerdict::Deny;
@@ -2686,11 +2769,13 @@ encrypted_try_key(pgp_source_encrypted_param_t *  param,
                   const pgp_password_provider_t & password_provider,
                   rnp_result_t *                  keyerr)
 {
-    std::vector<rnp::SecurityFinding> *findings = (param->handler && param->handler->ctx) ?
-                                                    &param->handler->ctx->security_findings :
-                                                    nullptr;
-    auto                               env = encrypted_key_env_from_param(
-      *param, ctx, decryptor, password_provider, findings, nullptr);
+    rnp_ctx_t *rctx = (param->handler && param->handler->ctx) ? param->handler->ctx : nullptr;
+    auto       env = encrypted_key_env_from_param(*param,
+                                            ctx,
+                                            decryptor,
+                                            password_provider,
+                                            rctx ? &rctx->security_findings : nullptr,
+                                            rctx ? &rctx->security_findings_mtx : nullptr);
     encrypted_key_trial_t trial;
     if (!encrypted_decrypt_session_key(env, sesskey, seckey, trial)) {
         if (keyerr && (trial.keyerr != RNP_SUCCESS)) {
@@ -2730,10 +2815,8 @@ encrypted_try_password(pgp_source_encrypted_param_t *param, const char *password
             if (skey.s2k.specifier == PGP_S2KS_ITERATED_AND_SALTED) {
                 s2k_subject.s2k_iterations = pgp_s2k_decode_iterations(skey.s2k.iterations);
             }
-            rnp::SecurityDecision s2k_decision = param->handler->ctx->sec_ctx.profile.check(
-              s2k_subject,
-              param->handler->ctx->sec_ctx.time(),
-              &param->handler->ctx->security_findings);
+            rnp::SecurityDecision s2k_decision =
+              check_security(*param->handler->ctx, s2k_subject);
             if (s2k_decision.verdict == rnp::SecurityVerdict::Deny) {
                 RNP_LOG(
                   "S2K parameters are disallowed for decryption by the security profile");
@@ -3187,6 +3270,10 @@ encrypted_read_packet_data(pgp_source_encrypted_param_t *param)
     try {
         size_t errors = 0;
         bool   stop = false;
+        /* init_packet_sequence() already accounted for the first packet of the encrypted
+         * message; count every further session key, padding/unknown or data packet read
+         * here against the resource profile as well. */
+        bool first = true;
         while (!stop) {
             if (param->pubencs.size() + param->symencs.size() + errors > MAX_RECIPIENTS) {
                 RNP_LOG("Too many recipients of the encrypted message. Aborting.");
@@ -3198,6 +3285,11 @@ encrypted_read_packet_data(pgp_source_encrypted_param_t *param)
                 return RNP_ERROR_READ;
             }
             ptype = get_packet_type(ptag);
+            if (!first &&
+                !resource_packet_seen(param->handler ? param->handler->ctx : nullptr)) {
+                return RNP_ERROR_RESOURCE_LIMIT;
+            }
+            first = false;
             const auto &spec = pgp::packet_spec(static_cast<pgp_pkt_type_t>(ptype));
             if (spec.has_flag(pgp::PACKET_SK_SESSION_KEY)) {
                 pgp_sk_sesskey_t skey;
@@ -3620,13 +3712,12 @@ encrypted_try_hidden_concurrent(pgp_parse_handler_t *         handler,
     std::condition_variable            cv;
     size_t                             next_idx = 0;
     bool                               stop = false;
-    std::mutex                         findings_mtx;
     auto                               env = encrypted_key_env_from_param(*param,
                                             handler->ctx->sec_ctx,
                                             handler->ctx->external_decryptor,
                                             *handler->password_provider,
                                             &handler->ctx->security_findings,
-                                            &findings_mtx);
+                                            &handler->ctx->security_findings_mtx);
 
     auto compute = [&](size_t idx) {
         encrypted_key_trial_t res;
@@ -3864,11 +3955,8 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
         }
         rnp::SecurityDecision idecision;
         if (handler->ctx) {
-            idecision = handler->ctx->sec_ctx.profile.check_with_extra_rules(
-              integrity_subject,
-              handler->ctx->sec_ctx.time(),
-              handler->ctx->security_extra_rules,
-              &handler->ctx->security_findings);
+            idecision = check_security(
+              *handler->ctx, integrity_subject, &handler->ctx->security_extra_rules);
         } else if (param->auth_type == rnp::AuthType::None) {
             /* No context to hold an override: the default policy refuses SED. */
             idecision.verdict = rnp::SecurityVerdict::Deny;
@@ -3902,11 +3990,8 @@ init_encrypted_src(pgp_parse_handler_t *handler, pgp_source_t *src, pgp_source_t
             aead_subject.action = rnp::SecurityAction::Decrypt;
             rnp::SecurityDecision adecision;
             if (handler->ctx) {
-                adecision = handler->ctx->sec_ctx.profile.check_with_extra_rules(
-                  aead_subject,
-                  handler->ctx->sec_ctx.time(),
-                  handler->ctx->security_extra_rules,
-                  &handler->ctx->security_findings);
+                adecision = check_security(
+                  *handler->ctx, aead_subject, &handler->ctx->security_extra_rules);
             }
             if (adecision.verdict == rnp::SecurityVerdict::Deny) {
                 RNP_LOG("AEAD mode is disallowed for decryption by the security profile");
@@ -4520,17 +4605,8 @@ init_packet_sequence(pgp_processing_ctx_t &ctx, pgp_source_t &src)
             }
             return RNP_ERROR_RESOURCE_LIMIT;
         }
-        if (ctx.handler.ctx) {
-            rnp_ctx_t *rctx = ctx.handler.ctx;
-            if (resource_time_exceeded(rctx)) {
-                return RNP_ERROR_RESOURCE_LIMIT;
-            }
-            rctx->res_packets++;
-            if (rctx->max_packets && (rctx->res_packets > rctx->max_packets)) {
-                RNP_LOG("the packet count exceeds the resource limit");
-                rctx->resource_error = RNP_ERROR_RESOURCE_LIMIT;
-                return RNP_ERROR_RESOURCE_LIMIT;
-            }
+        if (!resource_packet_seen(ctx.handler.ctx)) {
+            return RNP_ERROR_RESOURCE_LIMIT;
         }
 
         std::unique_ptr<rnp::Source> node(new (std::nothrow) rnp::Source());
