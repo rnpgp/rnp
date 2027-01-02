@@ -897,6 +897,19 @@ TEST_F(rnp_tests, test_cipher_cfb_decrypt_resync)
 #define CFB_DECRYPT_MIN_SPEEDUP 1.2
 #endif
 
+// Sanitizer instrumentation distorts the relative cost of the two paths, so
+// only the correctness checks above are meaningful in those builds.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define CFB_DECRYPT_CHECK_SPEEDUP 0
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define CFB_DECRYPT_CHECK_SPEEDUP 0
+#endif
+#endif
+#ifndef CFB_DECRYPT_CHECK_SPEEDUP
+#define CFB_DECRYPT_CHECK_SPEEDUP 1
+#endif
+
 TEST_F(rnp_tests, test_cipher_cfb_decrypt_parallel_benchmark)
 {
     if (!pgp_is_sa_supported(PGP_SA_AES_256, true)) {
@@ -951,7 +964,9 @@ TEST_F(rnp_tests, test_cipher_cfb_decrypt_parallel_benchmark)
            sequential_mb_s,
            parallel_mb_s,
            speedup);
+#if CFB_DECRYPT_CHECK_SPEEDUP
     assert_greater_than(speedup, CFB_DECRYPT_MIN_SPEEDUP);
+#endif
 }
 
 TEST_F(rnp_tests, pkcs1_rsa_test_success)
