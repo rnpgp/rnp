@@ -113,18 +113,20 @@ Continuous benchmarking
 backends on `ubuntu-24.04`, against the backend versions pinned in
 `ci/prebuilt-versions.env` (built from the GitHub sources listed in
 `ci/backend-sources.env` by `ci/build_backend.sh`). Each run uploads its
-JSON result as an artifact and is compared with the most recent successful
-scheduled run, which acts as the rolling baseline: `ci/bench_compare.py`
+JSON result as an artifact and is compared with the most recent completed
+scheduled run on the main branch, whether that run passed or failed;
+this is the rolling baseline. Results are uploaded even when the comparison
+fails, so the baseline advances every night and follows runner hardware
+changes, while the run that reports a slowdown still fails. `ci/bench_compare.py`
 compares the CPU time of every benchmark and fails the job when one is more
 than 20 % slower than the baseline. The RSA key generation rows
 (`KeygenBench/Generate/0` and `KeygenBench/Generate/1`) perform a random prime
 search, so their CPU time varies widely between runs; they are reported in the
 table but do not fail the comparison. The comparison table and the baseline
 run are written to the job summary. The first run has no baseline and
-establishes it; a failed run never becomes one. A pull request that changes
-the harness, the comparison script or the workflow runs the same comparison,
-so a change that costs performance shows up in the pull request before it
-merges.
+establishes it. A pull request that changes the harness, the comparison script
+or the workflow runs the same comparison, so a change that costs performance
+shows up in the pull request before it merges.
 
 Only rnp's own numbers are tracked this way; they are not a comparison with
 other implementations. To compare two runs by hand, pass them to

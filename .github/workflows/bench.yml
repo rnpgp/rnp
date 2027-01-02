@@ -3,11 +3,13 @@
 # Nightly (and on demand) rnp-bench runs for both crypto backends, built
 # against the backend versions pinned in ci/prebuilt-versions.env from the
 # GitHub sources in ci/backend-sources.env. Each run is compared with the
-# most recent successful scheduled run (the rolling baseline): a benchmark
-# that got slower than the baseline by more than the threshold fails the
-# job. The results are uploaded as artifacts and the comparison is printed
-# to the job summary. Only rnp's own numbers are tracked; no cross-tool
-# comparisons are made or published.
+# most recent completed scheduled run on main (the rolling baseline), whether
+# that run passed or failed: a benchmark that got slower than the baseline by
+# more than the threshold fails the job. The results are uploaded as artifacts
+# even when the comparison fails, so the baseline advances every night and
+# follows runner hardware changes; a regression still fails the run that
+# reports it. The comparison is printed to the job summary. Only rnp's own
+# numbers are tracked; no cross-tool comparisons are made or published.
 #
 # A pull request that touches the harness, the comparison script, the
 # backend sources or this file runs the workflow as well.
@@ -93,8 +95,9 @@ jobs:
           set -euo pipefail
           mkdir -p baseline
           runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow bench.yml \
-            --branch main --event schedule --status success --limit 10 \
-            --json databaseId -q '.[].databaseId')
+            --branch main --event schedule --status completed --limit 10 \
+            --json databaseId,conclusion \
+            -q '.[] | select(.conclusion == "success" or .conclusion == "failure") | .databaseId')
           run=""
           for id in $runs; do
             if gh run download "$id" --repo "$GITHUB_REPOSITORY" \
