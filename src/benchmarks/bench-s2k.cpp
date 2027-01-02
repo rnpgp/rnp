@@ -56,8 +56,8 @@ BENCHMARK_DEFINE_F(S2kBench, Argon2Unlock)
         check(rnp_key_lock(key_), "rnp_key_lock");
     }
     state.SetLabel("Argon2id t=3 p=4 m=64MiB");
-    state.counters["derivations"] = benchmark::Counter(
-      static_cast<double>(state.iterations()), benchmark::Counter::kIsRate);
+    state.counters["derivations"] =
+      benchmark::Counter(static_cast<double>(state.iterations()), benchmark::Counter::kIsRate);
 }
 
 BENCHMARK_REGISTER_F(S2kBench, Argon2Unlock)->MinTime(0.5);

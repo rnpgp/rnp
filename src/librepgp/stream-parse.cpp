@@ -851,7 +851,7 @@ encrypted_src_read_aead_part(pgp_source_encrypted_param_t *param)
             size_t   inlen = param->rawbytes + read;
             size_t   used = 0;
             uint8_t *out = encrypted_chunk_buf_tail(param, inlen);
-            bool     res = pgp_cipher_aead_update(param->decrypt, out, param->cache, inlen, used);
+            bool res = pgp_cipher_aead_update(param->decrypt, out, param->cache, inlen, used);
 
             param->chunkin += used;
             if (!res) {
@@ -882,8 +882,8 @@ encrypted_src_read_aead_part(pgp_source_encrypted_param_t *param)
 
             size_t   finlen = param->rawbytes + read + tagread - taglen;
             size_t   final_used = finlen - taglen;
-            uint8_t *out = final_used ? encrypted_chunk_buf_tail(param, final_used) :
-                                        param->cache;
+            uint8_t *out =
+              final_used ? encrypted_chunk_buf_tail(param, final_used) : param->cache;
             if (!pgp_cipher_aead_finish(&param->decrypt, out, param->cache, finlen)) {
                 RNP_LOG("failed to finalize aead chunk");
                 /* Zero unverified plaintext — tag verification failed. */
