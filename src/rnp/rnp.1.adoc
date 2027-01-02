@@ -435,6 +435,9 @@ By default *rnp* fails the operation when a keyring contains malformed material.
 *--policy-file* _FILE_::
 Load additional security rules from a declarative JSON policy file (schema version 1 or 2). The rules are added to the built-in profile rules and tagged with the _policy-file_ origin. Version 2 adds attribute predicates (`bits`, `curve`, `version`, strength, PQC class/category, `usage`, `key_usage`, `integrity`, SEIPD version, S2K type and iterations, `created_before`/`created_after`), `warn` verdicts, `until` windows, the profile-wide `default_verdict` and `evaluation_time` options, and a forward-compatible `ignore` list. The file is validated completely when loaded: malformed JSON, unknown fields, unknown algorithms, actions or levels, and invalid values are rejected with an error before any rule is applied. The file format and the rule origins are documented in the security chapter of the RNP documentation.
 
+*--system-crypto-policy-file* _FILE_::
+Load a system crypto-policy configuration file using the line-oriented `key = value` format described in the security chapter of the RNP documentation. The file can select one or more built-in profiles, require a minimum security strength, and specify allow or deny lists for hash, cipher, public-key, AEAD, S2K, integrity and curve categories. Loaded rules are tagged with the _system_ origin, carry the file path as their source, and are locked unless the file sets `locked = false`, so later policy files, environment policies and API calls cannot relax or remove them. The *--explain-policy* report marks locked rules with `locked=yes`.
+
 *--operation* _OP_::
 Selects the operation to explain with *--explain-policy*: _sign_, _verify_, _encrypt_, _decrypt_ or _generate-key_. The specific _sign-data_, _sign-key_, _verify-data_ and _verify-key_ actions are also accepted.
 

@@ -29,6 +29,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
+#include <map>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -54,9 +56,6 @@ namespace {
 const size_t MAX_POLICY_FILE_SIZE = 1024 * 1024;
 
 thread_local std::string last_policy_error;
-
-constexpr int CURVE_ED448_COMPAT = 11;
-constexpr int CURVE_448_COMPAT = 12;
 
 } // namespace
 
@@ -146,19 +145,31 @@ parse_policy_curve(const std::string &name, int &curve)
         const char *norm;
         int         id;
     } curves[] = {
-      {"nistp256", PGP_CURVE_NIST_P_256},   {"p256", PGP_CURVE_NIST_P_256},
-      {"secp256r1", PGP_CURVE_NIST_P_256},  {"prime256v1", PGP_CURVE_NIST_P_256},
-      {"nistp384", PGP_CURVE_NIST_P_384},   {"p384", PGP_CURVE_NIST_P_384},
-      {"secp384r1", PGP_CURVE_NIST_P_384},  {"nistp521", PGP_CURVE_NIST_P_521},
-      {"p521", PGP_CURVE_NIST_P_521},       {"secp521r1", PGP_CURVE_NIST_P_521},
-      {"ed25519", PGP_CURVE_ED25519},       {"curve25519", PGP_CURVE_25519},
-      {"x25519", PGP_CURVE_25519},          {"brainpool256r1", PGP_CURVE_BP256},
-      {"brainpoolp256r1", PGP_CURVE_BP256}, {"brainpool384r1", PGP_CURVE_BP384},
-      {"brainpoolp384r1", PGP_CURVE_BP384}, {"brainpool512r1", PGP_CURVE_BP512},
-      {"brainpoolp512r1", PGP_CURVE_BP512}, {"secp256k1", PGP_CURVE_P256K1},
-      {"sm2p256", PGP_CURVE_SM2_P_256},     {"sm2", PGP_CURVE_SM2_P_256},
-      {"ed448", CURVE_ED448_COMPAT},        {"curve448", CURVE_448_COMPAT},
-      {"x448", CURVE_448_COMPAT},
+      {"nistp256", PGP_CURVE_NIST_P_256},
+      {"p256", PGP_CURVE_NIST_P_256},
+      {"secp256r1", PGP_CURVE_NIST_P_256},
+      {"prime256v1", PGP_CURVE_NIST_P_256},
+      {"nistp384", PGP_CURVE_NIST_P_384},
+      {"p384", PGP_CURVE_NIST_P_384},
+      {"secp384r1", PGP_CURVE_NIST_P_384},
+      {"nistp521", PGP_CURVE_NIST_P_521},
+      {"p521", PGP_CURVE_NIST_P_521},
+      {"secp521r1", PGP_CURVE_NIST_P_521},
+      {"ed25519", PGP_CURVE_ED25519},
+      {"curve25519", PGP_CURVE_25519},
+      {"x25519", PGP_CURVE_25519},
+      {"brainpool256r1", PGP_CURVE_BP256},
+      {"brainpoolp256r1", PGP_CURVE_BP256},
+      {"brainpool384r1", PGP_CURVE_BP384},
+      {"brainpoolp384r1", PGP_CURVE_BP384},
+      {"brainpool512r1", PGP_CURVE_BP512},
+      {"brainpoolp512r1", PGP_CURVE_BP512},
+      {"secp256k1", PGP_CURVE_P256K1},
+      {"sm2p256", PGP_CURVE_SM2_P_256},
+      {"sm2", PGP_CURVE_SM2_P_256},
+      {"ed448", SEC_CURVE_ED448},
+      {"curve448", SEC_CURVE_448},
+      {"x448", SEC_CURVE_448},
     };
     for (const auto &entry : curves) {
         if (norm == entry.norm) {
@@ -193,9 +204,9 @@ policy_curve_name(int curve)
         return "secp256k1";
     case PGP_CURVE_SM2_P_256:
         return "SM2 P-256";
-    case CURVE_ED448_COMPAT:
+    case SEC_CURVE_ED448:
         return "Ed448";
-    case CURVE_448_COMPAT:
+    case SEC_CURVE_448:
         return "Curve448";
     default:
         return "unknown";
@@ -826,6 +837,501 @@ load_security_policy_file(const std::string &        path,
     return RNP_SUCCESS;
 }
 
+namespace {
+
+struct SystemPolicyConfig {
+    std::vector<std::string> profiles;
+    bool                     locked{true};
+    bool                     has_min_strength{false};
+    uint32_t                 min_strength{0};
+    /* category -> values */
+    std::map<std::string, std::vector<std::string>> allow;
+    std::map<std::string, std::vector<std::string>> deny;
+};
+
+std::string
+normalize_policy_key(const std::string &value)
+{
+    std::string out;
+    for (unsigned char c : value) {
+        if (c == '_') {
+            out.push_back('-');
+        } else if (std::isalnum(c)) {
+            out.push_back(static_cast<char>(std::tolower(c)));
+        } else if ((c == '-') || (c == ' ')) {
+            out.push_back('-');
+        }
+    }
+    return out;
+}
+
+bool
+parse_bool_value(const std::string &value, bool &result)
+{
+    std::string v = normalize_name(value);
+    if ((v == "true") || (v == "yes") || (v == "on") || (v == "1")) {
+        result = true;
+        return true;
+    }
+    if ((v == "false") || (v == "no") || (v == "off") || (v == "0")) {
+        result = false;
+        return true;
+    }
+    return false;
+}
+
+std::vector<std::string> split_policy_values(const std::string &value);
+
+std::vector<std::string>
+split_curve_policy_values(const std::string &value)
+{
+    if (value.find(',') != std::string::npos) {
+        return split_policy_values(value);
+    }
+    std::string whole = trim_copy(value);
+    int         curve = 0;
+    if (parse_policy_curve(whole, curve)) {
+        return {whole};
+    }
+    return split_policy_values(value);
+}
+
+std::vector<std::string>
+split_policy_values(const std::string &value)
+{
+    std::vector<std::string> out;
+    if (value.find(',') != std::string::npos) {
+        size_t start = 0;
+        while (start <= value.size()) {
+            size_t      comma = value.find(',', start);
+            std::string item = value.substr(
+              start, comma == std::string::npos ? std::string::npos : comma - start);
+            item = trim_copy(item);
+            if (!item.empty()) {
+                out.push_back(item);
+            }
+            if (comma == std::string::npos) {
+                break;
+            }
+            start = comma + 1;
+        }
+        return out;
+    }
+    std::istringstream in(value);
+    std::string        item;
+    while (in >> item) {
+        out.push_back(item);
+    }
+    return out;
+}
+
+bool
+is_system_policy_category(const std::string &category)
+{
+    return (category == "hash") || (category == "cipher") || (category == "public-key") ||
+           (category == "aead") || (category == "s2k") || (category == "integrity") ||
+           (category == "curve");
+}
+
+struct SystemCurveEntry {
+    const char *name;
+    int         id;
+};
+
+const SystemCurveEntry SYSTEM_CURVES[] = {
+  {"NIST P-256", PGP_CURVE_NIST_P_256},
+  {"NIST P-384", PGP_CURVE_NIST_P_384},
+  {"NIST P-521", PGP_CURVE_NIST_P_521},
+  {"brainpoolP256r1", PGP_CURVE_BP256},
+  {"brainpoolP384r1", PGP_CURVE_BP384},
+  {"brainpoolP512r1", PGP_CURVE_BP512},
+  {"Ed25519", PGP_CURVE_ED25519},
+  {"Curve25519", PGP_CURVE_25519},
+  {"X25519", PGP_CURVE_25519},
+  {"Ed448", SEC_CURVE_ED448},
+  {"Curve448", SEC_CURVE_448},
+  {"X448", SEC_CURVE_448},
+  {"secp256k1", PGP_CURVE_P256K1},
+  {"SM2 P-256", PGP_CURVE_SM2_P_256},
+};
+
+SecurityRule
+make_system_rule(FeatureType        type,
+                 int                feature,
+                 SecurityVerdict    verdict,
+                 const std::string &source,
+                 RuleOrigin         origin,
+                 bool               locked)
+{
+    SecurityRule rule(type, feature, SecurityLevel::Disabled);
+    rule.verdict = verdict;
+    rule.origin = origin;
+    rule.source = source;
+    rule.locked = locked;
+    return rule;
+}
+
+bool
+parse_system_policy_config(const std::string & text,
+                           SystemPolicyConfig &config,
+                           std::string &       error)
+{
+    std::istringstream in(text);
+    std::string        line;
+    size_t             lineno = 0;
+    while (std::getline(in, line)) {
+        lineno++;
+        size_t hash = line.find('#');
+        if (hash != std::string::npos) {
+            line.erase(hash);
+        }
+        line = trim_copy(line);
+        if (line.empty()) {
+            continue;
+        }
+        size_t eq = line.find('=');
+        if (eq == std::string::npos) {
+            error = "line " + std::to_string(lineno) + ": expected key = value";
+            return false;
+        }
+        std::string key = normalize_policy_key(trim_copy(line.substr(0, eq)));
+        std::string value = trim_copy(line.substr(eq + 1));
+        if (key.empty() || value.empty()) {
+            error = "line " + std::to_string(lineno) + ": empty key or value";
+            return false;
+        }
+        if (key == "profile") {
+            auto names = split_policy_values(value);
+            config.profiles.insert(config.profiles.end(), names.begin(), names.end());
+        } else if (key == "locked") {
+            if (!parse_bool_value(value, config.locked)) {
+                error = "line " + std::to_string(lineno) + ": invalid boolean '" + value + "'";
+                return false;
+            }
+        } else if (key == "min-strength") {
+            char *        end = nullptr;
+            unsigned long parsed = std::strtoul(value.c_str(), &end, 10);
+            if (!end || (*end != '\0') || !parsed || (parsed > UINT32_MAX)) {
+                error =
+                  "line " + std::to_string(lineno) + ": invalid min_strength '" + value + "'";
+                return false;
+            }
+            config.has_min_strength = true;
+            config.min_strength = static_cast<uint32_t>(parsed);
+        } else if ((key.rfind("allow-", 0) == 0) || (key.rfind("deny-", 0) == 0)) {
+            bool        allow = key.rfind("allow-", 0) == 0;
+            std::string category = key.substr(allow ? 6 : 5);
+            if (category == "public-key-algorithm") {
+                category = "public-key";
+            } else if ((category == "symmetric") || (category == "symmetric-algorithm")) {
+                category = "cipher";
+            } else if (category == "s2k-type") {
+                category = "s2k";
+            } else if (category == "integrity-mode") {
+                category = "integrity";
+            } else if (category == "aead-mode") {
+                category = "aead";
+            } else if (category == "hash-algorithm") {
+                category = "hash";
+            }
+            if (!is_system_policy_category(category)) {
+                error =
+                  "line " + std::to_string(lineno) + ": unknown policy key '" + key + "'";
+                return false;
+            }
+            auto  values = (category == "curve") ? split_curve_policy_values(value) :
+                                                   split_policy_values(value);
+            auto &dest = allow ? config.allow[category] : config.deny[category];
+            dest.insert(dest.end(), values.begin(), values.end());
+        } else {
+            error = "line " + std::to_string(lineno) + ": unknown policy key '" + key + "'";
+            return false;
+        }
+    }
+    return true;
+}
+
+bool
+resolve_system_category_algorithm(const std::string &category,
+                                  const std::string &value,
+                                  FeatureType &      type,
+                                  int &              feature,
+                                  std::string &      canonical)
+{
+    if (category == "s2k") {
+        int s2k = 0;
+        if (!parse_s2k_type(value.c_str(), s2k)) {
+            return false;
+        }
+        type = FeatureType::S2k;
+        feature = s2k;
+        canonical = s2k_type_name(s2k);
+        return true;
+    }
+    if (category == "integrity") {
+        IntegrityMode mode = IntegrityMode::Any;
+        if (!parse_integrity_mode(value.c_str(), mode) || (mode == IntegrityMode::Any)) {
+            return false;
+        }
+        type = FeatureType::Integrity;
+        feature = static_cast<int>(mode);
+        canonical = integrity_mode_name(mode);
+        return true;
+    }
+    if (category == "curve") {
+        int curve = 0;
+        if (!parse_policy_curve(value, curve)) {
+            return false;
+        }
+        type = FeatureType::PublicKey;
+        feature = curve;
+        canonical = policy_curve_name(curve);
+        return true;
+    }
+    FeatureType resolved_type;
+    int         resolved_feature = 0;
+    std::string resolved_name;
+    if (!resolve_policy_algorithm(value, resolved_type, resolved_feature, resolved_name)) {
+        return false;
+    }
+    const FeatureType expected = (category == "hash")   ? FeatureType::Hash :
+                                 (category == "cipher") ? FeatureType::Cipher :
+                                 (category == "aead")   ? FeatureType::Aead :
+                                                          FeatureType::PublicKey;
+    if (resolved_type != expected) {
+        return false;
+    }
+    type = resolved_type;
+    feature = resolved_feature;
+    canonical = resolved_name;
+    return true;
+}
+
+bool
+build_system_policy_rules(const SystemPolicyConfig & config,
+                          const std::string &        source,
+                          RuleOrigin                 origin,
+                          std::vector<SecurityRule> &rules,
+                          std::string &              error)
+{
+    const bool locked = config.locked;
+    for (const auto &name : config.profiles) {
+        const BuiltinProfileSpec *spec = find_builtin_profile(name.c_str());
+        if (!spec) {
+            error = "unknown profile '" + name + "'";
+            return false;
+        }
+        if (!append_builtin_profile_rules_for(
+              rules, spec->id, origin, source.c_str(), false, locked)) {
+            error = "unknown profile '" + name + "'";
+            return false;
+        }
+    }
+    if (config.has_min_strength) {
+        SecurityRule rule = make_system_rule(
+          FeatureType::Any, -1, SecurityVerdict::Deny, source, origin, locked);
+        rule.min_strength = config.min_strength;
+        rules.push_back(rule);
+    }
+
+    /* Validate every allow/deny entry first so a failed parse never leaves a
+     * partial rule set. Then add deny rules, followed by allowlist
+     * complement rules. */
+    for (const auto &entry : config.deny) {
+        const std::string &category = entry.first;
+        for (const auto &value : entry.second) {
+            FeatureType type;
+            int         feature = 0;
+            std::string canonical;
+            if (!resolve_system_category_algorithm(
+                  category, value, type, feature, canonical)) {
+                error = "unknown " + category + " algorithm '" + value + "'";
+                return false;
+            }
+            SecurityRule rule =
+              make_system_rule(type, -1, SecurityVerdict::Deny, source, origin, locked);
+            if (type == FeatureType::S2k) {
+                rule.s2k_type = static_cast<uint8_t>(feature);
+            } else if (type == FeatureType::Integrity) {
+                rule.integrity = static_cast<IntegrityMode>(feature);
+            } else if (category == "curve") {
+                rule.curve = static_cast<int16_t>(feature);
+            } else {
+                rule.feature = feature;
+            }
+            rules.push_back(rule);
+        }
+    }
+
+    for (const auto &entry : config.allow) {
+        const std::string &   category = entry.first;
+        std::set<std::string> allowed;
+        for (const auto &value : entry.second) {
+            FeatureType type;
+            int         feature = 0;
+            std::string canonical;
+            if (!resolve_system_category_algorithm(
+                  category, value, type, feature, canonical)) {
+                error = "unknown " + category + " algorithm '" + value + "'";
+                return false;
+            }
+            allowed.insert(normalize_name(canonical));
+            allowed.insert(normalize_name(value));
+        }
+        if (category == "s2k") {
+            for (uint8_t s2k : {S2K_TYPE_SIMPLE,
+                                S2K_TYPE_SALTED,
+                                S2K_TYPE_ITERATED,
+                                S2K_TYPE_ARGON2,
+                                S2K_TYPE_EXPERIMENTAL}) {
+                if (!allowed.count(normalize_name(s2k_type_name(s2k)))) {
+                    SecurityRule rule = make_system_rule(
+                      FeatureType::S2k, -1, SecurityVerdict::Deny, source, origin, locked);
+                    rule.s2k_type = s2k;
+                    rules.push_back(rule);
+                }
+            }
+        } else if (category == "integrity") {
+            for (auto mode : {IntegrityMode::None, IntegrityMode::Mdc, IntegrityMode::Aead}) {
+                if (!allowed.count(normalize_name(integrity_mode_name(mode)))) {
+                    SecurityRule rule = make_system_rule(FeatureType::Integrity,
+                                                         -1,
+                                                         SecurityVerdict::Deny,
+                                                         source,
+                                                         origin,
+                                                         locked);
+                    rule.integrity = mode;
+                    rules.push_back(rule);
+                }
+            }
+        } else if (category == "curve") {
+            std::set<int> seen;
+            for (const auto &curve : SYSTEM_CURVES) {
+                if (seen.count(curve.id)) {
+                    continue;
+                }
+                seen.insert(curve.id);
+                if (allowed.count(normalize_name(curve.name))) {
+                    continue;
+                }
+                SecurityRule rule = make_system_rule(
+                  FeatureType::PublicKey, -1, SecurityVerdict::Deny, source, origin, locked);
+                rule.curve = static_cast<int16_t>(curve.id);
+                rules.push_back(rule);
+            }
+        } else {
+            size_t count = 0;
+            auto   algs = registry::algorithms(&count);
+            for (size_t i = 0; i < count; i++) {
+                const auto &info = algs[i];
+                if ((category == "aead") && (strcmp(info.name, "None") == 0)) {
+                    continue;
+                }
+                const bool match =
+                  (category == "hash" && info.type == registry::AlgType::Hash) ||
+                  (category == "cipher" && info.type == registry::AlgType::SymmetricCipher) ||
+                  (category == "aead" && info.type == registry::AlgType::Aead) ||
+                  (category == "public-key" && registry::is_public_key(info.type));
+                if (!match || allowed.count(normalize_name(info.name))) {
+                    continue;
+                }
+                for (size_t c = 0; (c < registry::MAX_CODES) && info.codes[c].spec; c++) {
+                    int feature = info.codes[c].code;
+                    if ((category == "public-key") && (feature == 0) &&
+                        (strcmp(info.name, RNP_ALGNAME_PERSISTENT_SYMMETRIC) == 0)) {
+                        feature = PGP_PKA_PERSISTENT_SYMMETRIC;
+                    }
+                    SecurityRule rule = make_system_rule(FeatureType::PublicKey,
+                                                         -1,
+                                                         SecurityVerdict::Deny,
+                                                         source,
+                                                         origin,
+                                                         locked);
+                    switch (category[0]) {
+                    case 'h':
+                        rule.type = FeatureType::Hash;
+                        break;
+                    case 'c':
+                        rule.type = FeatureType::Cipher;
+                        break;
+                    case 'a':
+                        rule.type = FeatureType::Aead;
+                        break;
+                    default:
+                        rule.type = FeatureType::PublicKey;
+                        break;
+                    }
+                    rule.feature = feature;
+                    rules.push_back(rule);
+                }
+            }
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+rnp_result_t
+parse_system_crypto_policy_text(const std::string &        text,
+                                const std::string &        source,
+                                RuleOrigin                 origin,
+                                std::vector<SecurityRule> &rules,
+                                std::string &              error)
+{
+    SystemPolicyConfig config;
+    if (!parse_system_policy_config(text, config, error)) {
+        return RNP_ERROR_BAD_FORMAT;
+    }
+    std::vector<SecurityRule> parsed;
+    if (!build_system_policy_rules(config, source, origin, parsed, error)) {
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    rules.insert(rules.end(), parsed.begin(), parsed.end());
+    return RNP_SUCCESS;
+}
+
+rnp_result_t
+load_system_crypto_policy_file(const std::string &        path,
+                               RuleOrigin                 origin,
+                               std::vector<SecurityRule> &rules,
+                               std::string &              error)
+{
+    if (path.empty()) {
+        error = "system crypto-policy file path is empty";
+        return RNP_ERROR_BAD_PARAMETERS;
+    }
+    FILE *fp;
+    // codeql[cpp/path-injection]
+    fp = rnp_fopen(path.c_str(), "rb");
+    if (!fp) {
+        error = "cannot open policy file '" + path + "'";
+        return RNP_ERROR_READ;
+    }
+    std::string contents;
+    char        buf[4096];
+    size_t      read = 0;
+    while ((read = fread(buf, 1, sizeof(buf), fp)) > 0) {
+        contents.append(buf, read);
+        if (contents.size() > MAX_POLICY_FILE_SIZE) {
+            fclose(fp);
+            error = "policy file '" + path + "' is too large";
+            return RNP_ERROR_BAD_FORMAT;
+        }
+    }
+    bool read_error = ferror(fp) != 0;
+    fclose(fp);
+    if (read_error) {
+        error = "cannot read policy file '" + path + "'";
+        return RNP_ERROR_READ;
+    }
+    rnp_result_t ret = parse_system_crypto_policy_text(contents, path, origin, rules, error);
+    if (ret) {
+        error = "policy file '" + path + "': " + error;
+    }
+    return ret;
+}
+
 void
 apply_parsed_security_policy(SecurityProfile &profile, const ParsedSecurityPolicy &parsed)
 {
@@ -1133,6 +1639,38 @@ load_environment_security_policies(SecurityProfile &profile)
         load_file_layer(system_path, RuleOrigin::System);
     } else {
         load_file_layer("/etc/rnp/security-policy.json", RuleOrigin::System, true);
+    }
+
+    /* Layer 1b: system crypto-policy configuration, mapped to locked System
+     * rules. RNP_SYSTEM_CRYPTO_POLICY_FILE overrides the default path. */
+    auto load_crypto_policy_layer = [&](const std::string &raw_path, bool optional) {
+        std::string path = trim_copy(raw_path);
+        if (path.empty()) {
+            return;
+        }
+        std::vector<SecurityRule> rules;
+        std::string               error;
+        rnp_result_t              ret =
+          load_system_crypto_policy_file(path, RuleOrigin::System, rules, error);
+        if (ret) {
+            if (optional && (ret == RNP_ERROR_READ) &&
+                (error.rfind("cannot open policy file", 0) == 0)) {
+                return;
+            }
+            last_policy_error = error;
+            RNP_LOG("%s", error.c_str());
+            throw rnp_exception(static_cast<rnp_result_t>(ret), error);
+        }
+        for (const auto &rule : rules) {
+            profile.add_rule(rule);
+        }
+    };
+    std::string crypto_path;
+    if (getenv_utf8("RNP_SYSTEM_CRYPTO_POLICY_FILE", crypto_path) &&
+        !trim_copy(crypto_path).empty()) {
+        load_crypto_policy_layer(crypto_path, false);
+    } else {
+        load_crypto_policy_layer("/etc/rnp/system-crypto-policy.conf", true);
     }
 
     /* Layer 2: per-user policy file. */

@@ -242,6 +242,10 @@ def build_cbom(doc):
             {"name": "rnp:crypto-backend-version", "value": doc["backendVersion"]},
         ],
     }
+    for profile in doc.get("securityProfiles", []):
+        librnp["properties"].append(
+            {"name": "rnp:security-profile", "value": profile["name"]}
+        )
 
     # Deterministic serial number: UUIDv5 over the asset inventory, so a
     # changed algorithm set changes the serial and identical builds repeat it.

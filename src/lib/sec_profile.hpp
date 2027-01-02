@@ -51,6 +51,7 @@ struct SecurityRule {
     uint64_t        from{0};
     uint64_t        until{0}; /* 0 = no upper bound */
     bool            override{false};
+    bool            locked{false}; /* system policy rule that lower layers cannot relax */
     SecurityAction  action{SecurityAction::Any};
     RuleOrigin      origin{RuleOrigin::Builtin};
     std::string     source; /* profile name, option, env var, policy path or API */
@@ -161,6 +162,7 @@ enum class SecurityPreset : uint8_t {
     Classical = 0, /* post-quantum public-key algorithms disabled */
     Hybrid = 1,    /* classical and post-quantum algorithms allowed */
     PqOnly = 2,    /* classical public-key algorithms disabled */
+    DeVs = 3,      /* BSI TR-03116-4 OpenPGP compliance profile */
 };
 
 class SecurityProfile {
@@ -319,6 +321,16 @@ enum class ShippedPolicyStatus : uint8_t { Default, Deprecated, Insecure };
 
 /** Compile a built-in profile definition into a SecurityProfile. */
 SecurityProfile compile_security_profile(BuiltinProfile profile);
+
+/** Append the rules of a built-in profile, overriding their origin, source
+ *  and locked flag. Used by the system crypto-policy loader and named
+ *  policies to add built-in rows as admin-controlled rules. */
+bool append_builtin_profile_rules_for(std::vector<SecurityRule> &out,
+                                      BuiltinProfile             id,
+                                      RuleOrigin                 origin,
+                                      const char *               source,
+                                      bool                       include_base,
+                                      bool                       locked = false);
 
 inline bool
 builtin_profile_chain_contains(BuiltinProfile profile, BuiltinProfile ancestor) noexcept

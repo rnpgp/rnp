@@ -203,10 +203,13 @@ Force operation (for example, writing a for-your-eyes-only message to a file).
 Skip keys/signatures which fail to parse during keyring loading.
 
 *--security-profile* preset:::
-Apply a named security policy preset: classical, hybrid, pq-only, no-pq, fips, or a `+` composition such as default+no-pq.
+Apply a named security policy preset: classical, hybrid, pq-only, no-pq, fips, de-vs, or a `+` composition such as default+no-pq.
 
 *--policy-file* file:::
 Load additional security rules from a JSON policy file.
+
+*--system-crypto-policy-file* file:::
+Load a system crypto-policy configuration file using the key = value format documented in the security chapter of the RNP documentation. Rules are tagged with the _system_ origin and are locked by default.
 
 *--operation* op:::
 Operation to explain with --explain-policy: sign, verify, encrypt, decrypt or generate-key.

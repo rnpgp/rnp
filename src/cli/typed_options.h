@@ -258,6 +258,7 @@ struct RnpOptions {
     Optional<std::string> zalg;
     Optional<std::string> security_profile;
     Optional<std::string> policy_file;
+    Optional<std::string> system_crypto_policy_file;
     Optional<std::string> operation;
     Optional<std::string> algorithm;
     /* --explain-policy subject descriptor attributes */

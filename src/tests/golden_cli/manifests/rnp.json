@@ -247,6 +247,27 @@
     "argv": ["--policy-file", "policy.json", "--explain-policy", "--operation", "decrypt", "--algorithm", "CAST5", "--current-time", "1800000000"]
   },
   {
+    "name": "explain_policy_de_vs",
+    "description": "--security-profile de-vs applies the BSI compliance matrix",
+    "argv": ["--security-profile", "de-vs", "--explain-policy", "--operation", "encrypt", "--algorithm", "CAST5", "--current-time", "1800000000"]
+  },
+  {
+    "name": "explain_policy_system_crypto_file",
+    "description": "--system-crypto-policy-file loads locked rules from a key = value configuration",
+    "files": {
+      "system-policy.conf": "profile = de-vs\nlocked = true\nallow-cipher = AES256\n"
+    },
+    "argv": ["--system-crypto-policy-file", "system-policy.conf", "--explain-policy", "--operation", "encrypt", "--algorithm", "CAST5", "--current-time", "1800000000"]
+  },
+  {
+    "name": "explain_policy_system_crypto_file_invalid",
+    "description": "Malformed system crypto-policy configuration is rejected at load time",
+    "files": {
+      "system-policy.conf": "bogus = value\n"
+    },
+    "argv": ["--system-crypto-policy-file", "system-policy.conf", "--explain-policy", "--operation", "encrypt", "--algorithm", "CAST5"]
+  },
+  {
     "name": "explain_policy_env",
     "description": "RNP_SECURITY_POLICY rules are tagged with the environment origin",
     "env": {

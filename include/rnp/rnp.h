@@ -180,12 +180,18 @@ typedef uint32_t rnp_result_t;
  *    algorithms are both allowed (the default policy).
  *  - RNP_SECURITY_PRESET_PQ_ONLY: classical public-key algorithms are
  *    disabled; only post-quantum algorithms are allowed.
+ *  - RNP_SECURITY_PRESET_DE_VS: the BSI TR-03116-4 OpenPGP compliance
+ *    profile rows are added (SHA-2 >= 256, AES CFB+MDC, RSA >= 3072,
+ *    ECDSA/ECDH on the approved NIST and brainpool curves,
+ *    iterated-and-salted S2K; RFC 9580 AEAD modes are prohibited).
  *
- * Symmetric algorithms and hashes are not affected by the presets.
+ * Symmetric algorithms and hashes are not affected by the classical, hybrid
+ * and pq-only presets; the de-vs preset applies its full rule matrix.
  */
 #define RNP_SECURITY_PRESET_CLASSICAL (0U)
 #define RNP_SECURITY_PRESET_HYBRID (1U)
 #define RNP_SECURITY_PRESET_PQ_ONLY (2U)
+#define RNP_SECURITY_PRESET_DE_VS (3U)
 
 /**
  * Rule origins recorded alongside security rules and decisions.
@@ -1305,13 +1311,38 @@ RNP_API rnp_result_t rnp_load_security_policy_file(rnp_ffi_t   ffi,
                                                    char **     error);
 
 /**
+ * @brief Load a system crypto-policy configuration file.
+ *
+ * The line-oriented configuration format maps an administrator or
+ * distribution crypto policy (approved algorithm lists, mandatory built-in
+ * profiles and minimum strength) onto security rules. Loaded rules are
+ * tagged with the "system" origin, the file path as source and, unless the
+ * file sets locked = false, are locked: later policy files, environment
+ * policies and FFI calls cannot relax or remove them. The format is
+ * documented in docs/security.adoc.
+ *
+ * @param ffi initialized FFI object, cannot be NULL.
+ * @param path path to the configuration file, cannot be NULL.
+ * @param error optional; on failure receives a newly allocated diagnostic
+ *              message that must be freed with rnp_buffer_destroy().
+ * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi or path is
+ *         NULL, RNP_ERROR_READ if the file cannot be read,
+ *         RNP_ERROR_BAD_FORMAT for a syntax error, or
+ *         RNP_ERROR_BAD_PARAMETERS for an unknown profile, category or
+ *         algorithm.
+ */
+RNP_API rnp_result_t rnp_load_system_crypto_policy_file(rnp_ffi_t   ffi,
+                                                        const char *path,
+                                                        char **     error);
+
+/**
  * @brief Get the last environment policy load error.
  *
- * When a security context cannot be created because RNP_SECURITY_POLICY_FILE
- * or RNP_SECURITY_POLICY contains an invalid policy, the diagnostic message
- * is available here after the failed call (for example after
- * rnp_ffi_create() returns an error). The error is per thread and cleared on
- * the next successful environment policy load.
+ * When a security context cannot be created because a system policy,
+ * RNP_SECURITY_POLICY_FILE or RNP_SECURITY_POLICY contains an invalid
+ * policy, the diagnostic message is available here after the failed call
+ * (for example after rnp_ffi_create() returns an error). The error is per
+ * thread and cleared on the next successful environment policy load.
  *
  * @param error on success receives the error message (empty when none);
  *              free with rnp_buffer_destroy().
@@ -1408,17 +1439,21 @@ RNP_API rnp_result_t rnp_get_security_decision_at(rnp_ffi_t ffi,
  * allows both classes and removes any rules added by a previous preset call.
  * Classification is based on the algorithm registry's NIST quantum security
  * level; symmetric algorithms and hashes are not affected.
+ * RNP_SECURITY_PRESET_DE_VS adds the de-vs compliance matrix (approved
+ * hashes, ciphers, public-key algorithms, curves, AEAD modes, integrity and
+ * S2K mechanisms; see docs/security.adoc).
  *
  * Rules previously added by a preset are replaced on the next call to this
  * function; rules added directly via rnp_add_security_rule() are left
- * untouched. As with rnp_add_security_rule(), the preset should be applied
- * before keyrings are loaded, or keyrings should be reloaded afterwards,
- * because signature validation results are cached; the keyring cache digest
- * covers the profile so a changed preset invalidates persisted validation.
+ * untouched. Locked system-policy rules are never removed or relaxed.
+ * As with rnp_add_security_rule(), the preset should be applied before
+ * keyrings are loaded, or keyrings should be reloaded afterwards, because
+ * signature validation results are cached; the keyring cache digest covers
+ * the profile so a changed preset invalidates persisted validation.
  *
  * @param ffi initialized FFI object, cannot be NULL.
- * @param preset one of RNP_SECURITY_PRESET_CLASSICAL, RNP_SECURITY_PRESET_HYBRID
- *               or RNP_SECURITY_PRESET_PQ_ONLY.
+ * @param preset one of RNP_SECURITY_PRESET_CLASSICAL, RNP_SECURITY_PRESET_HYBRID,
+ *               RNP_SECURITY_PRESET_PQ_ONLY or RNP_SECURITY_PRESET_DE_VS.
  * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi is NULL, or
  *         RNP_ERROR_BAD_PARAMETERS if the preset is not known.
  */
@@ -1431,7 +1466,8 @@ RNP_API rnp_result_t rnp_ffi_set_security_preset(rnp_ffi_t ffi, uint32_t preset)
  * are recorded with the supplied origin (RNP_SECURITY_ORIGIN_*) and source.
  *
  * @param ffi initialized FFI object, cannot be NULL.
- * @param preset one of RNP_SECURITY_PRESET_CLASSICAL, HYBRID or PQ_ONLY.
+ * @param preset one of RNP_SECURITY_PRESET_CLASSICAL, RNP_SECURITY_PRESET_HYBRID,
+ *               RNP_SECURITY_PRESET_PQ_ONLY or RNP_SECURITY_PRESET_DE_VS.
  * @param origin one of the RNP_SECURITY_ORIGIN_* values.
  * @param source optional source description; may be NULL.
  * @return RNP_SUCCESS on success, RNP_ERROR_NULL_POINTER if ffi is NULL, or
@@ -1449,9 +1485,10 @@ RNP_API rnp_result_t rnp_ffi_set_security_preset_with_origin(rnp_ffi_t   ffi,
  * Supported terms are: default (the built-in defaults), hybrid (same as
  * default for compatibility), classical and no-pq (post-quantum public-key
  * algorithms disabled), pq-only (classical public-key algorithms disabled),
- * and fips (the FIPS non-approved algorithm rows). Rules added by a previous
- * named-policy call are replaced; rules added directly through the FFI are
- * preserved.
+ * fips (the FIPS non-approved algorithm rows) and de-vs (the BSI OpenPGP
+ * compliance matrix; aliases devs and vs-nfd are accepted). Rules added by a
+ * previous named-policy call are replaced; rules added directly through the
+ * FFI and locked system-policy rules are preserved.
  *
  * @param ffi initialized FFI object, cannot be NULL.
  * @param profile policy name or '+' composed policy list, cannot be NULL.

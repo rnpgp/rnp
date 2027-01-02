@@ -926,10 +926,10 @@ build_rnp_options()
                   options,
                   2,
                   "Apply a named security policy preset: classical, "
-                  "hybrid, pq-only, no-pq, fips, or a '+' composition "
+                  "hybrid, pq-only, no-pq, fips, de-vs, or a '+' composition "
                   "such as default+no-pq."),
       "Apply a named security policy preset: classical, hybrid, pq-only, no-pq, fips, "
-      "or a `+` composition such as default+no-pq.")));
+      "de-vs, or a `+` composition such as default+no-pq.")));
     t.push_back(with_nonempty(make_option(App::Rnp,
                                           RNP_OPT_POLICY_FILE,
                                           "policy-file",
@@ -941,6 +941,20 @@ build_rnp_options()
                                           2,
                                           "Load additional security rules from a JSON policy "
                                           "file.")));
+    t.push_back(with_nonempty(with_man_text(
+      make_option(App::Rnp,
+                  RNP_OPT_SYSTEM_CRYPTO_POLICY_FILE,
+                  "system-crypto-policy-file",
+                  '\0',
+                  Arity::Required,
+                  ValueKind::String,
+                  "file",
+                  options,
+                  2,
+                  "Load a system crypto-policy configuration file (locked rules)."),
+      "Load a system crypto-policy configuration file using the key = value format documented "
+      "in the security chapter of the RNP documentation. Rules are tagged with the _system_ "
+      "origin and are locked by default.")));
     t.push_back(with_choices(make_option(App::Rnp,
                                          RNP_OPT_OPERATION,
                                          "operation",
