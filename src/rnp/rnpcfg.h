@@ -131,9 +131,9 @@
     "security-profile"                /* security preset: classical, hybrid, pq-only */
 #define CFG_POLICY_FILE "policy-file" /* declarative security policy file */
 #define CFG_SYSTEM_CRYPTO_POLICY_FILE \
-    "system-crypto-policy-file" /* system crypto-policy configuration file */
-#define CFG_OPERATION "operation"     /* operation for --explain-policy */
-#define CFG_ALGORITHM "algorithm"     /* algorithm for --explain-policy */
+    "system-crypto-policy-file"   /* system crypto-policy configuration file */
+#define CFG_OPERATION "operation" /* operation for --explain-policy */
+#define CFG_ALGORITHM "algorithm" /* algorithm for --explain-policy */
 /* --explain-policy subject descriptor attributes */
 #define CFG_KEY_BITS "key-bits"
 #define CFG_CURVE "curve"
