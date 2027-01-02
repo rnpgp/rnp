@@ -4,6 +4,11 @@
 
 #### Added
 
+* Publish the versioned cross-binding conformance corpus (`conformance/v1/`)
+  covering version 4 and version 6 post-quantum keys, detached signatures,
+  SEIPD v1 CFB+MDC and SEIPD v2 AEAD encryption, receipts, security-policy
+  rejection/override and error cases, together with the binding capability
+  schema, matrix generator and a CTest corpus validator. (#2984)
 * Implement draft-17 `rnpsop encrypt` recipient handling: repeatable
   `--with-key=KEYS` encrypts to a secret key from each KEYS object (including
   Persistent Symmetric Keys unlocked with `--with-key-password`), each CERTS

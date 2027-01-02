@@ -1,0 +1,21 @@
+{
+  "binding": "ruby-rnp",
+  "corpus_version": 1,
+  "features": [
+    "crypto-refresh",
+    "pqc",
+    "aead",
+    "security-rules"
+  ],
+  "notes": "FFI binding: feature and operation support follows the linked librnp build. crypto-refresh and pqc require librnp built with ENABLE_CRYPTO_REFRESH/ENABLE_PQC and a supporting backend (ED448/X448 and ML-DSA-65+ED25519/ML-KEM-768+X25519); aead requires an AEAD backend; security-rules requires rnp_add_security_rule. Cases whose required capability tags or FFI entry points are unavailable at runtime are skipped by the RSpec runner with a reason. The runner is part of the normal suite (bundle exec rake).",
+  "operations": {
+    "decrypt": true,
+    "encrypt_decrypt_roundtrip": true,
+    "parse_certificate": true,
+    "policy_override": true,
+    "sign_detached_roundtrip": true,
+    "verify_detached": true,
+    "verify_receipt": true
+  },
+  "runner": "spec/conformance_spec.rb"
+}

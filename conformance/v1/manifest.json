@@ -1,0 +1,249 @@
+{
+  "version": 1,
+  "description": "RNP cross-binding OpenPGP conformance corpus, version 1",
+  "plaintext": "data/plaintext.txt",
+  "operations": [
+    {
+      "id": "parse_certificate",
+      "description": "Import an OpenPGP certificate and report its primary fingerprint, version, algorithm, user ID and subkey algorithms."
+    },
+    {
+      "id": "verify_detached",
+      "description": "Verify a detached signature over data with a certificate and report validity and signer fingerprint."
+    },
+    {
+      "id": "sign_detached_roundtrip",
+      "description": "Import a secret key, create a detached signature over data, and verify it with the matching certificate."
+    },
+    {
+      "id": "encrypt_decrypt_roundtrip",
+      "description": "Encrypt data to a certificate, decrypt it with the matching secret key, and recover the original bytes."
+    },
+    {
+      "id": "decrypt",
+      "description": "Decrypt a pre-generated ciphertext with a secret key and recover the expected plaintext."
+    },
+    {
+      "id": "verify_receipt",
+      "description": "Verify the detached signature of a canonical operation receipt and check its schema fields."
+    },
+    {
+      "id": "policy_override",
+      "description": "Add a security-profile override rule, verify a previously rejected signature succeeds, and report the rule was honored."
+    }
+  ],
+  "cases": [
+    {
+      "id": "parse_certificate.rsa_v4",
+      "operation": "parse_certificate",
+      "certificate": "keys/rsa-v4.cert.asc",
+      "expect": {
+        "fingerprint": "EB97D62372D98BFEA88A94468C2E77B60ED6C9CB",
+        "version": 4,
+        "algorithm": "RSA",
+        "userid": "Conformance rsa-v4 <rsa-v4@conformance.rnp>",
+        "subkey_algorithms": ["RSA"]
+      }
+    },
+    {
+      "id": "parse_certificate.classical_v6",
+      "operation": "parse_certificate",
+      "capabilities": ["crypto-refresh"],
+      "certificate": "keys/classical-v6.cert.asc",
+      "expect": {
+        "fingerprint": "00031343C83F8C4D7A2C1E987AC3717A64E5A5049DA783C1CDAF9DB458F0418F",
+        "version": 6,
+        "algorithm": "ED448",
+        "userid": "Conformance classical-v6 <classical-v6@conformance.rnp>",
+        "subkey_algorithms": ["X448"]
+      }
+    },
+    {
+      "id": "parse_certificate.pqc_v6",
+      "operation": "parse_certificate",
+      "capabilities": ["crypto-refresh", "pqc"],
+      "certificate": "keys/pqc-v6.cert.asc",
+      "expect": {
+        "fingerprint": "4F705D32AE76355D0A51750949BBF149082EED155AF849A2A1866F8ABFFF245C",
+        "version": 6,
+        "algorithm": "ML-DSA-65+ED25519",
+        "userid": "Conformance pqc-v6 <pqc-v6@conformance.rnp>",
+        "subkey_algorithms": ["ML-KEM-768+X25519"]
+      }
+    },
+    {
+      "id": "error.invalid_certificate",
+      "operation": "parse_certificate",
+      "certificate": "keys/invalid-cert.asc",
+      "expect_error": true
+    },
+    {
+      "id": "verify_detached.rsa_v4",
+      "operation": "verify_detached",
+      "data": "data/plaintext.txt",
+      "signature": "sigs/rsa-v4.sig",
+      "certificate": "keys/rsa-v4.cert.asc",
+      "expect": {
+        "valid": true,
+        "signer_fingerprint": "EB97D62372D98BFEA88A94468C2E77B60ED6C9CB"
+      }
+    },
+    {
+      "id": "verify_detached.classical_v6",
+      "operation": "verify_detached",
+      "capabilities": ["crypto-refresh"],
+      "data": "data/plaintext.txt",
+      "signature": "sigs/classical-v6.sig",
+      "certificate": "keys/classical-v6.cert.asc",
+      "expect": {
+        "valid": true,
+        "signer_fingerprint": "00031343C83F8C4D7A2C1E987AC3717A64E5A5049DA783C1CDAF9DB458F0418F"
+      }
+    },
+    {
+      "id": "verify_detached.pqc_v6",
+      "operation": "verify_detached",
+      "capabilities": ["crypto-refresh", "pqc"],
+      "data": "data/plaintext.txt",
+      "signature": "sigs/pqc-v6.sig",
+      "certificate": "keys/pqc-v6.cert.asc",
+      "expect": {
+        "valid": true,
+        "signer_fingerprint": "4F705D32AE76355D0A51750949BBF149082EED155AF849A2A1866F8ABFFF245C"
+      }
+    },
+    {
+      "id": "verify_detached.tampered_signature",
+      "operation": "verify_detached",
+      "data": "data/plaintext.txt",
+      "signature": "sigs/rsa-v4-tampered.sig",
+      "certificate": "keys/rsa-v4.cert.asc",
+      "expect": { "valid": false }
+    },
+    {
+      "id": "verify_detached.sha1_rejected_by_default",
+      "operation": "verify_detached",
+      "data": "data/plaintext.txt",
+      "signature": "sigs/rsa-v4-sha1.sig",
+      "certificate": "keys/rsa-v4.cert.asc",
+      "expect": { "valid": false }
+    },
+    {
+      "id": "verify_detached.sha1_allowed_by_override",
+      "operation": "policy_override",
+      "capabilities": ["security-rules"],
+      "data": "data/plaintext.txt",
+      "signature": "sigs/rsa-v4-sha1.sig",
+      "certificate": "keys/rsa-v4.cert.asc",
+      "rule": {
+        "type": "hash algorithm",
+        "name": "SHA1",
+        "level": "default",
+        "override": true
+      },
+      "expect": {
+        "valid": true,
+        "signer_fingerprint": "EB97D62372D98BFEA88A94468C2E77B60ED6C9CB"
+      }
+    },
+    {
+      "id": "verify_receipt.sign_detached",
+      "operation": "verify_receipt",
+      "receipt": "receipts/receipt.json",
+      "signature": "receipts/receipt.json.sig",
+      "certificate": "keys/rsa-v4.cert.asc",
+      "expect": {
+        "valid": true,
+        "signer_fingerprint": "EB97D62372D98BFEA88A94468C2E77B60ED6C9CB",
+        "contains": [
+          "\"schema\":\"rnp-operation-receipt\"",
+          "\"schema_version\":1",
+          "\"operation\":\"sign\"",
+          "\"status\":\"success\"",
+          "\"input_sha256\":\"33aed87d4ec41043497b26abdce35be152dc0ced40a3b4a9adfeeb5020f1fa4f\""
+        ]
+      }
+    },
+    {
+      "id": "sign_detached_roundtrip.rsa_v4",
+      "operation": "sign_detached_roundtrip",
+      "secret_key": "keys/rsa-v4.tsk.asc",
+      "certificate": "keys/rsa-v4.cert.asc",
+      "data": "data/plaintext.txt",
+      "expect": {
+        "signer_fingerprint": "EB97D62372D98BFEA88A94468C2E77B60ED6C9CB"
+      }
+    },
+    {
+      "id": "sign_detached_roundtrip.classical_v6",
+      "operation": "sign_detached_roundtrip",
+      "capabilities": ["crypto-refresh"],
+      "secret_key": "keys/classical-v6.tsk.asc",
+      "certificate": "keys/classical-v6.cert.asc",
+      "data": "data/plaintext.txt",
+      "expect": {
+        "signer_fingerprint": "00031343C83F8C4D7A2C1E987AC3717A64E5A5049DA783C1CDAF9DB458F0418F"
+      }
+    },
+    {
+      "id": "sign_detached_roundtrip.pqc_v6",
+      "operation": "sign_detached_roundtrip",
+      "capabilities": ["crypto-refresh", "pqc"],
+      "secret_key": "keys/pqc-v6.tsk.asc",
+      "certificate": "keys/pqc-v6.cert.asc",
+      "data": "data/plaintext.txt",
+      "expect": {
+        "signer_fingerprint": "4F705D32AE76355D0A51750949BBF149082EED155AF849A2A1866F8ABFFF245C"
+      }
+    },
+    {
+      "id": "encrypt_decrypt_roundtrip.classical_v6",
+      "operation": "encrypt_decrypt_roundtrip",
+      "capabilities": ["crypto-refresh", "aead"],
+      "secret_key": "keys/classical-v6.tsk.asc",
+      "certificate": "keys/classical-v6.cert.asc",
+      "data": "data/plaintext.txt",
+      "expect": { "plaintext": "data/plaintext.txt" }
+    },
+    {
+      "id": "encrypt_decrypt_roundtrip.pqc_v6",
+      "operation": "encrypt_decrypt_roundtrip",
+      "capabilities": ["crypto-refresh", "pqc"],
+      "secret_key": "keys/pqc-v6.tsk.asc",
+      "certificate": "keys/pqc-v6.cert.asc",
+      "data": "data/plaintext.txt",
+      "expect": { "plaintext": "data/plaintext.txt" }
+    },
+    {
+      "id": "decrypt.rsa_v4_cfb",
+      "operation": "decrypt",
+      "secret_key": "keys/rsa-v4.tsk.asc",
+      "ciphertext": "ciphertexts/rsa-v4-cfb.pgp",
+      "expect": { "plaintext": "data/plaintext.txt" }
+    },
+    {
+      "id": "decrypt.classical_v6_aead",
+      "operation": "decrypt",
+      "capabilities": ["crypto-refresh", "aead"],
+      "secret_key": "keys/classical-v6.tsk.asc",
+      "ciphertext": "ciphertexts/classical-v6-aead.pgp",
+      "expect": { "plaintext": "data/plaintext.txt" }
+    },
+    {
+      "id": "decrypt.pqc_v6_aead",
+      "operation": "decrypt",
+      "capabilities": ["crypto-refresh", "pqc"],
+      "secret_key": "keys/pqc-v6.tsk.asc",
+      "ciphertext": "ciphertexts/pqc-v6-aead.pgp",
+      "expect": { "plaintext": "data/plaintext.txt" }
+    },
+    {
+      "id": "error.tampered_ciphertext",
+      "operation": "decrypt",
+      "capabilities": ["crypto-refresh", "pqc"],
+      "secret_key": "keys/pqc-v6.tsk.asc",
+      "ciphertext": "ciphertexts/pqc-v6-aead-tampered.pgp",
+      "expect_error": true
+    }
+  ]
+}

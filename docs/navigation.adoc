@@ -14,6 +14,7 @@ items:
 - { title: "Consuming librnp", path: packaging/ }
 - { title: "Keyring cache", path: keyring-cache/ }
 - { title: Benchmarks, path: benchmarks/ }
+- { title: "Cross-binding conformance", path: cross-binding-conformance/ }
 - title: Developing RNP
   path: develop/
   items:
