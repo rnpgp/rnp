@@ -76,9 +76,13 @@ EOF
 }
 
 # Core RNP and vendored/submodule components present in both source and prebuilt tarballs.
+# Googletest is test-only and is not bundled in any release artifact, so it is
+# intentionally not part of the release SBOM component set.
 write_manifest "rnp" "${RNP_VERSION}" "BSD-2-Clause" "https://github.com/rnpgp/rnp"
 write_manifest "sexpp" "${SEXPP_VERSION}" "MIT" "https://github.com/rnpgp/sexpp"
 write_manifest "nlohmann-json" "${NLOHMANN_JSON_VERSION}" "MIT" "https://github.com/nlohmann/json"
+# Bundled SHA-1 collision detection (src/lib/crypto/sha1cd); first-party RNP code.
+write_manifest "sha1cd" "${RNP_VERSION}" "BSD-2-Clause" "https://github.com/rnpgp/rnp"
 
 # Prebuilt tarballs additionally bundle static archives for zlib, bzip2, and the crypto backend.
 if [[ "$MODE" == "prebuilt" ]]; then

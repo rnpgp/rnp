@@ -22,6 +22,10 @@
 # Output:
 #   $RNP_ARTIFACT_DIR/rnp-<version>-<target>-<backend>.tar.gz
 #   $RNP_ARTIFACT_DIR/rnp-<version>-<target>-<backend>.sha256
+#   $RNP_ARTIFACT_DIR/rnp-<version>-<target>-<backend>-cbom.json
+#   $RNP_ARTIFACT_DIR/rnp-<version>-<target>-<backend>-cbom.json.sha256
+#   $RNP_ARTIFACT_DIR/rnp-<version>-<target>-<backend>-algorithm-capability-matrix.md
+#   $RNP_ARTIFACT_DIR/rnp-<version>-<target>-<backend>-algorithm-capability-matrix.md.sha256
 #   $RNP_ARTIFACT_DIR/rnp-<version>-<target>-<backend>.tar.gz.asc      (classical
 #   $RNP_ARTIFACT_DIR/rnp-<version>-<target>-<backend>.tar.gz.pq.asc  signatures, see lib/sign.sh)
 #
@@ -350,6 +354,9 @@ build_rnp() {
 package() {
     echo "=== packaging ==="
     local tarball_name="rnp-$VERSION-$TARGET-$BACKEND"
+    local cbom_name="$tarball_name-cbom.json"
+    local matrix_name="$tarball_name-algorithm-capability-matrix.md"
+    local rnp_bin="$WORK/rnp-build/src/rnp/rnp"
     local staging="$WORK/$tarball_name"
     rm -rf "$staging"
     mkdir -p "$staging/include" "$staging/lib"
@@ -456,6 +463,15 @@ EOF
 
     sign_file "$staging/MANIFEST.txt"
 
+    # Generate the per-artifact CBOM and capability matrix from the built
+    # binary, validate them, and attach them beside the tarball.
+    python3 "${RNP_SRC}/tools/generate-cbom.py" \
+        --rnp "$rnp_bin" --output "$RNP_ARTIFACT_DIR/$cbom_name"
+    python3 "${RNP_SRC}/tools/generate-capability-matrix.py" \
+        --rnp "$rnp_bin" --output "$RNP_ARTIFACT_DIR/$matrix_name"
+    python3 "${RNP_SRC}/tools/validate_release_metadata.py" \
+        "$RNP_ARTIFACT_DIR/$cbom_name" --matrix "$RNP_ARTIFACT_DIR/$matrix_name"
+
     # Tarball. Use gzip for max portability (zstd/xz are smaller but
     # require newer tooling on the consumer side).
     #
@@ -476,14 +492,18 @@ EOF
     # expect. SHA256_CMD is detected once at the top of the script
     # (TODO 05).
     (cd "$RNP_ARTIFACT_DIR" && "${SHA256_CMD[@]}" "$tarball_name.tar.gz" > "$tarball_name.sha256")
+    (cd "$RNP_ARTIFACT_DIR" && "${SHA256_CMD[@]}" "$cbom_name" > "$cbom_name.sha256")
+    (cd "$RNP_ARTIFACT_DIR" && "${SHA256_CMD[@]}" "$matrix_name" > "$matrix_name.sha256")
 
     sign_file "$RNP_ARTIFACT_DIR/$tarball_name.tar.gz"
+    sign_file "$RNP_ARTIFACT_DIR/$cbom_name"
+    sign_file "$RNP_ARTIFACT_DIR/$matrix_name"
     # The throwaway keyring with the release key is not needed beyond this.
     pgp_sign_done
 
     echo
     echo "=== Built: $RNP_ARTIFACT_DIR/$tarball_name.tar.gz ==="
-    ls -la "$RNP_ARTIFACT_DIR/$tarball_name.tar.gz"*
+    ls -la "$RNP_ARTIFACT_DIR/$tarball_name"*
 }
 
 case "$MODE" in

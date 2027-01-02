@@ -15,7 +15,7 @@ tools/ and checks:
                    the AEAD "None" marker) become cryptographic-asset
                    components in the CBOM, with the registry's quantum level
                    and OpenPGP code points;
-5. schema        - the CBOM validates against the official CycloneDX 1.6
+5. schema        - the CBOM validates against the official CycloneDX 1.7
                    schema (fetched from the CycloneDX specification repo at
                    test time and cached; skipped with a notice when offline,
                    or when the jsonschema module is absent - the structural
@@ -33,8 +33,8 @@ import sys
 import tempfile
 import urllib.request
 
-SCHEMA_BASE = "https://raw.githubusercontent.com/CycloneDX/specification/1.6/schema"
-SCHEMA_FILES = ["bom-1.6.schema.json", "spdx.schema.json", "jsf-0.82.schema.json"]
+SCHEMA_BASE = "https://raw.githubusercontent.com/CycloneDX/specification/1.7/schema"
+SCHEMA_FILES = ["bom-1.7.schema.json", "spdx.schema.json", "jsf-0.82.schema.json"]
 
 TOOLS = ""
 FAILURES = []
@@ -64,9 +64,9 @@ def read_file(path):
 
 
 def fetch_schemas(cache_dir):
-    """Fetch the CycloneDX 1.6 schema set into the cache; return the bom
+    """Fetch the CycloneDX 1.7 schema set into the cache; return the bom
     schema path or None when offline with an empty cache."""
-    bom_path = os.path.join(cache_dir, "bom-1.6.schema.json")
+    bom_path = os.path.join(cache_dir, "bom-1.7.schema.json")
     if os.path.exists(bom_path):
         return bom_path
     try:
@@ -86,7 +86,7 @@ def fetch_schemas(cache_dir):
 
 
 def schema_validate(bom_path, cache_dir, cbom_text):
-    """Validate the CBOM against the CycloneDX 1.6 schema. Returns True when
+    """Validate the CBOM against the CycloneDX 1.7 schema. Returns True when
     validated (or skipped with a notice), False on validation errors."""
     import importlib.util
 
@@ -120,7 +120,7 @@ def schema_validate(bom_path, cache_dir, cbom_text):
     errors = sorted(validator.iter_errors(json.loads(cbom_text)), key=lambda e: e.path)
     for error in errors:
         print("schema error at %s: %s" % (list(error.path), error.message))
-    check(not errors, "CBOM validates against the CycloneDX 1.6 schema")
+    check(not errors, "CBOM validates against the CycloneDX 1.7 schema")
     return not errors
 
 
@@ -329,8 +329,22 @@ def main():
             "the librnp component provides every cryptographic asset",
         )
         check(
-            cbom["bomFormat"] == "CycloneDX" and cbom["specVersion"] == "1.6",
-            "CBOM declares CycloneDX 1.6",
+            cbom["bomFormat"] == "CycloneDX" and cbom["specVersion"] == "1.7",
+            "CBOM declares CycloneDX 1.7",
+        )
+
+        # --- 5b. release metadata validator ---------------------------------
+        validator = os.path.join(TOOLS, "validate_release_metadata.py")
+        validator_cmd = [sys.executable, validator, cbom_path, "--matrix", m_report]
+        if args.schema_cache:
+            validator_cmd += ["--schema-cache", args.schema_cache]
+        proc = subprocess.run(validator_cmd, capture_output=True, text=True)
+        if proc.returncode != 0:
+            print(proc.stdout)
+            print(proc.stderr)
+        check(
+            proc.returncode == 0,
+            "release metadata validator accepts the generated CBOM and matrix",
         )
 
         # --- 6. schema validation -------------------------------------------

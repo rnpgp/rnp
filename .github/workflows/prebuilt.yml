@@ -492,6 +492,8 @@ jobs:
           name: prebuilt-${{ matrix.target.triple }}-${{ matrix.backend }}
           path: |
             ${{ env.RNP_ARTIFACT_DIR }}/rnp-*.tar.gz
+            ${{ env.RNP_ARTIFACT_DIR }}/rnp-*-cbom.json
+            ${{ env.RNP_ARTIFACT_DIR }}/rnp-*-algorithm-capability-matrix.md
             ${{ env.RNP_ARTIFACT_DIR }}/rnp-*.sha256
             ${{ env.RNP_ARTIFACT_DIR }}/rnp-*.asc
             ${{ env.RNP_ARTIFACT_DIR }}/rnp-*.pq.asc
@@ -513,6 +515,8 @@ jobs:
           tag_name: ${{ env.RELEASE_TAG }}
           files: |
             ${{ env.RNP_ARTIFACT_DIR }}/rnp-*.tar.gz
+            ${{ env.RNP_ARTIFACT_DIR }}/rnp-*-cbom.json
+            ${{ env.RNP_ARTIFACT_DIR }}/rnp-*-algorithm-capability-matrix.md
             ${{ env.RNP_ARTIFACT_DIR }}/rnp-*.sha256
             ${{ env.RNP_ARTIFACT_DIR }}/rnp-*.asc
             ${{ env.RNP_ARTIFACT_DIR }}/rnp-*.pq.asc
@@ -537,6 +541,8 @@ jobs:
           artifact_dir="$GITHUB_WORKSPACE/work/artifacts"
           files=(
             "$artifact_dir"/rnp-*.tar.gz
+            "$artifact_dir"/rnp-*-cbom.json
+            "$artifact_dir"/rnp-*-algorithm-capability-matrix.md
             "$artifact_dir"/rnp-*.sha256
             "$artifact_dir"/rnp-*.asc
             "$artifact_dir"/rnp-*.pq.asc

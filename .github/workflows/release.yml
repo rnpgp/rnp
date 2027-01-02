@@ -101,11 +101,15 @@ jobs:
             echo "Release ${RELEASE_TAG} already exists; refreshing the source tarball assets."
             gh release upload "${RELEASE_TAG}" \
               artifacts/rnp-*.tar.gz artifacts/rnp-*.sha256 \
+              artifacts/rnp-*-source-cbom.json \
+              artifacts/rnp-*-algorithm-capability-matrix.md \
               --repo "${GITHUB_REPOSITORY}" \
               --clobber
           else
             gh release create "${RELEASE_TAG}" \
               artifacts/rnp-*.tar.gz artifacts/rnp-*.sha256 \
+              artifacts/rnp-*-source-cbom.json \
+              artifacts/rnp-*-algorithm-capability-matrix.md \
               --title "${RELEASE_TAG}" \
               --notes-file release-notes.md \
               ${prerelease_args[@]+"${prerelease_args[@]}"}

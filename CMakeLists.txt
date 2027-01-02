@@ -518,11 +518,11 @@ if(BUILD_SHARED_LIBS)
 endif()
 
 # Capability-matrix and CBOM generators (issues #2645 / #2646).
-# Opt-in developer/release targets: nothing depends on them, so a default
-# build (and CI) never runs them. `capability-matrix` regenerates the
-# in-tree docs/algorithm-capability-matrix.md from the algorithm registry;
-# `cbom` writes rnp-<version>-<backend>-cbom.json into the build directory.
-# Both consume the `rnp --capabilities` report of this build tree.
+# Developer targets: `capability-matrix` regenerates the in-tree
+# docs/algorithm-capability-matrix.md from the algorithm registry; `cbom`
+# writes rnp-<version>-<backend>-cbom.json into the build directory. Both
+# consume the `rnp --capabilities` report of this build tree. Release build
+# scripts invoke the generators directly and validate the attached files.
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_EXECUTABLE AND TARGET rnp)
   add_custom_target(capability-matrix

@@ -682,6 +682,11 @@ TEST_F(rnp_tests, test_security_fips_s2k_skesk)
 #if !defined(ENABLE_CRYPTO_REFRESH)
     GTEST_SKIP() << "Argon2 SKESK requires ENABLE_CRYPTO_REFRESH";
 #else
+    /* The A.12.1 sample uses Argon2 with m = 2^21 (2 GiB), which does not fit
+     * into a 32-bit address space. */
+    if (sizeof(size_t) == 4) {
+        GTEST_SKIP();
+    }
     /* RFC 9580 A.12.1: Argon2 SKESK protected with the password "password".
      * The FIPS profile refuses the Argon2 S2K on decryption; an explicit
      * override rule re-enables it. */
