@@ -6123,6 +6123,75 @@ RNP_API rnp_result_t rnp_op_verify_signature_get_times(rnp_op_verify_signature_t
                                                        uint32_t *                create,
                                                        uint32_t *                expires);
 
+/** Maximum number of signature inputs accepted by rnp_verify_detached_batch(). */
+#define RNP_VERIFY_BATCH_MAX 1024U
+
+/**
+ * @brief Callback invoked once for each detached signature input passed to
+ *        rnp_verify_detached_batch().
+ *
+ * The callback is invoked synchronously on the calling thread in input order,
+ * after the individual verification operation has been destroyed. The
+ * result_json pointer is valid only during the callback and must not be
+ * freed by the caller.
+ *
+ * @param index zero-based index of the signature input.
+ * @param status overall result for this input: RNP_SUCCESS only when every
+ *        signature contained in the input verified; otherwise the first
+ *        non-success per-signature status (for example
+ *        RNP_ERROR_SIGNATURE_EXPIRED, RNP_ERROR_SIGNATURE_INVALID,
+ *        RNP_ERROR_KEY_NOT_FOUND or RNP_ERROR_SIGNATURE_UNKNOWN), or the
+ *        operation error (for example RNP_ERROR_BAD_FORMAT for a malformed
+ *        signature input with no parsable signature).
+ * @param result_json NUL-terminated JSON object with fields "index", "status",
+ *        "result", "valid", optional "error", and "signatures": each with
+ *        "status", "result", "hash", "key_type", "version", "creation",
+ *        "expiration", "signer" and "errors".
+ * @param userdata opaque caller pointer passed to rnp_verify_detached_batch().
+ */
+typedef void (*rnp_verify_batch_callback)(size_t       index,
+                                          rnp_result_t status,
+                                          const char * result_json,
+                                          void *       userdata);
+
+/**
+ * @brief Verify a batch of detached signatures over the same data buffer.
+ *
+ * Each signature input is verified independently with a fresh operation using
+ * the supplied FFI context; a failure in one input (including a malformed
+ * signature) does not stop verification of the remaining inputs.
+ * Verification is performed sequentially on the calling thread. Applications
+ * that want parallel verification should run concurrent calls with one
+ * rnp_ffi_t per thread, following the thread-safety contract documented with
+ * rnp_ffi_create().
+ *
+ * The data and signature buffers are borrowed for the duration of this call.
+ * The callback is invoked once per input before this function returns.
+ *
+ * @param ffi initialized FFI context.
+ * @param data signed data buffer; may be NULL only when data_len is 0.
+ * @param data_len length of the signed data in bytes.
+ * @param signatures array of signature_count detached signature buffers
+ *        (binary or armored).
+ * @param signature_lens array of signature_count signature lengths in bytes.
+ * @param signature_count number of signature inputs; must be greater than 0
+ *        and at most RNP_VERIFY_BATCH_MAX.
+ * @param callback callback invoked once per input; must not be NULL.
+ * @param userdata opaque pointer passed to the callback.
+ * @return RNP_SUCCESS when the batch completed and the callback was invoked
+ *         for every input (individual signature failures are reported through
+ *         the callback), or RNP_ERROR_NULL_POINTER, RNP_ERROR_BAD_PARAMETERS or
+ *         another error if the batch could not be run.
+ */
+RNP_API rnp_result_t rnp_verify_detached_batch(rnp_ffi_t                 ffi,
+                                               const uint8_t *           data,
+                                               size_t                    data_len,
+                                               const uint8_t *           signatures[],
+                                               const size_t              signature_lens[],
+                                               size_t                    signature_count,
+                                               rnp_verify_batch_callback callback,
+                                               void *                    userdata);
+
 /**
  * @brief Free buffer allocated by a function in this header.
  *

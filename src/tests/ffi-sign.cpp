@@ -26,11 +26,13 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <algorithm>
 #include <memory>
 #include <set>
 #include <string>
 #include <vector>
+#include <nlohmann/json.hpp>
 #include <rnp/rnp.h>
 #include "rnp_tests.h"
 #include "support.h"
@@ -1448,5 +1450,212 @@ TEST_F(rnp_tests, test_ffi_timestamp_signature)
 
     assert_rnp_success(rnp_key_handle_destroy(signer));
     assert_rnp_success(rnp_key_handle_destroy(tskey));
+    assert_rnp_success(rnp_ffi_destroy(ffi));
+}
+
+struct batch_result {
+    size_t       index;
+    rnp_result_t status;
+    std::string  json;
+};
+
+static void
+batch_verify_collect(size_t index, rnp_result_t status, const char *json, void *userdata)
+{
+    auto *results = static_cast<std::vector<batch_result> *>(userdata);
+    results->push_back({index, status, json ? json : ""});
+}
+
+static std::vector<uint8_t>
+sign_detached_with_expiry(rnp_ffi_t          ffi,
+                          rnp_key_handle_t   key,
+                          const std::string &msg,
+                          uint32_t           expiry)
+{
+    rnp_input_t   input = NULL;
+    rnp_output_t  output = NULL;
+    rnp_op_sign_t op = NULL;
+    EXPECT_EQ(rnp_input_from_memory(&input, (const uint8_t *) msg.data(), msg.size(), false),
+              RNP_SUCCESS);
+    EXPECT_EQ(rnp_output_to_memory(&output, 0), RNP_SUCCESS);
+    EXPECT_EQ(rnp_op_sign_detached_create(&op, ffi, input, output), RNP_SUCCESS);
+    EXPECT_EQ(rnp_op_sign_set_hash(op, "SHA256"), RNP_SUCCESS);
+    EXPECT_EQ(rnp_op_sign_set_expiration_time(op, expiry), RNP_SUCCESS);
+    EXPECT_EQ(rnp_op_sign_add_signature(op, key, NULL), RNP_SUCCESS);
+    EXPECT_EQ(rnp_op_sign_execute(op), RNP_SUCCESS);
+    uint8_t *buf = NULL;
+    size_t   len = 0;
+    EXPECT_EQ(rnp_output_memory_get_buf(output, &buf, &len, false), RNP_SUCCESS);
+    std::vector<uint8_t> result;
+    if (buf && len) {
+        result.assign(buf, buf + len);
+    }
+    EXPECT_EQ(rnp_op_sign_destroy(op), RNP_SUCCESS);
+    EXPECT_EQ(rnp_input_destroy(input), RNP_SUCCESS);
+    EXPECT_EQ(rnp_output_destroy(output), RNP_SUCCESS);
+    return result;
+}
+
+TEST_F(rnp_tests, test_ffi_verify_detached_batch)
+{
+    rnp_ffi_t         ffi = NULL;
+    rnp_op_generate_t gen = NULL;
+    assert_rnp_success(rnp_ffi_create(&ffi, "GPG", "GPG"));
+    assert_rnp_success(rnp_op_generate_create(&gen, ffi, "ECDSA"));
+    assert_rnp_success(rnp_op_generate_set_curve(gen, "NIST P-256"));
+    assert_rnp_success(rnp_op_generate_set_userid(gen, "batch signer <batch@rnp>"));
+    assert_rnp_success(rnp_op_generate_execute(gen));
+    rnp_key_handle_t key = NULL;
+    assert_rnp_success(rnp_op_generate_get_key(gen, &key));
+    rnp_op_generate_destroy(gen);
+    assert_non_null(key);
+
+    char *fprint = NULL;
+    assert_rnp_success(rnp_key_get_fprint(key, &fprint));
+    const std::string expected_fp(fprint);
+    rnp_buffer_destroy(fprint);
+
+    const std::string    msg = "batch detached verification data";
+    std::vector<uint8_t> valid;
+    assert_rnp_success(sign_detached_result(ffi, key, "SHA256", msg, &valid));
+    assert_false(valid.empty());
+    std::vector<uint8_t> wrong_data;
+    assert_rnp_success(
+      sign_detached_result(ffi, key, "SHA256", "a different message", &wrong_data));
+    assert_false(wrong_data.empty());
+    auto expired = sign_detached_with_expiry(ffi, key, msg, 1);
+    assert_false(expired.empty());
+    static const uint8_t malformed[] = {0xc2, 0x06, 0x04, 0x00, 0x01, 0x08, 0x00, 0x0f};
+
+    /* parameter validation */
+    const uint8_t *sigs[] = {valid.data(), malformed, wrong_data.data(), expired.data()};
+    const size_t lens[] = {valid.size(), sizeof(malformed), wrong_data.size(), expired.size()};
+    std::vector<batch_result> results;
+    assert_int_equal(rnp_verify_detached_batch(NULL,
+                                               (const uint8_t *) msg.data(),
+                                               msg.size(),
+                                               sigs,
+                                               lens,
+                                               4,
+                                               batch_verify_collect,
+                                               &results),
+                     RNP_ERROR_NULL_POINTER);
+    assert_int_equal(rnp_verify_detached_batch(ffi,
+                                               (const uint8_t *) msg.data(),
+                                               msg.size(),
+                                               NULL,
+                                               lens,
+                                               4,
+                                               batch_verify_collect,
+                                               &results),
+                     RNP_ERROR_NULL_POINTER);
+    assert_int_equal(rnp_verify_detached_batch(ffi,
+                                               (const uint8_t *) msg.data(),
+                                               msg.size(),
+                                               sigs,
+                                               NULL,
+                                               4,
+                                               batch_verify_collect,
+                                               &results),
+                     RNP_ERROR_NULL_POINTER);
+    assert_int_equal(
+      rnp_verify_detached_batch(
+        ffi, (const uint8_t *) msg.data(), msg.size(), sigs, lens, 4, NULL, &results),
+      RNP_ERROR_NULL_POINTER);
+    assert_int_equal(rnp_verify_detached_batch(
+                       ffi, NULL, msg.size(), sigs, lens, 4, batch_verify_collect, &results),
+                     RNP_ERROR_NULL_POINTER);
+    assert_int_equal(rnp_verify_detached_batch(ffi,
+                                               (const uint8_t *) msg.data(),
+                                               msg.size(),
+                                               sigs,
+                                               lens,
+                                               0,
+                                               batch_verify_collect,
+                                               &results),
+                     RNP_ERROR_BAD_PARAMETERS);
+    assert_int_equal(rnp_verify_detached_batch(ffi,
+                                               (const uint8_t *) msg.data(),
+                                               msg.size(),
+                                               sigs,
+                                               lens,
+                                               RNP_VERIFY_BATCH_MAX + 1,
+                                               batch_verify_collect,
+                                               &results),
+                     RNP_ERROR_BAD_PARAMETERS);
+    const uint8_t *null_sig[] = {NULL};
+    const size_t   one_len[] = {1};
+    assert_int_equal(rnp_verify_detached_batch(ffi,
+                                               (const uint8_t *) msg.data(),
+                                               msg.size(),
+                                               null_sig,
+                                               one_len,
+                                               1,
+                                               batch_verify_collect,
+                                               &results),
+                     RNP_ERROR_NULL_POINTER);
+    assert_true(results.empty());
+
+    /* Verify with all signatures expired by a future FFI timestamp. */
+    const uint64_t future = (uint64_t) time(NULL) + 3600;
+    assert_rnp_success(rnp_set_timestamp(ffi, future));
+    assert_rnp_success(rnp_verify_detached_batch(ffi,
+                                                 (const uint8_t *) msg.data(),
+                                                 msg.size(),
+                                                 sigs,
+                                                 lens,
+                                                 4,
+                                                 batch_verify_collect,
+                                                 &results));
+    assert_rnp_success(rnp_set_timestamp(ffi, 0));
+
+    assert_int_equal(results.size(), 4);
+    for (size_t i = 0; i < results.size(); i++) {
+        assert_int_equal(results[i].index, i);
+    }
+    assert_int_equal(results[0].status, RNP_SUCCESS);
+    assert_int_equal(results[1].status, RNP_ERROR_BAD_FORMAT);
+    assert_int_equal(results[2].status, RNP_ERROR_SIGNATURE_INVALID);
+    assert_int_equal(results[3].status, RNP_ERROR_SIGNATURE_EXPIRED);
+
+    auto j0 = nlohmann::json::parse(results[0].json);
+    assert_string_equal(j0["status"].get<std::string>().c_str(), "Success");
+    assert_true(j0["valid"].get<bool>());
+    assert_true(j0.find("error") == j0.end());
+    assert_int_equal(j0["signatures"].size(), 1);
+    assert_string_equal(j0["signatures"][0]["hash"].get<std::string>().c_str(), "SHA256");
+    assert_string_equal(
+      j0["signatures"][0]["signer"]["fingerprint"].get<std::string>().c_str(),
+      expected_fp.c_str());
+    assert_false(j0["signatures"][0]["signer"]["keyid"].get<std::string>().empty());
+    assert_false(j0["signatures"][0]["signer"]["algorithm"].get<std::string>().empty());
+    assert_true(j0["signatures"][0]["errors"].empty());
+
+    auto j1 = nlohmann::json::parse(results[1].json);
+    assert_string_equal(j1["status"].get<std::string>().c_str(), "Bad format");
+    assert_false(j1["valid"].get<bool>());
+    assert_true(j1.find("error") != j1.end());
+    assert_int_equal(j1["signatures"].size(), 1);
+    assert_string_equal(j1["signatures"][0]["status"].get<std::string>().c_str(),
+                        "Unknown signature");
+    assert_false(j1["signatures"][0]["errors"].empty());
+
+    auto j2 = nlohmann::json::parse(results[2].json);
+    assert_string_equal(j2["status"].get<std::string>().c_str(), "Invalid signature");
+    assert_false(j2["valid"].get<bool>());
+    assert_int_equal(j2["signatures"].size(), 1);
+    assert_string_equal(j2["signatures"][0]["status"].get<std::string>().c_str(),
+                        "Invalid signature");
+    assert_false(j2["signatures"][0]["errors"].empty());
+
+    auto j3 = nlohmann::json::parse(results[3].json);
+    assert_string_equal(j3["status"].get<std::string>().c_str(), "Expired signature");
+    assert_false(j3["valid"].get<bool>());
+    assert_int_equal(j3["signatures"].size(), 1);
+    assert_string_equal(j3["signatures"][0]["status"].get<std::string>().c_str(),
+                        "Expired signature");
+    assert_false(j3["signatures"][0]["errors"].empty());
+
+    assert_rnp_success(rnp_key_handle_destroy(key));
     assert_rnp_success(rnp_ffi_destroy(ffi));
 }

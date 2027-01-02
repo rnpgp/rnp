@@ -180,6 +180,50 @@ run all operations serially on the calling thread, values above the cap are clam
 an invalid value is ignored. `rnp_ffi_set_max_threads()` overrides the environment value
 for that context.
 
+== Batch detached verification
+
+Services that verify many detached signatures over the same payload can call
+`rnp_verify_detached_batch()`. Each signature input is verified independently
+with a fresh operation on the supplied `rnp_ffi_t`; invalid, expired,
+unknown-key or malformed inputs are reported for their own input and do not
+stop the rest of the batch. The batch accepts at most `RNP_VERIFY_BATCH_MAX`
+inputs, and the data and signature buffers are borrowed for the duration of
+the call.
+
+[source,c]
+----
+static void on_result(size_t index, rnp_result_t status,
+                      const char *json, void *userdata) {
+    printf("%zu: %s %s\n", index, rnp_result_to_string(status), json);
+}
+
+const uint8_t *sigs[] = {sig1, sig2, sig3};
+const size_t lens[] = {sig1_len, sig2_len, sig3_len};
+rnp_result_t ret = rnp_verify_detached_batch(ffi, data, data_len,
+                                             sigs, lens, 3,
+                                             on_result, ctx);
+----
+
+The callback is invoked synchronously on the calling thread, once per input in
+input order, before `rnp_verify_detached_batch()` returns. Its `status` is
+`RNP_SUCCESS` only when every signature inside that input is valid; otherwise
+it is the first non-success per-signature status (for example
+`RNP_ERROR_SIGNATURE_EXPIRED`, `RNP_ERROR_SIGNATURE_INVALID`,
+`RNP_ERROR_KEY_NOT_FOUND` or `RNP_ERROR_SIGNATURE_UNKNOWN`) or the operation
+error such as `RNP_ERROR_BAD_FORMAT` for an input with no parsable signature.
+
+The callback's `result_json` is a JSON object with the input `index`,
+`status`, numeric `result`, boolean `valid`, an optional `error` message, and
+a `signatures` array. Each signature entry carries its own `status`, `result`,
+`valid`, hash algorithm, key type, signature version, creation and expiration
+times, signer fingerprint/keyid/algorithm and an `errors` array of validation
+error codes and messages. The JSON string is valid only during the callback
+and must not be freed by the caller.
+
+The batch function does not create worker threads. To verify batches in
+parallel, call it concurrently from multiple threads with one `rnp_ffi_t` per
+thread, as described in <<_thread_safety>>.
+
 == Logging
 
 Library diagnostic messages go to `stderr` by default. An application can redirect them

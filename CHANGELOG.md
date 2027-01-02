@@ -4,6 +4,11 @@
 
 #### Added
 
+* Add `rnp_verify_detached_batch()` for bounded batch verification of detached
+  signatures over the same data, with per-input status and JSON details
+  (signer, hash, times, validation errors) delivered through a callback.
+  Individual invalid, expired, unknown-key or malformed inputs do not stop the
+  batch. (#2983)
 * Implement draft-17 `rnpsop encrypt` recipient handling: repeatable
   `--with-key=KEYS` encrypts to a secret key from each KEYS object (including
   Persistent Symmetric Keys unlocked with `--with-key-password`), each CERTS
