@@ -1112,8 +1112,16 @@ migrate_pqc(cli_rnp_t *rnp, const char *filter)
 static bool
 migrate_pqc(cli_rnp_t *rnp, const char *filter)
 {
-    (void) rnp;
-    (void) filter;
+    if (rnp->cfg().get_bool(CFG_KEYSTORE_DISABLED)) {
+        ERR_MSG("Cannot migrate keys when the keystore is disabled (--keyfile).");
+        return false;
+    }
+    std::vector<rnp_key_handle_t> keys;
+    if (!rnp->keys_matching(keys, filter ? filter : "", 0)) {
+        fprintf(stdout, "Key(s) not found.\n");
+        return false;
+    }
+    clear_key_handles(keys);
     ERR_MSG("Post-quantum migration is not supported by this build.");
     return false;
 }
