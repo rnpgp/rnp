@@ -4,6 +4,11 @@
 
 #### Added
 
+* Add an end-to-end post-quantum migration guide (`docs/pqc-migration.adoc`)
+  covering keyring audit, version 6 key generation, `rnpkeys --migrate-pqc`
+  cross-certification, policy enforcement, dual-key transition, operation
+  receipts, and legacy key retirement, with golden CLI checks for the
+  documented audit and policy commands. (#2989)
 * Implement draft-17 `rnpsop encrypt` recipient handling: repeatable
   `--with-key=KEYS` encrypts to a secret key from each KEYS object (including
   Persistent Symmetric Keys unlocked with `--with-key-password`), each CERTS

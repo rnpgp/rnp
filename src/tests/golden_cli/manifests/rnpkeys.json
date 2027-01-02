@@ -233,5 +233,15 @@
     "name": "list_keys_json_multiple_filters",
     "description": "JSON listing rejects multiple key filters",
     "argv": ["--homedir", "{HOME}", "--list-keys=json", "a", "b"]
+  },
+  {
+    "name": "audit_empty_homedir_json",
+    "description": "Auditing an empty keyring prints a clean JSON report and exits 0",
+    "argv": ["--homedir", "{HOME}", "--audit", "--json", "--current-time", "1751328000"]
+  },
+  {
+    "name": "migrate_pqc_dry_run_empty",
+    "description": "Post-quantum migration dry run on an empty keyring reports no matching keys",
+    "argv": ["--homedir", "{HOME}", "--migrate-pqc", "--dry-run", "--batch"]
   }
 ]

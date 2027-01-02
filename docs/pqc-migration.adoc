@@ -1,0 +1,512 @@
+= Post-quantum migration guide
+
+:toc:
+
+== Overview
+
+This guide walks an organization through moving OpenPGP keys and
+workflows from classical algorithms to post-quantum (PQ) algorithms with
+RNP. It covers the 2027--2031 planning window: inventory and audit,
+generating version 6 post-quantum keys, migrating existing version 4 and
+version 6 keys, enforcing policy during a dual-key transition, verifying
+operations with receipts, and retiring legacy keys.
+
+The workflow is incremental. A version 4 key can remain usable while a
+cross-certified version 6 successor is introduced, and messages can be
+signed and encrypted for both keys until every correspondent supports
+RFC 9980. No step requires replacing a working key immediately.
+
+The commands below use these placeholders:
+
+[cols="1,3",options="header"]
+|===
+| Placeholder | Meaning
+| `keyringdir` | Directory containing `pubring.gpg`/`secring.gpg` (or KBX/G10 files)
+| `OLD_KEY`, `NEW_KEY` | Key locator (user ID, key ID or fingerprint) of the legacy and successor keys
+| `PASSPHRASE_FILE` | File containing the key passphrase, read verbatim by `rnpsop`
+|===
+
+== Prerequisites
+
+=== Check build capabilities
+
+Confirm that the installed build includes post-quantum and crypto-refresh
+support and note which backend it uses:
+
+[source,console]
+----
+rnp --capabilities > capabilities.json
+----
+
+The JSON report lists every known algorithm with its backend availability,
+policy status and `nistQuantumSecurityLevel`. Look for the RFC 9980
+composites used by the default migration path:
+
+* `ML-DSA-65+ED25519` (version 6 signing primary, security category 3);
+* `ML-KEM-768+X25519` (version 6 encryption subkey, security category 3).
+
+Larger parameter sets such as `ML-DSA-87+Ed448` and `ML-KEM-1024+X448` are
+listed as well. `rnpsop list-profiles generate-key` shows the profiles
+available for key generation, including `rfc9980` (alias `security`).
+
+Generate the CycloneDX CBOM for the exact build you deploy and keep it with
+the release inventory; see link:cbom.adoc[Cryptography Bill of Materials]:
+
+[source,console]
+----
+cmake --build build --target cbom
+----
+
+=== Back up keyrings
+
+Before changing a keyring, copy the entire keyring directory to protected
+storage and record its checksum. `rnpkeys --migrate-pqc` updates keyrings in
+place; it does not create a backup.
+
+== Stage 1: Inventory and audit
+
+Evaluate every key in the keyring against the active security profile:
+
+[source,console]
+----
+rnpkeys --homedir="${keyringdir}" --audit --json \
+    --current-time 2027-01-01 > audit-2027-01-01.json
+----
+
+`--current-time` evaluates expiration and time-based policy rules at a
+fixed date, so reports are reproducible across runs and machines. Without
+a key filter every primary key is audited; pass user IDs, key IDs or
+fingerprints to audit a subset, for example `rnpkeys --audit "Alice"`.
+
+The exit status makes `--audit` suitable for a CI or compliance gate:
+
+[cols="1,3",options="header"]
+|===
+| Exit status | Meaning
+| `0` | All audited keys are clean.
+| `1` | At least one warning finding, no failures.
+| `2` | At least one failure finding, or the audit could not run.
+|===
+
+For migration planning, the relevant findings are:
+
+* `no_post_quantum_path`: a version 4 (or older) key has no post-quantum
+  algorithm or migration path;
+* `weak_algorithm`: the key algorithm is denied or warned by the active
+  profile for a key usage (for example RSA or ElGamal for new encryption);
+* `weak_key_size`, `weak_curve`, `legacy_hash`: weak parameters or
+  self-signature hashes that should be replaced rather than carried
+  forward;
+* `missing_expiration`, `excessive_expiration`: lifetime hygiene;
+* `revoked_key`, `expired_key`: stop using the key and publish or replace
+  it.
+
+Each finding includes a one-line remediation. The full check list and the
+JSON schema are documented in link:keyring-audit.adoc[Keyring hygiene
+audit] and `docs/keyring-audit-schema.json`.
+
+Record the fingerprint of every key you plan to migrate and the owner or
+data-protection impact of each key. Operation receipts produced before the
+migration (`policy_profile` and the participating fingerprints are recorded
+in the receipt) feed the same inventory; see link:receipts.adoc[Operation
+receipts].
+
+== Stage 2: Choose the migration strategy
+
+There are two supported paths, and they can be combined per key:
+
+Generate a new post-quantum certificate::
+  Use `rnpsop generate-key --profile=rfc9980` or `rnpkeys --generate-key`
+  with post-quantum algorithms. Recommended for new keys and for keys whose
+  self-signatures or parameters fail audit. The old key can certify the new
+  key before it is retired.
+
+Migrate an existing key in place::
+  Run `rnpkeys --migrate-pqc`. A version 6 primary key receives the missing
+  `ML-DSA-65+ED25519` signing subkey and `ML-KEM-768+X25519` encryption
+  subkey. A version 4 primary key cannot carry the version 6-only
+  post-quantum algorithms, so the command creates a successor version 6
+  certificate with the same user IDs and cross-certifies the old and new
+  keys. The old key is kept.
+
+During the transition, select a named security profile with
+`--security-profile`:
+
+[cols="1,3",options="header"]
+|===
+| Profile | Effect
+| `hybrid` (default) | Accept both classical and post-quantum public keys.
+| `default+no-pq` / `classical` | Disable post-quantum public-key algorithms.
+| `pq-only` | Disable classical public-key algorithms; use only when all signers and recipients are post-quantum capable.
+| `fips` | Add the FIPS profile rows (non-approved algorithms disabled).
+|===
+
+Check what a profile decides for a specific operation or subject before
+deploying it:
+
+[source,console]
+----
+rnp --security-profile pq-only --explain-policy --operation sign \
+    --algorithm ML-DSA-65+ED25519
+rnp --security-profile no-pq --explain-policy --operation encrypt \
+    --algorithm ML-KEM-768+X25519
+----
+
+`--explain-policy` names the firing rule, verdict, origin and source for
+each subject. See link:security.adoc[Security and FIPS mode] for the policy
+model, rule precedence and policy file schema.
+
+== Stage 3: Generate new post-quantum keys
+
+=== With rnpsop (stateless)
+
+Generate a version 6 RFC 9980 certificate with an `ML-DSA-65+ED25519`
+primary key and an `ML-KEM-768+X25519` encryption subkey:
+
+[source,console]
+----
+printf '%s' "${PASSPHRASE}" > "${PASSPHRASE_FILE}"
+rnpsop generate-key --profile=rfc9980 \
+    --with-key-password="${PASSPHRASE_FILE}" \
+    "Alice <alice@example.org>" > alice.tsk
+rnpsop extract-cert --confirm-key-password="${PASSPHRASE_FILE}" \
+    < alice.tsk > alice.cert
+----
+
+`--with-key-password` and `--confirm-key-password` take indirect inputs:
+the option value is the path to a file whose exact contents are the
+passphrase. Do not add a trailing newline unless the passphrase itself
+contains one. Keep `alice.tsk` (the Transferable Secret Key) in protected
+storage and publish `alice.cert` (the certificate). Version 6 secret keys
+are protected with RFC 9580 Argon2 S2K and AEAD. `--signing-only` omits the
+encryption subkey.
+
+=== With rnpkeys (keyring management)
+
+To generate the same key shape directly into an RNP keyring:
+
+[source,console]
+----
+rnpkeys --homedir="${keyringdir}" --generate-key \
+    --userid "Alice <alice@example.org>" \
+    --alg ML-DSA-65+ED25519 \
+    --sub-alg ML-KEM-768+X25519 \
+    --expiration 2y
+----
+
+The password is requested interactively. In automated environments use
+`--pass-fd` with a protected file descriptor rather than `--password`.
+Export the certificate for distribution:
+
+[source,console]
+----
+rnpkeys --homedir="${keyringdir}" --export-key "Alice" > alice.cert
+----
+
+=== Protect the secret key
+
+Use a strong passphrase and protect the secret keyring. For
+high-value keys, M-of-N passphrase sharing keeps the unlock secret split
+between custodians (`rnpkeys --split-passphrase`; see
+link:passphrase-splitting.adoc[M-of-N passphrase splitting]). Hardware
+tokens and HSMs can hold classical components while post-quantum subkeys
+live in the same certificate; see link:hardware-tokens.adoc[Hardware
+tokens] and link:hsm.adoc[HSM and PKCS#11 keys].
+
+== Stage 4: Migrate existing keys
+
+=== Preview the migration
+
+Always run the dry run first. It reports what would happen for each key and
+needs no password:
+
+[source,console]
+----
+rnpkeys --homedir="${keyringdir}" --migrate-pqc --dry-run --batch
+----
+
+To process only selected keys, pass a key filter as the positional
+argument to `--migrate-pqc`:
+
+[source,console]
+----
+rnpkeys --homedir="${keyringdir}" --migrate-pqc --dry-run "Alice"
+----
+
+=== Run the migration
+
+With prompt-based passwords:
+
+[source,console]
+----
+rnpkeys --homedir="${keyringdir}" --migrate-pqc
+----
+
+For non-interactive operation, keep batch mode and provide passwords
+through `--pass-fd` (or `--password` where the process environment is
+trusted):
+
+[source,console]
+----
+rnpkeys --homedir="${keyringdir}" --migrate-pqc --batch --pass-fd 3 \
+    3< "${PASSPHRASE_FILE}"
+----
+
+`--batch` never prompts. A protected key without a password source is
+reported and skipped instead of blocking. Existing key protection is
+preserved: when the original secret key is protected, the password unlocks
+it and generated subkeys or successor keys are protected with the same
+password.
+
+The command reports every processed key. Revoked keys, keys without secret
+key material, and keys with unsupported versions are reported and skipped.
+Running the command again is idempotent: keys that already have both
+post-quantum capabilities are skipped without changing the keyring.
+
+=== Results for a version 4 key
+
+For a version 4 primary key the migration produces:
+
+. a successor version 6 certificate with the same user IDs, an
+  `ML-DSA-65+ED25519` primary key, and an `ML-KEM-768+X25519` encryption
+  subkey;
+. cross-certification: the old version 4 key signs the successor's user
+  IDs and the successor key signs the old key's user IDs.
+
+Publish both certificates as printed by the migration:
+
+[source,console]
+----
+rnpkeys --homedir="${keyringdir}" --export-key "${NEW_KEY}" > successor.asc
+rnpkeys --homedir="${keyringdir}" --export-key "${OLD_KEY}" > legacy-cross-certified.asc
+----
+
+Recipients who import the successor see a valid version 6 certificate
+certified by the old key. Recipients who import the updated old
+certificate see the certification from the successor. The successor is a
+normal version 6 certificate and passes `rnpkeys --list-keys` validation
+with its signing and encryption subkeys. Keep the old key while
+correspondents move to the successor.
+
+=== Results for a version 6 key
+
+A version 6 primary key that lacks PQ capabilities receives the missing
+`ML-DSA-65+ED25519` signing subkey and `ML-KEM-768+X25519` encryption
+subkey. Existing subkeys are never removed. A key that already has both
+capabilities (including a primary key that is itself
+`ML-DSA-65+ED25519` and can sign) is reported and skipped.
+
+=== Publish and distribute
+
+Distribute `alice.cert` through your normal channels (keyserver, WKD,
+configuration management or signed release artifacts) and refresh any
+published copies. After the migration, rerun the audit for the migrated
+keys:
+
+[source,console]
+----
+rnpkeys --homedir="${keyringdir}" --audit --json "Alice"
+----
+
+A clean result confirms that `no_post_quantum_path` and other findings
+addressed by the successor are gone.
+
+== Stage 5: Enforce policy during the transition
+
+The default security profile keeps accepting classical and post-quantum
+keys while marking weak algorithms with the built-in rules. Tighten policy
+in stages rather than switching to `pq-only` before all correspondents can
+verify and decrypt post-quantum messages.
+
+=== CLI and FFI profiles
+
+Use `--security-profile` on `rnp` operations, or
+`rnp_ffi_apply_security_profile()` in applications:
+
+[source,console]
+----
+# Keep both classical and post-quantum algorithms (default)
+rnp --homedir="${keyringdir}" --security-profile hybrid --verify msg.sig
+
+# Accept only post-quantum public-key algorithms
+rnp --homedir="${keyringdir}" --security-profile pq-only --sign --detach \
+    -u "${NEW_KEY}" artifact.bin
+----
+
+Apply the preset before loading keyrings (or reload the keyrings afterwards)
+because signature validation results are cached. Named profiles compose
+with `+`, for example `default+no-pq`. `rnpsop` accepts
+`--profile=rfc9980` (alias `security`) on `generate-key`, `encrypt` and
+`update-key`; `rnpsop list-profiles encrypt` shows the profiles and
+defaults for the selected subcommand.
+
+=== Declarative policy files
+
+For organization-wide rules, use a version 2 JSON policy file loaded with
+`--policy-file` or installed in the layered system locations
+(`/etc/rnp/security-policy.json` and the per-user
+`$XDG_CONFIG_HOME/rnp/security-policy.json`). A policy can mark classical
+encryption keys with a warning during the transition, warn on generating
+version 4 keys, and deny weak hashes while still allowing legacy
+verification:
+
+[source,json]
+----
+{
+  "version": 2,
+  "default_verdict": "allow",
+  "rules": [
+    {"type": "public-key", "pqc_class": "classical", "action": "encrypt", "verdict": "warn"},
+    {"type": "public-key", "version": 4, "action": "generate-key", "verdict": "warn"},
+    {"type": "hash", "algorithm": "SHA1", "action": "verify-data", "verdict": "deny"}
+  ]
+}
+----
+
+Validate a policy before deployment with `--explain-policy` and a sample
+subject; loading is atomic, so an invalid policy file leaves the active
+profile unchanged:
+
+[source,console]
+----
+rnp --policy-file policy.json --explain-policy --operation encrypt \
+    --algorithm RSA --key-bits 4096 --strength 152
+----
+
+Policy rules can select on `pqc_class`, `pqc_category`, `version`, `bits`,
+`curve`, strength, key usage, hash use, integrity mode, SEIPD version, S2K
+type and iterations, and signature creation time. The complete field list,
+verdicts, precedence and environment variables are documented in
+link:security.adoc[Security and FIPS mode].
+
+== Stage 6: Sign, encrypt, verify and record receipts
+
+=== Dual-key transition
+
+While correspondents are mixed, sign with both keys and encrypt to both
+certificates so the data remains usable by classical-only and
+post-quantum-only implementations:
+
+[source,console]
+----
+rnp --homedir="${keyringdir}" -u "${NEW_KEY}" -u "${OLD_KEY}" --sign --detach \
+    artifact.bin --output artifact.bin.sig
+rnp --homedir="${keyringdir}" -r "${NEW_KEY}" -r "${OLD_KEY}" --encrypt \
+    artifact.bin --output artifact.bin.pgp
+----
+
+The two signatures and two PKESK packets are independent; a verifier or
+decryptor succeeds with either matching key. Signatures made by the old key
+remain valid after the transition; signatures made by the new key are
+verified by correspondents that know the successor certificate.
+
+=== Verify signatures
+
+[source,console]
+----
+rnp --homedir="${keyringdir}" --verify artifact.bin.sig --source artifact.bin
+----
+
+For detached signatures, `--source` names the signed data when it is not
+derived from the signature file name. Decryption verifies any embedded
+signatures and reports the result; `--authenticated-output` holds plaintext
+in memory until the integrity check succeeds, so unauthenticated plaintext
+is not released on tampering.
+
+=== Produce and verify receipts
+
+Enable operation receipts for auditable signing, encryption, decryption and
+verification. The receipt records the policy profile, key fingerprints, and
+input/output SHA-256 digests, and is signed with a detached OpenPGP
+signature:
+
+[source,console]
+----
+rnp --homedir="${keyringdir}" -u "${NEW_KEY}" --sign --detach artifact.bin \
+    --output artifact.bin.sig --receipt artifact.receipt.json
+rnp --homedir="${keyringdir}" --verify artifact.bin.sig --source artifact.bin \
+    --receipt verify.receipt.json --receipt-key "${NEW_KEY}"
+
+# Verify a receipt offline later
+rnp --verify artifact.receipt.json.sig --source artifact.receipt.json
+----
+
+`rnpsop` accepts `--receipt FILE` on `sign`, `inline-sign`, `encrypt`,
+`decrypt`, `verify` and `inline-verify`, and `--receipt-key KEYS` to sign
+the receipt with a named key file. With `--pass-fd`, provide one password
+line per unlock step (signing the data and signing the receipt are separate
+unlock steps). When passing `--receipt-key` to `rnp`, use a key locator in
+the loaded keyring. Failed verification still produces a receipt with
+`status: failure` and a `failure_reason`. See link:receipts.adoc[Operation
+receipts] for the schema.
+
+== Stage 7: Retire legacy keys and plan rollback
+
+=== Retire the legacy key
+
+After every correspondent can use the successor, revoke the legacy key and
+publish the revocation:
+
+[source,console]
+----
+rnpkeys --homedir="${keyringdir}" --revoke-key "${OLD_KEY}" \
+    --rev-type 1 --rev-reason "Superseded by ${NEW_KEY}" --force
+rnpkeys --homedir="${keyringdir}" --export-key "${OLD_KEY}" > legacy-revoked.asc
+----
+
+`--rev-type 1` (`superseded`) tells verifiers the key was replaced. Use
+`--rev-type 2` (`compromised`) if the old secret key was or may have been
+exposed, or `--rev-type 3` (`retired`) if the key is simply no longer used.
+Import the updated certificate into your keyservers and distribution
+channels so recipients see the revocation. Stop encrypting to a revoked
+key; signatures created before the revocation remain verifiable.
+
+Archive the old secret key according to your retention policy. Do not
+delete the old certificate or revocation record while old signatures or
+receipts may still need verification.
+
+=== Rollback guidance
+
+The cross-certification design makes rollback low-risk during the
+transition:
+
+* until the old key is revoked, keep the old secret key available and
+  continue signing and encryption with it if the new key or a recipient
+  cannot handle post-quantum messages;
+* keep both certificates published; a recipient that cannot import the
+  successor still sees the updated cross-certified old certificate;
+* do not revoke the old key before the successor has been distributed
+  widely enough that all correspondents can verify it;
+* if the old key is compromised, treat revocation as urgent: revoke with
+  `--rev-type 2`, stop using it, and reissue a fresh successor rather than
+  relying on the transition overlap.
+
+=== Hybrid hardware options
+
+OpenPGP smartcards and some HSMs can hold only classical keys. Keep the
+classical hardware key and add post-quantum subkeys to the certificate, or
+combine a classical hardware primary key with post-quantum software keys
+during the transition. The `hybrid` preset accepts the combined public-key
+algorithms, `classical` disables the post-quantum half, and `pq-only`
+disables the classical half. External signer and decryptor callbacks can
+delegate post-quantum operations to a device or key service; see
+link:hardware-tokens.adoc[Hardware tokens] and link:hsm.adoc[HSM and
+PKCS#11 keys].
+
+== Checklist
+
+. Record `rnp --capabilities` and the build CBOM for the deployments.
+. Run `rnpkeys --audit --json` on every keyring; track findings and
+  fingerprints.
+. Back up keyrings and test the dry-run report with `--migrate-pqc
+  --dry-run`.
+. Generate new version 6 keys with `rfc9980` or migrate existing keys with
+  `--migrate-pqc`.
+. Publish and distribute successor certificates; cross-certify legacy keys.
+. Enforce the chosen profile with `--security-profile` or a version 2
+  policy file; explain decisions with `--explain-policy`.
+. Dual-sign and encrypt to both keys during the transition; verify with
+  `rnp --verify` and record `--receipt` evidence.
+. Rerun `rnpkeys --audit` and confirm the targeted findings are resolved.
+. Revoke superseded keys after the transition window and keep the old
+  secret key archived for rollback and historical verification.

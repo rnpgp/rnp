@@ -546,6 +546,11 @@ hardware key with post-quantum keys in the same certificate:
 
 == Post-quantum migration
 
+link:pqc-migration.adoc[Post-quantum migration guide] walks through the
+end-to-end 2027--2031 workflow: inventory and audit, generating version 6
+keys, migrating legacy keys, policy enforcement, dual-key transition,
+receipts, and retirement. The subsections below summarize the key behavior.
+
 OpenPGP post-quantum keys are version 6 certificates. The composite
 ML-DSA and ML-KEM algorithms cannot be added to a version 4 primary key,
 so moving an existing key to post-quantum is a several-step operation.
