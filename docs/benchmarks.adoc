@@ -117,9 +117,11 @@ JSON result as an artifact and is compared with the most recent completed
 scheduled run on the main branch, whether that run passed or failed;
 this is the rolling baseline. Results are uploaded even when the comparison
 fails, so the baseline advances every night and follows runner hardware
-changes, while the run that reports a slowdown still fails. `ci/bench_compare.py`
-compares the CPU time of every benchmark and fails the job when one is more
-than 20 % slower than the baseline. The RSA key generation rows
+changes. When the CPU geometry recorded by the benchmark differs from the
+baseline, the deltas are reported without failing so the new machine becomes
+the baseline; otherwise `ci/bench_compare.py` compares the CPU time of every
+benchmark and fails the job when one is more than 20 % slower than the
+baseline. The RSA key generation rows
 (`KeygenBench/Generate/0` and `KeygenBench/Generate/1`) perform a random prime
 search, so their CPU time varies widely between runs; they are reported in the
 table but do not fail the comparison. The comparison table and the baseline
