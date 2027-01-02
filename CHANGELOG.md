@@ -555,6 +555,12 @@
 
 #### Changed
 
+* Reduce AEAD decryption staging copies by decrypting directly into the
+  withheld plaintext chunk buffer and releasing verified plaintext directly to
+  the reader; local OpenSSL 4.1.1 release measurements improved the 1 MiB
+  SEIPD v2 OCB `EncBench/Decrypt` rows by 1.3 % (RSA recipient) and 2.5 %
+  (ECDH recipient). Add the `S2kBench/Argon2Unlock` benchmark row and document
+  benchmark results and tuning knobs in `docs/benchmarks.adoc`. (#2982)
 * Speed up CFB decryption by processing up to 32 full ciphertext blocks per
   backend bulk block-encryption call, handling partial blocks, chunk
   boundaries and in-place operation; CFB encryption and existing semantics

@@ -8,6 +8,10 @@ a regression and makes the script exit non-zero. Without a baseline the
 current result is only reported, so the first run establishes the baseline.
 The RSA key generation rows are reported but never fail the comparison,
 because their CPU time depends on the random prime search.
+If the CPU context recorded by google/benchmark differs between the two runs
+(number of CPUs or cache geometry), the deltas are reported for information
+only and do not gate the comparison, because absolute CPU times are not
+comparable across machine types.
 Only rnp's own results are involved.
 """
 
@@ -42,6 +46,46 @@ def load_times(path):
     return times
 
 
+def load_context(path):
+    """CPU context recorded by google/benchmark for one result file."""
+    with open(path) as f:
+        doc = json.load(f)
+    ctx = doc.get("context") or {}
+    caches = tuple(sorted(
+        (str(cache.get("type", "")), int(cache.get("level") or 0), int(cache.get("size") or 0))
+        for cache in (ctx.get("caches") or [])
+        if isinstance(cache, dict)
+    ))
+    return {
+        "num_cpus": ctx.get("num_cpus"),
+        "mhz_per_cpu": ctx.get("mhz_per_cpu"),
+        "caches": caches,
+    }
+
+
+def hardware_key(ctx):
+    # Clock rate varies with turbo and virtualisation; cache geometry and vCPU
+    # count identify the machine class that the absolute timings depend on.
+    return (ctx.get("num_cpus"), ctx.get("caches"))
+
+
+def describe_hardware(ctx):
+    if not ctx:
+        return "unknown"
+    caches = ", ".join(
+        f"L{level} {kind} {size // 1024} KiB"
+        for kind, level, size in (ctx.get("caches") or ())
+    )
+    parts = []
+    if ctx.get("num_cpus") is not None:
+        parts.append(f"{ctx['num_cpus']} CPUs")
+    if ctx.get("mhz_per_cpu") is not None:
+        parts.append(f"{ctx['mhz_per_cpu']} MHz")
+    if caches:
+        parts.append(caches)
+    return ", ".join(parts) if parts else "unknown"
+
+
 def fmt_ms(ns):
     return f"{ns / 1e6:.3f}"
 
@@ -58,6 +102,12 @@ def main():
 
     current = load_times(args.current)
     baseline = load_times(args.baseline) if args.baseline else {}
+    current_ctx = load_context(args.current)
+    baseline_ctx = load_context(args.baseline) if args.baseline else {}
+    hardware_changed = bool(
+        baseline and baseline_ctx.get("caches") and current_ctx.get("caches")
+        and hardware_key(baseline_ctx) != hardware_key(current_ctx)
+    )
 
     rows = []
     regressions = []
@@ -72,6 +122,8 @@ def main():
             if delta > args.threshold:
                 if noise_only(name):
                     row["noise_only"] = True
+                elif hardware_changed:
+                    row["hardware_changed"] = True
                 else:
                     row["regression"] = True
                     regressions.append(name)
@@ -79,6 +131,14 @@ def main():
     missing = sorted(set(baseline) - set(current))
 
     lines = [f"threshold: +{args.threshold:.0%} CPU time against the baseline", ""]
+    if hardware_changed:
+        lines += [
+            "Hardware differs from the baseline; changes are informational and gating is skipped.",
+            "",
+            f"- baseline hardware: {describe_hardware(baseline_ctx)}",
+            f"- current hardware: {describe_hardware(current_ctx)}",
+            "",
+        ]
     if baseline:
         lines += ["| Benchmark | Baseline (ms) | Current (ms) | Change |", "| --- | ---: | ---: | ---: |"]
         for row in rows:
@@ -87,6 +147,8 @@ def main():
             mark = " regression" if row.get("regression") else ""
             if row.get("noise_only"):
                 mark = " (noise only)"
+            elif row.get("hardware_changed"):
+                mark = " (hardware changed)"
             lines.append(f"| {row['benchmark']} | {fmt_ms(row['baseline_ns'])} | "
                          f"{fmt_ms(row['current_ns'])} | {row['delta']:+.1%}{mark} |")
         for row in rows:
@@ -108,7 +170,14 @@ def main():
             f.write(report)
     if args.json:
         with open(args.json, "w") as f:
-            json.dump({"threshold": args.threshold, "rows": rows, "removed": missing}, f, indent=2)
+            json.dump({
+                "threshold": args.threshold,
+                "rows": rows,
+                "removed": missing,
+                "hardware_changed": hardware_changed,
+                "baseline_hardware": describe_hardware(baseline_ctx) if baseline else "",
+                "current_hardware": describe_hardware(current_ctx),
+            }, f, indent=2)
 
     if regressions:
         print("regressions: " + ", ".join(regressions), file=sys.stderr)

@@ -74,6 +74,11 @@ RFC 9580), recipient RSA-2048 or ECDH (ECDSA P-256 primary + ECDH subkey).
 |`ArmorEncode` / `ArmorDecode`
 |Armor encode and decode of 1 MiB.
 
+|`S2kBench/Argon2Unlock`
+|Unlock and re-lock an Argon2-protected secret key with the default RFC 9106
+second parameter set (`t=3`, `p=4`, `m=64 MiB`), measuring one Argon2id key
+derivation per iteration.
+
 |`KeyringLoadBench/LoadPubring`
 |Load a 1000-key public keyring (KBX), generated once into the build
 directory at first run — never committed.
@@ -108,18 +113,22 @@ Continuous benchmarking
 backends on `ubuntu-24.04`, against the backend versions pinned in
 `ci/prebuilt-versions.env` (built from the GitHub sources listed in
 `ci/backend-sources.env` by `ci/build_backend.sh`). Each run uploads its
-JSON result as an artifact and is compared with the most recent successful
-scheduled run, which acts as the rolling baseline: `ci/bench_compare.py`
-compares the CPU time of every benchmark and fails the job when one is more
-than 20 % slower than the baseline. The RSA key generation rows
+JSON result as an artifact and is compared with the most recent completed
+scheduled run on the main branch, whether that run passed or failed;
+this is the rolling baseline. Results are uploaded even when the comparison
+fails, so the baseline advances every night and follows runner hardware
+changes. When the CPU geometry recorded by the benchmark differs from the
+baseline, the deltas are reported without failing so the new machine becomes
+the baseline; otherwise `ci/bench_compare.py` compares the CPU time of every
+benchmark and fails the job when one is more than 20 % slower than the
+baseline. The RSA key generation rows
 (`KeygenBench/Generate/0` and `KeygenBench/Generate/1`) perform a random prime
 search, so their CPU time varies widely between runs; they are reported in the
 table but do not fail the comparison. The comparison table and the baseline
 run are written to the job summary. The first run has no baseline and
-establishes it; a failed run never becomes one. A pull request that changes
-the harness, the comparison script or the workflow runs the same comparison,
-so a change that costs performance shows up in the pull request before it
-merges.
+establishes it. A pull request that changes the harness, the comparison script
+or the workflow runs the same comparison, so a change that costs performance
+shows up in the pull request before it merges.
 
 Only rnp's own numbers are tracked this way; they are not a comparison with
 other implementations. To compare two runs by hand, pass them to
@@ -128,3 +137,51 @@ other implementations. To compare two runs by hand, pass them to
 The latest figures, the run history and the machine they were measured on are
 published on rnpgp.org:
 https://www.rnpgp.org/performance/[Performance and interoperability].
+
+Configuration knobs
+-------------------
+
+* `RNP_THREADS` and `rnp_ffi_set_max_threads()` set the upper bound (capped at
+  16, including the calling thread) on threads used for parallel public-key
+  work: preparing recipient PKESK packets and trying candidate secret keys for
+  hidden recipients. Values `0` and `1` select the serial path. Single-recipient
+  AEAD and CFB packet processing is serial on the calling thread.
+* Botan builds search the two RSA prime candidates concurrently for RSA-2048
+  and larger; FIPS builds and builds without thread support use the serial
+  backend key generation path.
+* `--aead-chunk-bits` / `rnp_op_encrypt_set_aead_bits()` select the AEAD chunk
+  size (`1 << (bits + 6)` bytes, default 256 KiB). Larger chunks amortize
+  per-chunk framing and authentication setup over more data; smaller chunks
+  reduce the plaintext held in memory before a chunk tag is verified.
+* Argon2 parameters are chosen with `rnp_key_protect_ex()` (`argon2_t`,
+  `argon2_p`, `argon2_m_kib`); version 6 secret keys default to the RFC 9106
+  second recommended parameter set (`t=3`, `p=4`, `m=64 MiB`). Iterated S2K
+  tuning uses `--s2k-iterations` / `--s2k-msec` (`rnp_op_encrypt_add_password()`
+  and key protection options take the resulting iteration count).
+
+Recent profiling results
+------------------------
+
+The following local measurements were taken with a Release build and the
+OpenSSL 4.1.1 backend on macOS arm64, using `rnp-bench` CPU time. Each row is
+the best median of three interleaved before/after runs of five repetitions
+(`--benchmark_min_time=0.4s`).
+
+[cols="2,1,1,1",options="header"]
+|===
+| Benchmark | Before | After | Change
+| `EncBench/Decrypt/0/1` (SEIPD v2 OCB/RSA) | 2011 us | 1984 us | -1.3 %
+| `EncBench/Decrypt/1/1` (SEIPD v2 OCB/ECDH) | 1393 us | 1358 us | -2.5 %
+|===
+
+The AEAD decrypt path previously copied each decrypted chunk twice before
+releasing it (decrypt into cache, copy to the withheld chunk buffer, copy back
+through cache to the caller). It now decrypts directly into the withheld chunk
+buffer and returns verified plaintext to the caller in one copy. Encryption,
+CFB and the non-AEAD rows are unchanged.
+
+`S2kBench/Argon2Unlock` measured about 104 ms of CPU time per derivation on
+the same build with OpenSSL 4.1.1, where the default OpenSSL library context
+runs Argon2 single-threaded (`threads = 1`). The cost is intentionally
+dominated by the 64 MiB memory-hard Argon2id derivation; Botan's backend
+derivation is measured by the same row.

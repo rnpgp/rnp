@@ -23,6 +23,7 @@ add_executable(rnp-bench
   bench-enc.cpp
   bench-armor.cpp
   bench-keyring.cpp
+  bench-s2k.cpp
 )
 
 target_link_libraries(rnp-bench
