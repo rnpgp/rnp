@@ -185,7 +185,7 @@ thread_batch_verify(rnp_ffi_t ffi, rnp_key_handle_t key)
     rnp_output_t  output = NULL;
     rnp_op_sign_t sign = NULL;
     rnp_result_t  res;
-    uint8_t      *signed_buf = NULL;
+    uint8_t *     signed_buf = NULL;
     size_t        signed_len = 0;
 
     res = rnp_input_from_memory(
@@ -217,7 +217,7 @@ thread_batch_verify(rnp_ffi_t ffi, rnp_key_handle_t key)
     }
 
     static const uint8_t      malformed[] = {0xc2, 0x06, 0x04, 0x00, 0x01, 0x08, 0x00, 0x0f};
-    const uint8_t            *sigs[] = {signed_buf, malformed};
+    const uint8_t *           sigs[] = {signed_buf, malformed};
     const size_t              lens[] = {signed_len, sizeof(malformed)};
     std::vector<rnp_result_t> statuses;
     res = rnp_verify_detached_batch(ffi,

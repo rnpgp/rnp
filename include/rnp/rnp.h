@@ -6151,8 +6151,8 @@ RNP_API rnp_result_t rnp_op_verify_signature_get_times(rnp_op_verify_signature_t
  */
 typedef void (*rnp_verify_batch_callback)(size_t       index,
                                           rnp_result_t status,
-                                          const char  *result_json,
-                                          void        *userdata);
+                                          const char * result_json,
+                                          void *       userdata);
 
 /**
  * @brief Verify a batch of detached signatures over the same data buffer.
@@ -6184,13 +6184,13 @@ typedef void (*rnp_verify_batch_callback)(size_t       index,
  *         another error if the batch could not be run.
  */
 RNP_API rnp_result_t rnp_verify_detached_batch(rnp_ffi_t                 ffi,
-                                               const uint8_t            *data,
+                                               const uint8_t *           data,
                                                size_t                    data_len,
-                                               const uint8_t            *signatures[],
+                                               const uint8_t *           signatures[],
                                                const size_t              signature_lens[],
                                                size_t                    signature_count,
                                                rnp_verify_batch_callback callback,
-                                               void                     *userdata);
+                                               void *                    userdata);
 
 /**
  * @brief Free buffer allocated by a function in this header.

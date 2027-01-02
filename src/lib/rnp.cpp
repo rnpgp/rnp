@@ -5886,7 +5886,7 @@ batch_signature_json(rnp_ffi_t ffi, const rnp_op_verify_signature_st &sig)
     rnp::json::add(jso, "expiration", (uint64_t) sig.sig_pkt.expiration());
 
     nlohmann::ordered_json signer = nlohmann::ordered_json::object();
-    rnp::Key              *key = nullptr;
+    rnp::Key *             key = nullptr;
     if (ffi) {
         auto *pub = ffi->pubring ? ffi->pubring->get_signer(sig.sig_pkt) : nullptr;
         auto *sec = ffi->secring ? ffi->secring->get_signer(sig.sig_pkt) : nullptr;
@@ -5934,13 +5934,13 @@ batch_signature_json(rnp_ffi_t ffi, const rnp_op_verify_signature_st &sig)
 
 rnp_result_t
 rnp_verify_detached_batch(rnp_ffi_t                 ffi,
-                          const uint8_t            *data,
+                          const uint8_t *           data,
                           size_t                    data_len,
-                          const uint8_t            *signatures[],
+                          const uint8_t *           signatures[],
                           const size_t              signature_lens[],
                           size_t                    signature_count,
                           rnp_verify_batch_callback callback,
-                          void                     *userdata)
+                          void *                    userdata)
 try {
     if (!ffi || !signatures || !signature_lens || !callback) {
         return RNP_ERROR_NULL_POINTER;
