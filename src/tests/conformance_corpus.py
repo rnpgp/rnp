@@ -40,6 +40,46 @@ def run(argv, stdin=b""):
     )
 
 
+def detect_features(rnp):
+    """Feature tags available in the librnp build under test.
+
+    The corpus manifest tags cases with features such as ``crypto-refresh``
+    and ``pqc``. Builds without those features (for example the no-G10
+    configuration) cannot run those cases; the CTest wrapper asks the built
+    ``rnp --capabilities`` report which ones are actually available.
+    """
+    features = {"security-rules"}
+    if not rnp:
+        return {"crypto-refresh", "pqc", "aead", "security-rules"}
+    proc = run([rnp, "--capabilities"])
+    if proc.returncode != 0:
+        raise RuntimeError(
+            "rnp --capabilities failed: " + proc.stderr.decode("utf-8", "replace").strip())
+    doc = json.loads(proc.stdout.decode("utf-8"))
+    available = {
+        alg["name"]: alg for alg in doc.get("algorithms", []) if alg.get("available")
+    }
+    if "ED25519" in available:
+        features.add("crypto-refresh")
+    if "ML-DSA-65+ED25519" in available:
+        features.add("pqc")
+    if any(name in available for name in ("OCB", "GCM", "EAX")):
+        features.add("aead")
+    return features
+
+
+def filter_cases(manifest, features):
+    active = []
+    skipped = []
+    for case in manifest["cases"]:
+        missing = [f for f in case.get("capabilities", []) if f not in features]
+        if missing:
+            skipped.append((case["id"], missing))
+        else:
+            active.append(case)
+    return active, skipped
+
+
 def check_manifest(manifest):
     errors = []
     if manifest.get("version") != 1:
@@ -190,22 +230,29 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rnpkeys", required=True)
     parser.add_argument("--rnpsop", required=True)
+    parser.add_argument("--rnp", default="",
+                        help="built rnp binary used to probe available build features")
     args = parser.parse_args()
     with open(os.path.join(CORPUS, "manifest.json"), encoding="utf-8") as f:
         manifest = json.load(f)
     errors = []
     errors.extend(check_manifest(manifest))
     if not errors:
-        errors.extend(check_certificates(manifest, args.rnpkeys))
-        errors.extend(check_signatures(manifest, args.rnpsop))
-        errors.extend(check_decrypt(manifest, args.rnpsop))
+        features = detect_features(args.rnp)
+        active_cases, skipped = filter_cases(manifest, features)
+        for cid, missing in skipped:
+            print("skip %s: unavailable feature(s) %s" % (cid, ", ".join(missing)))
+        active_manifest = dict(manifest, cases=active_cases)
+        errors.extend(check_certificates(active_manifest, args.rnpkeys))
+        errors.extend(check_signatures(active_manifest, args.rnpsop))
+        errors.extend(check_decrypt(active_manifest, args.rnpsop))
         errors.extend(check_matrix(manifest))
     if errors:
         for error in errors:
             print("FAIL: " + error)
         return 1
-    print("ok: conformance corpus v%d (%d cases)" % (
-        manifest["version"], len(manifest["cases"])))
+    print("ok: conformance corpus v%d (%d cases, %d skipped for build features)" % (
+        manifest["version"], len(active_cases), len(skipped)))
     return 0
 
 

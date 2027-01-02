@@ -466,6 +466,7 @@ if(Python3_EXECUTABLE)
             "${CMAKE_CURRENT_SOURCE_DIR}/conformance_corpus.py"
             --rnpkeys "$<TARGET_FILE:rnpkeys>"
             --rnpsop "$<TARGET_FILE:rnpsop>"
+            --rnp "$<TARGET_FILE:rnp>"
   )
   set_tests_properties(conformance-corpus PROPERTIES TIMEOUT 300)
 

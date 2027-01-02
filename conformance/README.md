@@ -45,6 +45,12 @@ A runner must:
 4. fail if any expected value does not match, including expected errors,
    fingerprints, algorithms, versions, user IDs and decrypted plaintext.
 
+The in-tree CTest validator (`src/tests/conformance_corpus.py`) probes the
+built `rnp --capabilities` report and applies the same rule: cases whose
+feature tags are unavailable in that build (for example `crypto-refresh` or
+`pqc` in a `-DENABLE_CRYPTO_REFRESH=OFF` build) are skipped with their IDs
+printed.
+
 Operations:
 
 - `parse_certificate` — import a certificate and check primary fingerprint,
